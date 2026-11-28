@@ -223,12 +223,14 @@ $$($(strip $(1))_TC):
 #
 # Picolibc's CMake support uses different option names than meson.
 # Mapping for the options we care about:
-#   meson -Dthread-local-storage=false -> CMake -DPICOLIBC_TLS=OFF
+#   meson -Dthread-local-storage=false -> CMake -D__THREAD_LOCAL_STORAGE=OFF
 #   meson -Dposix-console=true         -> CMake -DPOSIX_CONSOLE=ON
 # (multilib, specsdir, tests, newlib-global-atexit have no equivalent.)
 #
-# PICOLIBC_TLS=OFF makes errno a plain global rather than a __thread
-# variable. This avoids pulling in __aeabi_read_tp / _set_tls, which
+# __THREAD_LOCAL_STORAGE=OFF makes errno (and picolibc's other static
+# state) plain globals rather than __thread variables. Picolibc defaults it
+# to ON. The API and stack-guard variants are forced off as well so no TLS
+# section or thread-pointer access can reach a sigo image. This avoids pulling in __aeabi_read_tp / _set_tls, which
 # we'd otherwise need to either implement or enable separately
 # (_HAVE_PICOLIBC_TLS_API). sigo's goroutines aren't OS threads, so a
 # single shared errno is consistent with the rest of the runtime.
@@ -250,7 +252,9 @@ $$($(strip $(1))_SYSROOT)/lib/libc.a: \
 		-DCMAKE_INSTALL_PREFIX=$$($(strip $(1))_SYSROOT) \
 		-DCMAKE_INSTALL_INCLUDEDIR=include \
 		-DCMAKE_INSTALL_LIBDIR=lib \
-		-DPICOLIBC_TLS=OFF \
+		-D__THREAD_LOCAL_STORAGE=OFF \
+		-D__THREAD_LOCAL_STORAGE_API=OFF \
+		-D__THREAD_LOCAL_STORAGE_STACK_GUARD=OFF \
 		-DPOSIX_IO=ON \
 		-DPOSIX_CONSOLE=ON \
 		-DTINY_STDIO=ON \
