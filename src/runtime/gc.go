@@ -43,11 +43,16 @@ var (
 	// (a black object may reference an unshaded white object), so an overflow
 	// forces the next remark to escalate to a full stop-the-world collection
 	// instead of trusting the incremental result.
-	barrierQueue     [64]uintptr // Circular buffer of pointers needing shading
+	barrierQueue     [256]uintptr // Circular buffer of pointers needing shading
 	barrierQueueHead uint32
 	barrierQueueTail uint32
 	barrierOverflow  bool
 )
+
+// gcDebug enables expensive internal consistency checks (e.g. verifying that
+// the sweeper never frees a live goroutine struct). The checks are O(number of
+// goroutines) per freed object, so they must compile out of normal builds.
+const gcDebug = false
 
 const (
 	gcWordSize     = unsafe.Sizeof(uintptr(0))
@@ -79,6 +84,12 @@ type gcObject struct {
 	grayNext *gcObject // gray worklist linkage
 	size     uintptr   // user data size (excluding this header)
 	color    gcColor
+	// epoch is the gc.epoch value at which color was last written. An
+	// object whose epoch differs from the current gc.epoch is implicitly
+	// white regardless of its stored color -- see (*_gc).colorOf. This
+	// lets a new mark cycle begin by bumping gc.epoch instead of walking
+	// every live object to reset it to white.
+	epoch uint8
 }
 
 // --------------------------------------------------------------------------
@@ -119,9 +130,7 @@ func (bm *gcBitmap) init(numSlots uintptr) {
 	if bm.words == nil {
 		abort()
 	}
-	for i := uintptr(0); i < bm.numWords; i++ {
-		bm.wordAt(i).set(0)
-	}
+	memset(bm.words, 0, byteSize)
 }
 
 //go:inline
@@ -138,16 +147,65 @@ func (bm *gcBitmap) clear(slot uintptr) { bm.wordAt(slot / 32).clearBit(slot % 3
 //go:inline
 func (bm *gcBitmap) test(slot uintptr) bool { return bm.wordAt(slot / 32).testBit(slot % 32) }
 
+// setRange/clearRange update whole 32-bit words with masks: partial first and
+// last words, single stores for the interior, instead of one RMW per bit.
+
 func (bm *gcBitmap) setRange(start, count uintptr) {
-	for i := uintptr(0); i < count; i++ {
-		bm.set(start + i)
+	if count == 0 {
+		return
 	}
+	end := start + count // exclusive
+	firstWord := start / 32
+	lastWord := (end - 1) / 32
+
+	if firstWord == lastWord {
+		w := bm.wordAt(firstWord)
+		w.set(w.get() | rangeMask(start%32, end-firstWord*32))
+		return
+	}
+
+	w := bm.wordAt(firstWord)
+	w.set(w.get() | rangeMask(start%32, 32))
+	for i := firstWord + 1; i < lastWord; i++ {
+		bm.wordAt(i).set(0xFFFFFFFF)
+	}
+	w = bm.wordAt(lastWord)
+	w.set(w.get() | rangeMask(0, end-lastWord*32))
 }
 
 func (bm *gcBitmap) clearRange(start, count uintptr) {
-	for i := uintptr(0); i < count; i++ {
-		bm.clear(start + i)
+	if count == 0 {
+		return
 	}
+	end := start + count // exclusive
+	firstWord := start / 32
+	lastWord := (end - 1) / 32
+
+	if firstWord == lastWord {
+		w := bm.wordAt(firstWord)
+		w.set(w.get() &^ rangeMask(start%32, end-firstWord*32))
+		return
+	}
+
+	w := bm.wordAt(firstWord)
+	w.set(w.get() &^ rangeMask(start%32, 32))
+	for i := firstWord + 1; i < lastWord; i++ {
+		bm.wordAt(i).set(0)
+	}
+	w = bm.wordAt(lastWord)
+	w.set(w.get() &^ rangeMask(0, end-lastWord*32))
+}
+
+// rangeMask returns a mask with bits [lo, hi) set, where 0 <= lo < hi <= 32.
+//
+//go:inline
+func rangeMask(lo, hi uintptr) uint32 {
+	// (1<<hi)-1 with hi==32 must not overflow a uint32 shift.
+	high := uint32(0xFFFFFFFF)
+	if hi < 32 {
+		high = (1 << hi) - 1
+	}
+	return high &^ ((1 << lo) - 1)
 }
 
 func (bm *gcBitmap) findPrevSet(slot uintptr) (uintptr, bool) {
@@ -233,9 +291,27 @@ type _gc struct {
 	allocBitmap gcBitmap
 	startBitmap gcBitmap
 	heapBase    uintptr
+	heapEnd     uintptr
 	numSlots    uintptr
 
+	// Pacing: a new mark cycle starts only after at least triggerBytes of
+	// allocation since the previous cycle began. Both fields are protected
+	// by gcMu.
+	bytesAllocated uintptr
+	triggerBytes   uintptr
+
 	phase gcPhase
+
+	// epoch identifies the current mark cycle. Starting a new cycle bumps
+	// it instead of walking gc.head to reset every object's color to
+	// white, which would otherwise be an O(live heap) pause on the
+	// gcIdle -> gcMark transition. See gcObject.epoch and colorOf.
+	//
+	// The counter wraps every 256 cycles. A survivor last stamped at epoch
+	// N reads as black again at epoch N+256 without being marked, so it
+	// floats for exactly one extra cycle. This is benign (never unsafe --
+	// it only delays reclamation) and not worth widening the field for.
+	epoch uint8
 }
 
 // --------------------------------------------------------------------------
@@ -274,7 +350,7 @@ func (gc *_gc) deregisterObject(obj *gcObject) {
 //go:nosplit
 //go:nowritebarrier
 func (gc *_gc) findObject(val uintptr) *gcObject {
-	if val < gc.heapBase || val >= gc.heapBase+gc.numSlots*gcPointerAlign {
+	if val < gc.heapBase || val >= gc.heapEnd {
 		return nil
 	}
 
@@ -325,12 +401,30 @@ func gcBarrierActive() bool {
 	return gc.phase == gcMark || gc.phase == gcRemark
 }
 
-// PRECONDITION: gcMu is held.
+// colorOf returns obj's color for the current cycle. An object stamped with
+// a stale epoch (anything from a previous cycle, including a black survivor
+// nobody has re-marked yet) reads as white without needing to be touched --
+// this is what lets a new cycle start in O(1) instead of resetting gc.head.
+//
+// PRECONDITION: gcMu is held, or interrupts are disabled (remark/fullGC).
+//
+//go:inline
+//go:nosplit
+//go:nowritebarrier
+func (gc *_gc) colorOf(obj *gcObject) gcColor {
+	if obj.epoch != gc.epoch {
+		return gcWhite
+	}
+	return obj.color
+}
+
+// PRECONDITION: gcMu is held, or interrupts are disabled (remark/fullGC).
 //
 //go:nosplit
 //go:nowritebarrier
 func (gc *_gc) shade(obj *gcObject) {
-	if obj.color == gcWhite {
+	if gc.colorOf(obj) == gcWhite {
+		obj.epoch = gc.epoch
 		obj.color = gcGray
 		obj.grayNext = gc.grayList
 		gc.grayList = obj
@@ -354,18 +448,24 @@ func (gc *_gc) shadeSafe(obj *gcObject) {
 //go:nosplit
 //go:nowritebarrier
 func gcWriteBarrier(slot *uintptr, val uintptr) {
-	// Fast path: if GC is idle, just do the store
+	// Store first, THEN check the phase. Checking before the store is racy: a
+	// PendSV preemption between the check and the store can let the collector
+	// start a mark cycle and blacken the destination object, after which the
+	// resumed unbarriered store hides a white pointer inside a black object.
+	// With the store completed before the phase is observed as idle, any cycle
+	// that begins afterwards scans the destination object and finds val.
+	*slot = val
+
 	if !gcBarrierActive() {
-		*slot = val
 		return
 	}
 
-	// Store the value first
-	*slot = val
-
-	// Shade the new value to prevent it from being collected prematurely
-	// This implements an insertion barrier (Yuasa-style)
-	if val != 0 { // Only check non-nil pointers
+	// Shade the new value to prevent it from being collected prematurely.
+	// This implements a Dijkstra-style insertion barrier.
+	//
+	// Only heap pointers need shading; skip nil, integers, and stack/global/
+	// flash addresses without touching the lock.
+	if val >= gc.heapBase && val < gc.heapEnd {
 		// Try to shade the object. If we're in an interrupt or can't get the lock,
 		// queue it for later processing.
 		if !gcTryShade(val) {
@@ -407,6 +507,12 @@ func gcTryShade(val uintptr) bool {
 //go:nosplit
 //go:nowritebarrier
 func gcQueueBarrier(val uintptr) {
+	// Non-heap values can never need shading; keeping them out of the queue
+	// prevents junk from forcing the overflow -> full-STW escalation path.
+	if val < gc.heapBase || val >= gc.heapEnd {
+		return
+	}
+
 	state := DisableInterrupts()
 
 	tail := barrierQueueTail
@@ -472,27 +578,50 @@ func gcWriteBarrierCopy(dst, src unsafe.Pointer, n uintptr) {
 		return
 	}
 
-	// Fast path: if GC is idle, just do the copy
+	// Copy first, THEN check the phase -- same ordering rule as
+	// gcWriteBarrier. If a mark cycle begins after the copy completes, the
+	// destination object has not been scanned yet and marking will see the
+	// copied values.
+	for i := uintptr(0); i < n; i++ {
+		*(*byte)(unsafe.Add(dst, i)) = *(*byte)(unsafe.Add(src, i))
+	}
+
 	if !gcBarrierActive() {
-		for i := uintptr(0); i < n; i++ {
-			*(*byte)(unsafe.Add(dst, i)) = *(*byte)(unsafe.Add(src, i))
-		}
 		return
 	}
 
-	// Slow path: barrier each word-sized slot
-	// Process word-aligned data through the write barrier
-	wordCount := n / gcWordSize
-	for i := uintptr(0); i < wordCount; i++ {
-		val := *(*uintptr)(unsafe.Add(src, i*gcWordSize))
-		gcWriteBarrier((*uintptr)(unsafe.Add(dst, i*gcWordSize)), val)
+	// Destinations outside the GC heap (stacks, globals) need no barrier:
+	// those regions are re-scanned in full during the stop-the-world remark.
+	d := uintptr(dst)
+	if d+n <= gc.heapBase || d >= gc.heapEnd {
+		return
 	}
 
-	// Copy any remaining bytes (tail that's not word-aligned)
-	// These can't be pointers since pointers must be word-aligned
-	// No lock needed - these are non-pointer bytes
-	for i := wordCount * gcWordSize; i < n; i++ {
-		*(*byte)(unsafe.Add(dst, i)) = *(*byte)(unsafe.Add(src, i))
+	// Shade every heap pointer now present in the destination in ONE pass.
+	// Pointers are word-aligned in memory, so only word-aligned addresses
+	// inside [d, d+n) can hold them; the unaligned head/tail bytes are data.
+	start := (d + gcWordSize - 1) &^ (gcWordSize - 1)
+	end := (d + n) &^ (gcWordSize - 1)
+	if start >= end {
+		return
+	}
+
+	if gcMu.tryLock() {
+		// One lock acquisition covers the whole range instead of a
+		// tryLock+findObject round trip per word.
+		for addr := start; addr < end; addr += gcWordSize {
+			val := *(*uintptr)(unsafe.Pointer(addr))
+			if child := gc.findObject(val); child != nil {
+				gc.shade(child)
+			}
+		}
+		gcMu.unlock()
+	} else {
+		// Lock unavailable (ISR, or the collector holds it): defer through
+		// the barrier queue. gcQueueBarrier filters non-heap values.
+		for addr := start; addr < end; addr += gcWordSize {
+			gcQueueBarrier(*(*uintptr)(unsafe.Pointer(addr)))
+		}
 	}
 }
 
@@ -516,11 +645,18 @@ func gcWriteBarrierCopy(dst, src unsafe.Pointer, n uintptr) {
 const gcScanGuard = 32 // bytes; >= the largest displacement the codegen emits
 
 // gcReadWord reads a single machine word from addr without allowing the
-// compiler to fuse it into a wider or displaced access. Keeping it noinline and
-// taking the address as a uintptr forces a plain `LDR Rd, [Rbase]` with no
+// compiler to fuse it into a wider or displaced access. Out of line and taking
+// the address as a uintptr, it lowers to a plain `LDR Rd, [Rbase]` with no
 // positive offset relative to addr, so the scanner can never read beyond the
 // word it is currently inspecting. This is the load that previously lowered to
 // `LDR R0, [R0, #96]` and over-ran __stack_top.
+//
+// CAUTION: the //go:noinline directive is NOT processed by the compiler (only
+// nosplit/nowritebarrier are; see program.go's pragma handling). This function
+// stays out of line today only because the standard -O0 build never inlines.
+// If builds move to -O1+ or an inliner is added, this must be enforced for
+// real (e.g. by honoring noinline as an LLVM attribute), or the displaced-load
+// fault at region ends comes back.
 //
 //go:noinline
 //go:nosplit
@@ -529,11 +665,29 @@ func gcReadWord(addr uintptr) uintptr {
 	return *(*uintptr)(unsafe.Pointer(addr))
 }
 
+// Scan loops are split at the source level: addresses more than gcScanGuard
+// below the range end are read with a direct dereference (even a load the
+// codegen displaces forward by up to gcScanGuard bytes stays below the range
+// end, and every scanned range ends at or below a mapped address); only the
+// final guard span pays the out-of-line gcReadWord call. The split must be
+// written out in each loop rather than wrapped in a helper: the compiler does
+// not process //go:inline (see program.go's pragma handling) and the standard
+// -O0 build never inlines, so a per-word helper call would put a function
+// call back on the path this split exists to avoid.
+
 // scanObject scans an object's data for heap pointers.
 // This form is used during incremental scanning with interrupts enabled.
 func (gc *_gc) scanObject(obj *gcObject) {
 	dataStart := uintptr(unsafe.Pointer(obj)) + gcObjectSize
-	for addr := dataStart; addr < dataStart+obj.size; addr += gcWordSize {
+	dataEnd := dataStart + obj.size
+	addr := dataStart
+	for ; addr+gcScanGuard < dataEnd; addr += gcWordSize {
+		val := *(*uintptr)(unsafe.Pointer(addr))
+		if child := gc.findObject(val); child != nil {
+			gc.shadeSafe(child)
+		}
+	}
+	for ; addr < dataEnd; addr += gcWordSize {
 		val := gcReadWord(addr)
 		if child := gc.findObject(val); child != nil {
 			gc.shadeSafe(child)
@@ -544,7 +698,15 @@ func (gc *_gc) scanObject(obj *gcObject) {
 // scanObjectAtomic scans an object while interrupts are already disabled.
 func (gc *_gc) scanObjectAtomic(obj *gcObject) {
 	dataStart := uintptr(unsafe.Pointer(obj)) + gcObjectSize
-	for addr := dataStart; addr < dataStart+obj.size; addr += gcWordSize {
+	dataEnd := dataStart + obj.size
+	addr := dataStart
+	for ; addr+gcScanGuard < dataEnd; addr += gcWordSize {
+		val := *(*uintptr)(unsafe.Pointer(addr))
+		if child := gc.findObject(val); child != nil {
+			gc.shade(child)
+		}
+	}
+	for ; addr < dataEnd; addr += gcWordSize {
 		val := gcReadWord(addr)
 		if child := gc.findObject(val); child != nil {
 			gc.shade(child)
@@ -557,13 +719,29 @@ func (gc *_gc) scanObjectAtomic(obj *gcObject) {
 // --------------------------------------------------------------------------
 
 func (gc *_gc) scanRootsIncremental() bool {
-	for i := 0; i < gcMarkBatch && gc.currentAddress < gc.endAddress; i++ {
-		val := gcReadWord(gc.currentAddress)
+	// Same split as the other scan loops (see the comment above scanObject),
+	// arranged around the gcMarkBatch work budget: direct loads while the
+	// address is a guard span below the range end, gcReadWord for the tail.
+	addr := gc.currentAddress
+	end := gc.endAddress
+	budget := uintptr(gcMarkBatch) * gcWordSize
+	limit := addr + budget
+	if limit > end {
+		limit = end
+	}
+	for ; addr+gcScanGuard < end && addr < limit; addr += gcWordSize {
+		val := *(*uintptr)(unsafe.Pointer(addr))
 		if obj := gc.findObject(val); obj != nil {
 			gc.shadeSafe(obj)
 		}
-		gc.currentAddress += gcWordSize
 	}
+	for ; addr < limit; addr += gcWordSize {
+		val := gcReadWord(addr)
+		if obj := gc.findObject(val); obj != nil {
+			gc.shadeSafe(obj)
+		}
+	}
+	gc.currentAddress = addr
 
 	if gc.currentAddress >= gc.endAddress {
 		return gc.advanceScanState()
@@ -604,25 +782,43 @@ func (gc *_gc) advanceScanState() bool {
 // --------------------------------------------------------------------------
 
 func (gc *_gc) processGrayIncremental() bool {
+	// Pop a whole batch under ONE lock acquisition instead of a
+	// lock/flush/pop/unlock round trip per object. The popped objects are
+	// blackened immediately, so concurrent shading can never re-link them
+	// and their grayNext fields are free to chain the private batch.
+	gcMu.lock()
+	gcFlushBarrierQueue()
+
+	var batch, batchTail *gcObject
 	for i := 0; i < gcGrayBatch; i++ {
-		gcMu.lock()
-
-		// Flush any queued barriers first
-		gcFlushBarrierQueue()
-
 		obj := gc.grayList
-		if obj != nil {
-			gc.grayList = obj.grayNext
-			obj.grayNext = nil
-			obj.color = gcBlack
-		}
-
-		gcMu.unlock()
-
 		if obj == nil {
-			return true
+			break
 		}
+		gc.grayList = obj.grayNext
+		obj.grayNext = nil
+		obj.color = gcBlack
 
+		if batchTail == nil {
+			batch = obj
+		} else {
+			batchTail.grayNext = obj
+		}
+		batchTail = obj
+	}
+
+	if batch == nil {
+		// Queue flushed and nothing gray remains: marking is complete.
+		gcMu.unlock()
+		return true
+	}
+	gcMu.unlock()
+
+	// Scan outside the lock; scanObject takes gcMu per discovered child.
+	for batch != nil {
+		obj := batch
+		batch = obj.grayNext
+		obj.grayNext = nil
 		gc.scanObject(obj)
 	}
 
@@ -722,7 +918,15 @@ func (gc *_gc) remark() {
 // scanRangeAtomic scans a memory range without batching.
 // PRECONDITION: interrupts are disabled.
 func (gc *_gc) scanRangeAtomic(low, high uintptr) {
-	for addr := low; addr < high; addr += gcWordSize {
+	// Split loop; see the comment above scanObject.
+	addr := low
+	for ; addr+gcScanGuard < high; addr += gcWordSize {
+		val := *(*uintptr)(unsafe.Pointer(addr))
+		if obj := gc.findObject(val); obj != nil {
+			gc.shade(obj)
+		}
+	}
+	for ; addr < high; addr += gcWordSize {
 		val := gcReadWord(addr)
 		if obj := gc.findObject(val); obj != nil {
 			gc.shade(obj)
@@ -733,6 +937,24 @@ func (gc *_gc) scanRangeAtomic(low, high uintptr) {
 // --------------------------------------------------------------------------
 // Sweep phase -- incremental
 // --------------------------------------------------------------------------
+
+// gcAssertNotLiveGoroutine aborts if the object about to be freed is a
+// goroutine struct still linked in the scheduler ring. Debug builds only
+// (gcDebug); walks every goroutine per freed object.
+func gcAssertNotLiveGoroutine(curr *gcObject) {
+	if headGoroutine == nil {
+		return
+	}
+	cd := uintptr(unsafe.Pointer(curr)) + gcObjectSize // curr's data ptr
+	for g := headGoroutine; ; g = g.next {
+		if cd == uintptr(unsafe.Pointer(g)) {
+			abort() // GC is about to free a live goroutine struct
+		}
+		if g.next == headGoroutine {
+			break
+		}
+	}
+}
 
 func (gc *_gc) sweep() {
 	// Process objects one at a time, releasing lock between each.
@@ -753,7 +975,7 @@ func (gc *_gc) sweep() {
 	for count < gcSweepBatch && curr != nil {
 		next := curr.next
 
-		if curr.color == gcWhite {
+		if gc.colorOf(curr) == gcWhite {
 			// Object is unreachable, free it
 			if prev == nil {
 				gc.head = next
@@ -762,24 +984,17 @@ func (gc *_gc) sweep() {
 			}
 			gc.deregisterObject(curr)
 
-			if headGoroutine != nil {
-				cd := uintptr(unsafe.Pointer(curr)) + gcObjectSize // curr's data ptr
-				for g := headGoroutine; ; g = g.next {
-					if cd == uintptr(unsafe.Pointer(g)) {
-						abort() // GC is about to free a live goroutine struct
-					}
-					if g.next == headGoroutine {
-						break
-					}
-				}
+			if gcDebug {
+				gcAssertNotLiveGoroutine(curr)
 			}
 
 			free(unsafe.Pointer(curr))
 
 			// Don't update prev (it stays the same)
 		} else {
-			// Object survived, reset for next cycle
-			curr.color = gcWhite
+			// Object survived. Its color/epoch are left as-is: the next
+			// cycle's gc.epoch bump makes it read as white again via
+			// colorOf without needing a write here.
 			curr.grayNext = nil
 			prev = curr
 		}
@@ -803,10 +1018,10 @@ func (gc *_gc) sweep() {
 
 // PRECONDITION: interrupts are disabled.
 func (gc *_gc) fullGCLocked() {
-	for obj := gc.head; obj != nil; obj = obj.next {
-		obj.color = gcWhite
-		obj.grayNext = nil
-	}
+	// Bump the epoch so every existing object reads as white via colorOf
+	// (see the type above) instead of walking gc.head to reset color,
+	// which would add an O(live heap) pass to an already-atomic collection.
+	gc.epoch++
 	gc.grayList = nil
 
 	gc.scanRangeAtomic(gcStackBottom(), gcStackTop())
@@ -837,7 +1052,7 @@ func (gc *_gc) fullGCLocked() {
 	curr := gc.head
 	for curr != nil {
 		next := curr.next
-		if curr.color == gcWhite {
+		if gc.colorOf(curr) == gcWhite {
 			if prev == nil {
 				gc.head = next
 			} else {
@@ -845,22 +1060,13 @@ func (gc *_gc) fullGCLocked() {
 			}
 			gc.deregisterObject(curr)
 
-			if headGoroutine != nil {
-				cd := uintptr(unsafe.Pointer(curr)) + gcObjectSize // curr's data ptr
-				for g := headGoroutine; ; g = g.next {
-					if cd == uintptr(unsafe.Pointer(g)) {
-						abort() // GC is about to free a live goroutine struct
-					}
-					if g.next == headGoroutine {
-						break
-					}
-				}
+			if gcDebug {
+				gcAssertNotLiveGoroutine(curr)
 			}
 
 			free(unsafe.Pointer(curr))
 		} else {
-			curr.color = gcWhite
-			curr.grayNext = nil
+			// Survivor: left as-is, see the comment in sweep().
 			prev = curr
 		}
 		curr = next
@@ -874,6 +1080,7 @@ func (gc *_gc) fullGCLocked() {
 	gc.sweepCurr = nil
 	gc.sweepPrev = nil
 	gc.phase = gcIdle
+	gc.bytesAllocated = 0
 }
 
 func (gc *_gc) fullGC() {
@@ -888,9 +1095,18 @@ func (gc *_gc) fullGC() {
 // GC iteration -- called by gcmain each scheduler tick
 // --------------------------------------------------------------------------
 
-func (gc *_gc) iterate() {
+// iterate performs one increment of GC work. It reports whether the collector
+// is (still) active, so gcmain can back off while the heap is quiescent.
+func (gc *_gc) iterate() bool {
 	gcMu.lock()
 	phase := gc.phase
+	if phase == gcIdle && gc.bytesAllocated < gc.triggerBytes {
+		// Not enough allocation since the last cycle to justify a new one.
+		// Collecting anyway would keep the write barrier active (taxing every
+		// heap store) and burn CPU/power re-marking an unchanged heap.
+		gcMu.unlock()
+		return false
+	}
 	gcMu.unlock()
 
 	switch phase {
@@ -902,11 +1118,15 @@ func (gc *_gc) iterate() {
 		gcMu.lock()
 		gc.phase = gcMark
 		gc.grayList = nil
+		gc.bytesAllocated = 0
 
-		for obj := gc.head; obj != nil; obj = obj.next {
-			obj.color = gcWhite
-			obj.grayNext = nil
-		}
+		// Bumping the epoch makes every existing object read as white via
+		// colorOf on its next check, without the O(live heap) pass of
+		// physically walking gc.head to reset color. That pass previously
+		// held gcMu for the whole heap, stalling every other allocator user
+		// for its duration -- exactly the pause an incremental collector is
+		// meant to avoid.
+		gc.epoch++
 
 		gc.scanState = gcScanStack
 		gc.currentAddress = gcStackBottom()
@@ -925,6 +1145,7 @@ func (gc *_gc) iterate() {
 	case gcSweep:
 		gc.sweep()
 	}
+	return true
 }
 
 // --------------------------------------------------------------------------
@@ -934,6 +1155,7 @@ func (gc *_gc) iterate() {
 //go:export initgc runtime.initgc
 func initgc() {
 	gc.phase = gcIdle
+	gc.epoch = 0
 	gc.grayList = nil
 	gc.head = nil
 	gc.scanState = gcScanStack
@@ -950,8 +1172,20 @@ func initgc() {
 	gc.heapBase = uintptr(unsafe.Pointer(&__heap_start))
 	heapEnd := uintptr(unsafe.Pointer(&__heap_end))
 	gc.numSlots = (heapEnd - gc.heapBase) / gcPointerAlign
+	// Slot-aligned end of the managed heap; cached so the write barrier can
+	// range-check values with two compares and no multiply.
+	gc.heapEnd = gc.heapBase + gc.numSlots*gcPointerAlign
 	gc.allocBitmap.init(gc.numSlots)
 	gc.startBitmap.init(gc.numSlots)
+
+	// Start a collection cycle after 1/16th of the heap has been allocated
+	// since the previous cycle (at least 1 KiB so tiny heaps don't collect
+	// on every allocation).
+	gc.bytesAllocated = 0
+	gc.triggerBytes = (gc.heapEnd - gc.heapBase) / 16
+	if gc.triggerBytes < 1024 {
+		gc.triggerBytes = 1024
+	}
 }
 
 //go:export alloc runtime.alloc
@@ -975,6 +1209,7 @@ func gcAllocLocked(size uintptr) unsafe.Pointer {
 	}
 
 	allocSize := gcObjectSize + size
+	gc.bytesAllocated += allocSize
 
 	ptr := malloc(allocSize)
 	if ptr == nil {
@@ -993,6 +1228,9 @@ func gcAllocLocked(size uintptr) unsafe.Pointer {
 
 	// With an insertion barrier, new objects can be black.
 	// Stores into them during mark/remark must go through the barrier.
+	// Stamping the current epoch is what makes colorOf read this as black
+	// now rather than as an implicitly-white stale object.
+	obj.epoch = gc.epoch
 	obj.color = gcBlack
 	obj.grayNext = nil
 
@@ -1010,9 +1248,17 @@ func gcmain() {
 		// Reclaim the stacks of goroutines that exited since the last pass.
 		reapRetiredGoroutines()
 
-		gc.iterate()
-		for range 10 {
-			gosched()
+		if gc.iterate() {
+			for range 10 {
+				gosched()
+			}
+		} else {
+			// Quiescent: no collection in progress and allocation since the
+			// last cycle is below the trigger. Check back less often; each
+			// check is only a counter compare under the lock.
+			for range 100 {
+				gosched()
+			}
 		}
 	}
 }
