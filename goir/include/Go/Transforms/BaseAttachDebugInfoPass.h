@@ -21,6 +21,23 @@ struct BaseAttachDebugInfoPass
   DenseMap<Type, DictionaryAttr> m_typeDataMap;
   DenseMap<Type, LocationAttr> m_typeDeclareLocationMap;
 
+  // Number of struct types whose debug info is currently being constructed.
+  unsigned m_structDepth = 0;
+
+  // Types cached while a struct was under construction. Their debug info may
+  // contain recursive self references to an enclosing struct, which are only
+  // valid inside that struct's definition, so they must not outlive it.
+  SmallVector<Type> m_provisionalTypes;
+
+  void cacheType(Type type, LLVM::DITypeAttr attr)
+  {
+    if (m_structDepth > 0)
+    {
+      m_provisionalTypes.push_back(type);
+    }
+    m_typeMap[type] = attr;
+  }
+
   LLVM::DITypeAttr getDITypeAttr(
     MLIRContext* context,
     Type type,
@@ -344,8 +361,10 @@ struct BaseAttachDebugInfoPass
         const auto recId = this->getOrCreateId(type);
 
         // Short-circuit the type map so that the recursive self is returned for recursive types.
-        this->m_typeMap[type] =
-          mlir::cast<LLVM::DICompositeTypeAttr>(LLVM::DICompositeTypeAttr::getRecSelf(recId));
+        this->cacheType(
+          type,
+          mlir::cast<LLVM::DICompositeTypeAttr>(LLVM::DICompositeTypeAttr::getRecSelf(recId)));
+        ++m_structDepth;
 
         for (size_t i = 0; i < numFields; i++)
         {
@@ -408,6 +427,17 @@ struct BaseAttachDebugInfoPass
           /*allocated=*/nullptr,
           /*associated=*/nullptr,
           /*elements*/ elementAttrs);
+
+        // Once the outermost struct is complete, forget everything cached while it was being
+        // built. Those entries may hold rec-self references that are unbound outside of it.
+        if (--m_structDepth == 0)
+        {
+          for (const auto provisional : m_provisionalTypes)
+          {
+            m_typeMap.erase(provisional);
+          }
+          m_provisionalTypes.clear();
+        }
       }
       break;
       case GoTypeId::UnsafePointer:
@@ -434,7 +464,7 @@ struct BaseAttachDebugInfoPass
         return {};
     }
 
-    this->m_typeMap[type] = result;
+    this->cacheType(type, result);
     return result;
   }
 
