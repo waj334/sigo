@@ -155,6 +155,11 @@ func (t Time) String() string {
 	return ""
 }
 
+// Sub returns the duration t-u.
+func (t Time) Sub(u Time) Duration {
+	return Duration(int64(t.t) - int64(u.t))
+}
+
 func (t Time) Truncate(d Duration) Time {
 	return Time{}
 }
