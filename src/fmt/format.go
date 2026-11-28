@@ -201,8 +201,95 @@ func (f *formatter) format(format string, a []any) {
 	}
 }
 
-// formatArg formats a single argument with the given verb.
+// isNumericVerb reports whether verb is formatted by the C printf path, which
+// already applies width, precision and the padding flags itself.
+func isNumericVerb(verb byte) bool {
+	switch verb {
+	case 'd', 'x', 'X', 'o', 'f', 'e', 'E', 'g', 'G':
+		return true
+	}
+	return false
+}
+
+// runeCount counts the UTF-8 encoded runes in b.
+func runeCount(b []byte) int {
+	n := 0
+	for _, c := range b {
+		if c&0xC0 != 0x80 {
+			n++
+		}
+	}
+	return n
+}
+
+// truncateRunes returns the prefix of b holding at most n runes.
+func truncateRunes(b []byte, n int) []byte {
+	count := 0
+	for i, c := range b {
+		if c&0xC0 != 0x80 {
+			if count == n {
+				return b[:i]
+			}
+			count++
+		}
+	}
+	return b
+}
+
+// formatArg formats a single argument with the given verb, applying width and
+// string precision for verbs the C printf path does not handle.
 func (f *formatter) formatArg(verb byte, flags string, width, prec int, hasWidth, hasPrec bool, arg any) {
+	truncate := hasPrec && verb == 's'
+	if isNumericVerb(verb) || (!hasWidth && !truncate) {
+		f.formatArgUnpadded(verb, flags, width, prec, hasWidth, hasPrec, arg)
+		return
+	}
+
+	// Capture the output.
+	var buf byteBuffer
+	w, n := f.w, f.n
+	f.w = &buf
+	f.formatArgUnpadded(verb, flags, width, prec, hasWidth, hasPrec, arg)
+	f.w, f.n = w, n
+
+	out := buf.buf
+	if truncate && prec >= 0 {
+		out = truncateRunes(out, prec)
+	}
+
+	left := containsByte(flags, '-')
+	if width < 0 {
+		// A negative width from '*' means left justification.
+		left = true
+		width = -width
+	}
+
+	pad := width - runeCount(out)
+	if pad <= 0 {
+		f.write(out)
+		return
+	}
+
+	padByte := byte(' ')
+	if containsByte(flags, '0') && !left {
+		padByte = '0'
+	}
+	padding := make([]byte, pad)
+	for i := range padding {
+		padding[i] = padByte
+	}
+
+	if left {
+		f.write(out)
+		f.write(padding)
+	} else {
+		f.write(padding)
+		f.write(out)
+	}
+}
+
+// formatArgUnpadded formats a single argument with the given verb.
+func (f *formatter) formatArgUnpadded(verb byte, flags string, width, prec int, hasWidth, hasPrec bool, arg any) {
 	if arg == nil {
 		f.writeString("<nil>")
 		return
