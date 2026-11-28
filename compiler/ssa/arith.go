@@ -2,7 +2,9 @@ package ssa
 
 import (
 	"context"
+	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 
@@ -141,46 +143,58 @@ func (b *Builder) emitArith(ctx context.Context, op token.Token, X, Y mlir.Value
 }
 
 func (b *Builder) emitIncDecStatement(ctx context.Context, stmt *ast.IncDecStmt) {
-	var result mlir.ValueLike
 	location := b.location(ctx, stmt.Pos())
 
-	// Get address of the LHS value to store the result at later.
-	var value Value
-	switch X := stmt.X.(type) {
-	case *ast.Ident:
-		value = b.valueOf(ctx, X)
-	case *ast.SelectorExpr:
-		value = b.NewTempValue(b.emitSelectAddr(ctx, X))
-	default:
-		panic("unhandled")
-	}
-
-	// Evaluate the LHS.
-	lhs := value.Load(ctx, location)
-
-	// Create the respective constant one value matching the LHS type.
-	T := b.typeOf(ctx, stmt.X).Underlying()
-	intType := b.GetStoredType(ctx, T)
-	constOneOp := goir.NewConstantOperation(b.ctx, b.intAttr(1), mlir.NewNullAttribute(), intType, location)
-	constOne := resultOf(constOneOp)
-	appendOperation(ctx, constOneOp)
-
-	// Perform the respective arithmetic.
+	var op token.Token
 	switch stmt.Tok {
 	case token.INC:
-		// Add one to the lhs value.
-		op := goir.NewAddIOperation(b.ctx, intType, lhs, constOne, location)
-		appendOperation(ctx, op)
-		result = resultOf(op)
+		op = token.ADD
 	case token.DEC:
-		// Subtract one to the lhs value.
-		op := goir.NewSubIOperation(b.ctx, intType, lhs, constOne, location)
-		appendOperation(ctx, op)
-		result = resultOf(op)
+		op = token.SUB
 	default:
 		panic("unhandled increment/decrement statement")
 	}
 
-	// Store the value at the address of the LHS.
+	// Resolve the operand's storage once so that any index or pointer
+	// expressions inside it are evaluated exactly once, as x++ is defined to
+	// behave like x += 1.
+	value := b.lvalueOf(ctx, stmt.X)
+	lhs := value.Load(ctx, location)
+
+	// The untyped constant 1 converted to the operand's type, which may be
+	// any integer, floating-point or complex type.
+	T := resolveType(ctx, b.typeOf(ctx, stmt.X))
+	storedT := b.GetStoredType(ctx, T)
+	one := b.emitConstantValue(ctx, constant.MakeInt64(1), T, location)
+
+	result := b.emitArith(ctx, op, lhs, one, T, storedT, location)
 	value.Store(ctx, result, location)
+}
+
+// lvalueOf returns the storage location denoted by an assignable operand of
+// an increment, decrement or compound assignment statement: a variable, a
+// field selector, an index expression (array, pointer to array, slice or
+// map) or a pointer indirection, optionally parenthesized. Operands inside
+// expr are evaluated when the location is resolved, not on each Load/Store.
+func (b *Builder) lvalueOf(ctx context.Context, expr ast.Expr) Value {
+	switch node := expr.(type) {
+	case *ast.ParenExpr:
+		return b.lvalueOf(ctx, node.X)
+	case *ast.StarExpr:
+		// The pointer operand is the address to load from and store to.
+		return b.NewTempValue(b.emitExpr(ctx, node.X)[0])
+	case *ast.SelectorExpr:
+		if value := b.valueOf(ctx, node); value != nil {
+			return value
+		}
+		// Qualified identifier (pkg.Var).
+		if value := b.valueOf(ctx, node.Sel); value != nil {
+			return value
+		}
+	default:
+		if value := b.valueOf(ctx, expr); value != nil {
+			return value
+		}
+	}
+	panic(fmt.Sprintf("unhandled assignment operand %T", expr))
 }

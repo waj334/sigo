@@ -206,14 +206,14 @@ func (b *Builder) emitConstBool(ctx context.Context, value bool, T mlir.TypeLike
 }
 
 func (b *Builder) emitConstComplex64(ctx context.Context, r float32, i float32, T mlir.TypeLike, location mlir.LocationLike) mlir.Value {
-	attr := goir.NewComplexAttr(b.ctx, b.f32, float64(r), float64(i))
+	attr := goir.NewComplexAttr(b.ctx, b.c64, float64(r), float64(i))
 	op := goir.NewConstantOperation(b.ctx, attr, nil, T, location)
 	appendOperation(ctx, op)
 	return resultOf(op).AsValue()
 }
 
 func (b *Builder) emitConstComplex128(ctx context.Context, r float64, i float64, T mlir.TypeLike, location mlir.LocationLike) mlir.Value {
-	attr := goir.NewComplexAttr(b.ctx, b.f64, r, i)
+	attr := goir.NewComplexAttr(b.ctx, b.c128, r, i)
 	op := goir.NewConstantOperation(b.ctx, attr, nil, T, location)
 	appendOperation(ctx, op)
 	return resultOf(op).AsValue()

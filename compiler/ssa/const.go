@@ -57,11 +57,11 @@ func (b *Builder) emitConstantDecl(ctx context.Context, decl *ast.GenDecl) {
 				case types.Complex64:
 					realValue, _ := constant.Float32Val(constant.Real(obj.Val()))
 					imagValue, _ := constant.Float32Val(constant.Imag(obj.Val()))
-					return goir.NewComplexAttr(b.ctx, b.f32, float64(realValue), float64(imagValue))
+					return goir.NewComplexAttr(b.ctx, b.c64, float64(realValue), float64(imagValue))
 				case types.Complex128, types.UntypedComplex:
 					realValue, _ := constant.Float64Val(constant.Real(obj.Val()))
 					imagValue, _ := constant.Float64Val(constant.Imag(obj.Val()))
-					return goir.NewComplexAttr(b.ctx, b.f64, realValue, imagValue)
+					return goir.NewComplexAttr(b.ctx, b.c128, realValue, imagValue)
 				case types.Float32:
 					k, _ := constant.Float32Val(obj.Val())
 					return mlir.NewFloatAttr(b.ctx, b.f32, float64(k))

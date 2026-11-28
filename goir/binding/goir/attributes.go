@@ -49,7 +49,9 @@ type ComplexAttr struct {
 	mlir.Attribute
 }
 
-func NewComplexAttr(ctx mlir.Context, typ mlir.FloatType, real, imag float64) ComplexAttr {
+// NewComplexAttr returns a complex number constant of the complex type typ
+// (complex<f32> or complex<f64>).
+func NewComplexAttr(ctx mlir.Context, typ mlir.ComplexType, real, imag float64) ComplexAttr {
 	return ComplexAttr{wrapAttribute(C.mlirGoCreateComplexNumberAttr(
 		unwrapContext(ctx),
 		unwrapType(typ),

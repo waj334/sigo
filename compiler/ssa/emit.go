@@ -193,19 +193,7 @@ func (b *Builder) emitCompoundAssign(ctx context.Context, stmt *ast.AssignStmt) 
 	}
 
 	// Get the address of the LHS variable.
-	lvar := b.valueOf(ctx, stmt.Lhs[0])
-	if lvar == nil {
-		switch node := stmt.Lhs[0].(type) {
-		case *ast.SelectorExpr:
-			lvar = b.valueOf(ctx, node.Sel)
-		case *ast.StarExpr:
-			// Evaluate the address.
-			addr := b.emitExpr(ctx, node.X)[0]
-			lvar = b.NewTempValue(addr)
-		default:
-			panic("unhandled")
-		}
-	}
+	lvar := b.lvalueOf(ctx, stmt.Lhs[0])
 
 	// Load the current value of the LHS variable.
 	X := lvar.Load(ctx, location)
