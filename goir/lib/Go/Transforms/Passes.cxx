@@ -214,6 +214,7 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<SliceOp>();
     target.addLegalOp<SliceToStringOp>();
     target.addLegalOp<StringAddrOp>();
+    target.addLegalOp<StringRangeOp>();
     target.addLegalOp<StringToSliceOp>();
     target.addLegalOp<StoreOp>();
     target.addLegalOp<TypeAssertOp>();

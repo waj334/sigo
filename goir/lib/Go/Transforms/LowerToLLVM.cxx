@@ -2664,12 +2664,29 @@ struct StringRangeOpLowering : public ConvertOpToLLVMPattern<StringRangeOp>
   {
     const auto loc = op.getLoc();
 
+    mlir::Block* entryBlock = &op->getParentRegion()->front();
+
     // Create the runtime call to initialize an iterator for the range. Insert the call after the
-    // string value is loaded.
+    // string value is defined so the iterator is initialized once, before the loop header.
     mlir::Value itAddr;
     {
       OpBuilder::InsertionGuard guard(rewriter);
-      rewriter.setInsertionPointAfter(adaptor.getValue().getDefiningOp());
+      mlir::Value stringValue = adaptor.getValue();
+      if (mlir::Operation* stringDef = stringValue.getDefiningOp())
+      {
+        rewriter.setInsertionPointAfter(stringDef);
+      }
+      else if (auto blockArg = mlir::dyn_cast<mlir::BlockArgument>(stringValue);
+               blockArg && blockArg.getOwner() == entryBlock)
+      {
+        // Function argument: initialize at the top of the entry block.
+        rewriter.setInsertionPointToStart(entryBlock);
+      }
+      else
+      {
+        return rewriter.notifyMatchFailure(
+          op, "string operand is a non-entry block argument; cannot safely place stringRangeInit");
+      }
 
       auto iteratorValue = createRuntimeCall(
         rewriter, loc, "stringRangeInit", this->getTypeConverter(), { adaptor.getValue() })[0];
@@ -2677,7 +2694,7 @@ struct StringRangeOpLowering : public ConvertOpToLLVMPattern<StringRangeOp>
       {
         // Create a stack allocation to store the iterator in.
         OpBuilder::InsertionGuard guard2(rewriter);
-        rewriter.setInsertionPointToStart(&op->getParentRegion()->front());
+        rewriter.setInsertionPointToStart(entryBlock);
         mlir::Value oneValue =
           mlir::LLVM::ConstantOp::create(rewriter, loc, rewriter.getI64Type(), 1);
         itAddr = mlir::LLVM::AllocaOp::create(
