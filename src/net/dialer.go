@@ -132,19 +132,44 @@ func (d *Dialer) resolver() *Resolver {
 	return DefaultResolver
 }
 
+func (d *Dialer) deadlineTimeout() (rem time.Duration, hasDeadline bool, expired bool) {
+	var deadline time.Time
+	if d.Timeout > 0 {
+		deadline = time.Now().Add(d.Timeout)
+	}
+	if !d.Deadline.IsZero() && (deadline.IsZero() || d.Deadline.Before(deadline)) {
+		deadline = d.Deadline
+	}
+	if deadline.IsZero() {
+		return 0, false, false
+	}
+	rem = time.Until(deadline)
+	if rem <= 0 {
+		return 0, true, true
+	}
+	return rem, true, false
+}
+
 // DialTCP connects to the remote TCP address.
 func (d *Dialer) DialTCP(network string, laddr, raddr *TCPAddr) (*TCPConn, error) {
 	if raddr == nil {
 		return nil, errors.New("net: nil remote address")
 	}
 
+	timeout, hasDeadline, expired := d.deadlineTimeout()
+	if expired {
+		return nil, errDeadlineExceeded
+	}
+
 	conn := &TCPConn{
-		rxBuf:       make(chan []byte, 8),
-		rxErr:       make(chan error, 1),
-		connectDone: make(chan error, 1),
-		sendSpace:   make(chan struct{}, 1),
-		remoteAddr:  raddr,
-		localAddr:   laddr,
+		rxBuf:           make(chan []byte, 8),
+		rxErr:           make(chan error, 1),
+		connectDone:     make(chan error, 1),
+		sendSpace:       make(chan struct{}, 1),
+		readDeadlineCh:  make(chan struct{}),
+		writeDeadlineCh: make(chan struct{}),
+		remoteAddr:      raddr,
+		localAddr:       laddr,
 	}
 
 	queueOperation(func() {
@@ -179,14 +204,16 @@ func (d *Dialer) DialTCP(network string, laddr, raddr *TCPAddr) (*TCPConn, error
 		err := pcb.Connect(&rip, uint16(raddr.Port), nonstandard.PointerOf(tcpConnected))
 		if err != nil {
 			pcb.Abort()
+			conn.pcb = nil
+			conn.closed = true
 			conn.connectDone <- errors.New("net: connect failed: " + err.Error())
 			return
 		}
 	})
 
 	// Wait for the connection callback or timeout.
-	if d.Timeout > 0 {
-		timer := time.NewTicker(d.Timeout)
+	if hasDeadline {
+		timer := time.NewTicker(timeout)
 		select {
 		case err := <-conn.connectDone:
 			timer.Stop()
@@ -196,9 +223,13 @@ func (d *Dialer) DialTCP(network string, laddr, raddr *TCPAddr) (*TCPConn, error
 		case <-timer.C:
 			timer.Stop()
 			queueOperation(func() {
-				conn.pcb.Abort()
+				if conn.pcb != nil {
+					conn.pcb.Abort()
+					conn.pcb = nil
+					conn.closed = true
+				}
 			})
-			return nil, errors.New("net: dial timeout")
+			return nil, errDeadlineExceeded
 		}
 	} else {
 		if err := <-conn.connectDone; err != nil {
@@ -209,7 +240,9 @@ func (d *Dialer) DialTCP(network string, laddr, raddr *TCPAddr) (*TCPConn, error
 	// Switch from the dial error callback to the normal connection error
 	// callback now that the handshake is complete.
 	queueOperation(func() {
-		conn.pcb.SetErr(nonstandard.PointerOf(tcpConnErr))
+		if conn.pcb != nil {
+			conn.pcb.SetErr(nonstandard.PointerOf(tcpConnErr))
+		}
 	})
 
 	return conn, nil
@@ -269,10 +302,13 @@ func (d *Dialer) DialUDP(network string, laddr, raddr *UDPAddr) (*UDPConn, error
 //go:export tcpConnected tcp_connected_callback
 func tcpConnected(arg unsafe.Pointer, pcb *tcpControlBlock, err lwipError) lwipError {
 	conn := (*TCPConn)(arg)
+	var cerr error
 	if err != errOk {
-		conn.connectDone <- errors.New("net: connect callback error: " + err.Error())
-	} else {
-		conn.connectDone <- nil
+		cerr = errors.New("net: connect callback error: " + err.Error())
+	}
+	select {
+	case conn.connectDone <- cerr:
+	default:
 	}
 	return errOk
 }
@@ -282,7 +318,13 @@ func tcpConnected(arg unsafe.Pointer, pcb *tcpControlBlock, err lwipError) lwipE
 //go:export tcpDialErr tcp_dial_err_callback
 func tcpDialErr(arg unsafe.Pointer, err lwipError) {
 	conn := (*TCPConn)(arg)
-	conn.connectDone <- errors.New("net: connection error: " + err.Error())
+	// lwIP has already freed the pcb when the error callback fires.
+	conn.pcb = nil
+	conn.closed = true
+	select {
+	case conn.connectDone <- errors.New("net: connection error: " + err.Error()):
+	default:
+	}
 }
 
 // tcpConnErr is the error callback used for established connections.

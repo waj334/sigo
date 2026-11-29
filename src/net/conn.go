@@ -2,8 +2,30 @@ package net
 
 import (
 	"errors"
+	"os"
 	"time"
 )
+
+// Error represents a network error.
+type Error interface {
+	error
+	Timeout() bool   // Is the error a timeout?
+	Temporary() bool // Deprecated: Is the error temporary?
+}
+
+// ErrClosed is the error returned by an I/O call on a network
+// connection that has already been closed, or that is closed by
+// another goroutine before the I/O is completed.
+var ErrClosed = errors.New("use of closed network connection")
+
+type timeoutError struct{}
+
+func (timeoutError) Error() string   { return "i/o timeout" }
+func (timeoutError) Timeout() bool   { return true }
+func (timeoutError) Temporary() bool { return true }
+func (timeoutError) Unwrap() error   { return os.ErrDeadlineExceeded }
+
+var errDeadlineExceeded error = timeoutError{}
 
 // Addr represents a network end point address.
 //

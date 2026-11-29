@@ -154,6 +154,10 @@ type Request struct {
 	//  - >0: emitted as Content-Length: N, body must produce exactly N bytes
 	//  - -1: chunked transfer-encoding (use when length is unknown)
 	ContentLength int64
+
+	// TLS selects HTTPS (TLS over TCP) when true. Requires building with
+	// -tags=enable_tls.
+	TLS bool
 }
 
 // isIdempotent reports whether r's method may be retried after a transport
@@ -368,6 +372,22 @@ func unsafeStringToBytes(s string) []byte {
 	return unsafe.Slice(unsafe.StringData(s), len(s))
 }
 
+// hostHeaderValue returns host with its default port stripped (":80" for HTTP,
+// ":443" for HTTPS) so emitted Host: headers comply with RFC 9110 §7.2 while
+// leaving Request.Host intact for dialing and pool keying.
+func hostHeaderValue(host string, isTLS bool) string {
+	if !isTLS {
+		if len(host) > 3 && host[len(host)-3:] == ":80" {
+			return host[:len(host)-3]
+		}
+		return host
+	}
+	if len(host) > 4 && host[len(host)-4:] == ":443" {
+		return host[:len(host)-4]
+	}
+	return host
+}
+
 // writeRequest formats req's request-line and headers into a single
 // Write call on conn. The body is sent separately by writeBody.
 //
@@ -383,7 +403,7 @@ func writeRequest(conn net.Conn, req *Request, scratch []byte) error {
 	w.WriteByte(' ')
 	w.WriteString(req.Path)
 	w.WriteString(" HTTP/1.1\r\nHost: ")
-	w.WriteString(req.Host)
+	w.WriteString(hostHeaderValue(req.Host, req.TLS))
 	w.WriteString("\r\n")
 
 	// Caller-supplied headers. We trust the caller didn't set Host

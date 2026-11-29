@@ -9,3 +9,6 @@
 [submodule "thirdparty/lwip"]
 	path = thirdparty/lwip
 	url = https://github.com/lwip-tcpip/lwip.git
+[submodule "thirdparty/mbedtls"]
+	path = thirdparty/mbedtls
+	url = https://github.com/Mbed-TLS/mbedtls.git

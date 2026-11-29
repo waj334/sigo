@@ -22,16 +22,20 @@ func ValueOf(i any) Value {
 	if i == nil {
 		return Value{}
 	}
-	eface := *(*_interface)(unsafe.Pointer(&i))
+	return valueFromInterface(*(*_interface)(unsafe.Pointer(&i)))
+}
+
+func valueFromInterface(eface _interface) Value {
 	if eface.valueT == nil {
 		return Value{}
 	}
 	k := flag(eface.valueT.kind) & flagKindMask
-	return Value{
-		typ:  eface.valueT,
-		ptr:  eface.value,
-		flag: flagIndir | k,
+	f := k
+	// SiGo interfaces store pointer values directly. Other values are boxed.
+	if Kind(k) != Pointer && Kind(k) != UnsafePointer {
+		f |= flagIndir
 	}
+	return Value{typ: eface.valueT, ptr: eface.value, flag: f}
 }
 
 // IsValid reports whether v represents a value. It returns false if v is the zero Value.
@@ -146,7 +150,15 @@ func (v Value) Set(x Value) {
 		panic("reflect: Value.Set using value obtained using unexported field")
 	}
 	if v.typ != x.typ {
-		panic("reflect: Value.Set using value of wrong type")
+		if v.Kind() != Interface || !typeImplements(x.typ, v.typ) {
+			panic("reflect: Value.Set using value of wrong type")
+		}
+		if x.Kind() == Interface {
+			*(*_interface)(v.ptr) = *(*_interface)(x.ptr)
+		} else {
+			*(*_interface)(v.ptr) = _interface{value: x.ptr, valueT: x.typ}
+		}
+		return
 	}
 	// Copy x.size bytes from x.ptr to v.ptr.
 	size := v.typ.size

@@ -2,8 +2,8 @@ package net
 
 import "C"
 import (
-	"errors"
 	"io"
+	"sync"
 	"time"
 	"unsafe"
 )
@@ -28,53 +28,147 @@ type TCPConn struct {
 	// callback when the peer ACKs data and by the error callback when the
 	// connection dies. Write waits on it when the send buffer is full.
 	sendSpace chan struct{}
+
+	// Deadlines and change-notification channels. Updating or clearing a
+	// deadline closes the current channel and replaces it so any blocked
+	// Read or Write wakes immediately and re-evaluates the new deadline.
+	deadlineMu      sync.Mutex
+	readDeadline    time.Time
+	writeDeadline   time.Time
+	readDeadlineCh  chan struct{}
+	writeDeadlineCh chan struct{}
+}
+
+func (conn *TCPConn) readDeadlineState() (time.Time, <-chan struct{}) {
+	conn.deadlineMu.Lock()
+	d := conn.readDeadline
+	ch := conn.readDeadlineCh
+	if ch == nil {
+		ch = make(chan struct{})
+		conn.readDeadlineCh = ch
+	}
+	conn.deadlineMu.Unlock()
+	return d, ch
+}
+
+func (conn *TCPConn) writeDeadlineState() (time.Time, <-chan struct{}) {
+	conn.deadlineMu.Lock()
+	d := conn.writeDeadline
+	ch := conn.writeDeadlineCh
+	if ch == nil {
+		ch = make(chan struct{})
+		conn.writeDeadlineCh = ch
+	}
+	conn.deadlineMu.Unlock()
+	return d, ch
 }
 
 func (conn *TCPConn) Read(b []byte) (n int, err error) {
-	// Drain any leftover from a previous partial read first.
-	if len(conn.pending) > 0 {
-		n := copy(b, conn.pending)
-		conn.pending = conn.pending[n:]
-		return n, nil
-	}
-
-	// A terminal error is latched: without this, a second Read after EOF
-	// would block forever on the empty channels below.
-	if conn.readErr != nil {
-		return 0, conn.readErr
-	}
-
-	// Buffered data and a connection error (typically EOF) can be pending
-	// at the same time; a bare select picks randomly between ready cases
-	// and could drop the tail of the stream. tcpRecv delivers in order on
-	// the Poll goroutine, so anything in rxBuf arrived before the error —
-	// always drain data first.
-	select {
-	case data := <-conn.rxBuf:
-		n := copy(b, data)
-		if n < len(data) {
-			conn.pending = data[n:]
+	for {
+		deadline, deadlineCh := conn.readDeadlineState()
+		var rem time.Duration
+		if !deadline.IsZero() {
+			rem = time.Until(deadline)
+			if rem <= 0 {
+				return 0, errDeadlineExceeded
+			}
 		}
-		return n, nil
-	default:
-	}
 
-	select {
-	case data := <-conn.rxBuf:
-		n := copy(b, data)
-		if n < len(data) {
-			conn.pending = data[n:]
+		// Drain any leftover from a previous partial read first.
+		if len(conn.pending) > 0 {
+			n := copy(b, conn.pending)
+			conn.pending = conn.pending[n:]
+			return n, nil
 		}
-		return n, nil
-	case err := <-conn.rxErr:
-		conn.readErr = err
-		return 0, err
+
+		// A terminal error is latched: without this, a second Read after EOF
+		// would block forever on the empty channels below.
+		if conn.readErr != nil {
+			return 0, conn.readErr
+		}
+
+		// Buffered data and a connection error (typically EOF) can be pending
+		// at the same time; a bare select picks randomly between ready cases
+		// and could drop the tail of the stream. tcpRecv delivers in order on
+		// the Poll goroutine, so anything in rxBuf arrived before the error —
+		// always drain data first.
+		select {
+		case data := <-conn.rxBuf:
+			n := copy(b, data)
+			if n < len(data) {
+				conn.pending = data[n:]
+			}
+			return n, nil
+		default:
+		}
+
+		var ticker *time.Ticker
+		var timerC <-chan time.Time
+		if !deadline.IsZero() {
+			ticker = time.NewTicker(rem)
+			timerC = ticker.C
+		}
+
+		select {
+		case data := <-conn.rxBuf:
+			if ticker != nil {
+				ticker.Stop()
+			}
+			n := copy(b, data)
+			if n < len(data) {
+				conn.pending = data[n:]
+			}
+			return n, nil
+		case err := <-conn.rxErr:
+			if ticker != nil {
+				ticker.Stop()
+			}
+			conn.readErr = err
+			if err == io.EOF {
+				// If a final segment raced into rxBuf before EOF, deliver
+				// it first; the latched readErr will surface on the next Read.
+				select {
+				case data := <-conn.rxBuf:
+					n := copy(b, data)
+					if n < len(data) {
+						conn.pending = data[n:]
+					}
+					return n, nil
+				default:
+				}
+			}
+			return 0, err
+		case <-timerC:
+			ticker.Stop()
+			// Re-check in case the deadline was extended or cleared concurrently.
+			d, _ := conn.readDeadlineState()
+			if !d.IsZero() && time.Until(d) <= 0 {
+				return 0, errDeadlineExceeded
+			}
+		case <-deadlineCh:
+			if ticker != nil {
+				ticker.Stop()
+			}
+		}
 	}
 }
 
 func (conn *TCPConn) Write(b []byte) (int, error) {
+	if len(b) == 0 {
+		deadline, _ := conn.writeDeadlineState()
+		if !deadline.IsZero() && time.Until(deadline) <= 0 {
+			return 0, errDeadlineExceeded
+		}
+		return 0, nil
+	}
+
 	written := 0
 	for written < len(b) {
+		deadline, deadlineCh := conn.writeDeadlineState()
+		if !deadline.IsZero() && time.Until(deadline) <= 0 {
+			return written, errDeadlineExceeded
+		}
+
 		var wrote int
 		var werr error
 
@@ -84,7 +178,7 @@ func (conn *TCPConn) Write(b []byte) (int, error) {
 		// stall the Poll goroutine that services the entire stack.
 		queueOperation(func() {
 			if conn.closed || conn.pcb == nil {
-				werr = errors.New("net: write on closed connection")
+				werr = ErrClosed
 				return
 			}
 
@@ -129,9 +223,35 @@ func (conn *TCPConn) Write(b []byte) (int, error) {
 
 		if wrote == 0 {
 			// No progress this round: wait until the stack ACKs in-flight
-			// data (tcpSent) or the connection dies (tcpConnErr signals
-			// too, and the next round's closed/pcb check reports it).
-			<-conn.sendSpace
+			// data (tcpSent), the connection dies (tcpConnErr/Close signals
+			// sendSpace too), or the write deadline expires/changes.
+			var ticker *time.Ticker
+			var timerC <-chan time.Time
+			if !deadline.IsZero() {
+				rem := time.Until(deadline)
+				if rem <= 0 {
+					return written, errDeadlineExceeded
+				}
+				ticker = time.NewTicker(rem)
+				timerC = ticker.C
+			}
+
+			select {
+			case <-conn.sendSpace:
+				if ticker != nil {
+					ticker.Stop()
+				}
+			case <-timerC:
+				ticker.Stop()
+				d, _ := conn.writeDeadlineState()
+				if !d.IsZero() && time.Until(d) <= 0 {
+					return written, errDeadlineExceeded
+				}
+			case <-deadlineCh:
+				if ticker != nil {
+					ticker.Stop()
+				}
+			}
 		}
 	}
 	return written, nil
@@ -141,6 +261,7 @@ func (conn *TCPConn) Close() error {
 	var err error
 	queueOperation(func() {
 		if conn.pcb == nil {
+			conn.closed = true
 			return
 		}
 		err = conn.pcb.Close()
@@ -152,8 +273,14 @@ func (conn *TCPConn) Close() error {
 		conn.closed = true
 	})
 
+	// Wake a reader parked waiting for data or a terminal error.
+	select {
+	case conn.rxErr <- ErrClosed:
+	default:
+	}
+
 	// Wake a writer parked waiting for send-buffer space; its next round
-	// observes the closed connection and returns an error.
+	// observes the closed connection and returns ErrClosed.
 	select {
 	case conn.sendSpace <- struct{}{}:
 	default:
@@ -177,15 +304,41 @@ func (conn *TCPConn) RemoteAddr() Addr {
 }
 
 func (conn *TCPConn) SetDeadline(t time.Time) error {
-	return errors.New("net: deadlines not implemented")
+	conn.deadlineMu.Lock()
+	conn.readDeadline = t
+	conn.writeDeadline = t
+	if conn.readDeadlineCh != nil {
+		close(conn.readDeadlineCh)
+	}
+	conn.readDeadlineCh = make(chan struct{})
+	if conn.writeDeadlineCh != nil {
+		close(conn.writeDeadlineCh)
+	}
+	conn.writeDeadlineCh = make(chan struct{})
+	conn.deadlineMu.Unlock()
+	return nil
 }
 
 func (conn *TCPConn) SetReadDeadline(t time.Time) error {
-	return errors.New("net: deadlines not implemented")
+	conn.deadlineMu.Lock()
+	conn.readDeadline = t
+	if conn.readDeadlineCh != nil {
+		close(conn.readDeadlineCh)
+	}
+	conn.readDeadlineCh = make(chan struct{})
+	conn.deadlineMu.Unlock()
+	return nil
 }
 
 func (conn *TCPConn) SetWriteDeadline(t time.Time) error {
-	return errors.New("net: deadlines not implemented")
+	conn.deadlineMu.Lock()
+	conn.writeDeadline = t
+	if conn.writeDeadlineCh != nil {
+		close(conn.writeDeadlineCh)
+	}
+	conn.writeDeadlineCh = make(chan struct{})
+	conn.deadlineMu.Unlock()
+	return nil
 }
 
 //go:export tcpRecv tcp_recv_callback

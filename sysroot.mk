@@ -89,6 +89,7 @@ CMAKE ?= cmake
 PICOLIBC_SRC            ?= $(CURDIR)/thirdparty/picolibc
 COMPILERRT_BUILTINS_SRC ?= $(CURDIR)/thirdparty/llvm-project/compiler-rt/lib/builtins
 LWIP_BUILD_SRC          ?= $(CURDIR)/thirdparty/lwip-build
+MBEDTLS_BUILD_SRC       ?= $(CURDIR)/thirdparty/mbedtls-build
 SYSROOT_OUT             ?= $(CURDIR)/sysroots
 BUILD_DIR               ?= $(CURDIR)/build
 
@@ -197,6 +198,7 @@ $(strip $(1))_SYSROOT     := $$(SYSROOT_OUT)/$(strip $(1))
 $(strip $(1))_PICOLIBC_BD := $$($(strip $(1))_BUILD)/picolibc
 $(strip $(1))_CRT_BD      := $$($(strip $(1))_BUILD)/compiler-rt
 $(strip $(1))_LWIP_BD     := $$($(strip $(1))_BUILD)/lwip
+$(strip $(1))_MBEDTLS_BD  := $$($(strip $(1))_BUILD)/mbedtls
 $(strip $(1))_RES_DIR     := $$($(strip $(1))_SYSROOT)/lib/clang-resource-dir
 $(strip $(1))_TC          := $$($(strip $(1))_BUILD)/tc-$(strip $(1)).cmake
 $(strip $(1))_TARGET      := $(strip $(2))
@@ -305,7 +307,7 @@ $$($(strip $(1))_SYSROOT)/lib/libclang_rt.builtins.a: \
 		-DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON \
 		-DCOMPILER_RT_BAREMETAL_BUILD=ON
 	$$(CMAKE) --build $$($(strip $(1))_CRT_BD) --target install
-	@installed=$$$$(find $$($(strip $(1))_SYSROOT) -name 'libclang_rt.builtins*.a' -print -quit); \
+	@installed=$$$$(find $$($(strip $(1))_SYSROOT)/lib -not -path '*/clang-resource-dir/*' -name 'libclang_rt.builtins*.a' -not -path "$$@" -print -quit); \
 	if [ -z "$$$$installed" ]; then \
 		echo "ERROR: compiler-rt built no library for $(strip $(1))"; \
 		exit 1; \
@@ -341,13 +343,35 @@ $$($(strip $(1))_SYSROOT)/lib/liblwip.a: \
 	$$(CMAKE) --build $$($(strip $(1))_LWIP_BD) --target install
 	cp $$(LWIP_BUILD_SRC)/lwipopts.h $$($(strip $(1))_SYSROOT)/include/lwipopts.h
 
+# -- mbedtls + sigo_tls (CMake) -------------------------------------
+#
+# Cross-compiles Mbed TLS 3.6 LTS (libmbedcrypto.a, libmbedx509.a,
+# libmbedtls.a) along with SiGo's PSA external crypto drivers and
+# opaque C shim (libsigo_tls.a + include/sigo_tls.h).
+#
+$$($(strip $(1))_SYSROOT)/lib/libsigo_tls.a: \
+		$$($(strip $(1))_TC) \
+		$$($(strip $(1))_SYSROOT)/lib/libc.a \
+		$$($(strip $(1))_SYSROOT)/lib/libclang_rt.builtins.a \
+		$$(wildcard $$(MBEDTLS_BUILD_SRC)/*)
+	@echo "---- mbedtls [$(strip $(1))] ----"
+	$$(CMAKE) $$(MBEDTLS_BUILD_SRC) \
+		-G Ninja \
+		-B $$($(strip $(1))_MBEDTLS_BD) \
+		-DCMAKE_TOOLCHAIN_FILE=$$($(strip $(1))_TC) \
+		-DCMAKE_BUILD_TYPE=MinSizeRel \
+		-DCMAKE_INSTALL_PREFIX=$$($(strip $(1))_SYSROOT) \
+		-DCMAKE_C_FLAGS="$$(COMMON_CFLAGS)"
+	$$(CMAKE) --build $$($(strip $(1))_MBEDTLS_BD) --target install
+
 # -- Per-target phony ------------------------------------------------
 .PHONY: sysroot-$(strip $(1)) clean-sysroot-$(strip $(1))
 
 sysroot-$(strip $(1)): \
 	$$($(strip $(1))_SYSROOT)/lib/libc.a \
 	$$($(strip $(1))_SYSROOT)/lib/libclang_rt.builtins.a \
-	$$($(strip $(1))_SYSROOT)/lib/liblwip.a
+	$$($(strip $(1))_SYSROOT)/lib/liblwip.a \
+	$$($(strip $(1))_SYSROOT)/lib/libsigo_tls.a
 	@echo "---- sysroot ready: $$($(strip $(1))_SYSROOT) ----"
 
 clean-sysroot-$(strip $(1)):

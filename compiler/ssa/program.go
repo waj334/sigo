@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -1114,6 +1115,94 @@ type cgoScanResult struct {
 	preambles []CGoPreamble
 }
 
+// buildTagSet returns the active build tags from ProgramConfig (explicit Tags
+// plus GOOS and GOARCH from Environment).
+func (p *Program) buildTagSet() map[string]bool {
+	tags := make(map[string]bool)
+	if p.Config == nil {
+		return tags
+	}
+	for _, t := range p.Config.Tags {
+		if t != "" {
+			tags[t] = true
+		}
+	}
+	for _, env := range p.Config.Environment {
+		if v, ok := strings.CutPrefix(env, "GOOS="); ok && v != "" {
+			tags[v] = true
+		} else if v, ok := strings.CutPrefix(env, "GOARCH="); ok && v != "" {
+			tags[v] = true
+		}
+	}
+	return tags
+}
+
+// matchBuildConstraints reports whether the Go source file src satisfies its
+// //go:build (or legacy // +build) constraints under activeTags.
+func matchBuildConstraints(src []byte, activeTags map[string]bool) bool {
+	var goBuild constraint.Expr
+	var plusBuild []constraint.Expr
+
+	inBlockComment := false
+	for _, rawLine := range bytes.Split(src, []byte("\n")) {
+		line := strings.TrimSpace(string(rawLine))
+		if inBlockComment {
+			if _, after, ok := strings.Cut(line, "*/"); ok {
+				inBlockComment = false
+				line = strings.TrimSpace(after)
+				if line == "" {
+					continue
+				}
+			} else {
+				continue
+			}
+		}
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "/*") {
+			rest := line[2:]
+			if _, after, ok := strings.Cut(rest, "*/"); ok {
+				line = strings.TrimSpace(after)
+				if line == "" {
+					continue
+				}
+			} else {
+				inBlockComment = true
+				continue
+			}
+		}
+		if strings.HasPrefix(line, "//") {
+			if constraint.IsGoBuild(line) {
+				if expr, err := constraint.Parse(line); err == nil {
+					goBuild = expr
+				}
+			} else if constraint.IsPlusBuild(line) {
+				if expr, err := constraint.Parse(line); err == nil {
+					plusBuild = append(plusBuild, expr)
+				}
+			}
+			continue
+		}
+		// Reached non-comment code (e.g. package clause); constraints cannot appear after.
+		break
+	}
+
+	eval := func(tag string) bool {
+		return activeTags[tag]
+	}
+
+	if goBuild != nil {
+		return goBuild.Eval(eval)
+	}
+	for _, expr := range plusBuild {
+		if !expr.Eval(eval) {
+			return false
+		}
+	}
+	return true
+}
+
 // scanCGoDir scans a single directory for Go files that import "C". For each
 // such file it strips the import, rewrites C.xxx to _cgo_xxx, and adds the
 // modified source to overlay. Returns nil if no CGo files were found.
@@ -1127,6 +1216,8 @@ func (p *Program) scanCGoDir(dir string, overlay map[string][]byte) (*cgoScanRes
 	if _, err := os.Stat(absDir); err != nil {
 		return nil, nil
 	}
+
+	activeTags := p.buildTagSet()
 
 	result := &cgoScanResult{
 		absDir:    absDir,
@@ -1147,7 +1238,7 @@ func (p *Program) scanCGoDir(dir string, overlay map[string][]byte) (*cgoScanRes
 			}
 			return nil
 		}
-		if !strings.HasSuffix(fpath, ".go") {
+		if !strings.HasSuffix(fpath, ".go") || strings.HasSuffix(fpath, "_test.go") {
 			return nil
 		}
 		src, readErr := os.ReadFile(fpath)
@@ -1155,6 +1246,9 @@ func (p *Program) scanCGoDir(dir string, overlay map[string][]byte) (*cgoScanRes
 			return readErr
 		}
 		if !bytes.Contains(src, []byte(`"C"`)) {
+			return nil
+		}
+		if !matchBuildConstraints(src, activeTags) {
 			return nil
 		}
 

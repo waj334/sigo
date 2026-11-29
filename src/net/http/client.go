@@ -3,7 +3,6 @@ package http
 import (
 	"errors"
 	"io"
-	"time"
 
 	"net"
 )
@@ -12,31 +11,12 @@ import (
 // net.Dial; supply your own to layer TLS, log, or rate-limit.
 type DialFunc func(network, addr string) (net.Conn, error)
 
-// Client is the HTTP client. A zero Client is usable but uses no
-// connection pooling and the default dialer.
-type Client struct {
-	// Dial is the function used to create new connections.
-	// If nil, net.Dial is used.
-	Dial DialFunc
+// Client is defined in tls_enabled.go (with TLSConfig and DialTLS fields)
+// and tls_disabled.go (without TLS fields or crypto/tls import) so that
+// TLSConfig and DialTLS are direct fields usable in struct literals.
 
-	// IdleTTL is the maximum time a pooled idle conn may sit before
-	// it's discarded on next access. Zero means defaultIdleTTL (30s).
-	// Negative means no expiry (not recommended — eventually you'll
-	// race with a server-side timeout).
-	IdleTTL time.Duration
-
-	// MaxRetries is the number of times Do will retry a request that
-	// fails on a stale pooled connection. Only idempotent methods are
-	// retried. Default is 1, which is sufficient — if a freshly dialed
-	// conn also fails, the issue is not staleness.
-	MaxRetries int
-
-	pool     connPool
-	poolInit bool // lazily initialized on first Do
-}
-
-// initPool sets up the pool's idle-TTL on first use. Done lazily so a
-// zero Client is usable without an explicit constructor.
+// initPool sets up the pool's idle-TTL and TLS cap on first use. Done lazily
+// so a zero Client is usable without an explicit constructor.
 func (c *Client) initPool() {
 	if c.poolInit {
 		return
@@ -48,6 +28,14 @@ func (c *Client) initPool() {
 		c.pool.idleTTL = 0 // sentinel for "never expire"
 	default:
 		c.pool.idleTTL = c.IdleTTL
+	}
+	switch {
+	case c.MaxIdleTLSConns == 0:
+		c.pool.maxIdleTLS = defaultMaxIdleTLSConns
+	case c.MaxIdleTLSConns < 0:
+		c.pool.maxIdleTLS = 0
+	default:
+		c.pool.maxIdleTLS = c.MaxIdleTLSConns
 	}
 	c.poolInit = true
 }
@@ -114,7 +102,11 @@ func (c *Client) Do(req *Request, respBuf []byte, resp *Response) error {
 // acquireConn returns a conn for req — pooled if possible, else freshly
 // dialed. If forceFresh is true, the pool is bypassed.
 func (c *Client) acquireConn(req *Request, forceFresh bool) (net.Conn, int, connKey, error) {
-	key := connKey{host: req.Host, scheme: 0} // TODO: scheme=1 for HTTPS once TLS lands
+	scheme := uint8(0)
+	if req.TLS {
+		scheme = 1
+	}
+	key := connKey{host: req.Host, scheme: scheme}
 
 	if !forceFresh {
 		if conn, slot := c.pool.get(key, nowMs()); conn != nil {
@@ -122,11 +114,19 @@ func (c *Client) acquireConn(req *Request, forceFresh bool) (net.Conn, int, conn
 		}
 	}
 
-	dial := c.Dial
-	if dial == nil {
-		dial = net.Dial
+	var (
+		conn net.Conn
+		err  error
+	)
+	if req.TLS {
+		conn, err = c.dialTLS(req.Host)
+	} else {
+		dial := c.Dial
+		if dial == nil {
+			dial = net.Dial
+		}
+		conn, err = dial("tcp", req.Host)
 	}
-	conn, err := dial("tcp", req.Host)
 	if err != nil {
 		return nil, -1, key, err
 	}

@@ -49,10 +49,27 @@ func (t *_type) Implements(u Type) bool {
 // typeImplements reports whether type t implements interface type u.
 // This mirrors the logic in runtime.interfaceIsAssignable.
 func typeImplements(t *_type, u *_type) bool {
-	interfaceInfo := (*_interfaceData)(u.data)
+	interfaceInfo := interfaceTypeData(u)
 
 	// Empty interface -- everything implements it.
 	if len(interfaceInfo.methods) == 0 {
+		return true
+	}
+
+	if Kind(t.kind) == Interface {
+		methods := interfaceTypeData(t).methods
+		for _, um := range interfaceInfo.methods {
+			found := false
+			for _, tm := range methods {
+				if um.id == tm.id {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
 		return true
 	}
 
@@ -89,6 +106,15 @@ func typeImplements(t *_type, u *_type) bool {
 	return true
 }
 
+// interfaceTypeData handles both named interfaces (such as net.Error) and
+// unnamed interfaces. Named descriptors wrap their underlying method table.
+func interfaceTypeData(t *_type) *_interfaceData {
+	for len(t.name) > 0 {
+		t = (*_namedTypeData)(t.data).underlyingType
+	}
+	return (*_interfaceData)(t.data)
+}
+
 func (t *_type) AssignableTo(u Type) bool {
 	if u == nil {
 		panic("reflect: nil type passed to Type.AssignableTo")
@@ -104,6 +130,12 @@ func (t *_type) AssignableTo(u Type) bool {
 }
 
 func (t *_type) Comparable() bool {
+	// Named composite descriptors carry _namedTypeData rather than their
+	// array/struct layout. Follow the underlying descriptor before inspecting
+	// elements or fields (notably for errors.Is targets such as os's timeout).
+	if (Kind(t.kind) == Array || Kind(t.kind) == Struct) && len(t.name) > 0 {
+		return (*_namedTypeData)(t.data).underlyingType.Comparable()
+	}
 	switch Kind(t.kind) {
 	case Slice, Map, Func:
 		return false

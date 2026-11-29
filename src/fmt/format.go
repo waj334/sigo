@@ -47,6 +47,7 @@ static int32_t fmt_ptr(void *buf, int32_t sz, void *f, const void *vp) {
 import "C"
 
 import (
+	"internal/abi"
 	"io"
 	"unsafe"
 )
@@ -403,7 +404,13 @@ func (f *formatter) formatChar(arg any) {
 		r = int(v)
 	case uint64:
 		r = int(v)
+	case uintptr:
+		r = int(v)
 	default:
+		if v, ok := underlyingInteger(arg); ok {
+			f.formatChar(v)
+			return
+		}
 		f.writeString("%!c(BADTYPE)")
 		return
 	}
@@ -481,6 +488,10 @@ func (f *formatter) formatBinary(arg any) {
 	case uintptr:
 		val = uint64(v)
 	default:
+		if v, ok := underlyingInteger(arg); ok {
+			f.formatBinary(v)
+			return
+		}
 		f.writeString("%!b(BADTYPE)")
 		return
 	}
@@ -547,8 +558,54 @@ func (f *formatter) formatDefault(flags string, width, prec int, hasWidth, hasPr
 	case GoStringer:
 		f.writeString(v.GoString())
 	default:
+		if v, ok := underlyingInteger(arg); ok {
+			f.formatInt('d', flags, width, prec, hasWidth, hasPrec, v)
+			return
+		}
 		f.writeString("(UNSUPPORTED)")
 	}
+}
+
+// underlyingInteger returns an integer operand as its predeclared type.
+// Type switches do not match defined types such as time.Duration or enums.
+// SiGo boxes integer interface values by address; use the shared runtime type
+// descriptor to read the value at its actual width and preserve signedness.
+// Call this only after method dispatch so Stringer and error keep precedence.
+func underlyingInteger(arg any) (any, bool) {
+	// This is SiGo's runtime._interface layout, also used by internal/abi.
+	v := *(*struct {
+		value unsafe.Pointer
+		typ   *abi.Type
+	})(unsafe.Pointer(&arg))
+	if v.typ == nil {
+		return nil, false
+	}
+
+	switch v.typ.Kind() {
+	case abi.Int:
+		return *(*int)(v.value), true
+	case abi.Int8:
+		return *(*int8)(v.value), true
+	case abi.Int16:
+		return *(*int16)(v.value), true
+	case abi.Int32:
+		return *(*int32)(v.value), true
+	case abi.Int64:
+		return *(*int64)(v.value), true
+	case abi.Uint:
+		return *(*uint)(v.value), true
+	case abi.Uint8:
+		return *(*uint8)(v.value), true
+	case abi.Uint16:
+		return *(*uint16)(v.value), true
+	case abi.Uint32:
+		return *(*uint32)(v.value), true
+	case abi.Uint64:
+		return *(*uint64)(v.value), true
+	case abi.Uintptr:
+		return *(*uintptr)(v.value), true
+	}
+	return nil, false
 }
 
 type cFormatKind uint8
@@ -732,6 +789,10 @@ func (f *formatter) formatInt(verb byte, flags string, width, prec int, hasWidth
 			value = unsafe.Pointer(&u32)
 		}
 	default:
+		if v, ok := underlyingInteger(arg); ok {
+			f.formatInt(verb, flags, width, prec, hasWidth, hasPrec, v)
+			return
+		}
 		f.writeString("%!")
 		f.writeByte(verb)
 		f.writeString("(BADTYPE)")

@@ -15,6 +15,12 @@ import (
 // for fewer handshakes when talking to many distinct hosts.
 const maxPoolSlots = 4
 
+// defaultMaxIdleTLSConns caps how many idle HTTPS (scheme == 1) connections
+// may be held in the pool at once. Each idle TLS connection retains ~20 KiB
+// of Mbed TLS record buffers, so keeping this bounded avoids silently pinning
+// 4x that SRAM across multiple idle hosts.
+const defaultMaxIdleTLSConns = 1
+
 // defaultIdleTTL is how long a released conn may sit in the pool before
 // it's considered stale and closed on next access.
 //
@@ -61,10 +67,11 @@ type pooledConn struct {
 // contention only matters if multiple goroutines are issuing requests
 // concurrently, which is unusual on embedded.
 type connPool struct {
-	mu      sync.Mutex
-	slots   [maxPoolSlots]pooledConn
-	inUse   [maxPoolSlots]bool
-	idleTTL time.Duration // 0 means no TTL check (pool entries never expire)
+	mu         sync.Mutex
+	slots      [maxPoolSlots]pooledConn
+	inUse      [maxPoolSlots]bool
+	idleTTL    time.Duration // 0 means no TTL check (pool entries never expire)
+	maxIdleTLS int           // maximum idle scheme==1 conns; 0 disables TLS pooling
 }
 
 // get returns an idle conn matching key, or (nil, -1) if none is available.
@@ -122,6 +129,68 @@ func (p *connPool) get(key connKey, nowMs uint32) (net.Conn, int) {
 // eviction or expiry.
 func (p *connPool) release(conn net.Conn, key connKey, slot int, nowMs uint32) {
 	p.mu.Lock()
+
+	// Enforce the idle TLS connection cap (scheme == 1).
+	if key.scheme == 1 {
+		if p.maxIdleTLS <= 0 {
+			if slot >= 0 && slot < maxPoolSlots && p.slots[slot].conn == conn {
+				p.slots[slot] = pooledConn{}
+				p.inUse[slot] = false
+			}
+			p.mu.Unlock()
+			_ = conn.Close()
+			return
+		}
+
+		// Count existing idle TLS slots (excluding this conn's own slot) and
+		// track the oldest idle TLS slot for eviction if we're at the cap.
+		idleTLS := 0
+		oldestTLS := -1
+		var oldestTLSAge uint32
+		for i := 0; i < maxPoolSlots; i++ {
+			if i == slot && p.slots[i].conn == conn {
+				continue
+			}
+			if !p.inUse[i] && p.slots[i].conn != nil && p.slots[i].key.scheme == 1 {
+				idleTLS++
+				age := nowMs - p.slots[i].releasedMs
+				if oldestTLS == -1 || age > oldestTLSAge {
+					oldestTLS = i
+					oldestTLSAge = age
+				}
+			}
+		}
+
+		if slot >= 0 && slot < maxPoolSlots && p.slots[slot].conn == conn {
+			var evicted net.Conn
+			if idleTLS >= p.maxIdleTLS && oldestTLS >= 0 {
+				evicted = p.slots[oldestTLS].conn
+				p.slots[oldestTLS] = pooledConn{}
+				p.inUse[oldestTLS] = false
+			}
+			p.inUse[slot] = false
+			p.slots[slot].releasedMs = nowMs
+			p.mu.Unlock()
+			if evicted != nil {
+				_ = evicted.Close()
+			}
+			return
+		}
+
+		if idleTLS >= p.maxIdleTLS && oldestTLS >= 0 {
+			// Replace the oldest idle TLS slot directly so idle TLS count stays bounded.
+			evicted := p.slots[oldestTLS].conn
+			p.slots[oldestTLS] = pooledConn{
+				conn:       conn,
+				key:        key,
+				releasedMs: nowMs,
+			}
+			p.inUse[oldestTLS] = false
+			p.mu.Unlock()
+			_ = evicted.Close()
+			return
+		}
+	}
 
 	if slot >= 0 && slot < maxPoolSlots && p.slots[slot].conn == conn {
 		// Returning a conn we previously handed out. Mark idle and stamp.

@@ -1200,6 +1200,60 @@ func alloc(size uintptr) unsafe.Pointer {
 	return ptr
 }
 
+// cCalloc provides a GC-safe calloc implementation for C libraries (such as
+// Mbed TLS) sharing picolibc's heap with the Go runtime. It serializes raw
+// malloc calls under gcMu, retries once after a full GC on OOM, and zeros
+// the returned block outside the lock. Returns nil on overflow or OOM.
+//
+//go:export cCalloc runtime.cCalloc
+func cCalloc(nmemb, size uintptr) unsafe.Pointer {
+	if InInterrupt() && !allowAllocFromInterrupt {
+		abort()
+	}
+
+	if nmemb != 0 && size > ^uintptr(0)/nmemb {
+		return nil
+	}
+
+	total := nmemb * size
+	if total == 0 {
+		total = 1
+	}
+
+	gcMu.lock()
+	ptr := malloc(total)
+	if ptr == nil {
+		state := DisableInterrupts()
+		gc.fullGCLocked()
+		EnableInterrupts(state)
+
+		ptr = malloc(total)
+	}
+	gcMu.unlock()
+
+	if ptr != nil {
+		memset(ptr, 0, total)
+	}
+	return ptr
+}
+
+// cFree releases memory allocated by cCalloc under gcMu so picolibc's heap
+// metadata cannot race with concurrent Go allocations or GC sweeps.
+//
+//go:export cFree runtime.cFree
+func cFree(ptr unsafe.Pointer) {
+	if ptr == nil {
+		return
+	}
+	if InInterrupt() && !allowAllocFromInterrupt {
+		abort()
+	}
+
+	gcMu.lock()
+	free(ptr)
+	gcMu.unlock()
+}
+
 //go:nosplit
 //go:nowritebarrier
 func gcAllocLocked(size uintptr) unsafe.Pointer {

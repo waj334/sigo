@@ -118,13 +118,19 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 	// later.
 	pathMappings[goRootStaging] = options.Environment.Value("SIGOROOT")
 
-	// Perform an import analysis to locate the chip series TableGen file.
+	// Perform an import analysis to locate the chip series TableGen file and
+	// discover dependency directories for CGo scanning.
+	initTags := []string{"baremetal"}
+	if options.Cpu != "" {
+		initTags = append(initTags, options.Cpu)
+	}
+	initTags = append(initTags, options.BuildTags...)
 	importCfg := &packages.Config{
 		Context: ctx,
 		Dir:     moduleDir,
 		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
 		BuildFlags: []string{
-			"-tags=" + options.Cpu,
+			"-tags=" + strings.Join(initTags, ","),
 		},
 		Env: options.Environment.List(),
 	}
@@ -710,11 +716,13 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 		args = append(args, objFile)
 	}
 
-	// Libraries come after every object.
-	args = append(args, "-lc", "-lclang_rt.builtins")
-
-	// Add CGo LD flags.
+	// CGo archives come after object files and before libc/compiler-rt so
+	// static libraries (e.g. liblwip, libsigo_tls, libmbed*) can resolve
+	// libc and compiler-rt symbols.
 	args = append(args, options.prog.CGOLDFlags...)
+
+	// Standard libraries come last.
+	args = append(args, "-lc", "-lclang_rt.builtins")
 
 	// Invoke ld.lld to link the final binary image.
 	lldCmd := exec.Command(toolchain.LD, args...)

@@ -73,7 +73,12 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
     calleeArgs.append(args.begin(), args.end());
 
     // Collect all the callee arg types.
-    llvm::hash_code argsHash = llvm::hash_value(isInterface);
+    llvm::hash_code argsHash = llvm::hash_combine(
+      isInterface,
+      isInterface ? method.getAsOpaquePointer() : nullptr,
+      calleeValue.getType().getAsOpaquePointer(),
+      calleeArgs.size(),
+      resultTypes.size());
     SmallVector<std::tuple<mlir::StringAttr, mlir::Type, mlir::StringAttr>> ctxStructTypes;
     ctxStructTypes.emplace_back(
       builder.getStringAttr(""), calleeValue.getType(), builder.getStringAttr(""));
@@ -82,9 +87,14 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
     for (const auto& arg : calleeArgs)
     {
       // Hash the type's unique storage pointer value.
-      argsHash = llvm::hash_value(arg.getType().getImpl());
+      argsHash = llvm::hash_combine(argsHash, arg.getType().getImpl());
       ctxStructTypes.emplace_back(
         builder.getStringAttr(""), arg.getType(), builder.getStringAttr(""));
+    }
+
+    for (const auto& resType : resultTypes)
+    {
+      argsHash = llvm::hash_combine(argsHash, resType.getImpl());
     }
 
     // Create a struct type for these call arguments.

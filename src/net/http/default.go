@@ -1,9 +1,6 @@
 package http
 
-import (
-	"errors"
-	"io"
-)
+import "io"
 
 // DefaultClient is the package-level Client used by the shortcut
 // functions Get, Head, Post, and PostBytes.
@@ -84,11 +81,6 @@ func (c *Client) GetURL(rawURL string) (*Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if scheme != 0 {
-		// HTTPS not implemented yet. When it is, this dispatches to
-		// the TLS-wrapping dialer.
-		return nil, errors.New("http: https not yet supported")
-	}
 
 	resp := &Response{}
 	buf := make([]byte, defaultRespBufSize)
@@ -97,6 +89,7 @@ func (c *Client) GetURL(rawURL string) (*Response, error) {
 	req.Method = MethodGet
 	req.Host = host
 	req.Path = path
+	req.TLS = scheme == 1
 
 	if err := c.Do(&req, buf, resp); err != nil {
 		return nil, err
@@ -116,9 +109,6 @@ func (c *Client) HeadURL(rawURL string) (*Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if scheme != 0 {
-		return nil, errors.New("http: https not yet supported")
-	}
 
 	resp := &Response{}
 	buf := make([]byte, defaultRespBufSize)
@@ -127,6 +117,7 @@ func (c *Client) HeadURL(rawURL string) (*Response, error) {
 	req.Method = MethodHead
 	req.Host = host
 	req.Path = path
+	req.TLS = scheme == 1
 
 	if err := c.Do(&req, buf, resp); err != nil {
 		return nil, err
@@ -140,9 +131,6 @@ func (c *Client) PostURL(rawURL, contentType string, body io.Reader) (*Response,
 	if err != nil {
 		return nil, err
 	}
-	if scheme != 0 {
-		return nil, errors.New("http: https not yet supported")
-	}
 
 	resp := &Response{}
 	buf := make([]byte, defaultRespBufSize)
@@ -151,6 +139,7 @@ func (c *Client) PostURL(rawURL, contentType string, body io.Reader) (*Response,
 	req.Method = MethodPost
 	req.Host = host
 	req.Path = path
+	req.TLS = scheme == 1
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -171,9 +160,6 @@ func (c *Client) PostBytesURL(rawURL, contentType string, body []byte) (*Respons
 	if err != nil {
 		return nil, err
 	}
-	if scheme != 0 {
-		return nil, errors.New("http: https not yet supported")
-	}
 
 	resp := &Response{}
 	buf := make([]byte, defaultRespBufSize)
@@ -183,6 +169,7 @@ func (c *Client) PostBytesURL(rawURL, contentType string, body []byte) (*Respons
 	req.Method = MethodPost
 	req.Host = host
 	req.Path = path
+	req.TLS = scheme == 1
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
