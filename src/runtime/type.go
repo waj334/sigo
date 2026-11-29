@@ -24,7 +24,7 @@ const (
 	Complex128
 	Array
 	Chan
-	Func
+	kindFunc // Func; not exported, so that runtime.Func is the function descriptor type
 	Interface
 	Map
 	Pointer

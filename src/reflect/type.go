@@ -388,7 +388,3 @@ func Copy(dst, src Value) int {
 func DeepEqual(x, y any) bool {
 	panic("not implemented")
 }
-
-func Swapper(slice any) func(i, j int) {
-	panic("not implemented")
-}

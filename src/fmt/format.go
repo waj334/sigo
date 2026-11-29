@@ -240,6 +240,11 @@ func truncateRunes(b []byte, n int) []byte {
 // formatArg formats a single argument with the given verb, applying width and
 // string precision for verbs the C printf path does not handle.
 func (f *formatter) formatArg(verb byte, flags string, width, prec int, hasWidth, hasPrec bool, arg any) {
+	if formatter, ok := arg.(Formatter); ok {
+		// The value formats itself, including width, precision and flags.
+		formatter.Format(&fmtState{f: f, flags: flags, width: width, prec: prec, hasWidth: hasWidth, hasPrec: hasPrec}, rune(verb))
+		return
+	}
 	truncate := hasPrec && verb == 's'
 	if isNumericVerb(verb) || (!hasWidth && !truncate) {
 		f.formatArgUnpadded(verb, flags, width, prec, hasWidth, hasPrec, arg)
