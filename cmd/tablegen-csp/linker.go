@@ -115,7 +115,7 @@ func generateLinkerScript(out io.Writer, variant *tablegen.Record) (int, error) 
 	}
 	builder.WriteString("}\n\n")
 
-	stackSizeInKB := variant.GetValueAsInt(constVariantFieldStackSize) / 1000
+	stackSizeInKB := variant.GetValueAsInt(constVariantFieldStackSize) / 1024
 	fmt.Fprintf(&builder, "__stack_size = %dK;\n", stackSizeInKB)
 	builder.WriteString("#include <program.ld>\n")
 
