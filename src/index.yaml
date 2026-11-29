@@ -38,5 +38,4 @@ include:
 
 exclude:
   - io/fs
-  - io/ioutil
   - path/filepath
