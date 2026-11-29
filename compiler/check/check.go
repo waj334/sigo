@@ -11,8 +11,17 @@ import (
 	"strconv"
 )
 
-func CheckAST(fset *token.FileSet, pkg *types.Package, file *ast.File, info *types.Info) error {
+// CheckAST performs the checks SiGo adds to go/types on file: those of
+// SiGo's own intrinsics, and errors that gc reports outside its type checker
+// (misplaced directives, go:embed misuse, anonymous interface cycles). If
+// sizes is not nil, it also enforces the target's size limits.
+func CheckAST(fset *token.FileSet, pkg *types.Package, file *ast.File, info *types.Info, sizes ...types.Sizes) error {
 	var finalError error
+	finalError = joinErrors(CheckDirectives(fset, file, pkg))
+	finalError = errors.Join(finalError, joinErrors(CheckInterfaceCycles(fset, file, info)))
+	if len(sizes) > 0 && sizes[0] != nil {
+		finalError = errors.Join(finalError, joinErrors(CheckSizes(fset, file, info, sizes[0])))
+	}
 	ast.Inspect(file, func(node ast.Node) bool {
 		var checkErr error
 		switch node := node.(type) {

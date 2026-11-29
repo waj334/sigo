@@ -423,7 +423,7 @@ func (e *stdlibEnv) buildProgram(testPkgs ...*packages.Package) (*Program, error
 	// Run SiGo's extra AST checks on the test packages.
 	for _, pkg := range testPkgs {
 		for _, file := range pkg.Syntax {
-			if err := check.CheckAST(e.fset, pkg.Types, file, pkg.TypesInfo); err != nil {
+			if err := check.CheckAST(e.fset, pkg.Types, file, pkg.TypesInfo, e.sizes); err != nil {
 				return nil, err
 			}
 		}
