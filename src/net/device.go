@@ -41,6 +41,10 @@ func RegisterNetDevice(dev NetDevice) *NetInterface {
 	dev.SetRxCallback(func(frame RxFrame) {
 		select {
 		case ni.rx <- frame:
+			select {
+			case rxNotify <- struct{}{}:
+			default:
+			}
 		default:
 			frame.Release()
 			fmt.Printf("[NET] RX drop (ch full), len=%d\n", len(frame.Data))

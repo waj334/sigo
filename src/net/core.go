@@ -1,7 +1,6 @@
 package net
 
 import (
-	"runtime"
 	"time"
 )
 
@@ -10,7 +9,8 @@ const (
 )
 
 var (
-	opChan chan operation
+	opChan   chan operation
+	rxNotify chan struct{}
 )
 
 type operation struct {
@@ -20,6 +20,7 @@ type operation struct {
 
 func init() {
 	opChan = make(chan operation, 1)
+	rxNotify = make(chan struct{}, 1)
 
 	// Init the LWIP stack.
 	lwipInit()
@@ -54,21 +55,35 @@ func Poll() {
 		select {
 		case <-ticker.C:
 			lwipSysCheckTimeouts()
+			continue
 		default:
-			// Drain one frame per interface per iteration so that opChan and the
-			// timer check are visited between every frame (feedFrame can block via
-			// goNetifLinkoutput → SendEthernet waiting for TX credits).
-			for _, ni := range interfaces {
-				select {
-				case frame := <-ni.rx:
-					ni.feedFrame(frame)
-					frame.Release()
-				default:
-				}
-			}
+		}
 
-			// Yield to other goroutines.
-			runtime.Gosched()
+		// Drain one frame per interface per iteration so that opChan and the
+		// timer check are visited between every frame (feedFrame can block via
+		// goNetifLinkoutput → SendEthernet waiting for TX credits).
+		drained := false
+		for _, ni := range interfaces {
+			select {
+			case frame := <-ni.rx:
+				ni.feedFrame(frame)
+				frame.Release()
+				drained = true
+			default:
+			}
+		}
+		if drained {
+			continue
+		}
+
+		// Nothing ready: park until an operation, timer tick, or RX frame arrives.
+		select {
+		case op := <-opChan:
+			op.fn()
+			op.done <- struct{}{}
+		case <-ticker.C:
+			lwipSysCheckTimeouts()
+		case <-rxNotify:
 		}
 	}
 }
