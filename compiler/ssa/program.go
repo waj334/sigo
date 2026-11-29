@@ -28,6 +28,7 @@ import (
 	"pkg.si-go.dev/sigo/compiler/ssa/internal/asset"
 
 	"pkg.si-go.dev/sigo/compiler/check"
+	"pkg.si-go.dev/sigo/compiler/diag"
 )
 
 var pragmaRegex = regexp.MustCompile(`^//[\t\f\v ]*(?:go|sigo):[\t\f\v ]*([a-zA-Z0-9 ./_]+)$`)
@@ -223,7 +224,7 @@ func (p *Program) Parse(ctx context.Context) error {
 	var checkErr error
 	for _, pkg := range pkgs {
 		for _, file := range pkg.Syntax {
-			err := check.CheckAST(pkg.Fset, pkg.Types, file, pkg.TypesInfo)
+			err := check.CheckAST(pkg.Fset, pkg.Types, file, pkg.TypesInfo, p.Config.Sizes)
 			if err != nil {
 				checkErr = errors.Join(checkErr, err)
 			}
@@ -386,6 +387,8 @@ func (p *Program) AddPackage(pkg *packages.Package) (err error) {
 			}
 
 			pkgErr.Pos = strings.Join(pos, ":")
+			// Report the error in cmd/compile's wording.
+			pkgErr.Msg = diag.TranslateAt(pkgErr.Msg, pkgErr.Pos)
 			err = errors.Join(err, pkgErr)
 		}
 		// Only return early if there are non-CGo errors.
