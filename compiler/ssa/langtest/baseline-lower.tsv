@@ -26,7 +26,7 @@ bombad.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 bounds.go	errorcheck	skip	skip	skip: gc_flag
 cannotassign.go	errorcheck	pass	done	
 chan/doubleselect.go	run	skip	skip	skip: missing_stdlib:flag
-chan/fifo.go	run	xfail	typecheck	typecheck: fifo.go:23: undefined: os.Exit
+chan/fifo.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc(fused<#go<scope[loc("<file>":41:25) : loc("<file>":45:3)]>>["<file>":43:3]): error: 'go.call_go' op expected...
 chan/goroutines.go	run	xfail	typecheck	typecheck: goroutines.go:23: undefined: os.Args
 chan/nonblock.go	run	pass	done	
 chan/perm.go	errorcheck	pass	done	
@@ -46,12 +46,12 @@ chan/sieve2.go	run	skip	skip	skip: missing_stdlib:container/heap
 chan/zerosize.go	run	pass	done	
 chancap.go	run	pass	done	
 chanlinear.go	run	pass	done	
-char_lit.go	run	xfail	typecheck	typecheck: char_lit.go:39: undefined: os.Exit
+char_lit.go	run	pass	done	
 char_lit1.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 checkbce.go	errorcheck	skip	skip	skip: buildtag
 clear.go	run	pass	done	
 clearfat.go	runoutput	skip	skip	skip: meta_output
-closedchan.go	run	xfail	typecheck	typecheck: closedchan.go:357: undefined: os.Exit
+closedchan.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.UnaryExpr: interface conversion: types.Type is *types.Named, not *types.Chan
 closure.go	run	xfail	typecheck	typecheck: closure.go:84: undefined: runtime.GOMAXPROCS
 closure1.go	run	pass	done	
 closure2.go	run	pass	done	
@@ -73,7 +73,7 @@ const.go	run	xfail	typecheck	typecheck: const.go:96: undefined: os.Getenv
 const1.go	errorcheck	pass	done	
 const2.go	errorcheck	pass	done	
 const3.go	run	pass	done	
-const4.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":21:7): error: 'go.call_builtin' op len: expected exactly 1 operand
+const4.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":27:7): error: 'go.call_builtin' op len: expected input of type array, chan, map, slice or string. G...
 const5.go	errorcheck	pass	done	
 const6.go	errorcheck	pass	done	
 const7.go	run	skip	skip	skip: missing_stdlib:io/ioutil
@@ -88,7 +88,7 @@ convert5.go	run	skip	skip	skip: buildtag
 convinline.go	runoutput	skip	skip	skip: meta_output
 convlit.go	errorcheck	pass	done	
 convlit1.go	errorcheck	pass	done	
-copy.go	run	xfail	typecheck	typecheck: copy.go:128: undefined: os.Exit
+copy.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":111:6): error: 'go.call_builtin' op copy: expected slice type or string type but got '!go.named<und...
 copy1.go	errorcheck	pass	done	
 crlf.go	runoutput	skip	skip	skip: meta_output
 ddd.go	run	xfail	ssa	ssa: timeout: timed out after 2m0s
@@ -156,7 +156,7 @@ fixedbugs/bug002.go	run	pass	done
 fixedbugs/bug003.go	run	pass	done	
 fixedbugs/bug004.go	run	pass	done	
 fixedbugs/bug005.go	run	pass	done	
-fixedbugs/bug006.go	run	xfail	typecheck	typecheck: bug006.go:22: undefined: os.Exit
+fixedbugs/bug006.go	run	pass	done	
 fixedbugs/bug007.go	run	pass	done	
 fixedbugs/bug008.go	run	pass	done	
 fixedbugs/bug009.go	run	pass	done	
@@ -196,8 +196,8 @@ fixedbugs/bug055.go	run	pass	done
 fixedbugs/bug056.go	run	pass	done	
 fixedbugs/bug057.go	compile	pass	done	
 fixedbugs/bug058.go	run	pass	done	
-fixedbugs/bug059.go	run	xfail	typecheck	typecheck: bug059.go:34: undefined: os.Exit
-fixedbugs/bug060.go	run	xfail	typecheck	typecheck: bug060.go:17: undefined: os.Exit
+fixedbugs/bug059.go	run	pass	done	
+fixedbugs/bug060.go	run	pass	done	
 fixedbugs/bug061.go	run	pass	done	
 fixedbugs/bug062.go	errorcheck	pass	done	
 fixedbugs/bug063.go	compile	pass	done	
@@ -253,7 +253,7 @@ fixedbugs/bug116.go	run	pass	done
 fixedbugs/bug117.go	errorcheck	pass	done	
 fixedbugs/bug118.go	compile	pass	done	
 fixedbugs/bug119.go	run	pass	done	
-fixedbugs/bug120.go	run	xfail	typecheck	typecheck: bug120.go:58: undefined: os.Exit
+fixedbugs/bug120.go	run	pass	done	
 fixedbugs/bug121.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/bug122.go	errorcheck	pass	done	
 fixedbugs/bug123.go	errorcheck	pass	done	
@@ -261,7 +261,7 @@ fixedbugs/bug126.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug127.go	errorcheck	pass	done	
 fixedbugs/bug128.go	run	pass	done	
 fixedbugs/bug129.go	compile	pass	done	
-fixedbugs/bug130.go	run	xfail	typecheck	typecheck: bug130.go:21: undefined: os.Exit
+fixedbugs/bug130.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":20:2): error: 'go.call_go' op method_name must be specified when iface_value is used
 fixedbugs/bug131.go	errorcheck	pass	done	
 fixedbugs/bug132.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug133.go	errorcheckdir	pass	done	
@@ -271,7 +271,7 @@ fixedbugs/bug136.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug137.go	compile	pass	done	
 fixedbugs/bug139.go	compile	pass	done	
 fixedbugs/bug140.go	compile	pass	done	
-fixedbugs/bug141.go	run	xfail	typecheck	typecheck: bug141.go:23: undefined: os.Exit
+fixedbugs/bug141.go	run	xfail	ssa	ssa: error: assertion "successor && "successor cannot be null"" failed in function void mlir::OperationState::addSuccessors(Block *)
 fixedbugs/bug142.go	run	pass	done	
 fixedbugs/bug143.go	compile	pass	done	
 fixedbugs/bug144.go	compile	pass	done	
@@ -289,8 +289,8 @@ fixedbugs/bug155.go	build	pass	done
 fixedbugs/bug156.go	compile	pass	done	
 fixedbugs/bug157.go	compile	pass	done	
 fixedbugs/bug158.go	compile	pass	done	
-fixedbugs/bug159.go	run	xfail	typecheck	typecheck: bug159.go:37: undefined: os.Exit
-fixedbugs/bug160.go	rundir	xfail	typecheck	typecheck: y.go:13: undefined: os.Exit
+fixedbugs/bug159.go	run	pass	done	
+fixedbugs/bug160.go	rundir	pass	done	
 fixedbugs/bug161.go	compile	pass	done	
 fixedbugs/bug163.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/bug164.go	compile	pass	done	
@@ -315,7 +315,7 @@ fixedbugs/bug183.go	errorcheck	pass	done
 fixedbugs/bug184.go	run	pass	done	
 fixedbugs/bug185.go	run	pass	done	
 fixedbugs/bug186.go	errorcheck	pass	done	
-fixedbugs/bug187.go	run	xfail	typecheck	typecheck: bug187.go:18: undefined: os.Exit
+fixedbugs/bug187.go	run	pass	done	
 fixedbugs/bug188.go	errorcheck	skip	skip	skip: missing_stdlib:sort
 fixedbugs/bug189.go	errorcheck	pass	done	
 fixedbugs/bug190.go	compile	pass	done	
@@ -365,7 +365,7 @@ fixedbugs/bug235.go	compile	pass	done
 fixedbugs/bug236.go	run	pass	done	
 fixedbugs/bug237.go	run	pass	done	
 fixedbugs/bug238.go	errorcheck	pass	done	
-fixedbugs/bug239.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":15:10): error: 'go.call_builtin' op unknown built-in function "Sizeof"
+fixedbugs/bug239.go	compile	pass	done	
 fixedbugs/bug240.go	errorcheck	pass	done	
 fixedbugs/bug241.go	errorcheck	pass	done	
 fixedbugs/bug242.go	run	pass	done	
@@ -384,14 +384,14 @@ fixedbugs/bug254.go	run	pass	done
 fixedbugs/bug255.go	errorcheck	pass	done	
 fixedbugs/bug256.go	errorcheck	pass	done	
 fixedbugs/bug257.go	run	skip	skip	skip: missing_stdlib:crypto/md5
-fixedbugs/bug258.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc(fused<#go<scope[loc("<file>":17:26) : loc("<file>":32:3)]>>["<file>":19:6]): error: 'go.negf' op operand #0 ...
+fixedbugs/bug258.go	run	pass	done	
 fixedbugs/bug259.go	run	pass	done	
 fixedbugs/bug260.go	run	xfail	typecheck	typecheck: bug260.go:28: undefined: os.Args
 fixedbugs/bug261.go	run	pass	done	
 fixedbugs/bug262.go	run	pass	done	
 fixedbugs/bug263.go	run	pass	done	
 fixedbugs/bug264.go	run	pass	done	
-fixedbugs/bug265.go	run	xfail	typecheck	typecheck: bug265.go:20: undefined: os.Exit
+fixedbugs/bug265.go	run	pass	done	
 fixedbugs/bug266.go	run	pass	done	
 fixedbugs/bug267.go	compile	pass	done	
 fixedbugs/bug269.go	run	pass	done	
@@ -399,7 +399,7 @@ fixedbugs/bug271.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallEx
 fixedbugs/bug272.go	run	pass	done	
 fixedbugs/bug273.go	run	pass	done	
 fixedbugs/bug274.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-fixedbugs/bug275.go	compile	xfail	mlir_verify	mlir_verify: error: assertion "isIntOrFloat() && "only integers and floats have a bitwidth"" failed in function unsigned int mlir::Type::getIntOrFloatBit...
+fixedbugs/bug275.go	compile	pass	done	
 fixedbugs/bug276.go	run	pass	done	
 fixedbugs/bug277.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
 fixedbugs/bug278.go	errorcheck	pass	done	
@@ -430,15 +430,15 @@ fixedbugs/bug303.go	run	pass	done
 fixedbugs/bug304.go	compile	pass	done	
 fixedbugs/bug305.go	errorcheck	pass	done	
 fixedbugs/bug306.go	compiledir	pass	done	
-fixedbugs/bug307.go	compile	xfail	mlir_verify	mlir_verify: error: assertion "isIntOrFloat() && "only integers and floats have a bitwidth"" failed in function unsigned int mlir::Type::getIntOrFloatBit...
+fixedbugs/bug307.go	compile	pass	done	
 fixedbugs/bug308.go	compile	pass	done	
 fixedbugs/bug309.go	compile	pass	done	
 fixedbugs/bug311.go	run	pass	done	
 fixedbugs/bug312.go	run	pass	done	
 fixedbugs/bug313.go	errorcheckdir	pass	done	
 fixedbugs/bug314.go	run	pass	done	
-fixedbugs/bug315.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":12:7): error: 'go.call_builtin' op complex: expected floating-point operand type for operand 0 but ...
-fixedbugs/bug316.go	compile	xfail	ssa	ssa: crash: SIGSEGV: segmentation violation
+fixedbugs/bug315.go	compile	pass	done	
+fixedbugs/bug316.go	compile	pass	done	
 fixedbugs/bug317.go	run	pass	done	
 fixedbugs/bug318.go	errorcheck	pass	done	
 fixedbugs/bug319.go	compile	pass	done	
@@ -463,12 +463,12 @@ fixedbugs/bug337.go	errorcheck	pass	done
 fixedbugs/bug338.go	compile	pass	done	
 fixedbugs/bug339.go	run	pass	done	
 fixedbugs/bug340.go	errorcheck	pass	done	
-fixedbugs/bug341.go	run	xfail	goir_lower	goir_lower: error: assertion "succeeded( ConcreteT::verifyInvariants(getDefaultDiagnosticEmitFn(ctx), args...))" failed in function static ConcreteT mli...
+fixedbugs/bug341.go	run	pass	done	
 fixedbugs/bug342.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug343.go	run	pass	done	
 fixedbugs/bug344.go	errorcheck	pass	done	
 fixedbugs/bug345.go	errorcheckdir	skip	skip	skip: missing_stdlib:bufio
-fixedbugs/bug346.go	run	xfail	typecheck	typecheck: bug346.go:19: undefined: os.Exit
+fixedbugs/bug346.go	run	pass	done	
 fixedbugs/bug347.go	run	xfail	typecheck	typecheck: bug347.go:33: undefined: runtime.Caller
 fixedbugs/bug348.go	run	xfail	typecheck	typecheck: bug348.go:28: undefined: runtime.Caller
 fixedbugs/bug349.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
@@ -521,8 +521,8 @@ fixedbugs/bug396.go	compiledir	pass	done
 fixedbugs/bug397.go	errorcheck	pass	done	
 fixedbugs/bug398.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/bug399.go	compile	pass	done	
-fixedbugs/bug401.go	run	xfail	mlir_verify	mlir_verify: error: assertion "isIntOrFloat() && "only integers and floats have a bitwidth"" failed in function unsigned int mlir::Type::getIntOrFloatBit...
-fixedbugs/bug402.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":11:9): error: 'go.store' op value type '!go.untyped<float>' is incompatible with pointer type '!go....
+fixedbugs/bug401.go	run	pass	done	
+fixedbugs/bug402.go	run	pass	done	
 fixedbugs/bug403.go	compile	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
 fixedbugs/bug404.go	compiledir	pass	done	
 fixedbugs/bug405.go	run	pass	done	
@@ -541,7 +541,7 @@ fixedbugs/bug418.go	errorcheck	pass	done
 fixedbugs/bug419.go	compile	pass	done	
 fixedbugs/bug420.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
 fixedbugs/bug421.go	errorcheck	pass	done	
-fixedbugs/bug422.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison predicate type
+fixedbugs/bug422.go	compile	pass	done	
 fixedbugs/bug423.go	run	pass	done	
 fixedbugs/bug424.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
 fixedbugs/bug425.go	compile	pass	done	
@@ -585,14 +585,14 @@ fixedbugs/bug462.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug463.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug464.go	errorcheck	pass	done	
 fixedbugs/bug465.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison operation
-fixedbugs/bug466.go	rundir	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":10:25): error: 'go.call_builtin' op complex: expected floating-point operand type for operand 0 but...
+fixedbugs/bug466.go	rundir	pass	done	
 fixedbugs/bug467.go	compiledir	pass	done	
 fixedbugs/bug468.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
 fixedbugs/bug470.go	run	pass	done	
 fixedbugs/bug471.go	compile	pass	done	
 fixedbugs/bug472.go	rundir	xfail	typecheck	typecheck: p1.go:9: undefined: runtime.NumCPU
 fixedbugs/bug473.go	run	pass	done	
-fixedbugs/bug474.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<unknown>":0:0): error: 'func.call' op operand type mismatch: expected operand type '!go.ptr<main.T, !go.named<un...
+fixedbugs/bug474.go	run	pass	done	
 fixedbugs/bug475.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.FuncLit: runtime error: invalid memory address or nil pointer dereference
 fixedbugs/bug476.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":22:9): error: 'go.store' op value type '!go.bool' is incompatible with pointer type '!go.ptr<"test/...
 fixedbugs/bug477.go	compile	pass	done	
@@ -609,7 +609,7 @@ fixedbugs/bug487.go	errorcheck	pass	done
 fixedbugs/bug488.go	errorcheckdir	pass	done	
 fixedbugs/bug489.go	compile	pass	done	
 fixedbugs/bug490.go	compile	pass	done	
-fixedbugs/bug491.go	run	xfail	mlir_verify	mlir_verify: error: assertion "isIntOrFloat() && "only integers and floats have a bitwidth"" failed in function unsigned int mlir::Type::getIntOrFloatBit...
+fixedbugs/bug491.go	run	pass	done	
 fixedbugs/bug492.go	rundir	pass	done	
 fixedbugs/bug493.go	compile	pass	done	
 fixedbugs/bug494.go	run	pass	done	
@@ -698,7 +698,7 @@ fixedbugs/issue11737.go	errorcheck	pass	done
 fixedbugs/issue11750.go	compile	pass	done	
 fixedbugs/issue11771.go	run	skip	skip	skip: buildtag
 fixedbugs/issue11790.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.SelectorExpr: interface conversion: types.Type is *types.Named, not *types.Pointer
-fixedbugs/issue11945.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: invalid basic type
+fixedbugs/issue11945.go	run	pass	done	
 fixedbugs/issue11987.go	run	pass	done	
 fixedbugs/issue12006.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue12108.go	run	pass	done	
@@ -709,7 +709,7 @@ fixedbugs/issue12411.go	run	pass	done
 fixedbugs/issue12413.go	compile	pass	done	
 fixedbugs/issue12525.go	errorcheck	pass	done	
 fixedbugs/issue12536.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":12:8): error: 'go.store' op value type '!go.bool' is incompatible with pointer type '!go.ptr<!go.in...
-fixedbugs/issue12577.go	run	xfail	goir_lower	goir_lower: error: assertion "succeeded( ConcreteT::verifyInvariants(getDefaultDiagnosticEmitFn(ctx), args...))" failed in function static ConcreteT mli...
+fixedbugs/issue12577.go	run	pass	done	
 fixedbugs/issue12588.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue12621.go	run	pass	done	
 fixedbugs/issue12677.go	compiledir	pass	done	
@@ -717,7 +717,7 @@ fixedbugs/issue12686.go	compile	pass	done
 fixedbugs/issue12944.go	errorcheck	pass	done	
 fixedbugs/issue1304.go	run	pass	done	
 fixedbugs/issue13160.go	run	xfail	typecheck	typecheck: issue13160.go:20: undefined: runtime.NumCPU
-fixedbugs/issue13162.go	run	xfail	typecheck	typecheck: issue13162.go:35: undefined: os.Exit
+fixedbugs/issue13162.go	run	pass	done	
 fixedbugs/issue13169.go	run	pass	done	
 fixedbugs/issue13171.go	run	pass	done	
 fixedbugs/issue13248.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
@@ -759,7 +759,7 @@ fixedbugs/issue14553.go	run	pass	done
 fixedbugs/issue14591.go	run	pass	done	
 fixedbugs/issue14636.go	run	skip	skip	skip: buildtag
 fixedbugs/issue14646.go	run	xfail	typecheck	typecheck: issue14646.go:16: undefined: runtime.Caller
-fixedbugs/issue14651.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":21:9): error: 'go.divf' op operand #1 must be untyped float or 32-bit float or 64-bit float, but go...
+fixedbugs/issue14651.go	run	pass	done	
 fixedbugs/issue14652.go	compile	pass	done	
 fixedbugs/issue14725.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
 fixedbugs/issue14729.go	errorcheck	pass	done	
@@ -778,7 +778,7 @@ fixedbugs/issue15175.go	run	pass	done
 fixedbugs/issue15252.go	run	pass	done	
 fixedbugs/issue15277.go	run	skip	skip	skip: buildtag
 fixedbugs/issue15281.go	run	xfail	typecheck	typecheck: issue15281.go:62: undefined: runtime.MemStats
-fixedbugs/issue15303.go	run	xfail	typecheck	typecheck: issue15303.go:22: undefined: os.Exit
+fixedbugs/issue15303.go	run	pass	done	
 fixedbugs/issue15311.go	errorcheck	pass	done	
 fixedbugs/issue15329.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
 fixedbugs/issue15439.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
@@ -793,7 +793,7 @@ fixedbugs/issue15602.go	compile	pass	done
 fixedbugs/issue15604.go	compile	xfail	typecheck	typecheck: issue15604.go:13: undefined: os.PathError
 fixedbugs/issue15609.go	runindir	skip	skip	skip: unsupported_action:runindir
 fixedbugs/issue15611.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-fixedbugs/issue15646.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
+fixedbugs/issue15646.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.SelectorExpr: runtime error: invalid memory address or nil pointer dereference
 fixedbugs/issue15722.go	errorcheck	pass	done	
 fixedbugs/issue15733.go	compile	pass	done	
 fixedbugs/issue15747.go	errorcheck	skip	skip	skip: gc_flag
@@ -868,8 +868,8 @@ fixedbugs/issue18595.go	run	pass	done
 fixedbugs/issue18636.go	run	skip	skip	skip: missing_stdlib:runtime/debug
 fixedbugs/issue18640.go	compile	pass	done	
 fixedbugs/issue18655.go	errorcheck	pass	done	
-fixedbugs/issue18661.go	run	xfail	typecheck	typecheck: issue18661.go:37: undefined: os.Exit
-fixedbugs/issue18725.go	run	xfail	typecheck	typecheck: issue18725.go:13: undefined: os.Exit
+fixedbugs/issue18661.go	run	pass	done	
+fixedbugs/issue18725.go	run	pass	done	
 fixedbugs/issue18747.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/issue18808.go	run	pass	done	
 fixedbugs/issue18882.go	errorcheck	xfail	errorcheck	errorcheck: missing error
@@ -890,7 +890,7 @@ fixedbugs/issue19168.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue19182.go	run	xfail	typecheck	typecheck: issue19182.go:21: undefined: runtime.GOMAXPROCS
 fixedbugs/issue19201.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":17:15): error: ops with side effects not allowed in global initializers
 fixedbugs/issue19217.go	compile	pass	done	
-fixedbugs/issue19246.go	run	xfail	typecheck	typecheck: issue19246.go:23: undefined: os.Exit
+fixedbugs/issue19246.go	run	pass	done	
 fixedbugs/issue19261.go	errorcheckdir	skip	skip	skip: gc_flag
 fixedbugs/issue19275.go	run	pass	done	
 fixedbugs/issue19323.go	errorcheck	pass	done	
@@ -952,7 +952,7 @@ fixedbugs/issue20812.go	errorcheck	pass	done
 fixedbugs/issue20813.go	errorcheck	pass	done	
 fixedbugs/issue20923.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.SelectStmt: interface conversion: ast.Expr is *ast.ParenExpr, not *ast.UnaryExpr
 fixedbugs/issue21048.go	run	pass	done	
-fixedbugs/issue21120.go	rundir	xfail	typecheck	typecheck: main.go:23: undefined: os.Exit
+fixedbugs/issue21120.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
 fixedbugs/issue21221.go	run	pass	done	
 fixedbugs/issue21253.go	compile	pass	done	
 fixedbugs/issue21256.go	errorcheck	pass	done	
@@ -1014,7 +1014,7 @@ fixedbugs/issue23414.go	compile	pass	done
 fixedbugs/issue23489.go	run	pass	done	
 fixedbugs/issue23504.go	compile	pass	done	
 fixedbugs/issue23521.go	errorcheck	skip	skip	skip: gc_flag
-fixedbugs/issue23522.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":39:11): error: 'go.negf' op operand #0 must be untyped float or 32-bit float or 64-bit float, but g...
+fixedbugs/issue23522.go	run	pass	done	
 fixedbugs/issue23536.go	run	pass	done	
 fixedbugs/issue23545.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":13:19): error: 'go.extract' op element type at index 0 ('!go.interface<any>') does not match result...
 fixedbugs/issue23546.go	run	pass	done	
@@ -1028,7 +1028,7 @@ fixedbugs/issue23734.go	run	pass	done
 fixedbugs/issue23780.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
 fixedbugs/issue23781.go	compile	skip	skip	skip: buildtag
 fixedbugs/issue23812.go	run	pass	done	
-fixedbugs/issue23814.go	run	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
+fixedbugs/issue23814.go	run	pass	done	
 fixedbugs/issue23823.go	errorcheck	pass	done	
 fixedbugs/issue23837.go	run	pass	done	
 fixedbugs/issue23868.go	compile	pass	done	
@@ -1056,7 +1056,7 @@ fixedbugs/issue24761.go	compiledir	pass	done
 fixedbugs/issue24763.go	run	pass	done	
 fixedbugs/issue24799.go	run	pass	done	
 fixedbugs/issue24801.go	compiledir	pass	done	
-fixedbugs/issue24817.go	run	xfail	typecheck	typecheck: issue24817.go:54: undefined: os.Exit
+fixedbugs/issue24817.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison predicate type
 fixedbugs/issue24937.go	run	pass	done	
 fixedbugs/issue24939.go	compile	pass	done	
 fixedbugs/issue25006.go	compile	pass	done	
@@ -1110,7 +1110,7 @@ fixedbugs/issue27595.go	errorcheck	pass	done
 fixedbugs/issue27695.go	run	skip	skip	skip: missing_stdlib:runtime/debug
 fixedbugs/issue27695b.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
 fixedbugs/issue27695c.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-fixedbugs/issue27718.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":61:13): error: 'go.negf' op operand #0 must be untyped float or 32-bit float or 64-bit float, but g...
+fixedbugs/issue27718.go	run	pass	done	
 fixedbugs/issue27732a.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue27829.go	run	pass	done	
 fixedbugs/issue27836.go	compiledir	pass	done	
@@ -1166,7 +1166,7 @@ fixedbugs/issue30085.go	errorcheck	pass	done
 fixedbugs/issue30087.go	errorcheck	pass	done	
 fixedbugs/issue30116.go	run	skip	skip	skip: missing_stdlib:text/tabwriter
 fixedbugs/issue30116u.go	run	skip	skip	skip: missing_stdlib:text/tabwriter
-fixedbugs/issue30243.go	run	xfail	ssa	ssa: crash: SIGSEGV: segmentation violation
+fixedbugs/issue30243.go	run	pass	done	
 fixedbugs/issue30430.go	compile	pass	done	
 fixedbugs/issue30476.go	run	xfail	typecheck	typecheck: issue30476.go:15: undefined: runtime.SetFinalizer
 fixedbugs/issue30566a.go	run	pass	done	
@@ -1204,7 +1204,7 @@ fixedbugs/issue32133.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/issue32175.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.DeferStmt: unhandled
 fixedbugs/issue32187.go	run	skip	skip	skip: missing_stdlib:log
 fixedbugs/issue32288.go	run	pass	done	
-fixedbugs/issue32347.go	compile	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
+fixedbugs/issue32347.go	compile	pass	done	
 fixedbugs/issue32454.go	compile	pass	done	
 fixedbugs/issue32477.go	run	xfail	typecheck	typecheck: issue32477.go:47: undefined: runtime.SetFinalizer
 fixedbugs/issue32560.go	run	pass	done	
@@ -1270,7 +1270,7 @@ fixedbugs/issue37837.go	errorcheckandrundir	skip	skip	skip: unsupported_action:e
 fixedbugs/issue37975.go	run	pass	done	
 fixedbugs/issue38093.go	run	skip	skip	skip: buildtag
 fixedbugs/issue38117.go	errorcheck	pass	done	
-fixedbugs/issue38125.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
+fixedbugs/issue38125.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.SelectorExpr: runtime error: invalid memory address or nil pointer dereference
 fixedbugs/issue38356.go	compile	pass	done	
 fixedbugs/issue38359.go	compile	pass	done	
 fixedbugs/issue38496.go	run	pass	done	
@@ -1308,8 +1308,8 @@ fixedbugs/issue41575.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue4162.go	compile	pass	done	
 fixedbugs/issue41635.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue4167.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: main.pa
-fixedbugs/issue41680.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: 100000 not an Int
-fixedbugs/issue41736.go	compile	xfail	mlir_verify	mlir_verify: error: assertion "isIntOrFloat() && "only integers and floats have a bitwidth"" failed in function unsigned int mlir::Type::getIntOrFloatBit...
+fixedbugs/issue41680.go	compile	pass	done	
+fixedbugs/issue41736.go	compile	pass	done	
 fixedbugs/issue41780.go	run	pass	done	
 fixedbugs/issue41872.go	run	pass	done	
 fixedbugs/issue42032.go	run	skip	skip	skip: buildtag
@@ -1363,7 +1363,7 @@ fixedbugs/issue4370.go	compiledir	pass	done
 fixedbugs/issue43701.go	compile	pass	done	
 fixedbugs/issue43762.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/issue43835.go	run	pass	done	
-fixedbugs/issue43908.go	run	xfail	ssa	ssa: crash: SIGSEGV: segmentation violation
+fixedbugs/issue43908.go	run	pass	done	
 fixedbugs/issue43942.go	run	skip	skip	skip: missing_stdlib:log
 fixedbugs/issue43962.go	errorcheckdir	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/issue4396a.go	run	pass	done	
@@ -1459,7 +1459,7 @@ fixedbugs/issue4785.go	run	pass	done
 fixedbugs/issue47928.go	run	skip	skip	skip: gc_flag
 fixedbugs/issue48026.go	compile	pass	done	
 fixedbugs/issue48033.go	compile	pass	done	
-fixedbugs/issue48088.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
+fixedbugs/issue48088.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.SelectorExpr: runtime error: invalid memory address or nil pointer dereference
 fixedbugs/issue48092.go	compile	pass	done	
 fixedbugs/issue48097.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/issue4813.go	errorcheck	pass	done	
@@ -1539,7 +1539,7 @@ fixedbugs/issue52128.go	compiledir	pass	done
 fixedbugs/issue52193.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue52278.go	compile	xfail	ssa	ssa: crash: SIGSEGV: segmentation violation
 fixedbugs/issue52279.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.ReturnStmt: runtime error: index out of range [1] with length 1
-fixedbugs/issue5231.go	compile	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<unknown>":0:0): error: 'func.call' op operand type mismatch: expected operand type 'i32', but provided '!go.ptr<...
+fixedbugs/issue5231.go	compile	pass	done	
 fixedbugs/issue52438.go	run	pass	done	
 fixedbugs/issue5244.go	run	pass	done	
 fixedbugs/issue52535.go	compile	pass	done	
@@ -1552,7 +1552,7 @@ fixedbugs/issue52697.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/issue52701.go	compile	pass	done	
 fixedbugs/issue52748.go	errorcheck	pass	done	
 fixedbugs/issue52788.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-fixedbugs/issue52788a.go	run	xfail	typecheck	typecheck: issue52788a.go:20: undefined: os.Exit
+fixedbugs/issue52788a.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
 fixedbugs/issue52841.go	compile	pass	done	
 fixedbugs/issue52846.go	compile	pass	done	
 fixedbugs/issue52856.go	rundir	pass	done	
@@ -1573,7 +1573,7 @@ fixedbugs/issue53619.go	run	pass	done
 fixedbugs/issue53635.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.SwitchStmt: unhandled switch comparison operand type
 fixedbugs/issue53653.go	run	pass	done	
 fixedbugs/issue53702.go	run	pass	done	
-fixedbugs/issue5373.go	run	xfail	typecheck	typecheck: issue5373.go:27: undefined: os.Exit
+fixedbugs/issue5373.go	run	pass	done	
 fixedbugs/issue53982.go	build	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: 0: not enough type arguments for type func[K, V any](V): have 1, want 2
 fixedbugs/issue54159.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue54220.go	run	pass	done	
@@ -1656,7 +1656,7 @@ fixedbugs/issue59404part2.go	run	pass	done
 fixedbugs/issue59411.go	run	xfail	typecheck	typecheck: issue59411.go:67: v.Clear undefined (type reflect.Value has no field or method Clear)
 fixedbugs/issue5957.go	errorcheckdir	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/issue59572.go	run	pass	done	
-fixedbugs/issue5963.go	run	xfail	typecheck	typecheck: issue5963.go:23: undefined: os.Exit
+fixedbugs/issue5963.go	run	pass	done	
 fixedbugs/issue59638.go	build	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":22:6): error: 'go.call_defer' op method_name must be specified when iface_value is used
 fixedbugs/issue59680.go	run	xfail	typecheck	typecheck: issue59680.go:17: undefined: sync.WaitGroup
 fixedbugs/issue59709.go	rundir	pass	done	
@@ -1667,7 +1667,7 @@ fixedbugs/issue60582.go	build	pass	done
 fixedbugs/issue60601.go	run	xfail	goir_lower	goir_lower: error: assertion "RHS.U.VAL != 0 && "Divide by zero?"" failed in function APInt llvm::APInt::udiv(const APInt &) const
 fixedbugs/issue60945.go	compiledir	pass	done	
 fixedbugs/issue60982.go	compile	pass	done	
-fixedbugs/issue60990.go	compile	xfail	llvm_verify	llvm_verify: translation of MLIR module to LLVM IR failed: loc("<file>":21:7): error: LLVM Translation failed for operation: builtin.unrealized_conversio...
+fixedbugs/issue60990.go	compile	pass	done	
 fixedbugs/issue60991.go	build	xfail	goir_lower	goir_lower: error: assertion "!getParent() && "already inserted into a block!"" failed in function void mlir::Block::insertBefore(Block *)
 fixedbugs/issue61127.go	compile	pass	done	
 fixedbugs/issue61187.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
@@ -1721,7 +1721,7 @@ fixedbugs/issue66066.go	run	pass	done
 fixedbugs/issue66066b.go	run	pass	done	
 fixedbugs/issue66096.go	compile	pass	done	
 fixedbugs/issue66261.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
-fixedbugs/issue66575.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":18:7): error: 'go.cmp.string' op operand #0 must be untyped string or String type, but got '!go.bool'
+fixedbugs/issue66575.go	run	pass	done	
 fixedbugs/issue66585.go	run	pass	done	
 fixedbugs/issue66663.go	compile	pass	done	
 fixedbugs/issue6671.go	errorcheck	pass	done	
@@ -1770,13 +1770,13 @@ fixedbugs/issue6847.go	compile	pass	done
 fixedbugs/issue68525.go	run	xfail	typecheck	typecheck: issue68525.go:12: undefined: os.OpenFile
 fixedbugs/issue68526.go	runindir	skip	skip	skip: unsupported_action:runindir
 fixedbugs/issue68580.go	compile	pass	done	
-fixedbugs/issue6866.go	run	xfail	mlir_verify	mlir_verify: module verification failed: error: 'builtin.module' op expects region #0 to have 0 or 1 blocks
+fixedbugs/issue6866.go	run	pass	done	
 fixedbugs/issue68734.go	compile	pass	done	
 fixedbugs/issue68809.go	run	pass	done	
 fixedbugs/issue68816.go	run	pass	done	
 fixedbugs/issue6889.go	errorcheck	pass	done	
-fixedbugs/issue6899.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":12:27): error: 'go.negf' op operand #0 must be untyped float or 32-bit float or 64-bit float, but g...
-fixedbugs/issue6902.go	run	xfail	typecheck	typecheck: issue6902.go:19: undefined: os.Exit
+fixedbugs/issue6899.go	run	pass	done	
+fixedbugs/issue6902.go	run	pass	done	
 fixedbugs/issue69434.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: iter.Seq[int]
 fixedbugs/issue69507.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: main.Seq[string]
 fixedbugs/issue6964.go	errorcheck	pass	done	
@@ -1831,10 +1831,10 @@ fixedbugs/issue73916b.go	run	pass	done
 fixedbugs/issue73917.go	run	xfail	ssa	ssa: error: assertion "!NodePtr->isKnownSentinel()" failed in function reference llvm::ilist_iterator<llvm::ilist_detail::node_options<mlir::Oper...
 fixedbugs/issue73920.go	run	xfail	ssa	ssa: error: assertion "!NodePtr->isKnownSentinel()" failed in function reference llvm::ilist_iterator<llvm::ilist_detail::node_options<mlir::Oper...
 fixedbugs/issue7405.go	compile	pass	done	
-fixedbugs/issue7419.go	run	xfail	typecheck	typecheck: issue7419.go:20: undefined: os.Exit
-fixedbugs/issue74379.go	run	xfail	typecheck	typecheck: issue74379.go:26: undefined: os.Exit
-fixedbugs/issue74379b.go	run	xfail	typecheck	typecheck: issue74379b.go:26: undefined: os.Exit
-fixedbugs/issue74379c.go	run	xfail	typecheck	typecheck: issue74379c.go:28: undefined: os.Exit
+fixedbugs/issue7419.go	run	pass	done	
+fixedbugs/issue74379.go	run	pass	done	
+fixedbugs/issue74379b.go	run	pass	done	
+fixedbugs/issue74379c.go	run	pass	done	
 fixedbugs/issue74626.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue74648.go	runindir	skip	skip	skip: buildtag
 fixedbugs/issue74836.go	compile	pass	done	
@@ -1859,7 +1859,7 @@ fixedbugs/issue75569.go	run	pass	done
 fixedbugs/issue75764.go	run	xfail	typecheck	typecheck: issue75764.go:27: undefined: runtime.Callers
 fixedbugs/issue7590.go	compile	pass	done	
 fixedbugs/issue76008.go	run	xfail	typecheck	typecheck: issue76008.go:29: undefined: runtime.Caller
-fixedbugs/issue7648.go	compiledir	xfail	mlir_verify	mlir_verify: error: assertion "isa<To>(Val) && "cast<Ty>() argument of incompatible type!"" failed in function decltype(auto) llvm::cast(const From &) [T...
+fixedbugs/issue7648.go	compiledir	pass	done	
 fixedbugs/issue76709.go	run	pass	done	
 fixedbugs/issue7675.go	errorcheck	pass	done	
 fixedbugs/issue7690.go	run	skip	skip	skip: missing_stdlib:regexp
@@ -1895,7 +1895,7 @@ fixedbugs/issue78404.go	run	pass	done
 fixedbugs/issue78408.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled
 fixedbugs/issue78410.go	compile	pass	done	
 fixedbugs/issue78599.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: iter.Seq[int]
-fixedbugs/issue7863.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<unknown>":0:0): error: 'func.call' op operand type mismatch: expected operand type '!go.ptr<main.Foo, !go.named<...
+fixedbugs/issue7863.go	run	pass	done	
 fixedbugs/issue78641.go	run	pass	done	
 fixedbugs/issue7867.go	runoutput	skip	skip	skip: meta_output
 fixedbugs/issue7884.go	compile	pass	done	
@@ -2011,7 +2011,7 @@ fixedbugs/shrd_zero_count.go	run	pass	done
 fixedbugs/splitload_pointer_compare.go	run	pass	done	
 fixedbugs/walk_bounded_overshift_empty_bound.go	run	pass	done	
 float_lit.go	run	pass	done	
-float_lit2.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":26:12): error: 'go.mulf' op operand #1 must be untyped float or 32-bit float or 64-bit float, but g...
+float_lit2.go	run	pass	done	
 float_lit3.go	errorcheck	pass	done	
 floatcmp.go	run	pass	done	
 for.go	run	pass	done	
@@ -2050,7 +2050,7 @@ index.go	skip	skip	skip	skip: upstream_skip
 index0.go	runoutput	skip	skip	skip: meta_output
 index1.go	errorcheckoutput	skip	skip	skip: meta_output
 index2.go	errorcheckoutput	skip	skip	skip: meta_output
-indirect.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":37:3): error: 'go.call_builtin' op len: expected input of type array, chan, map, slice or string. G...
+indirect.go	run	pass	done	
 indirect1.go	errorcheck	pass	done	
 init.go	errorcheck	pass	done	
 init1.go	run	xfail	typecheck	typecheck: init1.go:28: undefined: runtime.MemStats
@@ -2068,16 +2068,16 @@ inline_literal.go	run	skip	skip	skip: missing_stdlib:log
 inline_math_bits_rotate.go	errorcheck	skip	skip	skip: buildtag
 inline_sync.go	errorcheck	skip	skip	skip: buildtag
 inline_variadic.go	errorcheck	skip	skip	skip: gc_flag
-int_lit.go	run	xfail	typecheck	typecheck: int_lit.go:24: undefined: os.Exit
+int_lit.go	run	pass	done	
 intcvt.go	run	pass	done	
 interface/assertinline.go	errorcheck	skip	skip	skip: gc_flag
 interface/bigdata.go	run	pass	done	
 interface/convert.go	run	pass	done	
 interface/convert1.go	run	pass	done	
 interface/convert2.go	run	pass	done	
-interface/embed.go	run	xfail	typecheck	typecheck: embed.go:59: undefined: os.Exit
+interface/embed.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
 interface/embed1.go	rundir	xfail	typecheck	typecheck: embed1.go:9: could not import ./embed0 (package ./embed0 is not in SiGo stdlib)
-interface/embed2.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+interface/embed2.go	errorcheck	pass	done	
 interface/embed3.go	rundir	xfail	typecheck	typecheck: embed1.go:7: could not import ./embed0 (package ./embed0 is not in SiGo stdlib)
 interface/explicit.go	errorcheck	pass	done	
 interface/fail.go	run	pass	done	
@@ -2090,22 +2090,22 @@ interface/receiver1.go	errorcheck	pass	done
 interface/recursive.go	compile	pass	done	
 interface/recursive1.go	compiledir	xfail	typecheck	typecheck: recursive2.go:10: could not import ./recursive1 (package ./recursive1 is not in SiGo stdlib)
 interface/returntype.go	run	pass	done	
-interface/struct.go	run	xfail	typecheck	typecheck: struct.go:154: undefined: os.Exit
+interface/struct.go	run	pass	done	
 intrinsic.go	errorcheckandrundir	skip	skip	skip: unsupported_action:errorcheckandrundir
 intrinsic_atomic.go	errorcheck	skip	skip	skip: buildtag
-iota.go	run	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
-ken/array.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":30:18): error: 'go.call_builtin' op len: expected input of type array, chan, map, slice or string. ...
-ken/chan.go	run	xfail	typecheck	typecheck: chan.go:328: undefined: os.Exit
+iota.go	run	pass	done	
+ken/array.go	run	pass	done	
+ken/chan.go	run	pass	done	
 ken/chan1.go	run	pass	done	
 ken/complit.go	run	pass	done	
-ken/convert.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":87:16): error: 'go.negf' op operand #0 must be untyped float or 32-bit float or 64-bit float, but g...
-ken/cplx0.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":15:7): error: 'go.addc' op operand #0 must be untyped complex or complex type with 32-bit float ele...
-ken/cplx1.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":15:7): error: 'go.addc' op operand #0 must be untyped complex or complex type with 32-bit float ele...
-ken/cplx2.go	run	xfail	ssa	ssa: crash: SIGSEGV: segmentation violation
+ken/convert.go	run	pass	done	
+ken/cplx0.go	run	pass	done	
+ken/cplx1.go	run	pass	done	
+ken/cplx2.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":57:8): error: failed to legalize operation 'complex.neg': %N = "complex.neg"(%N) <{fastmath = #arith.fast...
 ken/cplx3.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-ken/cplx4.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":18:7): error: 'go.addc' op operand #0 must be untyped complex or complex type with 32-bit float ele...
-ken/cplx5.go	run	xfail	mlir_verify	mlir_verify: error: assertion "isIntOrFloat() && "only integers and floats have a bitwidth"" failed in function unsigned int mlir::Type::getIntOrFloatBit...
-ken/divconst.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: 100000 not an Int
+ken/cplx4.go	run	pass	done	
+ken/cplx5.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc(fused<#go<scope[loc("<file>":60:30) : loc("<file>":62:3)]>>["<file>":61:5]): error: failed to legalize operation '...
+ken/divconst.go	run	pass	done	
 ken/divmod.go	run	pass	done	
 ken/embed.go	run	pass	done	
 ken/for.go	run	pass	done	
@@ -2115,7 +2115,7 @@ ken/intervar.go	run	pass	done
 ken/label.go	run	pass	done	
 ken/litfun.go	run	pass	done	
 ken/mfunc.go	run	pass	done	
-ken/modconst.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: 100000 not an Int
+ken/modconst.go	run	pass	done	
 ken/ptrfun.go	run	pass	done	
 ken/ptrvar.go	run	pass	done	
 ken/range.go	run	pass	done	
@@ -2145,8 +2145,8 @@ linknameasm.go	buildrundir	skip	skip	skip: buildtag
 linkobj.go	run	skip	skip	skip: buildtag
 linkx.go	skip	skip	skip	skip: upstream_skip
 linkx_run.go	run	skip	skip	skip: buildtag
-literal.go	run	xfail	goir_lower	goir_lower: error: assertion "succeeded( ConcreteT::verifyInvariants(getDefaultDiagnosticEmitFn(ctx), args...))" failed in function static ConcreteT mli...
-literal2.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":34:19): error: 'go.call_builtin' op complex: expected floating-point operand type for operand 0 but...
+literal.go	run	pass	done	
+literal2.go	run	pass	done	
 live.go	errorcheckwithauto	skip	skip	skip: unsupported_action:errorcheckwithauto
 live1.go	compile	pass	done	
 live2.go	errorcheck	skip	skip	skip: gc_flag
@@ -2159,10 +2159,10 @@ makemap.go	errorcheck	pass	done
 makenew.go	errorcheck	pass	done	
 makeslice.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":108:43): error: 'go.alloca' op the alloca operation must return either !go.ptr or !go.ptr<'!go.name...
 mallocfin.go	run	xfail	typecheck	typecheck: mallocfin.go:55: undefined: runtime.GOMAXPROCS
-map.go	run	xfail	mlir_verify	mlir_verify: error: assertion "isIntOrFloat() && "only integers and floats have a bitwidth"" failed in function unsigned int mlir::Type::getIntOrFloatBit...
+map.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc(fused<#go<scope[loc("<file>":148:29) : loc("<file>":197:3)]>>["<file>":174:19]): error: 'go.call_builtin' op...
 map1.go	errorcheck	pass	done	
-mapclear.go	run	xfail	typecheck	typecheck: mapclear.go:27: undefined: os.Exit
-maplinear.go	run	xfail	mlir_verify	mlir_verify: error: assertion "isIntOrFloat() && "only integers and floats have a bitwidth"" failed in function unsigned int mlir::Type::getIntOrFloatBit...
+mapclear.go	run	pass	done	
+maplinear.go	run	pass	done	
 maymorestack.go	run	pass	done	
 mergemul.go	runoutput	skip	skip	skip: meta_output
 method.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: runtime error: invalid memory address or nil pointer dereference
@@ -2170,16 +2170,16 @@ method1.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 method2.go	errorcheck	pass	done	
 method3.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: runtime error: invalid memory address or nil pointer dereference
 method4.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: runtime error: invalid memory address or nil pointer dereference
-method5.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<unknown>":0:0): error: 'func.call' op operand type mismatch: expected operand type 'i32', but provided '!go.ptr<...
+method5.go	run	pass	done	
 method6.go	errorcheck	pass	done	
 method7.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
 named.go	run	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
 named1.go	errorcheck	pass	done	
 newexpr.go	run	pass	done	
 newinline.go	errorcheckwithauto	skip	skip	skip: buildtag
-nil.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":97:19): error: 'go.call_builtin' op len: expected input of type array, chan, map, slice or string. ...
+nil.go	run	pass	done	
 nilcheck.go	errorcheck	skip	skip	skip: gc_flag
-nilptr.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":106:24): error: 'go.call_builtin' op len: expected input of type array, chan, map, slice or string....
+nilptr.go	run	pass	done	
 nilptr2.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":13:10): error: 'go.insert' op using value defined outside the region
 nilptr3.go	errorcheck	skip	skip	skip: gc_flag
 nilptr4.go	build	pass	done	
@@ -2231,17 +2231,17 @@ rotate0.go	runoutput	skip	skip	skip: meta_output
 rotate1.go	runoutput	skip	skip	skip: meta_output
 rotate2.go	runoutput	skip	skip	skip: meta_output
 rotate3.go	runoutput	skip	skip	skip: meta_output
-rune.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: invalid basic type
+rune.go	compile	pass	done	
 runtime.go	errorcheck	pass	done	
 shift1.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-shift2.go	compile	xfail	ssa	ssa: error: assertion "!NodePtr->isKnownSentinel()" failed in function reference llvm::ilist_iterator<llvm::ilist_detail::node_options<mlir::Oper...
+shift2.go	compile	pass	done	
 shift3.go	run	xfail	ssa	ssa: crash: SIGSEGV: segmentation violation
 sieve.go	build	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":33:2): error: 'go.call_go' op expected type '!go.chan<!go.si, SendOnly>' for parameter 0, but got '...
 sigchld.go	run	skip	skip	skip: missing_stdlib:syscall
 simassign.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: len(callArgs) != signature.Params().Len()
 simd.go	errorcheck	skip	skip	skip: buildtag
 simd_inline.go	errorcheck	skip	skip	skip: buildtag
-sizeof.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":138:23): error: 'llvm.getelementptr' op index 1 indexing a struct is out of bounds
+sizeof.go	run	pass	done	
 slice3.go	runoutput	skip	skip	skip: meta_output
 slice3err.go	errorcheck	pass	done	
 slicecap.go	run	pass	done	
@@ -2253,10 +2253,10 @@ stackobj2.go	run	pass	done
 stackobj3.go	run	xfail	typecheck	typecheck: stackobj3.go:65: undefined: runtime.SetFinalizer
 strcopy.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
 strength.go	runoutput	skip	skip	skip: meta_output
-string_lit.go	run	xfail	typecheck	typecheck: string_lit.go:149: undefined: os.Exit
-stringrange.go	run	xfail	typecheck	typecheck: stringrange.go:69: undefined: os.Exit
+string_lit.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":47:14): error: ops with side effects not allowed in global initializers
+stringrange.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
 struct0.go	run	pass	done	
-switch.go	run	xfail	typecheck	typecheck: switch.go:398: undefined: os.Exit
+switch.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.SwitchStmt: unhandled switch comparison operand type
 switch2.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 switch3.go	errorcheck	pass	done	
 switch4.go	errorcheck	pass	done	
@@ -2328,7 +2328,7 @@ typeparam/issue23536.go	run	pass	done
 typeparam/issue376214.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":10:9): error: 'go.call_builtin' op append: expected type '!go.slice<!go.ui8>' for operand 1, but go...
 typeparam/issue39755.go	compile	pass	done	
 typeparam/issue42758.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":14:9): error: 'go.store' op value type '!go.si' is incompatible with pointer type '!go.ptr<!go.inte...
-typeparam/issue44688.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.IndexExpr: unhandled
+typeparam/issue44688.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.SelectorExpr: attempting to index non-addressable value
 typeparam/issue45547.go	compile	pass	done	
 typeparam/issue45722.go	run	skip	skip	skip: missing_stdlib:log
 typeparam/issue45738.go	compile	pass	done	
@@ -2487,7 +2487,7 @@ typeparam/issue52026.go	run	pass	done
 typeparam/issue52117.go	compiledir	pass	done	
 typeparam/issue52124.go	compile	pass	done	
 typeparam/issue52228.go	run	pass	done	
-typeparam/issue52241.go	compile	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<unknown>":0:0): error: 'func.call' op operand type mismatch: expected operand type '!go.ptr<main.Collector, !go....
+typeparam/issue52241.go	compile	pass	done	
 typeparam/issue53087.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: 0: not enough type arguments for type func[M ~map[K]V, K comparable, V any](m M) M: have 1, wan...
 typeparam/issue53254.go	compile	pass	done	
 typeparam/issue53390.go	compile	pass	done	
@@ -2555,7 +2555,7 @@ typeparam/typeswitch6.go	run	pass	done
 typeparam/typeswitch7.go	run	pass	done	
 typeparam/valimp.go	rundir	pass	done	
 typeparam/value.go	run	pass	done	
-typeswitch.go	run	xfail	typecheck	typecheck: typeswitch.go:41: undefined: os.Exit
+typeswitch.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc(fused<#go<scope[loc("<file>":70:31) : loc("<file>":93:3)]>>["<file>":88:8]): error: 'llvm.load' op result #0 must ...
 typeswitch1.go	run	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
 typeswitch2.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 typeswitch2b.go	errorcheck	pass	done	
@@ -2579,5 +2579,5 @@ wasmmemsize.go	runindir	skip	skip	skip: buildtag
 weak.go	errorcheck	pass	done	
 winbatch.go	run	skip	skip	skip: missing_stdlib:io/ioutil
 writebarrier.go	errorcheck	skip	skip	skip: gc_flag
-zerodivide.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":45:32): error: 'complex.constant' op requires attribute's element types ('f64', 'f64') to match the eleme...
+zerodivide.go	run	pass	done	
 zerosize.go	run	pass	done	
