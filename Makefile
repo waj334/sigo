@@ -117,7 +117,11 @@ endif
 # Sources
 # ----------------------------------------------------------------------------
 GO_BUILDER_SRCS      		:= $(wildcard $(ROOT_DIR)/builder/*.go)
-GO_COMPILER_SSA_SRCS 		:= $(wildcard $(ROOT_DIR)/compiler/ssa/*.go)
+GO_COMPILER_SSA_SRCS 		:= $(wildcard $(ROOT_DIR)/compiler/ssa/*.go) \
+							   $(wildcard $(ROOT_DIR)/compiler/ssa/langtest/*.go) \
+							   $(wildcard $(ROOT_DIR)/compiler/pipeline/*.go) \
+							   $(wildcard $(ROOT_DIR)/compiler/check/*.go) \
+							   $(wildcard $(ROOT_DIR)/internal/goroot/*.go)
 GO_CMD_SIGOC_SRCS    		:= $(wildcard $(ROOT_DIR)/cmd/sigoc/*.go)
 GO_SRCS 					:= $(GO_BUILDER_SRCS) $(GO_COMPILER_SSA_SRCS) $(GO_CMD_SIGOC_SRCS)
 
@@ -179,7 +183,9 @@ endef
 # Top-level targets
 # ----------------------------------------------------------------------------
 .PHONY: all sigo debug release env clean clean-sigo \
-        ssa_test build-tests run-tests test clean-tests
+        ssa_test build-tests run-tests test clean-tests \
+        test-lang test-lang-typecheck test-lang-ssa test-lang-lower test-lang-run \
+        test-lang-update test-lang-run-update
 
 all: sigo
 
@@ -229,8 +235,59 @@ ifeq ($(DEBUG),1)
 	dlv --listen=:2346 --headless=true --api-version=2 --accept-multiclient \
 		exec --wd=$(ROOT_DIR)/compiler/ssa $(ABS_SSA_TEST_EXE) -- -tests=$(TESTS)
 else
-	cd ./compiler/ssa && $(ABS_SSA_TEST_EXE) -tests=$(TESTS)
+	cd ./compiler/ssa && PATH="$(GOIR_INSTALL_DIR)/bin:$(LLVM_PREFIX)/bin:$(PATH)" $(ABS_SSA_TEST_EXE) -tests=$(TESTS)
 endif
+	go test ./compiler/ssa/langtest
+
+# ----------------------------------------------------------------------------
+# Go language parity suite ($GOROOT/test)
+#
+#   make test-lang                    # STAGE (default: lower), all suites
+#   make test-lang-typecheck          # parse + type check + errorcheck only
+#   make test-lang-ssa                # ... + SSA/GoIR generation + MLIR verify
+#   make test-lang-lower              # ... + GoIR lowering + LLVM IR verify
+#   make test-lang-run                # ... + build with sigoc and run in QEMU
+#   make test-lang-update             # refresh langtest/baseline-lower.tsv + PARITY-lower.md
+#   make test-lang-run-update         # refresh langtest/baseline-run.tsv + PARITY-run.md
+#
+# Options: SUITE=ken,chan  FILTER=closure  JOBS=8  LANG_ARGS="-lang-v ..."
+# Tests are read from $(go env GOROOT)/test (override: GO_TEST_DIR=...).
+# The run stage needs bin/sigoc, qemu-system-arm (or QEMU_SYSTEM_ARM=...) and
+# the chip checkout at ../chip (or SIGO_CHIP_DIR=...).
+# ----------------------------------------------------------------------------
+STAGE       ?= lower
+SUITE       ?=
+FILTER      ?=
+JOBS        ?= 0
+GO_TEST_DIR ?=
+LANG_ARGS   ?=
+
+define run-lang
+	cd ./compiler/ssa && $(ABS_SSA_TEST_EXE) -test.run='^TestGoLanguageSuite$$' -test.timeout=0 -lang \
+		-lang-stage=$(1) -lang-suite=$(SUITE) -lang-filter=$(FILTER) -lang-jobs=$(JOBS) \
+		$(if $(GO_TEST_DIR),-lang-dir=$(GO_TEST_DIR)) $(2) $(LANG_ARGS)
+endef
+
+test-lang: build-tests
+	$(call run-lang,$(STAGE))
+
+test-lang-typecheck: build-tests
+	$(call run-lang,typecheck)
+
+test-lang-ssa: build-tests
+	$(call run-lang,ssa)
+
+test-lang-lower: build-tests
+	$(call run-lang,lower)
+
+test-lang-run: build-tests sigo
+	$(call run-lang,run)
+
+test-lang-update: build-tests
+	$(call run-lang,lower,-lang-update)
+
+test-lang-run-update: build-tests sigo
+	$(call run-lang,run,-lang-update)
 
 clean-tests:
 	rm -f $(SSA_TEST_EXE)
