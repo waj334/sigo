@@ -327,11 +327,14 @@ func (p *connPool) closeSlotLocked(i int) {
 	}
 }
 
-// nowMs returns the current millisecond tick used for idle-TTL bookkeeping.
+var poolEpoch = time.Now()
+
+// nowMs returns the current monotonic millisecond tick used for idle-TTL
+// bookkeeping.
 //
 // uint32 wraps every ~49 days. Subtraction in the wrapped domain is
 // correct as long as the difference being measured is much smaller than
 // the wrap period, which idle TTLs trivially satisfy.
 func nowMs() uint32 {
-	return uint32(time.Now().UnixMilli())
+	return uint32(time.Since(poolEpoch) / time.Millisecond)
 }

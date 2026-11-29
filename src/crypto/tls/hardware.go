@@ -1,6 +1,9 @@
 package tls
 
-import "sync"
+import (
+	"sync"
+	"time"
+)
 
 // KeyAlgorithm identifies the cryptographic algorithm of a hardware-backed Signer.
 type KeyAlgorithm uint8
@@ -142,10 +145,13 @@ func currentUnixTime() int64 {
 		fn = timeSource
 	}
 	hooksMu.Unlock()
-	if fn == nil {
-		return 0
+	if fn != nil {
+		return fn()
 	}
-	return fn()
+	if time.WallClockSynced() {
+		return time.Now().Unix()
+	}
+	return 0
 }
 
 func pushTimeOverride(fn func() int64) uint64 {

@@ -17,7 +17,7 @@ func runTimer(t *Timer, dur uint64) {
 	}
 	if atomic.LoadUint32(&t.stopped) == 0 {
 		select {
-		case t.c <- Time{t: nanotime()}:
+		case t.c <- nowFromMono(nanotime()):
 		default:
 		}
 	}

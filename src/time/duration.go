@@ -15,11 +15,17 @@ const (
 type Duration int64
 
 func Since(t Time) Duration {
-	return Duration(int64(Now().t) - int64(t.t))
+	if t.hasMono {
+		return Duration(int64(nanotime()) - int64(t.mono))
+	}
+	return Now().Sub(t)
 }
 
 func Until(t Time) Duration {
-	return Duration(int64(t.t) - int64(Now().t))
+	if t.hasMono {
+		return Duration(int64(t.mono) - int64(nanotime()))
+	}
+	return t.Sub(Now())
 }
 
 func (d Duration) Abs() Duration {
@@ -34,7 +40,7 @@ func (d Duration) Hours() float64 {
 }
 
 func (d Duration) Microseconds() int64 {
-	return int64(d / Hour)
+	return int64(d / Microsecond)
 }
 
 func (d Duration) Milliseconds() int64 {
@@ -42,7 +48,7 @@ func (d Duration) Milliseconds() int64 {
 }
 
 func (d Duration) Minutes() float64 {
-	return float64(d) / float64(Millisecond)
+	return float64(d) / float64(Minute)
 }
 
 func (d Duration) Nanoseconds() int64 {

@@ -219,7 +219,7 @@ func timerLoop() {
 				// Non-blocking send: drop the tick if the receiver hasn't
 				// consumed the previous one (standard Go Ticker behavior).
 				select {
-				case curr.c <- Time{t: now}:
+				case curr.c <- nowFromMono(now):
 				default:
 				}
 

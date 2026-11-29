@@ -15,7 +15,6 @@ import (
 	"nonstandard"
 	"os"
 	"sync"
-	"time"
 	"unsafe"
 )
 
@@ -129,9 +128,12 @@ func tlsCurrentTime() int64 {
 	return currentUnixTime()
 }
 
+//sigo:extern tlsNanotime runtime.nanotime
+func tlsNanotime() uint64
+
 //go:export tlsMonotonicMs sigo_tls_go_ms_time
 func tlsMonotonicMs() int64 {
-	return time.Now().UnixNano() / 1_000_000
+	return int64(tlsNanotime() / 1_000_000)
 }
 
 //go:export tlsOpaqueSign sigo_tls_go_opaque_sign
