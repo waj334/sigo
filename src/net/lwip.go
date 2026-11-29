@@ -654,33 +654,62 @@ func (pcb *udpControlBlock) Recv(fn unsafe.Pointer, arg unsafe.Pointer) {
 	C.udp_recv(pcb.raw(), fn, arg)
 }
 
+func newUDPPacketBuffer(data []byte) (*packetBuffer, error) {
+	if len(data) > 0xffff {
+		return nil, errIllegalArgument
+	}
+	p := newPacketBuffer(packetBufferLayerTransport, uint16(len(data)), packetBufferTypeRam)
+	if p == nil {
+		return nil, errMem
+	}
+	if len(data) > 0 {
+		if err := p.Take(unsafe.Pointer(&data[0]), uint16(len(data))); err != errOk {
+			p.Free()
+			return nil, err
+		}
+	}
+	return p, nil
+}
+
 func (pcb *udpControlBlock) SendToIf(data []byte, dest *ipAddr, destPort uint16, netif *netif) error {
-	p := newPacketBufferFrom(data, packetBufferTypeRef)
-	err := unwrapLwipError(
+	p, err := newUDPPacketBuffer(data)
+	if err != nil {
+		return err
+	}
+	err = unwrapLwipError(
 		lwipError(C.udp_sendto_if(pcb.raw(), p.raw(), dest.raw(), destPort, netif.raw())))
 	p.Free()
 	return err
 }
 
 func (pcb *udpControlBlock) SendToIfSrc(data []byte, dest *ipAddr, destPort uint16, netif *netif, srcIp *ipAddr) error {
-	p := newPacketBufferFrom(data, packetBufferTypeRef)
-	err := unwrapLwipError(
+	p, err := newUDPPacketBuffer(data)
+	if err != nil {
+		return err
+	}
+	err = unwrapLwipError(
 		lwipError(C.udp_sendto_if_src(pcb.raw(), p.raw(), dest.raw(), destPort, netif.raw(), srcIp.raw())))
 	p.Free()
 	return err
 }
 
 func (pcb *udpControlBlock) Sendto(data []byte, ipaddr *ipAddr, port uint16) error {
-	p := newPacketBufferFrom(data, packetBufferTypeRef)
-	err := unwrapLwipError(
+	p, err := newUDPPacketBuffer(data)
+	if err != nil {
+		return err
+	}
+	err = unwrapLwipError(
 		lwipError(C.udp_sendto(pcb.raw(), p.raw(), ipaddr.raw(), uint16(port))))
 	p.Free()
 	return err
 }
 
 func (pcb *udpControlBlock) Send(data []byte) error {
-	p := newPacketBufferFrom(data, packetBufferTypeRef)
-	err := unwrapLwipError(
+	p, err := newUDPPacketBuffer(data)
+	if err != nil {
+		return err
+	}
+	err = unwrapLwipError(
 		lwipError(C.udp_send(pcb.raw(), p.raw())))
 	p.Free()
 	return err

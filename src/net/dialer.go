@@ -254,11 +254,17 @@ func (d *Dialer) DialUDP(network string, laddr, raddr *UDPAddr) (*UDPConn, error
 		return nil, errors.New("net: nil remote address")
 	}
 
+	if _, _, expired := d.deadlineTimeout(); expired {
+		return nil, errDeadlineExceeded
+	}
+
 	conn := &UDPConn{
-		rxBuf:      make(chan []byte, 8),
-		rxErr:      make(chan error, 1),
-		remoteAddr: raddr,
-		localAddr:  laddr,
+		rxBuf:           make(chan []byte, 8),
+		rxErr:           make(chan error, 1),
+		readDeadlineCh:  make(chan struct{}),
+		writeDeadlineCh: make(chan struct{}),
+		remoteAddr:      raddr,
+		localAddr:       laddr,
 	}
 
 	var dialErr error
@@ -286,7 +292,10 @@ func (d *Dialer) DialUDP(network string, laddr, raddr *UDPAddr) (*UDPConn, error
 		// Connect sets the default remote address for Send().
 		rip := newIP4Addr(raddr.IP[0], raddr.IP[1], raddr.IP[2], raddr.IP[3])
 		if err := pcb.Connect(&rip, uint16(raddr.Port)); err != nil {
+			pcb.Recv(nil, nil)
 			pcb.Remove()
+			conn.pcb = nil
+			conn.closed = true
 			dialErr = errors.New("net: connect failed: " + err.Error())
 			return
 		}

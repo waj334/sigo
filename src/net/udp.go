@@ -2,7 +2,7 @@ package net
 
 import "C"
 import (
-	"errors"
+	"sync"
 	"time"
 	"unsafe"
 )
@@ -13,46 +13,111 @@ type UDPConn struct {
 	pcb        *udpControlBlock
 	rxBuf      chan []byte
 	rxErr      chan error
-	pending    []byte
+	readErr    error
 	closed     bool
 	localAddr  *UDPAddr
 	remoteAddr *UDPAddr
+
+	// Deadlines and change-notification channels, matching TCPConn.
+	deadlineMu      sync.Mutex
+	readDeadline    time.Time
+	writeDeadline   time.Time
+	readDeadlineCh  chan struct{}
+	writeDeadlineCh chan struct{}
+}
+
+func (conn *UDPConn) readDeadlineState() (time.Time, <-chan struct{}) {
+	conn.deadlineMu.Lock()
+	d := conn.readDeadline
+	ch := conn.readDeadlineCh
+	if ch == nil {
+		ch = make(chan struct{})
+		conn.readDeadlineCh = ch
+	}
+	conn.deadlineMu.Unlock()
+	return d, ch
+}
+
+func (conn *UDPConn) writeDeadlineState() (time.Time, <-chan struct{}) {
+	conn.deadlineMu.Lock()
+	d := conn.writeDeadline
+	ch := conn.writeDeadlineCh
+	if ch == nil {
+		ch = make(chan struct{})
+		conn.writeDeadlineCh = ch
+	}
+	conn.deadlineMu.Unlock()
+	return d, ch
 }
 
 func (conn *UDPConn) Read(b []byte) (n int, err error) {
-	if len(conn.pending) > 0 {
-		n := copy(b, conn.pending)
-		conn.pending = conn.pending[n:]
-		return n, nil
-	}
-
-	// Same drain-order rule as TCPConn.Read: when a datagram and an error
-	// are both pending, deliver the data first instead of letting select
-	// pick randomly.
-	select {
-	case data := <-conn.rxBuf:
-		n := copy(b, data)
-		if n < len(data) {
-			conn.pending = data[n:]
+	for {
+		deadline, deadlineCh := conn.readDeadlineState()
+		var rem time.Duration
+		if !deadline.IsZero() {
+			rem = time.Until(deadline)
+			if rem <= 0 {
+				return 0, errDeadlineExceeded
+			}
 		}
-		return n, nil
-	default:
-	}
 
-	select {
-	case data := <-conn.rxBuf:
-		n := copy(b, data)
-		if n < len(data) {
-			conn.pending = data[n:]
+		if conn.readErr != nil {
+			return 0, conn.readErr
 		}
-		return n, nil
-	case err := <-conn.rxErr:
-		return 0, err
+
+		// Deliver any already-queued datagram before blocking or reporting
+		// a pending error. Each Read consumes one datagram.
+		select {
+		case data := <-conn.rxBuf:
+			return copy(b, data), nil
+		default:
+		}
+
+		var ticker *time.Ticker
+		var timerC <-chan time.Time
+		if !deadline.IsZero() {
+			ticker = time.NewTicker(rem)
+			timerC = ticker.C
+		}
+
+		select {
+		case data := <-conn.rxBuf:
+			if ticker != nil {
+				ticker.Stop()
+			}
+			return copy(b, data), nil
+		case err := <-conn.rxErr:
+			if ticker != nil {
+				ticker.Stop()
+			}
+			conn.readErr = err
+			return 0, err
+		case <-timerC:
+			ticker.Stop()
+			// Re-check in case the deadline was extended or cleared concurrently.
+			d, _ := conn.readDeadlineState()
+			if !d.IsZero() && time.Until(d) <= 0 {
+				return 0, errDeadlineExceeded
+			}
+		case <-deadlineCh:
+			if ticker != nil {
+				ticker.Stop()
+			}
+		}
 	}
 }
 
 func (conn *UDPConn) Write(b []byte) (n int, err error) {
+	deadline, _ := conn.writeDeadlineState()
+	if !deadline.IsZero() && time.Until(deadline) <= 0 {
+		return 0, errDeadlineExceeded
+	}
+
 	queueOperation(func() {
+		if conn.closed || conn.pcb == nil {
+			err = ErrClosed
+			return
+		}
 		err = conn.pcb.Send(b)
 		if err == nil {
 			n = len(b)
@@ -62,12 +127,24 @@ func (conn *UDPConn) Write(b []byte) (n int, err error) {
 }
 
 func (conn *UDPConn) Close() error {
-	var err error
 	queueOperation(func() {
+		if conn.pcb == nil {
+			conn.closed = true
+			return
+		}
+		conn.pcb.Recv(nil, nil)
 		conn.pcb.Remove()
+		conn.pcb = nil
 		conn.closed = true
 	})
-	return err
+
+	// Wake any reader parked waiting for a datagram.
+	select {
+	case conn.rxErr <- ErrClosed:
+	default:
+	}
+
+	return nil
 }
 
 func (conn *UDPConn) LocalAddr() Addr {
@@ -85,15 +162,41 @@ func (conn *UDPConn) RemoteAddr() Addr {
 }
 
 func (conn *UDPConn) SetDeadline(t time.Time) error {
-	return errors.New("net: deadlines not implemented")
+	conn.deadlineMu.Lock()
+	conn.readDeadline = t
+	conn.writeDeadline = t
+	if conn.readDeadlineCh != nil {
+		close(conn.readDeadlineCh)
+	}
+	conn.readDeadlineCh = make(chan struct{})
+	if conn.writeDeadlineCh != nil {
+		close(conn.writeDeadlineCh)
+	}
+	conn.writeDeadlineCh = make(chan struct{})
+	conn.deadlineMu.Unlock()
+	return nil
 }
 
 func (conn *UDPConn) SetReadDeadline(t time.Time) error {
-	return errors.New("net: deadlines not implemented")
+	conn.deadlineMu.Lock()
+	conn.readDeadline = t
+	if conn.readDeadlineCh != nil {
+		close(conn.readDeadlineCh)
+	}
+	conn.readDeadlineCh = make(chan struct{})
+	conn.deadlineMu.Unlock()
+	return nil
 }
 
 func (conn *UDPConn) SetWriteDeadline(t time.Time) error {
-	return errors.New("net: deadlines not implemented")
+	conn.deadlineMu.Lock()
+	conn.writeDeadline = t
+	if conn.writeDeadlineCh != nil {
+		close(conn.writeDeadlineCh)
+	}
+	conn.writeDeadlineCh = make(chan struct{})
+	conn.deadlineMu.Unlock()
+	return nil
 }
 
 //go:export udpRecvCallback udp_recv_callback
@@ -103,9 +206,17 @@ func udpRecvCallback(arg unsafe.Pointer, pcb *udpControlBlock, pbuf *packetBuffe
 		return
 	}
 
-	buf := make([]byte, pbuf.TotalLen())
-	pbuf.CopyPartial(unsafe.Pointer(&buf[0]), pbuf.TotalLen(), 0)
+	length := pbuf.TotalLen()
+	buf := make([]byte, length)
+	if length > 0 {
+		pbuf.CopyPartial(unsafe.Pointer(&buf[0]), length, 0)
+	}
 	pbuf.Free()
 
-	conn.rxBuf <- buf
+	// Never block the Poll goroutine; UDP is unreliable, so drop if the
+	// receiver queue is full.
+	select {
+	case conn.rxBuf <- buf:
+	default:
+	}
 }
