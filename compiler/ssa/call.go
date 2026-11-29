@@ -241,88 +241,7 @@ func (b *Builder) extractCallOpArgs(ctx context.Context, expr *ast.CallExpr) cal
 							}
 						}
 
-						var recvArg mlir.ValueLike
-
-						// For promoted methods (sel.Index() has > 1 element),
-						// navigate through embedded fields to reach the effective
-						// receiver. The last element is the method index; the
-						// preceding elements are field indices.
-						indices := sel.Index()
-						if len(indices) > 1 {
-							// Start with the address of the outer struct.
-							basePtr := b.addressOf(ctx, Fun.X, location)
-							currentType := sel.Recv()
-
-							// Walk through field indices (all but last = method index).
-							for _, fieldIdx := range indices[:len(indices)-1] {
-								if isPointer(currentType) {
-									// Load through pointer.
-									ptrType := b.GetType(ctx, currentType)
-									basePtr = b.emitLoad(ctx, basePtr, ptrType, location)
-									currentType = currentType.(*types.Pointer).Elem()
-								}
-
-								structType := baseStructTypeOf(currentType)
-								fieldType := structType.Field(fieldIdx).Type()
-								fieldPtrType := b.pointerOf(ctx, fieldType)
-
-								// GEP to the struct field.
-								gepOp := goir.NewGepOperation(b.ctx,
-									basePtr, b.GetType(ctx, structType),
-									[]int{0, fieldIdx}, nil, []bool{false, false},
-									fieldPtrType, location)
-								appendOperation(ctx, gepOp)
-								basePtr = resultOf(gepOp).AsValue()
-								currentType = fieldType
-							}
-
-							// Now basePtr points to the field that declares the method.
-							// Apply the same pointer/non-pointer logic as for direct methods.
-							sigRecvType := baseType(signature.Recv().Type())
-							if isPointer(currentType) {
-								// The field is a pointer type (e.g., *canonMap).
-								// Load it to get the actual pointer value.
-								ptrType := b.GetType(ctx, currentType)
-								loaded := b.emitLoad(ctx, basePtr, ptrType, location)
-								if isPointer(sigRecvType) {
-									recvArg = loaded
-								} else {
-									recvArg = b.NewTempValue(loaded).Load(ctx, location)
-								}
-							} else {
-								if isPointer(sigRecvType) {
-									recvArg = basePtr
-								} else {
-									loadType := b.GetType(ctx, currentType)
-									recvArg = b.emitLoad(ctx, basePtr, loadType, location)
-								}
-							}
-						} else {
-							// Direct method (not promoted through embedding).
-							exprType := baseType(recvT)
-							sigRecvType := baseType(signature.Recv().Type())
-							if isPointer(exprType) {
-								// The expression yields *T
-								if isPointer(sigRecvType) {
-									// signature wants *T: use directly
-									recvArg = b.emitExpr(ctx, Fun.X)[0]
-								} else {
-									// signature wants T: load
-									ptr := b.emitExpr(ctx, Fun.X)[0]
-									recvArg = b.NewTempValue(ptr).Load(ctx, location)
-								}
-							} else {
-								// The expression yields T
-								addr := b.addressOf(ctx, Fun.X, location)
-								if isPointer(sigRecvType) {
-									// signature wants *T: pass address
-									recvArg = addr
-								} else {
-									// signature wants T: load
-									recvArg = b.NewTempValue(addr).Load(ctx, location)
-								}
-							}
-						}
+						recvArg, _ := b.emitMethodReceiver(ctx, Fun.X, sel, recvT, signature, location)
 
 						// Append the receiver value to the argument list.
 						call.args = append(call.args, recvArg)
@@ -1162,4 +1081,87 @@ func resolveTypeParams(ctx context.Context, callExpr *ast.CallExpr, info *types.
 	}
 
 	return mapping
+}
+
+// emitMethodReceiver evaluates the receiver argument for calling (or binding,
+// for method values) the method selected by sel on X. It follows embedded
+// fields for promoted methods and takes the address of, or loads through, the
+// receiver so that it matches the method's declared receiver type. recvT is
+// sel.Recv() with any type parameters resolved. It returns the receiver value
+// and its Go type.
+func (b *Builder) emitMethodReceiver(ctx context.Context, X ast.Expr, sel *types.Selection, recvT types.Type,
+	signature *types.Signature, location mlir.LocationLike) (mlir.ValueLike, types.Type) {
+	sigRecvType := baseType(signature.Recv().Type())
+	wantsPtr := isPointer(sigRecvType)
+
+	// For promoted methods (sel.Index() has > 1 element), navigate through
+	// embedded fields to reach the effective receiver. The last element is the
+	// method index; the preceding elements are field indices.
+	indices := sel.Index()
+	if len(indices) > 1 {
+		// Start with the address of the outer struct.
+		basePtr := b.addressOf(ctx, X, location)
+		currentType := sel.Recv()
+
+		// Walk through field indices (all but last = method index).
+		for _, fieldIdx := range indices[:len(indices)-1] {
+			if isPointer(currentType) {
+				// Load through pointer.
+				ptrType := b.GetType(ctx, currentType)
+				basePtr = b.emitLoad(ctx, basePtr, ptrType, location)
+				currentType = currentType.(*types.Pointer).Elem()
+			}
+
+			structType := baseStructTypeOf(currentType)
+			fieldType := structType.Field(fieldIdx).Type()
+			fieldPtrType := b.pointerOf(ctx, fieldType)
+
+			// GEP to the struct field.
+			gepOp := goir.NewGepOperation(b.ctx,
+				basePtr, b.GetType(ctx, structType),
+				[]int{0, fieldIdx}, nil, []bool{false, false},
+				fieldPtrType, location)
+			appendOperation(ctx, gepOp)
+			basePtr = resultOf(gepOp).AsValue()
+			currentType = fieldType
+		}
+
+		// basePtr now points to the field that declares the method.
+		if isPointer(currentType) {
+			// The field is a pointer type (e.g., *canonMap). Load it to get
+			// the actual pointer value.
+			ptrType := b.GetType(ctx, currentType)
+			loaded := b.emitLoad(ctx, basePtr, ptrType, location)
+			if wantsPtr {
+				return loaded, currentType
+			}
+			elemType := baseType(currentType).(*types.Pointer).Elem()
+			return b.NewTempValue(loaded).Load(ctx, location), elemType
+		}
+		if wantsPtr {
+			return basePtr, types.NewPointer(currentType)
+		}
+		return b.emitLoad(ctx, basePtr, b.GetType(ctx, currentType), location), currentType
+	}
+
+	// Direct method (not promoted through embedding).
+	if exprType := baseType(recvT); isPointer(exprType) {
+		// The expression yields *T.
+		ptr := b.emitExpr(ctx, X)[0]
+		if wantsPtr {
+			// The method wants *T: use it directly.
+			return ptr, recvT
+		}
+		// The method wants T: load.
+		return b.NewTempValue(ptr).Load(ctx, location), exprType.(*types.Pointer).Elem()
+	}
+
+	// The expression yields T.
+	addr := b.addressOf(ctx, X, location)
+	if wantsPtr {
+		// The method wants *T: pass the address.
+		return addr, types.NewPointer(recvT)
+	}
+	// The method wants T: load.
+	return b.NewTempValue(addr).Load(ctx, location), recvT
 }

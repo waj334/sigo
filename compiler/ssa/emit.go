@@ -1116,11 +1116,14 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 				}
 			}
 
-			// Collect argument types for the thunk. This will just be the receiver.
-			argTypes := []types.Type{sel.Recv()}
+			// Evaluate the receiver as the method expects it: &x for a
+			// pointer method on an addressable value, *p for a value method
+			// through a pointer, and through embedded fields for promoted
+			// methods.
+			receiverValue, receiverType := b.emitMethodReceiver(ctx, expr.X, sel, recvT, signature, location)
 
-			// Evaluate the receiver value.
-			receiverValue := b.emitExpr(ctx, expr.X)[0]
+			// Collect argument types for the thunk. This will just be the receiver.
+			argTypes := []types.Type{receiverType}
 
 			// Create the argument pack.
 			argsValue, argsType, argsPtrType := b.createArgumentPack(ctx, []mlir.ValueLike{receiverValue}, argTypes, location)
