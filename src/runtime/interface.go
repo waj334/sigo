@@ -25,11 +25,6 @@ func interfaceAssert(X _interface, T *_type, hasOk bool) (result unsafe.Pointer,
 		panic(err)
 	}
 
-	// No load is necessary if the interface is already of the correct type.
-	if X.valueT == T {
-		return X.value, false, true
-	}
-
 	// No load is necessary if the value is a pointer type — the interface
 	// value slot holds the pointer directly rather than a pointer-to-value.
 	// This covers *T, unsafe.Pointer, and any type stored by reference
@@ -125,7 +120,7 @@ func interfaceCompareTo(X _interface, otherType *_type, otherValue unsafe.Pointe
 				}
 			}
 			return true
-		case Map, Slice, Func:
+		case Map, Slice, kindFunc:
 			panic("runtime error: comparing uncomparable type")
 		}
 	}
@@ -202,7 +197,7 @@ func fieldEqual(T *_type, a, b unsafe.Pointer) bool {
 			}
 		}
 		return true
-	case Map, Slice, Func:
+	case Map, Slice, kindFunc:
 		panic("runtime error: comparing uncomparable type")
 	}
 	return false
@@ -233,29 +228,14 @@ func interfaceLookUp(i _interface, id uint32) (receiver, result unsafe.Pointer) 
 
 	for _, method := range elementType.methods {
 		if method.id == id {
-			sig := method.signature
-
-			switch {
-			case i.valueT.kind == Pointer && sig.receiverType.kind != Pointer:
-				// Interface holds *T, method wants T.
-				// Dereference to get pointer to the actual value.
-				receiver = *(*unsafe.Pointer)(i.value)
-
-			case i.valueT.kind != Pointer && sig.receiverType.kind != Pointer:
-				// Interface holds T, method wants T.
-				// i.value already points to the boxed value.
-				receiver = i.value
-
-			case i.valueT.kind != Pointer && sig.receiverType.kind == Pointer:
-				// Interface holds T, method wants *T.
-				// -> Pass pointer to boxed value.
-				receiver = i.value
-
-			case i.valueT.kind == Pointer && sig.receiverType.kind == Pointer:
-				// Interface holds *T, method wants *T.
-				// -> Pass as-is.
-				receiver = i.value
-			}
+			// The receiver is passed as a pointer to the receiver value
+			// (the call loads it for a value method):
+			//   - the interface holds *T: the value slot is the pointer
+			//     itself, which points at the T a value method needs, and
+			//     is the receiver a pointer method needs;
+			//   - the interface holds T: the value slot points at the boxed
+			//     T, which serves both value and pointer methods.
+			receiver = i.value
 
 			return receiver, method.funcPtr
 		}

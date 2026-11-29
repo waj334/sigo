@@ -154,6 +154,11 @@ func mapResize(m _map) {
 }
 
 func mapDelete(m _map, key unsafe.Pointer) {
+	if m.state == nil || len(m.state.data) == 0 {
+		// Deleting from a nil map is a no-op.
+		return
+	}
+
 	// Calculate hash of the key
 	keyHash := mapKeyHash(key, m.keyType)
 
@@ -164,12 +169,13 @@ func mapDelete(m _map, key unsafe.Pointer) {
 	// Perform key lookup
 	var last *mapEntry
 	for entry := *bucket; entry != nil; entry = entry.next {
-		if entry.hash == keyHash {
+		if entry.hash == keyHash && fieldEqual(m.keyType, entry.key, key) {
 			if entry == *bucket {
 				*bucket = entry.next
 			} else {
 				last.next = entry.next
 			}
+			m.state.size--
 			return
 		}
 		last = entry
@@ -190,58 +196,93 @@ func mapLookup(m _map, key unsafe.Pointer) (unsafe.Pointer, bool) {
 }
 
 func _mapLookup(m _map, K unsafe.Pointer) *mapEntry {
+	if m.state == nil || len(m.state.data) == 0 {
+		// Lookups in a nil map find nothing.
+		return nil
+	}
 	keyHash := mapKeyHash(K, m.keyType)
 	bucketIdx := keyHash % uint64(len(m.state.data))
 	bucket := m.state.data[bucketIdx]
 
 	for entry := bucket; entry != nil; entry = entry.next {
-		compareResult := false
-		if entry.hash == keyHash {
-			// Compare the key values just in-case there is a collision with the hash
-			switch m.keyType.kind {
-			case String:
-				// Hash the string's backing array
-				lhs := (*_string)(K)
-				rhs := (*_string)(entry.key)
-				compareResult = stringCompare(*lhs, *rhs)
-
-			//case Interface:
-			// TODO: Require the comparison operator for the underlying concrete value type
-			case Array:
-				arrayType := (*_arrayTypeData)(m.keyType.data)
-				// Hash the array's memory as-is
-				arraySize := uintptr(arrayType.elementType.size) * uintptr(arrayType.length)
-				compareResult = memcmp(entry.key, K, arraySize) == 0
-			default:
-				compareResult = memcmp(entry.key, K, uintptr(m.keyType.size)) == 0
-			}
-
-			if compareResult {
-				return entry
-			}
+		// Compare the keys too, in case of a hash collision.
+		if entry.hash == keyHash && fieldEqual(m.keyType, entry.key, K) {
+			return entry
 		}
 	}
 	return nil
 }
 
-func mapKeyHash(K unsafe.Pointer, T *_type) (result uint64) {
-	// Hash the key based on the key's type
+// mapKeyHash hashes the map key stored at K, of type T, such that equal keys
+// (as compared by fieldEqual) have equal hashes.
+func mapKeyHash(K unsafe.Pointer, T *_type) uint64 {
+	return keyHash(fnvBasis, K, T)
+}
+
+// keyHash folds the value of type T stored at p into hash h.
+func keyHash(h uint64, p unsafe.Pointer, T *_type) uint64 {
 	switch T.kind {
 	case String:
-		// Hash the string's backing array
-		str := (*_string)(K)
-		result = computeFnv(str.array, uintptr(str.len))
-	//case Interface:
-	// TODO: Require the comparison operator for the underlying concrete value type
+		s := (*_string)(p)
+		return fnvAdd(h, s.array, uintptr(s.len))
+	case Float32:
+		if *(*float32)(p) == 0 {
+			// +0 and -0 are equal keys.
+			return fnvByte(h, 0)
+		}
+	case Float64:
+		if *(*float64)(p) == 0 {
+			return fnvByte(h, 0)
+		}
+	case Complex64:
+		c := (*[2]float32)(p)
+		h = keyHash(h, unsafe.Pointer(&c[0]), floatType32())
+		return keyHash(h, unsafe.Pointer(&c[1]), floatType32())
+	case Complex128:
+		c := (*[2]float64)(p)
+		h = keyHash(h, unsafe.Pointer(&c[0]), floatType64())
+		return keyHash(h, unsafe.Pointer(&c[1]), floatType64())
+	case Chan:
+		// Channels are equal if they share state.
+		state := (*_channel)(p).state
+		return fnvAdd(h, unsafe.Pointer(&state), unsafe.Sizeof(state))
+	case Interface:
+		// Hash the dynamic value. Pointer-kind values are held in the value
+		// slot itself; others are boxed.
+		i := (*_interface)(p)
+		if i.valueT == nil {
+			return fnvByte(h, 0)
+		}
+		if i.valueT.kind == Pointer || i.valueT.kind == UnsafePointer {
+			v := i.value
+			return fnvAdd(h, unsafe.Pointer(&v), unsafe.Sizeof(v))
+		}
+		return keyHash(h, i.value, i.valueT)
 	case Array:
-		arrayType := (*_arrayTypeData)(T.data)
-		// Hash the array's memory as-is
-		result = computeFnv(K, uintptr(arrayType.elementType.size)*uintptr(arrayType.length))
-	default:
-		result = computeFnv(K, uintptr(T.size))
+		ad := arrayTypeData(T)
+		for i := uintptr(0); i < uintptr(ad.length); i++ {
+			h = keyHash(h, unsafe.Add(p, i*ad.elementType.size), ad.elementType)
+		}
+		return h
+	case Struct:
+		// Hash field by field, skipping padding.
+		sd := structTypeData(T)
+		for i := range sd.fields {
+			f := &sd.fields[i]
+			h = keyHash(h, unsafe.Add(p, f.offset), f.dataType)
+		}
+		return h
+	case Map, Slice, kindFunc:
+		panic("runtime error: hash of unhashable type")
 	}
-	return
+	return fnvAdd(h, p, T.size)
 }
+
+var float32Type = _type{size: 4, kind: Float32}
+var float64Type = _type{size: 8, kind: Float64}
+
+func floatType32() *_type { return &float32Type }
+func floatType64() *_type { return &float64Type }
 
 type _mapIterator struct {
 	m      _map

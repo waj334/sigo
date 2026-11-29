@@ -16,3 +16,16 @@ func computeFnv(ptr unsafe.Pointer, size uintptr) uint64 {
 	}
 	return hash
 }
+
+// fnvAdd folds size bytes at ptr into the FNV hash h.
+func fnvAdd(h uint64, ptr unsafe.Pointer, size uintptr) uint64 {
+	for i := uintptr(0); i < size; i++ {
+		h = (h * fnvPrime) ^ uint64(*(*byte)(unsafe.Add(ptr, i)))
+	}
+	return h
+}
+
+// fnvByte folds b into the FNV hash h.
+func fnvByte(h uint64, b byte) uint64 {
+	return (h * fnvPrime) ^ uint64(b)
+}
