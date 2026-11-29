@@ -3,14 +3,14 @@
 235.go	run	pass	done	
 64bit.go	runoutput	skip	skip	skip: meta_output
 alg.go	build	pass	done	
-alias.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+alias.go	errorcheck	pass	done	
 alias1.go	run	pass	done	
 alias2.go	errorcheck	pass	done	
 alias3.go	rundir	skip	skip	skip: missing_stdlib:go/build
 align.go	run	pass	done	
 append.go	run	pass	done	
 append1.go	errorcheck	pass	done	
-args.go	run	xfail	typecheck	typecheck: args.go:14: undefined: os.Args
+args.go	run	pass	done	
 armimm.go	run	pass	done	
 asmhdr.go	buildrundir	skip	skip	skip: unsupported_action:buildrundir
 assign.go	errorcheck	pass	done	
@@ -18,22 +18,22 @@ assign1.go	errorcheck	pass	done
 atomicload.go	run	pass	done	
 bigalg.go	run	pass	done	
 bigmap.go	run	pass	done	
-blank.go	run	xfail	typecheck	typecheck: blank.go:115: undefined: os.Getenv
+blank.go	run	pass	done	
 blank1.go	errorcheck	pass	done	
 bloop.go	errorcheck	skip	skip	skip: gc_flag
 bom.go	runoutput	skip	skip	skip: meta_output
-bombad.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+bombad.go	errorcheck	pass	done	
 bounds.go	errorcheck	skip	skip	skip: gc_flag
 cannotassign.go	errorcheck	pass	done	
 chan/doubleselect.go	run	skip	skip	skip: missing_stdlib:flag
 chan/fifo.go	run	pass	done	
-chan/goroutines.go	run	xfail	typecheck	typecheck: goroutines.go:23: undefined: os.Args
+chan/goroutines.go	run	pass	done	
 chan/nonblock.go	run	pass	done	
 chan/perm.go	errorcheck	pass	done	
-chan/powser1.go	run	xfail	typecheck	typecheck: powser1.go:658: undefined: os.Args
-chan/powser2.go	run	xfail	typecheck	typecheck: powser2.go:672: undefined: os.Args
+chan/powser1.go	run	pass	done	
+chan/powser2.go	run	pass	done	
 chan/select.go	run	pass	done	
-chan/select2.go	run	xfail	typecheck	typecheck: select2.go:31: undefined: runtime.MemProfileRate
+chan/select2.go	run	pass	done	
 chan/select3.go	run	pass	done	
 chan/select4.go	run	pass	done	
 chan/select5.go	runoutput	skip	skip	skip: meta_output
@@ -42,17 +42,17 @@ chan/select7.go	run	pass	done
 chan/select8.go	run	pass	done	
 chan/sendstmt.go	run	pass	done	
 chan/sieve1.go	run	pass	done	
-chan/sieve2.go	run	skip	skip	skip: missing_stdlib:container/heap
+chan/sieve2.go	run	skip	skip	skip: missing_stdlib:container/ring
 chan/zerosize.go	run	pass	done	
 chancap.go	run	pass	done	
 chanlinear.go	run	pass	done	
 char_lit.go	run	pass	done	
-char_lit1.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+char_lit1.go	errorcheck	pass	done	
 checkbce.go	errorcheck	skip	skip	skip: buildtag
 clear.go	run	pass	done	
 clearfat.go	runoutput	skip	skip	skip: meta_output
 closedchan.go	run	pass	done	
-closure.go	run	xfail	typecheck	typecheck: closure.go:84: undefined: runtime.GOMAXPROCS
+closure.go	run	pass	done	
 closure1.go	run	pass	done	
 closure2.go	run	pass	done	
 closure3.go	errorcheckandrundir	skip	skip	skip: unsupported_action:errorcheckandrundir
@@ -60,23 +60,23 @@ closure4.go	run	pass	done
 closure5.go	compiledir	pass	done	
 closure6.go	compile	pass	done	
 closure7.go	run	pass	done	
-cmp.go	run	xfail	typecheck	typecheck: cmp.go:51: undefined: os.Getenv
+cmp.go	run	pass	done	
 cmp6.go	errorcheck	pass	done	
 cmplx.go	errorcheck	pass	done	
-cmplxdivide.go	run	xfail	typecheck	typecheck: cmplxdivide.go:31: undefined: tests
+cmplxdivide.go	run	pass	done	
 cmplxdivide1.go	skip	skip	skip	skip: upstream_skip
 complit.go	run	pass	done	
 complit1.go	errorcheck	pass	done	
 complit2.go	run	pass	done	
 compos.go	run	pass	done	
-const.go	run	xfail	typecheck	typecheck: const.go:96: undefined: os.Getenv
+const.go	run	pass	done	
 const1.go	errorcheck	pass	done	
 const2.go	errorcheck	pass	done	
 const3.go	run	pass	done	
 const4.go	run	pass	done	
 const5.go	errorcheck	pass	done	
 const6.go	errorcheck	pass	done	
-const7.go	run	skip	skip	skip: missing_stdlib:io/ioutil
+const7.go	run	skip	skip	skip: missing_stdlib:os/exec
 const8.go	run	pass	done	
 convT2X.go	run	pass	done	
 convert.go	run	pass	done	
@@ -93,26 +93,26 @@ copy1.go	errorcheck	pass	done
 crlf.go	runoutput	skip	skip	skip: meta_output
 ddd.go	run	pass	done	
 ddd1.go	errorcheck	pass	done	
-ddd2.go	rundir	xfail	typecheck	typecheck: ddd3.go:9: could not import ./ddd2 (package ./ddd2 is not in SiGo stdlib)
+ddd2.go	rundir	pass	done	
 decl.go	run	pass	done	
 declbad.go	errorcheck	pass	done	
 defer.go	run	pass	done	
 defererrcheck.go	errorcheck	skip	skip	skip: gc_flag
-deferfin.go	run	xfail	typecheck	typecheck: deferfin.go:23: undefined: runtime.Compiler
+deferfin.go	run	pass	done	
 defernil.go	run	pass	done	
 deferprint.go	run	pass	done	
 devirt.go	errorcheck	skip	skip	skip: gc_flag
 devirtualization.go	errorcheck	skip	skip	skip: gc_flag
-devirtualization_nil_panics.go	run	xfail	typecheck	typecheck: devirtualization_nil_panics.go:79: undefined: runtime.Callers
+devirtualization_nil_panics.go	run	skip	skip	skip: unsupported:runtime_introspection
 devirtualization_with_type_assertions_interleaved.go	errorcheck	skip	skip	skip: gc_flag
-directive.go	errorcheck	xfail	errorcheck	errorcheck: missing error
-directive2.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+directive.go	errorcheck	pass	done	
+directive2.go	errorcheck	pass	done	
 divide.go	run	pass	done	
 divmod.go	run	pass	done	
-embedfunc.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+embedfunc.go	errorcheck	pass	done	
 embedvers.go	errorcheck	skip	skip	skip: gc_flag
 empty.go	compile	pass	done	
-env.go	run	xfail	typecheck	typecheck: env.go:18: undefined: os.Getenv
+env.go	run	pass	done	
 eof.go	compile	pass	done	
 eof1.go	compile	pass	done	
 escape.go	run	pass	done	
@@ -149,7 +149,7 @@ escape_sync_atomic.go	errorcheck	skip	skip	skip: gc_flag
 escape_unique.go	errorcheck	skip	skip	skip: gc_flag
 escape_unsafe.go	errorcheck	skip	skip	skip: gc_flag
 fibo.go	skip	skip	skip	skip: upstream_skip
-finprofiled.go	run	xfail	typecheck	typecheck: finprofiled.go:20: undefined: runtime.MemProfileRate
+finprofiled.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/arm64bitfieldoverlap.go	compile	pass	done	
 fixedbugs/bug000.go	run	pass	done	
 fixedbugs/bug002.go	run	pass	done	
@@ -164,7 +164,7 @@ fixedbugs/bug010.go	run	pass	done
 fixedbugs/bug011.go	run	pass	done	
 fixedbugs/bug012.go	run	pass	done	
 fixedbugs/bug013.go	run	pass	done	
-fixedbugs/bug014.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug014.go	errorcheck	pass	done	
 fixedbugs/bug015.go	errorcheck	pass	done	
 fixedbugs/bug016.go	errorcheck	pass	done	
 fixedbugs/bug017.go	run	pass	done	
@@ -180,14 +180,14 @@ fixedbugs/bug030.go	errorcheck	pass	done
 fixedbugs/bug031.go	run	pass	done	
 fixedbugs/bug035.go	errorcheck	pass	done	
 fixedbugs/bug037.go	errorcheck	pass	done	
-fixedbugs/bug039.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/bug040.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug039.go	errorcheck	pass	done	
+fixedbugs/bug040.go	errorcheck	pass	done	
 fixedbugs/bug045.go	run	pass	done	
 fixedbugs/bug046.go	errorcheck	pass	done	
 fixedbugs/bug047.go	run	pass	done	
 fixedbugs/bug048.go	run	pass	done	
 fixedbugs/bug049.go	errorcheck	pass	done	
-fixedbugs/bug050.go	errorcheck	xfail	parse	parse: cannot find package name in <file>
+fixedbugs/bug050.go	errorcheck	pass	done	
 fixedbugs/bug051.go	errorcheck	pass	done	
 fixedbugs/bug052.go	run	pass	done	
 fixedbugs/bug053.go	run	pass	done	
@@ -205,7 +205,7 @@ fixedbugs/bug064.go	compile	pass	done
 fixedbugs/bug065.go	run	pass	done	
 fixedbugs/bug066.go	compile	pass	done	
 fixedbugs/bug067.go	run	pass	done	
-fixedbugs/bug068.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug068.go	errorcheck	pass	done	
 fixedbugs/bug069.go	compile	pass	done	
 fixedbugs/bug070.go	run	pass	done	
 fixedbugs/bug071.go	compile	pass	done	
@@ -240,34 +240,34 @@ fixedbugs/bug102.go	run	pass	done
 fixedbugs/bug103.go	errorcheck	pass	done	
 fixedbugs/bug104.go	errorcheck	pass	done	
 fixedbugs/bug106.go	compiledir	pass	done	
-fixedbugs/bug107.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug107.go	errorcheck	pass	done	
 fixedbugs/bug108.go	errorcheck	pass	done	
 fixedbugs/bug109.go	compile	pass	done	
 fixedbugs/bug110.go	build	pass	done	
 fixedbugs/bug111.go	run	pass	done	
 fixedbugs/bug112.go	compile	pass	done	
 fixedbugs/bug113.go	run	pass	done	
-fixedbugs/bug114.go	run	xfail	typecheck	typecheck: bug114.go:15: cannot use B32 (untyped int constant 4294967295) as int value in argument to built-in println (overflows)
+fixedbugs/bug114.go	run	skip	skip	skip: int_size
 fixedbugs/bug115.go	compile	pass	done	
 fixedbugs/bug116.go	run	pass	done	
 fixedbugs/bug117.go	errorcheck	pass	done	
 fixedbugs/bug118.go	compile	pass	done	
 fixedbugs/bug119.go	run	pass	done	
 fixedbugs/bug120.go	run	pass	done	
-fixedbugs/bug121.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/bug121.go	errorcheck	pass	done	
 fixedbugs/bug122.go	errorcheck	pass	done	
 fixedbugs/bug123.go	errorcheck	pass	done	
-fixedbugs/bug126.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug126.go	errorcheck	pass	done	
 fixedbugs/bug127.go	errorcheck	pass	done	
 fixedbugs/bug128.go	run	pass	done	
 fixedbugs/bug129.go	compile	pass	done	
 fixedbugs/bug130.go	run	pass	done	
 fixedbugs/bug131.go	errorcheck	pass	done	
-fixedbugs/bug132.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug132.go	errorcheck	pass	done	
 fixedbugs/bug133.go	errorcheckdir	pass	done	
-fixedbugs/bug13343.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug13343.go	errorcheck	pass	done	
 fixedbugs/bug135.go	compile	pass	done	
-fixedbugs/bug136.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug136.go	errorcheck	pass	done	
 fixedbugs/bug137.go	compile	pass	done	
 fixedbugs/bug139.go	compile	pass	done	
 fixedbugs/bug140.go	compile	pass	done	
@@ -292,12 +292,12 @@ fixedbugs/bug158.go	compile	pass	done
 fixedbugs/bug159.go	run	pass	done	
 fixedbugs/bug160.go	rundir	pass	done	
 fixedbugs/bug161.go	compile	pass	done	
-fixedbugs/bug163.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/bug163.go	errorcheck	pass	done	
 fixedbugs/bug164.go	compile	pass	done	
 fixedbugs/bug165.go	errorcheck	pass	done	
 fixedbugs/bug167.go	build	pass	done	
 fixedbugs/bug168.go	run	pass	done	
-fixedbugs/bug169.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug169.go	errorcheck	pass	done	
 fixedbugs/bug170.go	errorcheck	pass	done	
 fixedbugs/bug171.go	errorcheck	pass	done	
 fixedbugs/bug172.go	errorcheck	pass	done	
@@ -307,7 +307,7 @@ fixedbugs/bug175.go	errorcheck	pass	done
 fixedbugs/bug176.go	errorcheck	pass	done	
 fixedbugs/bug177.go	run	pass	done	
 fixedbugs/bug178.go	run	pass	done	
-fixedbugs/bug179.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug179.go	errorcheck	pass	done	
 fixedbugs/bug180.go	run	pass	done	
 fixedbugs/bug181.go	errorcheck	pass	done	
 fixedbugs/bug182.go	errorcheck	pass	done	
@@ -316,11 +316,11 @@ fixedbugs/bug184.go	run	pass	done
 fixedbugs/bug185.go	run	pass	done	
 fixedbugs/bug186.go	errorcheck	pass	done	
 fixedbugs/bug187.go	run	pass	done	
-fixedbugs/bug188.go	errorcheck	skip	skip	skip: missing_stdlib:sort
+fixedbugs/bug188.go	errorcheck	pass	done	
 fixedbugs/bug189.go	errorcheck	pass	done	
 fixedbugs/bug190.go	compile	pass	done	
 fixedbugs/bug191.go	rundir	pass	done	
-fixedbugs/bug192.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug192.go	errorcheck	pass	done	
 fixedbugs/bug193.go	errorcheck	pass	done	
 fixedbugs/bug194.go	run	pass	done	
 fixedbugs/bug19403.go	run	pass	done	
@@ -329,7 +329,7 @@ fixedbugs/bug196.go	run	pass	done
 fixedbugs/bug197.go	errorcheck	pass	done	
 fixedbugs/bug198.go	errorcheck	pass	done	
 fixedbugs/bug199.go	run	pass	done	
-fixedbugs/bug200.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug200.go	errorcheck	pass	done	
 fixedbugs/bug201.go	run	pass	done	
 fixedbugs/bug202.go	run	pass	done	
 fixedbugs/bug203.go	run	pass	done	
@@ -349,7 +349,7 @@ fixedbugs/bug218.go	compile	pass	done
 fixedbugs/bug219.go	compile	pass	done	
 fixedbugs/bug221.go	run	pass	done	
 fixedbugs/bug222.go	compiledir	pass	done	
-fixedbugs/bug223.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug223.go	errorcheck	pass	done	
 fixedbugs/bug224.go	errorcheck	pass	done	
 fixedbugs/bug225.go	run	pass	done	
 fixedbugs/bug227.go	run	pass	done	
@@ -377,7 +377,7 @@ fixedbugs/bug247.go	run	pass	done
 fixedbugs/bug248.go	errorcheckandrundir	skip	skip	skip: unsupported_action:errorcheckandrundir
 fixedbugs/bug249.go	errorcheck	pass	done	
 fixedbugs/bug250.go	compile	pass	done	
-fixedbugs/bug251.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug251.go	errorcheck	pass	done	
 fixedbugs/bug252.go	errorcheck	pass	done	
 fixedbugs/bug253.go	run	pass	done	
 fixedbugs/bug254.go	run	pass	done	
@@ -386,7 +386,7 @@ fixedbugs/bug256.go	errorcheck	pass	done
 fixedbugs/bug257.go	run	skip	skip	skip: missing_stdlib:crypto/md5
 fixedbugs/bug258.go	run	pass	done	
 fixedbugs/bug259.go	run	pass	done	
-fixedbugs/bug260.go	run	xfail	typecheck	typecheck: bug260.go:28: undefined: os.Args
+fixedbugs/bug260.go	run	pass	done	
 fixedbugs/bug261.go	run	pass	done	
 fixedbugs/bug262.go	run	pass	done	
 fixedbugs/bug263.go	run	pass	done	
@@ -398,7 +398,7 @@ fixedbugs/bug269.go	run	pass	done
 fixedbugs/bug271.go	run	pass	done	
 fixedbugs/bug272.go	run	pass	done	
 fixedbugs/bug273.go	run	pass	done	
-fixedbugs/bug274.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/bug274.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/bug275.go	compile	pass	done	
 fixedbugs/bug276.go	run	pass	done	
 fixedbugs/bug277.go	compile	pass	done	
@@ -424,7 +424,7 @@ fixedbugs/bug296.go	run	pass	done
 fixedbugs/bug297.go	errorcheck	pass	done	
 fixedbugs/bug298.go	errorcheck	pass	done	
 fixedbugs/bug299.go	errorcheck	pass	done	
-fixedbugs/bug300.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug300.go	errorcheck	pass	done	
 fixedbugs/bug301.go	compile	pass	done	
 fixedbugs/bug303.go	run	pass	done	
 fixedbugs/bug304.go	compile	pass	done	
@@ -464,18 +464,18 @@ fixedbugs/bug338.go	compile	pass	done
 fixedbugs/bug339.go	run	pass	done	
 fixedbugs/bug340.go	errorcheck	pass	done	
 fixedbugs/bug341.go	run	pass	done	
-fixedbugs/bug342.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug342.go	errorcheck	pass	done	
 fixedbugs/bug343.go	run	pass	done	
 fixedbugs/bug344.go	errorcheck	pass	done	
-fixedbugs/bug345.go	errorcheckdir	skip	skip	skip: missing_stdlib:bufio
+fixedbugs/bug345.go	errorcheckdir	pass	done	
 fixedbugs/bug346.go	run	pass	done	
-fixedbugs/bug347.go	run	xfail	typecheck	typecheck: bug347.go:33: undefined: runtime.Caller
-fixedbugs/bug348.go	run	xfail	typecheck	typecheck: bug348.go:28: undefined: runtime.Caller
-fixedbugs/bug349.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/bug347.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/bug348.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/bug349.go	errorcheck	pass	done	
 fixedbugs/bug350.go	errorcheck	pass	done	
 fixedbugs/bug351.go	errorcheck	pass	done	
 fixedbugs/bug352.go	run	pass	done	
-fixedbugs/bug353.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug353.go	errorcheck	pass	done	
 fixedbugs/bug354.go	compile	pass	done	
 fixedbugs/bug355.go	run	pass	done	
 fixedbugs/bug356.go	run	pass	done	
@@ -490,7 +490,7 @@ fixedbugs/bug366.go	run	pass	done
 fixedbugs/bug367.go	rundir	pass	done	
 fixedbugs/bug368.go	run	pass	done	
 fixedbugs/bug369.go	run	skip	skip	skip: buildtag
-fixedbugs/bug370.go	run	xfail	typecheck	typecheck: bug370.go:15: undefined: runtime.GOMAXPROCS
+fixedbugs/bug370.go	run	pass	done	
 fixedbugs/bug371.go	errorcheck	pass	done	
 fixedbugs/bug372.go	run	pass	done	
 fixedbugs/bug373.go	errorcheck	pass	done	
@@ -505,11 +505,11 @@ fixedbugs/bug381.go	errorcheck	pass	done
 fixedbugs/bug382.go	compiledir	pass	done	
 fixedbugs/bug383.go	errorcheck	pass	done	
 fixedbugs/bug384.go	errorcheck	pass	done	
-fixedbugs/bug385_32.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/bug385_32.go	errorcheck	pass	done	
 fixedbugs/bug385_64.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/bug386.go	errorcheck	pass	done	
 fixedbugs/bug387.go	compile	skip	skip	skip: missing_stdlib:path/filepath
-fixedbugs/bug388.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug388.go	errorcheck	pass	done	
 fixedbugs/bug388a.go	errorcheck	pass	done	
 fixedbugs/bug389.go	errorcheck	pass	done	
 fixedbugs/bug390.go	errorcheck	pass	done	
@@ -519,7 +519,7 @@ fixedbugs/bug393.go	compile	pass	done
 fixedbugs/bug394.go	errorcheck	pass	done	
 fixedbugs/bug396.go	compiledir	pass	done	
 fixedbugs/bug397.go	errorcheck	pass	done	
-fixedbugs/bug398.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/bug398.go	errorcheck	pass	done	
 fixedbugs/bug399.go	compile	pass	done	
 fixedbugs/bug401.go	run	pass	done	
 fixedbugs/bug402.go	run	pass	done	
@@ -531,11 +531,11 @@ fixedbugs/bug407.go	compiledir	pass	done
 fixedbugs/bug409.go	run	pass	done	
 fixedbugs/bug410.go	compile	pass	done	
 fixedbugs/bug411.go	compile	pass	done	
-fixedbugs/bug412.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug412.go	errorcheck	pass	done	
 fixedbugs/bug413.go	errorcheck	pass	done	
 fixedbugs/bug414.go	rundir	pass	done	
 fixedbugs/bug415.go	compiledir	pass	done	
-fixedbugs/bug416.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug416.go	errorcheck	pass	done	
 fixedbugs/bug417.go	compile	pass	done	
 fixedbugs/bug418.go	errorcheck	pass	done	
 fixedbugs/bug419.go	compile	pass	done	
@@ -553,7 +553,7 @@ fixedbugs/bug431.go	compile	pass	done
 fixedbugs/bug432.go	compile	pass	done	
 fixedbugs/bug433.go	run	pass	done	
 fixedbugs/bug434.go	run	pass	done	
-fixedbugs/bug435.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug435.go	errorcheck	pass	done	
 fixedbugs/bug436.go	run	pass	done	
 fixedbugs/bug437.go	rundir	pass	done	
 fixedbugs/bug438.go	compile	pass	done	
@@ -578,11 +578,11 @@ fixedbugs/bug455.go	run	pass	done
 fixedbugs/bug456.go	run	pass	done	
 fixedbugs/bug457.go	run	pass	done	
 fixedbugs/bug458.go	compile	pass	done	
-fixedbugs/bug459.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug459.go	errorcheck	pass	done	
 fixedbugs/bug460.go	errorcheckdir	pass	done	
 fixedbugs/bug461.go	run	pass	done	
-fixedbugs/bug462.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/bug463.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug462.go	errorcheck	pass	done	
+fixedbugs/bug463.go	errorcheck	pass	done	
 fixedbugs/bug464.go	errorcheck	pass	done	
 fixedbugs/bug465.go	rundir	pass	done	
 fixedbugs/bug466.go	rundir	pass	done	
@@ -590,14 +590,14 @@ fixedbugs/bug467.go	compiledir	pass	done
 fixedbugs/bug468.go	rundir	pass	done	
 fixedbugs/bug470.go	run	pass	done	
 fixedbugs/bug471.go	compile	pass	done	
-fixedbugs/bug472.go	rundir	xfail	typecheck	typecheck: p1.go:9: undefined: runtime.NumCPU
+fixedbugs/bug472.go	rundir	pass	done	
 fixedbugs/bug473.go	run	pass	done	
 fixedbugs/bug474.go	run	pass	done	
 fixedbugs/bug475.go	compile	pass	done	
 fixedbugs/bug476.go	compile	pass	done	
 fixedbugs/bug477.go	compile	pass	done	
-fixedbugs/bug478.go	compiledir	xfail	typecheck	typecheck: b.go:7: could not import ./a (package ./a is not in SiGo stdlib)
-fixedbugs/bug479.go	rundir	xfail	typecheck	typecheck: b.go:7: could not import ./a (package ./a is not in SiGo stdlib)
+fixedbugs/bug478.go	compiledir	pass	done	
+fixedbugs/bug479.go	rundir	pass	done	
 fixedbugs/bug480.go	compiledir	pass	done	
 fixedbugs/bug481.go	compile	pass	done	
 fixedbugs/bug482.go	compile	pass	done	
@@ -630,7 +630,7 @@ fixedbugs/bug508.go	compile	pass	done
 fixedbugs/bug509.go	compile	pass	done	
 fixedbugs/bug510.go	rundir	pass	done	
 fixedbugs/bug511.go	compiledir	pass	done	
-fixedbugs/bug512.go	run	xfail	typecheck	typecheck: bug512.go:17: undefined: sync.WaitGroup
+fixedbugs/bug512.go	run	pass	done	
 fixedbugs/bug513.go	run	skip	skip	skip: buildtag
 fixedbugs/bug514.go	run	skip	skip	skip: buildtag
 fixedbugs/bug515.go	compile	skip	skip	skip: buildtag
@@ -656,7 +656,7 @@ fixedbugs/gcc78763.go	compile	pass	done
 fixedbugs/gcc80226.go	compile	pass	done	
 fixedbugs/gcc89321.go	compile	pass	done	
 fixedbugs/issue10047.go	compile	pass	done	
-fixedbugs/issue10066.go	compiledir	skip	skip	skip: missing_stdlib:log
+fixedbugs/issue10066.go	compiledir	pass	done	
 fixedbugs/issue10135.go	run	pass	done	
 fixedbugs/issue10219.go	compiledir	pass	done	
 fixedbugs/issue10253.go	run	pass	done	
@@ -666,29 +666,29 @@ fixedbugs/issue10332.go	run	pass	done
 fixedbugs/issue10353.go	run	pass	done	
 fixedbugs/issue10407.go	runoutput	skip	skip	skip: meta_output
 fixedbugs/issue10441.go	compile	pass	done	
-fixedbugs/issue10486.go	run	xfail	typecheck	typecheck: issue10486.go:21: undefined: runtime.Callers
+fixedbugs/issue10486.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue10607.go	run	skip	skip	skip: buildtag
 fixedbugs/issue10607a.go	skip	skip	skip	skip: upstream_skip
 fixedbugs/issue10654.go	compile	pass	done	
-fixedbugs/issue10700.go	errorcheckdir	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue10700.go	errorcheckdir	pass	done	
 fixedbugs/issue10925.go	run	pass	done	
 fixedbugs/issue10958.go	buildrun	skip	skip	skip: buildtag
 fixedbugs/issue10975.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue10977.go	compile	pass	done	
 fixedbugs/issue11053.go	rundir	pass	done	
-fixedbugs/issue11256.go	run	xfail	typecheck	typecheck: issue11256.go:20: undefined: runtime.GOMAXPROCS
+fixedbugs/issue11256.go	run	pass	done	
 fixedbugs/issue11286.go	run	pass	done	
 fixedbugs/issue11326.go	errorcheck	pass	done	
 fixedbugs/issue11326b.go	run	pass	done	
 fixedbugs/issue11354.go	compile	pass	done	
-fixedbugs/issue11359.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue11359.go	errorcheck	pass	done	
 fixedbugs/issue11361.go	errorcheck	pass	done	
 fixedbugs/issue11362.go	errorcheck	skip	skip	skip: missing_stdlib:unicode//utf8
 fixedbugs/issue11369.go	run	pass	done	
 fixedbugs/issue11370.go	compile	pass	done	
 fixedbugs/issue11371.go	errorcheck	pass	done	
 fixedbugs/issue11590.go	errorcheck	pass	done	
-fixedbugs/issue11610.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue11610.go	errorcheck	pass	done	
 fixedbugs/issue11610a.go	errorcheck	pass	done	
 fixedbugs/issue11614.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue11656.go	runindir	skip	skip	skip: unsupported_action:runindir
@@ -716,20 +716,20 @@ fixedbugs/issue12677.go	compiledir	pass	done
 fixedbugs/issue12686.go	compile	pass	done	
 fixedbugs/issue12944.go	errorcheck	pass	done	
 fixedbugs/issue1304.go	run	pass	done	
-fixedbugs/issue13160.go	run	xfail	typecheck	typecheck: issue13160.go:20: undefined: runtime.NumCPU
+fixedbugs/issue13160.go	run	pass	done	
 fixedbugs/issue13162.go	run	pass	done	
 fixedbugs/issue13169.go	run	pass	done	
 fixedbugs/issue13171.go	run	pass	done	
-fixedbugs/issue13248.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue13248.go	errorcheck	pass	done	
 fixedbugs/issue13261.go	compile	pass	done	
 fixedbugs/issue13262.go	compile	pass	done	
 fixedbugs/issue13263.go	compile	pass	done	
 fixedbugs/issue13265.go	errorcheck	skip	skip	skip: buildtag
-fixedbugs/issue13266.go	errorcheck	xfail	parse	parse: cannot find package name in <file>
+fixedbugs/issue13266.go	errorcheck	pass	done	
 fixedbugs/issue13268.go	run	skip	skip	skip: buildtag
 fixedbugs/issue13273.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-fixedbugs/issue13274.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue13319.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue13274.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue13319.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/issue13337.go	compile	pass	done	
 fixedbugs/issue13365.go	errorcheck	pass	done	
 fixedbugs/issue13415.go	errorcheck	pass	done	
@@ -745,20 +745,20 @@ fixedbugs/issue13779.go	errorcheck	pass	done
 fixedbugs/issue13799.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue13821.go	compile	pass	done	
 fixedbugs/issue13821b.go	errorcheck	pass	done	
-fixedbugs/issue14006.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue14006.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/issue14010.go	errorcheck	pass	done	
 fixedbugs/issue14136.go	errorcheck	pass	done	
 fixedbugs/issue14164.go	compiledir	pass	done	
 fixedbugs/issue14321.go	errorcheck	pass	done	
 fixedbugs/issue14331.go	compiledir	pass	done	
 fixedbugs/issue14405.go	compile	pass	done	
-fixedbugs/issue14520.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue14520.go	errorcheck	pass	done	
 fixedbugs/issue14520a.go	errorcheck	pass	done	
 fixedbugs/issue14540.go	errorcheck	pass	done	
 fixedbugs/issue14553.go	run	pass	done	
 fixedbugs/issue14591.go	run	pass	done	
 fixedbugs/issue14636.go	run	skip	skip	skip: buildtag
-fixedbugs/issue14646.go	run	xfail	typecheck	typecheck: issue14646.go:16: undefined: runtime.Caller
+fixedbugs/issue14646.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue14651.go	run	pass	done	
 fixedbugs/issue14652.go	compile	pass	done	
 fixedbugs/issue14725.go	run	pass	done	
@@ -770,29 +770,29 @@ fixedbugs/issue15013.go	compile	pass	done
 fixedbugs/issue15039.go	run	pass	done	
 fixedbugs/issue15042.go	run	pass	done	
 fixedbugs/issue15055.go	errorcheck	pass	done	
-fixedbugs/issue15071.go	rundir	xfail	typecheck	typecheck: main.go:13: undefined: os.Args
+fixedbugs/issue15071.go	rundir	pass	done	
 fixedbugs/issue15084.go	compile	pass	done	
 fixedbugs/issue15091.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/issue15141.go	compile	pass	done	
 fixedbugs/issue15175.go	run	pass	done	
 fixedbugs/issue15252.go	run	pass	done	
 fixedbugs/issue15277.go	run	skip	skip	skip: buildtag
-fixedbugs/issue15281.go	run	xfail	typecheck	typecheck: issue15281.go:62: undefined: runtime.MemStats
+fixedbugs/issue15281.go	run	pass	done	
 fixedbugs/issue15303.go	run	pass	done	
 fixedbugs/issue15311.go	errorcheck	pass	done	
 fixedbugs/issue15329.go	run	pass	done	
 fixedbugs/issue15439.go	run	pass	done	
 fixedbugs/issue15470.go	compiledir	pass	done	
 fixedbugs/issue15514.go	errorcheckdir	pass	done	
-fixedbugs/issue15528.go	run	xfail	typecheck	typecheck: issue15528.go:45: undefined: os.File
+fixedbugs/issue15528.go	run	pass	done	
 fixedbugs/issue15548.go	compiledir	pass	done	
 fixedbugs/issue15550.go	run	pass	done	
 fixedbugs/issue15572.go	compiledir	pass	done	
 fixedbugs/issue15585.go	compile	pass	done	
 fixedbugs/issue15602.go	compile	pass	done	
-fixedbugs/issue15604.go	compile	xfail	typecheck	typecheck: issue15604.go:13: undefined: os.PathError
+fixedbugs/issue15604.go	compile	pass	done	
 fixedbugs/issue15609.go	runindir	skip	skip	skip: unsupported_action:runindir
-fixedbugs/issue15611.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue15611.go	errorcheck	pass	done	
 fixedbugs/issue15646.go	rundir	pass	done	
 fixedbugs/issue15722.go	errorcheck	pass	done	
 fixedbugs/issue15733.go	compile	pass	done	
@@ -800,7 +800,7 @@ fixedbugs/issue15747.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue15747b.go	compile	pass	done	
 fixedbugs/issue15838.go	compiledir	pass	done	
 fixedbugs/issue15895.go	compile	pass	done	
-fixedbugs/issue15898.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue15898.go	errorcheck	pass	done	
 fixedbugs/issue15902.go	run	pass	done	
 fixedbugs/issue15920.go	compiledir	pass	done	
 fixedbugs/issue15926.go	build	pass	done	
@@ -809,11 +809,11 @@ fixedbugs/issue15975.go	run	pass	done
 fixedbugs/issue15988.go	compile	pass	done	
 fixedbugs/issue15992.go	run	pass	done	
 fixedbugs/issue16008.go	errorcheck	skip	skip	skip: buildtag
-fixedbugs/issue16016.go	run	xfail	typecheck	typecheck: issue16016.go:31: undefined: runtime.Compiler
+fixedbugs/issue16016.go	run	pass	done	
 fixedbugs/issue16037_run.go	run	skip	skip	skip: missing_stdlib:html/template
 fixedbugs/issue16095.go	run	pass	done	
 fixedbugs/issue16130.go	run	pass	done	
-fixedbugs/issue16133.go	errorcheckdir	xfail	errorcheck	errorcheck: dependency: b.go:3: could not import ./a2 (package ./a2 is not in SiGo stdlib)
+fixedbugs/issue16133.go	errorcheckdir	pass	done	
 fixedbugs/issue16193.go	compile	pass	done	
 fixedbugs/issue16241.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue16241_64.go	errorcheck	skip	skip	skip: buildtag
@@ -821,7 +821,7 @@ fixedbugs/issue16249.go	run	pass	done
 fixedbugs/issue16306.go	compile	pass	done	
 fixedbugs/issue16317.go	compiledir	pass	done	
 fixedbugs/issue16331.go	run	pass	done	
-fixedbugs/issue16369.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue16369.go	errorcheck	pass	done	
 fixedbugs/issue16428.go	errorcheck	pass	done	
 fixedbugs/issue16439.go	errorcheck	pass	done	
 fixedbugs/issue16515.go	run	pass	done	
@@ -830,7 +830,7 @@ fixedbugs/issue16733.go	compile	pass	done
 fixedbugs/issue16741.go	compile	pass	done	
 fixedbugs/issue16760.go	run	pass	done	
 fixedbugs/issue16804.go	compile	pass	done	
-fixedbugs/issue16870.go	run	skip	skip	skip: missing_stdlib:log
+fixedbugs/issue16870.go	run	pass	done	
 fixedbugs/issue16948.go	run	pass	done	
 fixedbugs/issue16949.go	errorcheck	pass	done	
 fixedbugs/issue16985.go	run	pass	done	
@@ -841,8 +841,8 @@ fixedbugs/issue17111.go	compile	pass	done
 fixedbugs/issue17194.go	compile	pass	done	
 fixedbugs/issue17270.go	compile	pass	done	
 fixedbugs/issue17318.go	errorcheck	skip	skip	skip: gc_flag
-fixedbugs/issue17328.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue17381.go	run	xfail	typecheck	typecheck: issue17381.go:23: undefined: runtime.Callers
+fixedbugs/issue17328.go	errorcheck	pass	done	
+fixedbugs/issue17381.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue17449.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/issue17551.go	compile	pass	done	
 fixedbugs/issue17588.go	errorcheck	pass	done	
@@ -852,17 +852,17 @@ fixedbugs/issue17640.go	run	pass	done
 fixedbugs/issue17645.go	errorcheck	pass	done	
 fixedbugs/issue17710.go	compile	pass	done	
 fixedbugs/issue17752.go	run	pass	done	
-fixedbugs/issue17758.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue17758.go	errorcheck	pass	done	
 fixedbugs/issue17918.go	compile	pass	done	
 fixedbugs/issue18089.go	compile	pass	done	
-fixedbugs/issue18092.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-fixedbugs/issue18149.go	run	xfail	typecheck	typecheck: issue18149.go:25: undefined: runtime.Caller
+fixedbugs/issue18092.go	errorcheck	pass	done	
+fixedbugs/issue18149.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue18231.go	errorcheck	pass	done	
 fixedbugs/issue18331.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue18392.go	errorcheck	pass	done	
 fixedbugs/issue18393.go	errorcheck	pass	done	
 fixedbugs/issue18410.go	run	pass	done	
-fixedbugs/issue18419.go	errorcheckdir	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue18419.go	errorcheckdir	pass	done	
 fixedbugs/issue18459.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/issue18595.go	run	pass	done	
 fixedbugs/issue18636.go	run	skip	skip	skip: missing_stdlib:runtime/debug
@@ -870,16 +870,16 @@ fixedbugs/issue18640.go	compile	pass	done
 fixedbugs/issue18655.go	errorcheck	pass	done	
 fixedbugs/issue18661.go	run	pass	done	
 fixedbugs/issue18725.go	run	pass	done	
-fixedbugs/issue18747.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue18747.go	errorcheck	pass	done	
 fixedbugs/issue18808.go	run	pass	done	
-fixedbugs/issue18882.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue18882.go	errorcheck	pass	done	
 fixedbugs/issue18895.go	errorcheckdir	skip	skip	skip: gc_flag
 fixedbugs/issue18906.go	run	pass	done	
 fixedbugs/issue18911.go	rundir	pass	done	
-fixedbugs/issue18915.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue18915.go	errorcheck	pass	done	
 fixedbugs/issue18994.go	run	pass	done	
 fixedbugs/issue19012.go	errorcheck	pass	done	
-fixedbugs/issue19028.go	rundir	xfail	typecheck	typecheck: main.go:9: could not import ./a (package ./a is not in SiGo stdlib)
+fixedbugs/issue19028.go	rundir	pass	done	
 fixedbugs/issue19040.go	run	pass	done	
 fixedbugs/issue19056.go	errorcheck	pass	done	
 fixedbugs/issue19078.go	run	pass	done	
@@ -887,7 +887,7 @@ fixedbugs/issue19084.go	compile	pass	done
 fixedbugs/issue19113.go	run	pass	done	
 fixedbugs/issue19137.go	compile	pass	done	
 fixedbugs/issue19168.go	errorcheck	skip	skip	skip: gc_flag
-fixedbugs/issue19182.go	run	xfail	typecheck	typecheck: issue19182.go:21: undefined: runtime.GOMAXPROCS
+fixedbugs/issue19182.go	run	pass	done	
 fixedbugs/issue19201.go	run	pass	done	
 fixedbugs/issue19217.go	compile	pass	done	
 fixedbugs/issue19246.go	run	pass	done	
@@ -895,7 +895,7 @@ fixedbugs/issue19261.go	errorcheckdir	skip	skip	skip: gc_flag
 fixedbugs/issue19275.go	run	pass	done	
 fixedbugs/issue19323.go	errorcheck	pass	done	
 fixedbugs/issue19359.go	run	pass	done	
-fixedbugs/issue19467.go	rundir	skip	skip	skip: missing_stdlib:log
+fixedbugs/issue19467.go	rundir	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue19482.go	errorcheck	pass	done	
 fixedbugs/issue19507.go	builddir	pass	done	
 fixedbugs/issue19515.go	compile	pass	done	
@@ -903,8 +903,8 @@ fixedbugs/issue19548.go	rundir	pass	done
 fixedbugs/issue19555.go	compile	pass	done	
 fixedbugs/issue19610.go	errorcheck	pass	done	
 fixedbugs/issue19632.go	compile	pass	done	
-fixedbugs/issue19658.go	run	skip	skip	skip: missing_stdlib:io/ioutil
-fixedbugs/issue19667.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue19658.go	run	skip	skip	skip: missing_stdlib:os/exec
+fixedbugs/issue19667.go	errorcheck	pass	done	
 fixedbugs/issue19671.go	compile	pass	done	
 fixedbugs/issue19678.go	compile	pass	done	
 fixedbugs/issue19679.go	compile	pass	done	
@@ -916,13 +916,13 @@ fixedbugs/issue19710.go	run	pass	done
 fixedbugs/issue19743.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue19764.go	rundir	pass	done	
 fixedbugs/issue19783.go	compile	pass	done	
-fixedbugs/issue19799.go	run	xfail	typecheck	typecheck: issue19799.go:22: undefined: runtime.Callers
+fixedbugs/issue19799.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue19880.go	errorcheck	pass	done	
 fixedbugs/issue19911.go	run	pass	done	
 fixedbugs/issue19947.go	errorcheck	pass	done	
 fixedbugs/issue19977.go	errorcheck	pass	done	
 fixedbugs/issue20014.go	runindir	skip	skip	skip: gc_flag
-fixedbugs/issue20027.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue20027.go	errorcheck	pass	done	
 fixedbugs/issue20029.go	run	pass	done	
 fixedbugs/issue20097.go	compile	pass	done	
 fixedbugs/issue20145.go	compile	pass	done	
@@ -934,10 +934,10 @@ fixedbugs/issue20232.go	errorcheck	pass	done
 fixedbugs/issue20233.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue20245.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue20250.go	errorcheck	skip	skip	skip: gc_flag
-fixedbugs/issue20298.go	errorcheck	skip	skip	skip: missing_stdlib:bufio
+fixedbugs/issue20298.go	errorcheck	skip	skip	skip: missing_stdlib:flag
 fixedbugs/issue20333.go	compile	pass	done	
 fixedbugs/issue20335.go	compile	pass	done	
-fixedbugs/issue20415.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue20415.go	errorcheck	pass	done	
 fixedbugs/issue20529.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/issue20530.go	run	pass	done	
 fixedbugs/issue20602.go	errorcheck	pass	done	
@@ -946,7 +946,7 @@ fixedbugs/issue20739.go	compile	pass	done
 fixedbugs/issue20749.go	errorcheck	pass	done	
 fixedbugs/issue20780.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/issue20780b.go	run	skip	skip	skip: buildtag
-fixedbugs/issue20789.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue20789.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue20811.go	run	pass	done	
 fixedbugs/issue20812.go	errorcheck	pass	done	
 fixedbugs/issue20813.go	errorcheck	pass	done	
@@ -958,13 +958,13 @@ fixedbugs/issue21253.go	compile	pass	done
 fixedbugs/issue21256.go	errorcheck	pass	done	
 fixedbugs/issue21273.go	errorcheck	pass	done	
 fixedbugs/issue21317.go	run	skip	skip	skip: buildtag
-fixedbugs/issue21576.go	run	skip	skip	skip: missing_stdlib:io/ioutil
+fixedbugs/issue21576.go	run	skip	skip	skip: missing_stdlib:os/exec
 fixedbugs/issue21655.go	compile	pass	done	
 fixedbugs/issue21687.go	run	pass	done	
 fixedbugs/issue21709.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue21770.go	errorcheck	pass	done	
 fixedbugs/issue21808.go	run	pass	done	
-fixedbugs/issue21879.go	run	xfail	typecheck	typecheck: issue21879.go:32: undefined: runtime.Frame
+fixedbugs/issue21879.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue21882.go	errorcheck	pass	done	
 fixedbugs/issue21887.go	run	pass	done	
 fixedbugs/issue21934.go	errorcheck	pass	done	
@@ -974,7 +974,7 @@ fixedbugs/issue21988.go	errorcheck	pass	done
 fixedbugs/issue22063.go	errorcheck	pass	done	
 fixedbugs/issue22076.go	compile	pass	done	
 fixedbugs/issue22083.go	run	skip	skip	skip: missing_stdlib:runtime/debug
-fixedbugs/issue22164.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue22164.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/issue22198.go	compile	pass	done	
 fixedbugs/issue22200.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/issue22200b.go	errorcheck	skip	skip	skip: buildtag
@@ -989,7 +989,7 @@ fixedbugs/issue22458.go	compile	pass	done
 fixedbugs/issue22581.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/issue22605.go	run	pass	done	
 fixedbugs/issue22660.go	run	skip	skip	skip: buildtag
-fixedbugs/issue22662.go	run	xfail	typecheck	typecheck: issue22662.go:24: undefined: runtime.Caller
+fixedbugs/issue22662.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue22662b.go	run	skip	skip	skip: buildtag
 fixedbugs/issue22683.go	run	pass	done	
 fixedbugs/issue22781.go	run	skip	skip	skip: missing_stdlib:runtime/debug
@@ -997,9 +997,9 @@ fixedbugs/issue22794.go	errorcheck	pass	done
 fixedbugs/issue22822.go	errorcheck	pass	done	
 fixedbugs/issue22877.go	builddir	pass	done	
 fixedbugs/issue22881.go	run	pass	done	
-fixedbugs/issue22904.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue22904.go	errorcheck	pass	done	
 fixedbugs/issue22921.go	errorcheck	pass	done	
-fixedbugs/issue22941.go	rundir	xfail	typecheck	typecheck: b.go:7: could not import ./a (package ./a is not in SiGo stdlib)
+fixedbugs/issue22941.go	rundir	pass	done	
 fixedbugs/issue22962.go	compiledir	pass	done	
 fixedbugs/issue23017.go	run	pass	done	
 fixedbugs/issue23093.go	errorcheck	pass	done	
@@ -1008,7 +1008,7 @@ fixedbugs/issue23116.go	errorcheck	pass	done
 fixedbugs/issue23179.go	compiledir	pass	done	
 fixedbugs/issue23188.go	run	pass	done	
 fixedbugs/issue23298.go	compile	pass	done	
-fixedbugs/issue23305.go	run	xfail	typecheck	typecheck: issue23305.go:21: cannot use <addr> (untyped int constant 4294967295) as int value in argument to built-in println (overflows)
+fixedbugs/issue23305.go	run	skip	skip	skip: int_size
 fixedbugs/issue23311.go	compiledir	pass	done	
 fixedbugs/issue23414.go	compile	pass	done	
 fixedbugs/issue23489.go	run	pass	done	
@@ -1018,8 +1018,8 @@ fixedbugs/issue23522.go	run	pass	done
 fixedbugs/issue23536.go	run	pass	done	
 fixedbugs/issue23545.go	run	pass	done	
 fixedbugs/issue23546.go	run	pass	done	
-fixedbugs/issue23586.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue23587.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue23586.go	errorcheck	pass	done	
+fixedbugs/issue23587.go	errorcheck	pass	done	
 fixedbugs/issue23609.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue23664.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/issue23719.go	run	pass	done	
@@ -1035,16 +1035,16 @@ fixedbugs/issue23868.go	compile	pass	done
 fixedbugs/issue23870.go	compile	pass	done	
 fixedbugs/issue23912.go	compile	pass	done	
 fixedbugs/issue24120.go	compile	pass	done	
-fixedbugs/issue24159.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue24159.go	errorcheck	pass	done	
 fixedbugs/issue24173.go	compile	pass	done	
 fixedbugs/issue24187.go	run	skip	skip	skip: buildtag
 fixedbugs/issue24339.go	errorcheck	pass	done	
 fixedbugs/issue24419.go	run	pass	done	
 fixedbugs/issue24449.go	run	pass	done	
 fixedbugs/issue24470.go	errorcheck	pass	done	
-fixedbugs/issue24488.go	run	xfail	typecheck	typecheck: issue24488.go:27: undefined: runtime.Stack
-fixedbugs/issue24491a.go	run	xfail	typecheck	typecheck: issue24491a.go:20: undefined: runtime.SetFinalizer
-fixedbugs/issue24491b.go	run	xfail	typecheck	typecheck: issue24491b.go:21: undefined: runtime.SetFinalizer
+fixedbugs/issue24488.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue24491a.go	run	pass	done	
+fixedbugs/issue24491b.go	run	pass	done	
 fixedbugs/issue24503.go	run	pass	done	
 fixedbugs/issue24547.go	run	pass	done	
 fixedbugs/issue24651a.go	errorcheck	skip	skip	skip: buildtag
@@ -1063,13 +1063,13 @@ fixedbugs/issue25006.go	compile	pass	done
 fixedbugs/issue25055.go	compiledir	pass	done	
 fixedbugs/issue25101.go	compile	pass	done	
 fixedbugs/issue25322.go	run	pass	done	
-fixedbugs/issue25507.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue25507.go	errorcheck	pass	done	
 fixedbugs/issue25516.go	compile	pass	done	
 fixedbugs/issue25727.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/issue25741.go	compile	pass	done	
 fixedbugs/issue25776.go	run	pass	done	
-fixedbugs/issue25897a.go	run	xfail	typecheck	typecheck: issue25897a.go:20: undefined: runtime.GOMAXPROCS
-fixedbugs/issue25897b.go	run	xfail	typecheck	typecheck: issue25897b.go:28: undefined: runtime.GOMAXPROCS
+fixedbugs/issue25897a.go	run	pass	done	
+fixedbugs/issue25897b.go	run	pass	done	
 fixedbugs/issue25958.go	errorcheck	pass	done	
 fixedbugs/issue25966.go	compile	pass	done	
 fixedbugs/issue25984.go	compiledir	pass	done	
@@ -1089,7 +1089,7 @@ fixedbugs/issue26335.go	run	pass	done
 fixedbugs/issue26340.go	compile	pass	done	
 fixedbugs/issue26341.go	compiledir	pass	done	
 fixedbugs/issue26407.go	run	pass	done	
-fixedbugs/issue26411.go	run	skip	skip	skip: missing_stdlib:io/ioutil
+fixedbugs/issue26411.go	run	skip	skip	skip: missing_stdlib:os/exec
 fixedbugs/issue26416.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue26426.go	run	pass	done	
 fixedbugs/issue26438.go	run	pass	done	
@@ -1097,14 +1097,14 @@ fixedbugs/issue26495.go	run	pass	done
 fixedbugs/issue26616.go	errorcheck	pass	done	
 fixedbugs/issue26855.go	errorcheck	pass	done	
 fixedbugs/issue27143.go	compile	pass	done	
-fixedbugs/issue27201.go	run	xfail	typecheck	typecheck: issue27201.go:29: undefined: runtime.Stack
+fixedbugs/issue27201.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue27232.go	compile	pass	done	
 fixedbugs/issue27267.go	compile	pass	done	
 fixedbugs/issue27278.go	run	pass	done	
 fixedbugs/issue27289.go	run	pass	done	
 fixedbugs/issue27356.go	errorcheck	pass	done	
 fixedbugs/issue27518a.go	run	pass	done	
-fixedbugs/issue27518b.go	run	xfail	typecheck	typecheck: issue27518b.go:48: undefined: runtime.SetFinalizer
+fixedbugs/issue27518b.go	run	pass	done	
 fixedbugs/issue27557.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue27595.go	errorcheck	pass	done	
 fixedbugs/issue27695.go	run	skip	skip	skip: missing_stdlib:runtime/debug
@@ -1116,15 +1116,15 @@ fixedbugs/issue27829.go	run	pass	done
 fixedbugs/issue27836.go	compiledir	pass	done	
 fixedbugs/issue27938.go	errorcheck	pass	done	
 fixedbugs/issue27961.go	run	pass	done	
-fixedbugs/issue28053.go	errorcheckdir	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue28053.go	errorcheckdir	pass	done	
 fixedbugs/issue28055.go	compile	pass	done	
 fixedbugs/issue28058.go	errorcheck	pass	done	
 fixedbugs/issue28078.go	compile	pass	done	
 fixedbugs/issue28079a.go	compile	pass	done	
 fixedbugs/issue28079b.go	errorcheck	pass	done	
 fixedbugs/issue28079c.go	errorcheck	pass	done	
-fixedbugs/issue28085.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue28268.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue28085.go	errorcheck	pass	done	
+fixedbugs/issue28268.go	errorcheck	pass	done	
 fixedbugs/issue28390.go	run	pass	done	
 fixedbugs/issue28430.go	compile	pass	done	
 fixedbugs/issue28445.go	compile	pass	done	
@@ -1150,15 +1150,15 @@ fixedbugs/issue29362.go	run	pass	done
 fixedbugs/issue29362b.go	run	pass	done	
 fixedbugs/issue29389.go	compile	pass	done	
 fixedbugs/issue29402.go	run	pass	done	
-fixedbugs/issue29504.go	run	xfail	typecheck	typecheck: issue29504.go:2124: undefined: runtime.Callers
+fixedbugs/issue29504.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue29562.go	compile	pass	done	
 fixedbugs/issue29610.go	rundir	pass	done	
 fixedbugs/issue29612.go	runindir	skip	skip	skip: unsupported_action:runindir
-fixedbugs/issue29735.go	run	xfail	typecheck	typecheck: issue29735.go:18: undefined: runtime.Callers
+fixedbugs/issue29735.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue29855.go	errorcheck	pass	done	
-fixedbugs/issue29870.go	compile	skip	skip	skip: missing_stdlib:log
+fixedbugs/issue29870.go	compile	pass	done	
 fixedbugs/issue29870b.go	errorcheck	pass	done	
-fixedbugs/issue29919.go	rundir	xfail	typecheck	typecheck: a.go:19: undefined: runtime.Stack
+fixedbugs/issue29919.go	rundir	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue29943.go	run	pass	done	
 fixedbugs/issue30041.go	run	pass	done	
 fixedbugs/issue30061.go	compile	pass	done	
@@ -1168,7 +1168,7 @@ fixedbugs/issue30116.go	run	skip	skip	skip: missing_stdlib:text/tabwriter
 fixedbugs/issue30116u.go	run	skip	skip	skip: missing_stdlib:text/tabwriter
 fixedbugs/issue30243.go	run	pass	done	
 fixedbugs/issue30430.go	compile	pass	done	
-fixedbugs/issue30476.go	run	xfail	typecheck	typecheck: issue30476.go:15: undefined: runtime.SetFinalizer
+fixedbugs/issue30476.go	run	pass	done	
 fixedbugs/issue30566a.go	run	pass	done	
 fixedbugs/issue30566b.go	run	pass	done	
 fixedbugs/issue30606.go	run	pass	done	
@@ -1176,11 +1176,11 @@ fixedbugs/issue30606b.go	run	pass	done
 fixedbugs/issue30659.go	compiledir	pass	done	
 fixedbugs/issue30679.go	compile	pass	done	
 fixedbugs/issue30709.go	run	pass	done	
-fixedbugs/issue30722.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue30722.go	errorcheck	pass	done	
 fixedbugs/issue30862.go	runindir	skip	skip	skip: gc_flag
 fixedbugs/issue30898.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue30907.go	compiledir	pass	done	
-fixedbugs/issue30908.go	rundir	skip	skip	skip: missing_stdlib:io/ioutil
+fixedbugs/issue30908.go	rundir	pass	done	
 fixedbugs/issue30956.go	run	pass	done	
 fixedbugs/issue30977.go	run	pass	done	
 fixedbugs/issue31010.go	compile	pass	done	
@@ -1200,13 +1200,13 @@ fixedbugs/issue31782.go	run	pass	done
 fixedbugs/issue31915.go	compile	pass	done	
 fixedbugs/issue31959.go	rundir	pass	done	
 fixedbugs/issue31987.go	run	pass	done	
-fixedbugs/issue32133.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue32133.go	errorcheck	pass	done	
 fixedbugs/issue32175.go	run	pass	done	
-fixedbugs/issue32187.go	run	skip	skip	skip: missing_stdlib:log
+fixedbugs/issue32187.go	run	pass	done	
 fixedbugs/issue32288.go	run	pass	done	
 fixedbugs/issue32347.go	compile	pass	done	
 fixedbugs/issue32454.go	compile	pass	done	
-fixedbugs/issue32477.go	run	xfail	typecheck	typecheck: issue32477.go:47: undefined: runtime.SetFinalizer
+fixedbugs/issue32477.go	run	pass	done	
 fixedbugs/issue32560.go	run	pass	done	
 fixedbugs/issue32595.go	rundir	pass	done	
 fixedbugs/issue32680.go	run	pass	done	
@@ -1225,16 +1225,16 @@ fixedbugs/issue33219.go	compiledir	pass	done
 fixedbugs/issue33275.go	skip	skip	skip	skip: upstream_skip
 fixedbugs/issue33275_run.go	run	skip	skip	skip: missing_stdlib:os/exec
 fixedbugs/issue33308.go	errorcheck	pass	done	
-fixedbugs/issue33355.go	compile	xfail	typecheck	typecheck: issue33355.go:27: undefined: sync.Map
+fixedbugs/issue33355.go	compile	pass	done	
 fixedbugs/issue33386.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/issue33438.go	compile	pass	done	
-fixedbugs/issue33460.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue33555.go	run	skip	skip	skip: missing_stdlib:io/ioutil
+fixedbugs/issue33460.go	errorcheck	pass	done	
+fixedbugs/issue33555.go	run	skip	skip	skip: missing_stdlib:os/exec
 fixedbugs/issue33724.go	run	skip	skip	skip: missing_stdlib:runtime/debug
 fixedbugs/issue33739.go	rundir	pass	done	
 fixedbugs/issue33866.go	compiledir	pass	done	
 fixedbugs/issue33903.go	compile	pass	done	
-fixedbugs/issue34123.go	run	xfail	typecheck	typecheck: issue34123.go:30: undefined: runtime.Callers
+fixedbugs/issue34123.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue34329.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue34395.go	run	pass	done	
 fixedbugs/issue34503.go	compiledir	pass	done	
@@ -1304,7 +1304,7 @@ fixedbugs/issue41239.go	run	pass	done
 fixedbugs/issue41247.go	errorcheck	pass	done	
 fixedbugs/issue41440.go	errorcheck	pass	done	
 fixedbugs/issue41500.go	errorcheck	pass	done	
-fixedbugs/issue41575.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue41575.go	errorcheck	pass	done	
 fixedbugs/issue4162.go	compile	pass	done	
 fixedbugs/issue41635.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue4167.go	run	pass	done	
@@ -1313,8 +1313,8 @@ fixedbugs/issue41736.go	compile	pass	done
 fixedbugs/issue41780.go	run	pass	done	
 fixedbugs/issue41872.go	run	pass	done	
 fixedbugs/issue42032.go	run	skip	skip	skip: buildtag
-fixedbugs/issue42058a.go	errorcheck	xfail	errorcheck	errorcheck: missing error
-fixedbugs/issue42058b.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue42058a.go	errorcheck	pass	done	
+fixedbugs/issue42058b.go	errorcheck	pass	done	
 fixedbugs/issue42075.go	errorcheck	pass	done	
 fixedbugs/issue42076.go	run	skip	skip	skip: buildtag
 fixedbugs/issue4215.go	errorcheck	pass	done	
@@ -1341,7 +1341,7 @@ fixedbugs/issue43112.go	compile	pass	done
 fixedbugs/issue4313.go	run	pass	done	
 fixedbugs/issue4316.go	run	pass	done	
 fixedbugs/issue43164.go	compiledir	pass	done	
-fixedbugs/issue43167.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue43167.go	errorcheck	pass	done	
 fixedbugs/issue4323.go	compile	pass	done	
 fixedbugs/issue4326.go	compiledir	pass	done	
 fixedbugs/issue43292.go	run	pass	done	
@@ -1361,15 +1361,15 @@ fixedbugs/issue4365.go	errorcheck	pass	done
 fixedbugs/issue43677.go	compile	pass	done	
 fixedbugs/issue4370.go	compiledir	pass	done	
 fixedbugs/issue43701.go	compile	pass	done	
-fixedbugs/issue43762.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue43762.go	errorcheck	pass	done	
 fixedbugs/issue43835.go	run	pass	done	
 fixedbugs/issue43908.go	run	pass	done	
-fixedbugs/issue43942.go	run	skip	skip	skip: missing_stdlib:log
-fixedbugs/issue43962.go	errorcheckdir	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue43942.go	run	pass	done	
+fixedbugs/issue43962.go	errorcheckdir	pass	done	
 fixedbugs/issue4396a.go	run	pass	done	
 fixedbugs/issue4396b.go	run	pass	done	
 fixedbugs/issue4399.go	compile	pass	done	
-fixedbugs/issue4405.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue4405.go	errorcheck	pass	done	
 fixedbugs/issue44266.go	errorcheck	pass	done	
 fixedbugs/issue4429.go	errorcheck	pass	done	
 fixedbugs/issue44325.go	compiledir	pass	done	
@@ -1393,8 +1393,8 @@ fixedbugs/issue44739.go	compile	pass	done
 fixedbugs/issue44823.go	run	pass	done	
 fixedbugs/issue44830.go	run	pass	done	
 fixedbugs/issue4495.go	run	pass	done	
-fixedbugs/issue45045.go	run	xfail	typecheck	typecheck: issue45045.go:17: undefined: runtime.SetFinalizer
-fixedbugs/issue4510.go	errorcheckdir	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue45045.go	run	pass	done	
+fixedbugs/issue4510.go	errorcheckdir	pass	done	
 fixedbugs/issue45175.go	run	pass	done	
 fixedbugs/issue4517a.go	errorcheck	pass	done	
 fixedbugs/issue4517b.go	errorcheck	pass	done	
@@ -1410,7 +1410,7 @@ fixedbugs/issue45359.go	compile	pass	done
 fixedbugs/issue4545.go	errorcheck	pass	done	
 fixedbugs/issue45503.go	compiledir	pass	done	
 fixedbugs/issue45606.go	compile	pass	done	
-fixedbugs/issue4562.go	run	xfail	typecheck	typecheck: issue4562.go:38: undefined: runtime.Caller
+fixedbugs/issue4562.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue45665.go	compile	pass	done	
 fixedbugs/issue45693.go	compile	pass	done	
 fixedbugs/issue45706.go	compile	pass	done	
@@ -1436,7 +1436,7 @@ fixedbugs/issue4663.go	errorcheck	pass	done
 fixedbugs/issue46653.go	runindir	skip	skip	skip: unsupported_action:runindir
 fixedbugs/issue4667.go	run	skip	skip	skip: missing_stdlib:testing
 fixedbugs/issue46720.go	compile	pass	done	
-fixedbugs/issue46725.go	run	xfail	typecheck	typecheck: issue46725.go:21: undefined: runtime.SetFinalizer
+fixedbugs/issue46725.go	run	pass	done	
 fixedbugs/issue46749.go	errorcheck	pass	done	
 fixedbugs/issue46903.go	run	skip	skip	skip: buildtag
 fixedbugs/issue46907.go	compile	pass	done	
@@ -1446,14 +1446,14 @@ fixedbugs/issue47068.go	rundir	pass	done
 fixedbugs/issue47087.go	rundir	pass	done	
 fixedbugs/issue47131.go	compiledir	pass	done	
 fixedbugs/issue47185.go	runindir	skip	skip	skip: buildtag
-fixedbugs/issue47201.go	errorcheckdir	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue47201.go	errorcheckdir	pass	done	
 fixedbugs/issue47227.go	run	skip	skip	skip: buildtag
 fixedbugs/issue47317.go	builddir	pass	done	
 fixedbugs/issue4734.go	compile	pass	done	
 fixedbugs/issue4748.go	run	pass	done	
 fixedbugs/issue4752.go	run	pass	done	
 fixedbugs/issue47712.go	compile	pass	done	
-fixedbugs/issue4776.go	errorcheck	xfail	parse	parse: cannot find package name in <file>
+fixedbugs/issue4776.go	errorcheck	pass	done	
 fixedbugs/issue47771.go	run	pass	done	
 fixedbugs/issue4785.go	run	pass	done	
 fixedbugs/issue47928.go	run	skip	skip	skip: gc_flag
@@ -1463,12 +1463,12 @@ fixedbugs/issue48088.go	compiledir	pass	done
 fixedbugs/issue48092.go	compile	pass	done	
 fixedbugs/issue48097.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/issue4813.go	errorcheck	pass	done	
-fixedbugs/issue48230.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue48230.go	errorcheck	pass	done	
 fixedbugs/issue48289.go	run	pass	done	
 fixedbugs/issue48301.go	errorcheck	pass	done	
 fixedbugs/issue48357.go	run	pass	done	
 fixedbugs/issue48459.go	compile	pass	done	
-fixedbugs/issue4847.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue4847.go	errorcheck	pass	done	
 fixedbugs/issue48471.go	errorcheck	pass	done	
 fixedbugs/issue48473.go	run	pass	done	
 fixedbugs/issue48476.go	run	pass	done	
@@ -1506,7 +1506,7 @@ fixedbugs/issue49611.go	compile	pass	done
 fixedbugs/issue49619.go	build	pass	done	
 fixedbugs/issue4964.go	rundir	pass	done	
 fixedbugs/issue49665.go	run	pass	done	
-fixedbugs/issue49767.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue49767.go	errorcheck	pass	done	
 fixedbugs/issue49814.go	errorcheck	pass	done	
 fixedbugs/issue5002.go	build	pass	done	
 fixedbugs/issue50169.go	compile	pass	done	
@@ -1516,14 +1516,14 @@ fixedbugs/issue50439.go	compile	pass	done
 fixedbugs/issue5056.go	run	pass	done	
 fixedbugs/issue50671.go	run	pass	done	
 fixedbugs/issue50672.go	run	pass	done	
-fixedbugs/issue50788.go	errorcheckdir	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue50788.go	errorcheckdir	pass	done	
 fixedbugs/issue50854.go	run	pass	done	
-fixedbugs/issue5089.go	errorcheck	skip	skip	skip: missing_stdlib:bufio
+fixedbugs/issue5089.go	errorcheck	pass	done	
 fixedbugs/issue5105.go	rundir	pass	done	
 fixedbugs/issue51101.go	run	pass	done	
 fixedbugs/issue5125.go	compiledir	pass	done	
 fixedbugs/issue51291.go	compiledir	pass	done	
-fixedbugs/issue51401.go	run	xfail	typecheck	typecheck: issue51401.go:30: undefined: runtime.Callers
+fixedbugs/issue51401.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue51437.go	compile	pass	done	
 fixedbugs/issue51475.go	compile	pass	done	
 fixedbugs/issue51531.go	errorcheck	skip	skip	skip: gc_flag
@@ -1579,7 +1579,7 @@ fixedbugs/issue54159.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue54220.go	run	pass	done	
 fixedbugs/issue54280.go	errorcheck	pass	done	
 fixedbugs/issue54307.go	compile	pass	done	
-fixedbugs/issue54343.go	run	xfail	typecheck	typecheck: issue54343.go:25: undefined: runtime.SetFinalizer
+fixedbugs/issue54343.go	run	pass	done	
 fixedbugs/issue54348.go	run	pass	done	
 fixedbugs/issue54467.go	run	pass	done	
 fixedbugs/issue54542.go	run	skip	skip	skip: missing_stdlib:os/exec
@@ -1590,7 +1590,7 @@ fixedbugs/issue54722.go	compile	pass	done
 fixedbugs/issue54722b.go	compile	pass	done	
 fixedbugs/issue54911.go	compile	pass	done	
 fixedbugs/issue54912.go	rundir	pass	done	
-fixedbugs/issue5493.go	run	xfail	typecheck	typecheck: issue5493.go:27: undefined: runtime.SetFinalizer
+fixedbugs/issue5493.go	run	pass	done	
 fixedbugs/issue54959.go	run	pass	done	
 fixedbugs/issue54991.go	compile	pass	done	
 fixedbugs/issue55122.go	run	pass	done	
@@ -1601,7 +1601,7 @@ fixedbugs/issue5581.go	errorcheck	pass	done
 fixedbugs/issue55889.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue5607.go	run	pass	done	
 fixedbugs/issue5609.go	errorcheck	pass	done	
-fixedbugs/issue56103.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue56103.go	errorcheck	pass	done	
 fixedbugs/issue56105.go	compile	pass	done	
 fixedbugs/issue56109.go	compile	pass	done	
 fixedbugs/issue5614.go	compiledir	pass	done	
@@ -1616,12 +1616,12 @@ fixedbugs/issue56923.go	compile	pass	done
 fixedbugs/issue5698.go	errorcheck	pass	done	
 fixedbugs/issue56990.go	run	skip	skip	skip: missing_stdlib:path/filepath
 fixedbugs/issue5704.go	run	pass	done	
-fixedbugs/issue57184.go	run	skip	skip	skip: missing_stdlib:log
+fixedbugs/issue57184.go	run	pass	done	
 fixedbugs/issue57309.go	run	pass	done	
 fixedbugs/issue5753.go	run	pass	done	
 fixedbugs/issue5755.go	compiledir	pass	done	
 fixedbugs/issue57778.go	compile	pass	done	
-fixedbugs/issue57823.go	run	xfail	typecheck	typecheck: issue57823.go:40: undefined: runtime.SetFinalizer
+fixedbugs/issue57823.go	run	pass	done	
 fixedbugs/issue57846.go	compile	pass	done	
 fixedbugs/issue5793.go	run	pass	done	
 fixedbugs/issue57955.go	compile	pass	done	
@@ -1629,15 +1629,15 @@ fixedbugs/issue5809.go	run	pass	done
 fixedbugs/issue58161.go	compile	pass	done	
 fixedbugs/issue5820.go	run	pass	done	
 fixedbugs/issue58293.go	compile	pass	done	
-fixedbugs/issue58300.go	run	xfail	typecheck	typecheck: issue58300.go:23: undefined: runtime.FuncForPC
-fixedbugs/issue58300b.go	run	xfail	typecheck	typecheck: issue58300b.go:34: undefined: runtime.FuncForPC
+fixedbugs/issue58300.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue58300b.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue58325.go	compile	pass	done	
 fixedbugs/issue58339.go	compiledir	pass	done	
 fixedbugs/issue58341.go	compile	pass	done	
 fixedbugs/issue58345.go	compile	pass	done	
 fixedbugs/issue5841.go	build	pass	done	
 fixedbugs/issue58439.go	compile	pass	done	
-fixedbugs/issue5856.go	run	xfail	typecheck	typecheck: issue5856.go:32: undefined: runtime.Caller
+fixedbugs/issue5856.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue58563.go	compiledir	pass	done	
 fixedbugs/issue58572.go	compile	pass	done	
 fixedbugs/issue58671.go	run	pass	done	
@@ -1654,11 +1654,11 @@ fixedbugs/issue59378.go	compile	pass	done
 fixedbugs/issue59404.go	build	pass	done	
 fixedbugs/issue59404part2.go	run	pass	done	
 fixedbugs/issue59411.go	run	xfail	typecheck	typecheck: issue59411.go:67: v.Clear undefined (type reflect.Value has no field or method Clear)
-fixedbugs/issue5957.go	errorcheckdir	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue5957.go	errorcheckdir	pass	done	
 fixedbugs/issue59572.go	run	pass	done	
 fixedbugs/issue5963.go	run	pass	done	
 fixedbugs/issue59638.go	build	pass	done	
-fixedbugs/issue59680.go	run	xfail	typecheck	typecheck: issue59680.go:17: undefined: sync.WaitGroup
+fixedbugs/issue59680.go	run	pass	done	
 fixedbugs/issue59709.go	rundir	pass	done	
 fixedbugs/issue6004.go	errorcheck	pass	done	
 fixedbugs/issue6036.go	compile	skip	skip	skip: buildtag
@@ -1726,48 +1726,48 @@ fixedbugs/issue66585.go	run	pass	done
 fixedbugs/issue66663.go	compile	pass	done	
 fixedbugs/issue6671.go	errorcheck	pass	done	
 fixedbugs/issue66873.go	compile	pass	done	
-fixedbugs/issue6703a.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703b.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703c.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703d.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703e.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703f.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703g.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703h.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703i.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703j.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703k.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703l.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703m.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703n.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703o.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703p.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703q.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703r.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703s.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703t.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703u.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703v.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703w.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703x.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703y.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue6703z.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue6703a.go	errorcheck	pass	done	
+fixedbugs/issue6703b.go	errorcheck	pass	done	
+fixedbugs/issue6703c.go	errorcheck	pass	done	
+fixedbugs/issue6703d.go	errorcheck	pass	done	
+fixedbugs/issue6703e.go	errorcheck	pass	done	
+fixedbugs/issue6703f.go	errorcheck	pass	done	
+fixedbugs/issue6703g.go	errorcheck	pass	done	
+fixedbugs/issue6703h.go	errorcheck	pass	done	
+fixedbugs/issue6703i.go	errorcheck	pass	done	
+fixedbugs/issue6703j.go	errorcheck	pass	done	
+fixedbugs/issue6703k.go	errorcheck	pass	done	
+fixedbugs/issue6703l.go	errorcheck	pass	done	
+fixedbugs/issue6703m.go	errorcheck	pass	done	
+fixedbugs/issue6703n.go	errorcheck	pass	done	
+fixedbugs/issue6703o.go	errorcheck	pass	done	
+fixedbugs/issue6703p.go	errorcheck	pass	done	
+fixedbugs/issue6703q.go	errorcheck	pass	done	
+fixedbugs/issue6703r.go	errorcheck	pass	done	
+fixedbugs/issue6703s.go	errorcheck	pass	done	
+fixedbugs/issue6703t.go	errorcheck	pass	done	
+fixedbugs/issue6703u.go	errorcheck	pass	done	
+fixedbugs/issue6703v.go	errorcheck	pass	done	
+fixedbugs/issue6703w.go	errorcheck	pass	done	
+fixedbugs/issue6703x.go	errorcheck	pass	done	
+fixedbugs/issue6703y.go	errorcheck	pass	done	
+fixedbugs/issue6703z.go	errorcheck	pass	done	
 fixedbugs/issue67141.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue67160.go	run	pass	done	
 fixedbugs/issue67190.go	run	pass	done	
 fixedbugs/issue67255.go	run	pass	done	
 fixedbugs/issue67329.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue6750.go	errorcheck	pass	done	
-fixedbugs/issue6772.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue6772.go	errorcheck	pass	done	
 fixedbugs/issue6789.go	rundir	pass	done	
 fixedbugs/issue68054.go	compile	pass	done	
 fixedbugs/issue68227.go	run	pass	done	
 fixedbugs/issue68264.go	compile	pass	done	
-fixedbugs/issue68292.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue68292.go	errorcheck	pass	done	
 fixedbugs/issue68322.go	run	pass	done	
 fixedbugs/issue68415.go	run	skip	skip	skip: missing_stdlib:regexp
 fixedbugs/issue6847.go	compile	pass	done	
-fixedbugs/issue68525.go	run	xfail	typecheck	typecheck: issue68525.go:12: undefined: os.OpenFile
+fixedbugs/issue68525.go	run	pass	done	
 fixedbugs/issue68526.go	runindir	skip	skip	skip: unsupported_action:runindir
 fixedbugs/issue68580.go	compile	pass	done	
 fixedbugs/issue6866.go	run	pass	done	
@@ -1780,7 +1780,7 @@ fixedbugs/issue6902.go	run	pass	done
 fixedbugs/issue69434.go	run	pass	done	
 fixedbugs/issue69507.go	run	pass	done	
 fixedbugs/issue6964.go	errorcheck	pass	done	
-fixedbugs/issue6977.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue6977.go	errorcheck	pass	done	
 fixedbugs/issue69825.go	compile	pass	done	
 fixedbugs/issue70156.go	run	pass	done	
 fixedbugs/issue70175.go	compile	pass	done	
@@ -1800,7 +1800,7 @@ fixedbugs/issue71675.go	run	pass	done
 fixedbugs/issue71680.go	compile	pass	done	
 fixedbugs/issue71759.go	run	pass	done	
 fixedbugs/issue71852.go	compile	pass	done	
-fixedbugs/issue71857.go	run	xfail	typecheck	typecheck: issue71857.go:13: a.Or undefined (type *atomic.Uint64 has no field or method Or)
+fixedbugs/issue71857.go	run	pass	done	
 fixedbugs/issue71932.go	run	pass	done	
 fixedbugs/issue72063.go	run	pass	done	
 fixedbugs/issue72090.go	build	pass	done	
@@ -1841,7 +1841,7 @@ fixedbugs/issue74836.go	compile	pass	done
 fixedbugs/issue74888.go	compile	pass	done	
 fixedbugs/issue74908.go	compile	pass	done	
 fixedbugs/issue74935.go	run	pass	done	
-fixedbugs/issue75022.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue75022.go	errorcheck	pass	done	
 fixedbugs/issue75063.go	compile	pass	done	
 fixedbugs/issue7525.go	errorcheck	pass	done	
 fixedbugs/issue7525b.go	errorcheck	pass	done	
@@ -1851,21 +1851,21 @@ fixedbugs/issue7525e.go	errorcheck	pass	done
 fixedbugs/issue75278.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue75327.go	run	pass	done	
 fixedbugs/issue75365.go	run	pass	done	
-fixedbugs/issue7538a.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue7538a.go	errorcheck	pass	done	
 fixedbugs/issue7538b.go	compile	pass	done	
 fixedbugs/issue7547.go	compile	pass	done	
 fixedbugs/issue7550.go	run	pass	done	
 fixedbugs/issue75569.go	run	pass	done	
-fixedbugs/issue75764.go	run	xfail	typecheck	typecheck: issue75764.go:27: undefined: runtime.Callers
+fixedbugs/issue75764.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue7590.go	compile	pass	done	
-fixedbugs/issue76008.go	run	xfail	typecheck	typecheck: issue76008.go:29: undefined: runtime.Caller
+fixedbugs/issue76008.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue7648.go	compiledir	pass	done	
 fixedbugs/issue76709.go	run	pass	done	
 fixedbugs/issue7675.go	errorcheck	pass	done	
 fixedbugs/issue7690.go	run	skip	skip	skip: missing_stdlib:regexp
 fixedbugs/issue76950.go	compile	pass	done	
 fixedbugs/issue77303.go	compile	pass	done	
-fixedbugs/issue7740.go	run	xfail	typecheck	typecheck: issue7740.go:22: undefined: runtime.Compiler
+fixedbugs/issue7740.go	run	pass	done	
 fixedbugs/issue7742.go	compile	pass	done	
 fixedbugs/issue77435.go	compile	pass	done	
 fixedbugs/issue7746.go	errorcheck	pass	done	
@@ -1882,7 +1882,7 @@ fixedbugs/issue77919.go	compile	pass	done
 fixedbugs/issue7794.go	compile	pass	done	
 fixedbugs/issue78016.go	compile	pass	done	
 fixedbugs/issue78028.go	compile	pass	done	
-fixedbugs/issue78081.go	run	xfail	typecheck	typecheck: issue78081.go:12: undefined: runtime.GOMAXPROCS
+fixedbugs/issue78081.go	run	pass	done	
 fixedbugs/issue78262.go	run	pass	done	
 fixedbugs/issue78295.go	run	pass	done	
 fixedbugs/issue78297.go	compile	pass	done	
@@ -1901,7 +1901,7 @@ fixedbugs/issue7867.go	runoutput	skip	skip	skip: meta_output
 fixedbugs/issue7884.go	compile	pass	done	
 fixedbugs/issue78892.go	run	pass	done	
 fixedbugs/issue79182.go	run	pass	done	
-fixedbugs/issue79186.go	run	xfail	typecheck	typecheck: issue79186.go:20: undefined: sync.RWMutex
+fixedbugs/issue79186.go	run	pass	done	
 fixedbugs/issue79197.go	run	pass	done	
 fixedbugs/issue7921.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue79236.go	run	pass	done	
@@ -1929,7 +1929,7 @@ fixedbugs/issue80097.go	compile	pass	done
 fixedbugs/issue8011.go	run	pass	done	
 fixedbugs/issue80127.go	run	pass	done	
 fixedbugs/issue8017.go	compile	pass	done	
-fixedbugs/issue80188.go	run	xfail	typecheck	typecheck: issue80188.go:216: undefined: runtime.GOMAXPROCS
+fixedbugs/issue80188.go	run	pass	done	
 fixedbugs/issue80196.go	run	pass	done	
 fixedbugs/issue8028.go	compile	pass	done	
 fixedbugs/issue8036.go	run	pass	done	
@@ -2016,7 +2016,7 @@ float_lit3.go	errorcheck	pass	done
 floatcmp.go	run	pass	done	
 for.go	run	pass	done	
 func.go	run	pass	done	
-func1.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+func1.go	errorcheck	pass	done	
 func2.go	compile	pass	done	
 func3.go	errorcheck	pass	done	
 func4.go	errorcheck	pass	done	
@@ -2024,27 +2024,27 @@ func5.go	run	pass	done
 func6.go	run	pass	done	
 func7.go	run	pass	done	
 func8.go	run	pass	done	
-funcdup.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-funcdup2.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+funcdup.go	errorcheck	pass	done	
+funcdup2.go	errorcheck	pass	done	
 fuse.go	errorcheck	skip	skip	skip: buildtag
 gc.go	run	pass	done	
 gc1.go	run	pass	done	
-gc2.go	run	xfail	typecheck	typecheck: gc2.go:24: undefined: runtime.MemStats
+gc2.go	run	pass	done	
 gcgort.go	run	skip	skip	skip: missing_stdlib:runtime/debug
-gcstring.go	run	xfail	typecheck	typecheck: gcstring.go:41: undefined: runtime.SetFinalizer
+gcstring.go	run	pass	done	
 genmeth.go	run	pass	done	
 genmeth1.go	run	pass	done	
 genmeth2.go	run	pass	done	
-goprint.go	run	skip	skip	skip: missing_stdlib:log
-goto.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-heapsampling.go	run	xfail	typecheck	typecheck: heapsampling.go:166: undefined: runtime.MemProfileRecord
+goprint.go	run	pass	done	
+goto.go	errorcheck	pass	done	
+heapsampling.go	run	skip	skip	skip: unsupported:runtime_introspection
 helloworld.go	run	pass	done	
 if.go	run	pass	done	
-import.go	compile	xfail	typecheck	typecheck: import.go:16: undefined: os.File
-import1.go	errorcheck	skip	skip	skip: missing_stdlib:bufio
-import2.go	compiledir	xfail	typecheck	typecheck: import3.go:10: could not import ./import2 (package ./import2 is not in SiGo stdlib)
-import4.go	errorcheckdir	skip	skip	skip: missing_stdlib:bufio
-import5.go	errorcheck	skip	skip	skip: missing_stdlib:go/parser
+import.go	compile	pass	done	
+import1.go	errorcheck	pass	done	
+import2.go	compiledir	pass	done	
+import4.go	errorcheckdir	pass	done	
+import5.go	errorcheck	pass	done	
 import6.go	errorcheck	skip	skip	skip: missing_stdlib:/foo
 index.go	skip	skip	skip	skip: upstream_skip
 index0.go	runoutput	skip	skip	skip: meta_output
@@ -2053,18 +2053,18 @@ index2.go	errorcheckoutput	skip	skip	skip: meta_output
 indirect.go	run	pass	done	
 indirect1.go	errorcheck	pass	done	
 init.go	errorcheck	pass	done	
-init1.go	run	xfail	typecheck	typecheck: init1.go:28: undefined: runtime.MemStats
+init1.go	run	pass	done	
 initcomma.go	run	pass	done	
-initexp.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+initexp.go	errorcheck	pass	done	
 initialize.go	run	pass	done	
 initializerr.go	errorcheck	pass	done	
-initloop.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+initloop.go	errorcheck	pass	done	
 inline.go	errorcheckwithauto	skip	skip	skip: unsupported_action:errorcheckwithauto
 inline_big.go	errorcheck	skip	skip	skip: gc_flag
-inline_caller.go	run	xfail	typecheck	typecheck: inline_caller.go:36: undefined: runtime.Caller
-inline_callers.go	run	xfail	typecheck	typecheck: inline_callers.go:27: undefined: runtime.Callers
+inline_caller.go	run	skip	skip	skip: unsupported:runtime_introspection
+inline_callers.go	run	skip	skip	skip: unsupported:runtime_introspection
 inline_endian.go	errorcheckwithauto	skip	skip	skip: buildtag
-inline_literal.go	run	skip	skip	skip: missing_stdlib:log
+inline_literal.go	run	skip	skip	skip: unsupported:runtime_introspection
 inline_math_bits_rotate.go	errorcheck	skip	skip	skip: buildtag
 inline_sync.go	errorcheck	skip	skip	skip: buildtag
 inline_variadic.go	errorcheck	skip	skip	skip: gc_flag
@@ -2076,19 +2076,19 @@ interface/convert.go	run	pass	done
 interface/convert1.go	run	pass	done	
 interface/convert2.go	run	pass	done	
 interface/embed.go	run	pass	done	
-interface/embed1.go	rundir	xfail	typecheck	typecheck: embed1.go:9: could not import ./embed0 (package ./embed0 is not in SiGo stdlib)
+interface/embed1.go	rundir	pass	done	
 interface/embed2.go	errorcheck	pass	done	
-interface/embed3.go	rundir	xfail	typecheck	typecheck: embed1.go:7: could not import ./embed0 (package ./embed0 is not in SiGo stdlib)
+interface/embed3.go	rundir	pass	done	
 interface/explicit.go	errorcheck	pass	done	
 interface/fail.go	run	pass	done	
 interface/fake.go	run	pass	done	
 interface/noeq.go	run	pass	done	
 interface/pointer.go	errorcheck	pass	done	
-interface/private.go	errorcheckdir	xfail	errorcheck	errorcheck: missing error
+interface/private.go	errorcheckdir	pass	done	
 interface/receiver.go	run	pass	done	
 interface/receiver1.go	errorcheck	pass	done	
 interface/recursive.go	compile	pass	done	
-interface/recursive1.go	compiledir	xfail	typecheck	typecheck: recursive2.go:10: could not import ./recursive1 (package ./recursive1 is not in SiGo stdlib)
+interface/recursive1.go	compiledir	pass	done	
 interface/returntype.go	run	pass	done	
 interface/struct.go	run	pass	done	
 intrinsic.go	errorcheckandrundir	skip	skip	skip: unsupported_action:errorcheckandrundir
@@ -2135,12 +2135,12 @@ ken/sliceslice.go	run	pass	done
 ken/string.go	run	pass	done	
 ken/strvar.go	run	pass	done	
 known_bits.go	errorcheck	skip	skip	skip: buildtag
-label.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-label1.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+label.go	errorcheck	pass	done	
+label1.go	errorcheck	pass	done	
 linkmain.go	Use	skip	skip	skip: buildtag
-linkmain_run.go	run	skip	skip	skip: missing_stdlib:io/ioutil
+linkmain_run.go	run	skip	skip	skip: missing_stdlib:os/exec
 linkname.go	errorcheckandrundir	skip	skip	skip: unsupported_action:errorcheckandrundir
-linkname3.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+linkname3.go	errorcheck	pass	done	
 linknameasm.go	buildrundir	skip	skip	skip: buildtag
 linkobj.go	run	skip	skip	skip: buildtag
 linkx.go	skip	skip	skip	skip: upstream_skip
@@ -2153,12 +2153,12 @@ live2.go	errorcheck	skip	skip	skip: gc_flag
 live_regabi.go	errorcheckwithauto	skip	skip	skip: buildtag
 live_uintptrkeepalive.go	errorcheck	skip	skip	skip: gc_flag
 loopbce.go	errorcheck	skip	skip	skip: buildtag
-mainsig.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+mainsig.go	errorcheck	pass	done	
 makechan.go	errorcheck	pass	done	
 makemap.go	errorcheck	pass	done	
 makenew.go	errorcheck	pass	done	
 makeslice.go	run	pass	done	
-mallocfin.go	run	xfail	typecheck	typecheck: mallocfin.go:55: undefined: runtime.GOMAXPROCS
+mallocfin.go	run	pass	done	
 map.go	run	pass	done	
 map1.go	errorcheck	pass	done	
 mapclear.go	run	pass	done	
@@ -2166,7 +2166,7 @@ maplinear.go	run	pass	done
 maymorestack.go	run	pass	done	
 mergemul.go	runoutput	skip	skip	skip: meta_output
 method.go	run	pass	done	
-method1.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+method1.go	errorcheck	pass	done	
 method2.go	errorcheck	pass	done	
 method3.go	run	pass	done	
 method4.go	rundir	pass	done	
@@ -2193,10 +2193,10 @@ nowritebarrier.go	errorcheck	skip	skip	skip: gc_flag
 nul1.go	errorcheckoutput	skip	skip	skip: meta_output
 opt_branchlikely.go	errorcheck	skip	skip	skip: buildtag
 parentype.go	compile	pass	done	
-peano.go	run	xfail	typecheck	typecheck: peano.go:122: undefined: runtime.GOARCH
+peano.go	run	pass	done	
 phiopt.go	errorcheck	skip	skip	skip: buildtag
 print.go	run	pass	done	
-printbig.go	run	xfail	typecheck	typecheck: printbig.go:12: cannot use -(1 << 63) (untyped int constant -9223372036854775808) as int value in argument to built-in print (overflows)
+printbig.go	run	skip	skip	skip: int_size
 prove.go	errorcheck	skip	skip	skip: buildtag
 prove_constant_folding.go	errorcheck	skip	skip	skip: buildtag
 prove_invert_loop_with_unused_iterators.go	errorcheck	skip	skip	skip: buildtag
@@ -2206,11 +2206,11 @@ range2.go	errorcheck	pass	done
 range3.go	run	pass	done	
 range4.go	run	pass	done	
 rangegen.go	runoutput	skip	skip	skip: meta_output
-recover.go	run	xfail	typecheck	typecheck: recover.go:21: undefined: os.Getenv
-recover1.go	run	xfail	typecheck	typecheck: recover1.go:25: undefined: runtime.Breakpoint
+recover.go	run	skip	skip	skip: unsupported:runtime_introspection
+recover1.go	run	skip	skip	skip: unsupported:runtime_introspection
 recover2.go	run	pass	done	
 recover3.go	run	pass	done	
-recover4.go	run	skip	skip	skip: missing_stdlib:log
+recover4.go	run	skip	skip	skip: missing_stdlib:runtime/debug
 recover5.go	errorcheck	pass	done	
 reflectmethod1.go	run	pass	done	
 reflectmethod2.go	run	pass	done	
@@ -2220,7 +2220,7 @@ reflectmethod5.go	run	pass	done
 reflectmethod6.go	run	pass	done	
 reflectmethod7.go	run	pass	done	
 reflectmethod8.go	compile	pass	done	
-rename.go	run	xfail	typecheck	typecheck: rename.go:58: undefined: runtime.Breakpoint
+rename.go	run	skip	skip	skip: unsupported:runtime_introspection
 rename1.go	errorcheck	pass	done	
 reorder.go	run	pass	done	
 reorder2.go	run	pass	done	
@@ -2248,9 +2248,9 @@ slicecap.go	run	pass	done
 sliceopt.go	errorcheck	skip	skip	skip: gc_flag
 solitaire.go	build	pass	done	
 stack.go	run	pass	done	
-stackobj.go	run	xfail	typecheck	typecheck: stackobj.go:45: undefined: runtime.SetFinalizer
+stackobj.go	run	pass	done	
 stackobj2.go	run	pass	done	
-stackobj3.go	run	xfail	typecheck	typecheck: stackobj3.go:65: undefined: runtime.SetFinalizer
+stackobj3.go	run	pass	done	
 strcopy.go	run	pass	done	
 strength.go	runoutput	skip	skip	skip: meta_output
 string_lit.go	run	pass	done	
@@ -2260,35 +2260,35 @@ switch.go	run	pass	done
 switch2.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 switch3.go	errorcheck	pass	done	
 switch4.go	errorcheck	pass	done	
-switch5.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+switch5.go	errorcheck	pass	done	
 switch6.go	errorcheck	pass	done	
-switch7.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-syntax/chan.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-syntax/chan1.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-syntax/composite.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-syntax/ddd.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-syntax/else.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+switch7.go	errorcheck	pass	done	
+syntax/chan.go	errorcheck	pass	done	
+syntax/chan1.go	errorcheck	pass	done	
+syntax/composite.go	errorcheck	pass	done	
+syntax/ddd.go	errorcheck	pass	done	
+syntax/else.go	errorcheck	pass	done	
 syntax/if.go	errorcheck	pass	done	
-syntax/import.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-syntax/initvar.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-syntax/semi1.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+syntax/import.go	errorcheck	pass	done	
+syntax/initvar.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+syntax/semi1.go	errorcheck	pass	done	
 syntax/semi2.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-syntax/semi3.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-syntax/semi4.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-syntax/semi5.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+syntax/semi3.go	errorcheck	pass	done	
+syntax/semi4.go	errorcheck	pass	done	
+syntax/semi5.go	errorcheck	pass	done	
 syntax/semi6.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-syntax/semi7.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+syntax/semi7.go	errorcheck	pass	done	
 syntax/topexpr.go	errorcheck	xfail	errorcheck	errorcheck: missing error
-syntax/typesw.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-syntax/vareq.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-syntax/vareq1.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+syntax/typesw.go	errorcheck	pass	done	
+syntax/vareq.go	errorcheck	pass	done	
+syntax/vareq1.go	errorcheck	pass	done	
 tailcall.go	errorcheck	skip	skip	skip: gc_flag
 tighten.go	errorcheck	skip	skip	skip: buildtag
-tinyfin.go	run	xfail	typecheck	typecheck: tinyfin.go:19: undefined: runtime.Compiler
+tinyfin.go	run	pass	done	
 torture.go	compile	pass	done	
 turing.go	run	pass	done	
 typecheck.go	errorcheck	pass	done	
-typecheckloop.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+typecheckloop.go	errorcheck	pass	done	
 typeparam/absdiff.go	run	pass	done	
 typeparam/absdiff2.go	run	pass	done	
 typeparam/absdiff3.go	run	pass	done	
@@ -2299,8 +2299,8 @@ typeparam/aliasimp.go	rundir	pass	done
 typeparam/append.go	run	pass	done	
 typeparam/boundmethod.go	run	pass	done	
 typeparam/builtins.go	compile	pass	done	
-typeparam/chans.go	run	skip	skip	skip: missing_stdlib:sort
-typeparam/chansimp.go	rundir	skip	skip	skip: missing_stdlib:sort
+typeparam/chans.go	run	pass	done	
+typeparam/chansimp.go	rundir	pass	done	
 typeparam/combine.go	run	pass	done	
 typeparam/cons.go	run	pass	done	
 typeparam/dedup.go	rundir	pass	done	
@@ -2330,7 +2330,7 @@ typeparam/issue39755.go	compile	pass	done
 typeparam/issue42758.go	run	pass	done	
 typeparam/issue44688.go	run	pass	done	
 typeparam/issue45547.go	compile	pass	done	
-typeparam/issue45722.go	run	skip	skip	skip: missing_stdlib:log
+typeparam/issue45722.go	run	pass	done	
 typeparam/issue45738.go	compile	pass	done	
 typeparam/issue45817.go	run	pass	done	
 typeparam/issue46461.go	compile	pass	done	
@@ -2382,7 +2382,7 @@ typeparam/issue48094.go	rundir	pass	done
 typeparam/issue48094b.go	compiledir	pass	done	
 typeparam/issue48137.go	run	pass	done	
 typeparam/issue48185a.go	rundir	pass	done	
-typeparam/issue48185b.go	rundir	xfail	typecheck	typecheck: a.go:16: undefined: sync.Map
+typeparam/issue48185b.go	rundir	pass	done	
 typeparam/issue48191.go	compile	pass	done	
 typeparam/issue48198.go	compile	pass	done	
 typeparam/issue48225.go	run	pass	done	
@@ -2398,7 +2398,7 @@ typeparam/issue48337b.go	rundir	pass	done
 typeparam/issue48344.go	run	pass	done	
 typeparam/issue48424.go	run	pass	done	
 typeparam/issue48453.go	run	pass	done	
-typeparam/issue48454.go	rundir	xfail	typecheck	typecheck: a.go:10: undefined: sync.RWMutex
+typeparam/issue48454.go	rundir	pass	done	
 typeparam/issue48462.go	rundir	pass	done	
 typeparam/issue48537.go	compile	pass	done	
 typeparam/issue48538.go	compile	pass	done	
@@ -2409,10 +2409,10 @@ typeparam/issue48609.go	compile	pass	done
 typeparam/issue48617.go	run	pass	done	
 typeparam/issue48645a.go	run	pass	done	
 typeparam/issue48645b.go	run	pass	done	
-typeparam/issue48711.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+typeparam/issue48711.go	errorcheck	pass	done	
 typeparam/issue48716.go	rundir	pass	done	
 typeparam/issue48838.go	run	pass	done	
-typeparam/issue48962.go	errorcheckdir	xfail	errorcheck	errorcheck: unexpected error
+typeparam/issue48962.go	errorcheckdir	pass	done	
 typeparam/issue49027.go	rundir	pass	done	
 typeparam/issue49049.go	run	pass	done	
 typeparam/issue49241.go	rundir	pass	done	
@@ -2479,7 +2479,7 @@ typeparam/issue51522b.go	run	pass	done
 typeparam/issue51700.go	run	pass	done	
 typeparam/issue51765.go	compile	pass	done	
 typeparam/issue51832.go	compile	pass	done	
-typeparam/issue51836.go	compiledir	xfail	typecheck	typecheck: p.go:8: could not import ./aa (package ./aa is not in SiGo stdlib)
+typeparam/issue51836.go	compiledir	pass	done	
 typeparam/issue51840.go	compile	pass	done	
 typeparam/issue51909.go	compile	pass	done	
 typeparam/issue51925.go	compile	pass	done	
@@ -2504,7 +2504,7 @@ typeparam/issue54535.go	run	pass	done
 typeparam/issue54537.go	run	pass	done	
 typeparam/issue54765.go	errorcheck	skip	skip	skip: buildtag
 typeparam/issue55101.go	compile	pass	done	
-typeparam/issue58513.go	run	xfail	typecheck	typecheck: issue58513.go:55: undefined: runtime.Caller
+typeparam/issue58513.go	run	skip	skip	skip: unsupported:runtime_introspection
 typeparam/list.go	run	pass	done	
 typeparam/list2.go	run	pass	done	
 typeparam/listimp.go	rundir	pass	done	
@@ -2512,24 +2512,24 @@ typeparam/listimp2.go	rundir	pass	done
 typeparam/lockable.go	run	pass	done	
 typeparam/map.go	run	pass	done	
 typeparam/mapimp.go	rundir	pass	done	
-typeparam/maps.go	run	skip	skip	skip: missing_stdlib:sort
-typeparam/mapsimp.go	rundir	skip	skip	skip: missing_stdlib:sort
-typeparam/metrics.go	run	skip	skip	skip: missing_stdlib:sort
+typeparam/maps.go	run	pass	done	
+typeparam/mapsimp.go	rundir	pass	done	
+typeparam/metrics.go	run	pass	done	
 typeparam/min.go	run	pass	done	
 typeparam/mincheck.go	errorcheckdir	pass	done	
 typeparam/minimp.go	rundir	pass	done	
 typeparam/mutualimp.go	compiledir	pass	done	
 typeparam/nested.go	run	pass	done	
-typeparam/ordered.go	run	skip	skip	skip: missing_stdlib:sort
-typeparam/orderedmap.go	run	xfail	typecheck	typecheck: orderedmap.go:237: undefined: runtime.SetFinalizer
-typeparam/orderedmapsimp.go	rundir	xfail	typecheck	typecheck: a.go:177: undefined: runtime.SetFinalizer
+typeparam/ordered.go	run	pass	done	
+typeparam/orderedmap.go	run	pass	done	
+typeparam/orderedmapsimp.go	rundir	pass	done	
 typeparam/pair.go	run	pass	done	
 typeparam/pairimp.go	rundir	pass	done	
 typeparam/pragma.go	errorcheck	skip	skip	skip: gc_flag
 typeparam/recoverimp.go	rundir	pass	done	
-typeparam/select.go	rundir	skip	skip	skip: missing_stdlib:sort
-typeparam/sets.go	run	skip	skip	skip: missing_stdlib:sort
-typeparam/setsimp.go	rundir	skip	skip	skip: missing_stdlib:sort
+typeparam/select.go	rundir	pass	done	
+typeparam/sets.go	run	pass	done	
+typeparam/setsimp.go	rundir	pass	done	
 typeparam/settable.go	run	pass	done	
 typeparam/shape1.go	run	pass	done	
 typeparam/shape_assert.go	run	pass	done	
@@ -2544,7 +2544,7 @@ typeparam/struct.go	run	pass	done
 typeparam/structinit.go	rundir	pass	done	
 typeparam/subdict.go	run	pass	done	
 typeparam/sum.go	run	pass	done	
-typeparam/tparam1.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+typeparam/tparam1.go	errorcheck	pass	done	
 typeparam/typelist.go	compile	pass	done	
 typeparam/typeswitch1.go	run	pass	done	
 typeparam/typeswitch2.go	run	pass	done	
@@ -2557,12 +2557,12 @@ typeparam/valimp.go	rundir	pass	done
 typeparam/value.go	run	pass	done	
 typeswitch.go	run	pass	done	
 typeswitch1.go	run	pass	done	
-typeswitch2.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+typeswitch2.go	errorcheck	pass	done	
 typeswitch2b.go	errorcheck	pass	done	
 typeswitch3.go	errorcheck	pass	done	
-uintptrescapes.go	rundir	xfail	typecheck	typecheck: main.go:44: undefined: sync.WaitGroup
+uintptrescapes.go	rundir	pass	done	
 uintptrescapes2.go	errorcheck	skip	skip	skip: gc_flag
-uintptrescapes3.go	run	xfail	typecheck	typecheck: uintptrescapes3.go:51: undefined: runtime.SetFinalizer
+uintptrescapes3.go	run	pass	done	
 uintptrkeepalive.go	errorcheck	skip	skip	skip: gc_flag
 undef.go	errorcheck	pass	done	
 unsafe_slice_data.go	run	pass	done	
@@ -2577,7 +2577,7 @@ wasmexport.go	errorcheck	skip	skip	skip: buildtag
 wasmexport2.go	errorcheck	skip	skip	skip: buildtag
 wasmmemsize.go	runindir	skip	skip	skip: buildtag
 weak.go	errorcheck	pass	done	
-winbatch.go	run	skip	skip	skip: missing_stdlib:io/ioutil
+winbatch.go	run	skip	skip	skip: missing_stdlib:path/filepath
 writebarrier.go	errorcheck	skip	skip	skip: gc_flag
 zerodivide.go	run	pass	done	
 zerosize.go	run	pass	done	
