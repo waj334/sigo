@@ -15,7 +15,7 @@ func (b *Builder) emitSliceRange(ctx context.Context, stmt *ast.RangeStmt) {
 	endLocation := b.location(ctx, stmt.End())
 	tokLocation := b.location(ctx, stmt.TokPos)
 
-	sliceType := b.typeOf(ctx, stmt.X).(*types.Slice)
+	sliceType := b.rangeOperandType(ctx, stmt).(*types.Slice)
 	elementT := b.GetStoredType(ctx, sliceType.Elem())
 	ptrT := b.GetStoredType(ctx, types.NewPointer(sliceType.Elem()))
 

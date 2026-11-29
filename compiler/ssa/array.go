@@ -16,11 +16,11 @@ func (b *Builder) emitArrayRange(ctx context.Context, stmt *ast.RangeStmt) {
 	tokLocation := b.location(ctx, stmt.TokPos)
 
 	var arrayType *types.Array
-	switch xt := b.typeOf(ctx, stmt.X).(type) {
+	switch xt := b.rangeOperandType(ctx, stmt).(type) {
 	case *types.Array:
 		arrayType = xt
 	case *types.Pointer:
-		arrayType = xt.Elem().(*types.Array)
+		arrayType = baseType(xt.Elem()).(*types.Array)
 	default:
 		panic("emitArrayRange: unexpected type " + xt.String())
 	}
@@ -50,7 +50,7 @@ func (b *Builder) emitArrayRange(ctx context.Context, stmt *ast.RangeStmt) {
 	// is already the array base address — evaluating the expression yields
 	// it directly.
 	var X mlir.ValueLike
-	if _, isPtr := b.typeOf(ctx, stmt.X).(*types.Pointer); isPtr {
+	if _, isPtr := b.rangeOperandType(ctx, stmt).(*types.Pointer); isPtr {
 		X = b.emitExpr(ctx, stmt.X)[0]
 	} else {
 		X = b.addressOf(ctx, stmt.X, location)

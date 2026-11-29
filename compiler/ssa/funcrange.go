@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 
@@ -54,10 +55,6 @@ func (b *Builder) emitFuncRange(ctx context.Context, stmt *ast.RangeStmt) {
 		panic("range over func: yield function must return bool")
 	}
 
-	if stmt.Tok != token.DEFINE && (stmt.Key != nil || stmt.Value != nil) {
-		panic("range over func: only the := form is supported")
-	}
-
 	syntheticParams := b.buildRangeFuncParams(ctx, stmt, yieldSig)
 
 	boolIdent := &ast.Ident{NamePos: stmt.Pos(), Name: "bool"}
@@ -77,9 +74,51 @@ func (b *Builder) emitFuncRange(ctx context.Context, stmt *ast.RangeStmt) {
 		},
 	}
 
+	syntheticBody := stmt.Body
+	if stmt.Tok == token.ASSIGN && (stmt.Key != nil || stmt.Value != nil) {
+		var lhs []ast.Expr
+		var rhs []ast.Expr
+		if stmt.Key != nil {
+			if id, ok := ast.Unparen(stmt.Key).(*ast.Ident); !ok || id.Name != "_" {
+				lhs = append(lhs, stmt.Key)
+				pIdent := syntheticParams[0].Names[0]
+				rhsIdent := &ast.Ident{NamePos: pIdent.NamePos, Name: pIdent.Name}
+				info.Uses[rhsIdent] = info.Defs[pIdent]
+				info.Types[rhsIdent] = types.TypeAndValue{Type: yieldSig.Params().At(0).Type()}
+				rhs = append(rhs, rhsIdent)
+			}
+		}
+		if stmt.Value != nil {
+			if id, ok := ast.Unparen(stmt.Value).(*ast.Ident); !ok || id.Name != "_" {
+				lhs = append(lhs, stmt.Value)
+				pIdent := syntheticParams[1].Names[0]
+				rhsIdent := &ast.Ident{NamePos: pIdent.NamePos, Name: pIdent.Name}
+				info.Uses[rhsIdent] = info.Defs[pIdent]
+				info.Types[rhsIdent] = types.TypeAndValue{Type: yieldSig.Params().At(1).Type()}
+				rhs = append(rhs, rhsIdent)
+			}
+		}
+		if len(lhs) > 0 {
+			assign := &ast.AssignStmt{
+				Lhs:    lhs,
+				TokPos: stmt.TokPos,
+				Tok:    token.ASSIGN,
+				Rhs:    rhs,
+			}
+			list := make([]ast.Stmt, 0, len(stmt.Body.List)+1)
+			list = append(list, assign)
+			list = append(list, stmt.Body.List...)
+			syntheticBody = &ast.BlockStmt{
+				Lbrace: stmt.Body.Lbrace,
+				List:   list,
+				Rbrace: stmt.Body.Rbrace,
+			}
+		}
+	}
+
 	syntheticLit := &ast.FuncLit{
 		Type: syntheticType,
-		Body: stmt.Body,
+		Body: syntheticBody,
 	}
 
 	// Build closureSig using the same *types.Var objects that the synthetic
@@ -136,6 +175,9 @@ func (b *Builder) emitFuncRange(ctx context.Context, stmt *ast.RangeStmt) {
 	var resultTempVars []types.Object
 	var outerSig *types.Signature
 
+	var gotoLabels []string
+	var gotoSentinels map[string]int64
+
 	if parentFrame == nil {
 		// Outermost: allocate fresh slots.
 		stateVar = types.NewVar(token.NoPos, nil, "$rfstate", types.Typ[types.Int])
@@ -148,6 +190,43 @@ func (b *Builder) emitFuncRange(ctx context.Context, stmt *ast.RangeStmt) {
 			b.emitLocalVar(ctx, tempVar, b.GetStoredType(ctx, res.Type()), false)
 			resultTempVars = append(resultTempVars, tempVar)
 		}
+
+		// Collect outer-function labels targeted by `goto` statements inside
+		// this range-over-func body (excluding nested FuncLits, which have
+		// their own label scopes).
+		outerLabels := currentLabeledBlocks(ctx)
+		if len(outerLabels) > 0 {
+			localLabels := map[string]bool{}
+			ast.Inspect(stmt.Body, func(node ast.Node) bool {
+				if _, isLit := node.(*ast.FuncLit); isLit {
+					return false
+				}
+				if lbl, ok := node.(*ast.LabeledStmt); ok {
+					localLabels[lbl.Label.Name] = true
+				}
+				return true
+			})
+			ast.Inspect(stmt.Body, func(node ast.Node) bool {
+				if _, isLit := node.(*ast.FuncLit); isLit {
+					return false
+				}
+				if br, ok := node.(*ast.BranchStmt); ok && br.Tok == token.GOTO && br.Label != nil {
+					name := br.Label.Name
+					if !localLabels[name] {
+						if _, inOuter := outerLabels[name]; inOuter {
+							if gotoSentinels == nil {
+								gotoSentinels = map[string]int64{}
+							}
+							if _, exists := gotoSentinels[name]; !exists {
+								gotoLabels = append(gotoLabels, name)
+								gotoSentinels[name] = -int64(len(gotoLabels))
+							}
+						}
+					}
+				}
+				return true
+			})
+		}
 	} else {
 		// Nested: walk to the outermost frame and reuse its slots.
 		root := parentFrame
@@ -157,6 +236,8 @@ func (b *Builder) emitFuncRange(ctx context.Context, stmt *ast.RangeStmt) {
 		stateVar = root.stateVar
 		resultTempVars = root.resultTempVars
 		outerSig = root.outerSig
+		gotoLabels = root.gotoLabels
+		gotoSentinels = root.gotoSentinels
 	}
 
 	fallthroughBlock := mlir.NewBlock(nil, nil)
@@ -186,6 +267,8 @@ func (b *Builder) emitFuncRange(ctx context.Context, stmt *ast.RangeStmt) {
 		label:            label,
 		depth:            depth,
 		stoppedVar:       stoppedVar,
+		gotoLabels:       gotoLabels,
+		gotoSentinels:    gotoSentinels,
 	}
 
 	// Register body hooks via the side-table. emitCallExpr below will invoke
@@ -206,7 +289,7 @@ func (b *Builder) emitFuncRange(ctx context.Context, stmt *ast.RangeStmt) {
 		anonData.bodyContextHook = func(ctx context.Context) context.Context {
 			// Phase 8: emit a "yield after stop" panic check at the top of
 			// the closure body. If stoppedVar is true, the iterator has
-			// violated the protocol — call runtime.panicYieldAfterStop.
+			// violated the protocol, which is a run-time panic.
 			stoppedLV := b.lookupValue(ctx, stoppedVar)
 			stoppedValue := stoppedLV.Load(ctx, location)
 
@@ -219,13 +302,17 @@ func (b *Builder) emitFuncRange(ctx context.Context, stmt *ast.RangeStmt) {
 			appendOperation(ctx, condBr)
 
 			buildBlock(ctx, panicBlock, func() {
-				callOp := goir.NewCallOperation(b.ctx, "runtime.panicYieldAfterStop", nil, nil, location)
-				appendOperation(ctx, callOp)
-				// runtime.panicYieldAfterStop is no-return; emit a
-				// `return false` as a terminator since MLIR requires one.
-				falseValue := b.emitConstBool(ctx, false, b.i1, location)
-				retOp := goir.NewReturnOperation(b.config.Ctx, []mlir.ValueLike{falseValue}, location)
-				appendOperation(ctx, retOp)
+				strType := types.Typ[types.String]
+				msg := b.emitConstantValue(ctx, constant.MakeString("range-over-func: yield called after iterator stopped"), strType, location)
+				anyType := types.NewInterfaceType(nil, nil)
+				appendOperation(ctx, goir.NewPanicOperation(b.ctx, b.emitInterfaceValue(ctx, anyType, strType, msg, location), location))
+				if !blockHasTerminator(currentBlock(ctx)) {
+					// The panic does not return; MLIR still requires a
+					// terminator.
+					falseValue := b.emitConstBool(ctx, false, b.i1, location)
+					retOp := goir.NewReturnOperation(b.config.Ctx, []mlir.ValueLike{falseValue}, location)
+					appendOperation(ctx, retOp)
+				}
 			})
 
 			setCurrentBlock(ctx, runBlock)
@@ -315,14 +402,45 @@ func (b *Builder) emitRangeFuncPostIter(
 	appendOperation(ctx, cmpRet)
 
 	if d == 0 {
-		// Outermost frame: only state==1 matters here. Anything else
-		// would be an out-of-scope label encoding (we shouldn't see those
-		// at the outermost dispatch since labeled break/continue with
-		// target inside outermost is resolved by inner frames). Fall
-		// through to continueBlock for safety.
+		// Outermost frame: check state==1 (return) and any negative outer-goto
+		// sentinels; anything else falls through to continueBlock.
 		appendBlock(ctx, returnBlock)
-		brR := goir.NewCondBranchOperation(b.ctx, resultOf(cmpRet), returnBlock, nil, continueBlock, nil, location)
-		appendOperation(ctx, brR)
+		if len(frame.gotoLabels) == 0 {
+			brR := goir.NewCondBranchOperation(b.ctx, resultOf(cmpRet), returnBlock, nil, continueBlock, nil, location)
+			appendOperation(ctx, brR)
+		} else {
+			nextCheck := mlir.NewBlock(nil, nil)
+			appendBlock(ctx, nextCheck)
+			brR := goir.NewCondBranchOperation(b.ctx, resultOf(cmpRet), returnBlock, nil, nextCheck, nil, location)
+			appendOperation(ctx, brR)
+
+			outerLabels := currentLabeledBlocks(ctx)
+			for i, labelName := range frame.gotoLabels {
+				checkBlock := nextCheck
+				if i+1 < len(frame.gotoLabels) {
+					nextCheck = mlir.NewBlock(nil, nil)
+					appendBlock(ctx, nextCheck)
+				} else {
+					nextCheck = continueBlock
+				}
+				gotoBlock := mlir.NewBlock(nil, nil)
+				appendBlock(ctx, gotoBlock)
+
+				sentinel := frame.gotoSentinels[labelName]
+				buildBlock(ctx, checkBlock, func() {
+					sv := b.emitConstInt(ctx, sentinel, intType, location)
+					cmp := goir.NewCmpIOperation(b.ctx, b.i1, b.cmpIPredicate(token.EQL, false), stateValue, sv, location)
+					appendOperation(ctx, cmp)
+					br := goir.NewCondBranchOperation(b.ctx, resultOf(cmp), gotoBlock, nil, nextCheck, nil, location)
+					appendOperation(ctx, br)
+				})
+				buildBlock(ctx, gotoBlock, func() {
+					stateLV.Store(ctx, zeroValue, location)
+					br := goir.NewBranchOperation(b.ctx, outerLabels[labelName], nil, location)
+					appendOperation(ctx, br)
+				})
+			}
+		}
 
 		buildBlock(ctx, returnBlock, func() {
 			results := make([]mlir.ValueLike, 0, len(frame.resultTempVars))
@@ -427,7 +545,7 @@ func (b *Builder) buildRangeFuncParams(ctx context.Context, stmt *ast.RangeStmt,
 
 	resolve := func(rangeExpr ast.Expr, paramVar *types.Var, slot int) *ast.Ident {
 		var ident *ast.Ident
-		if rangeExpr != nil {
+		if stmt.Tok == token.DEFINE && rangeExpr != nil {
 			if id, ok := rangeExpr.(*ast.Ident); ok && id.Name != "_" {
 				ident = id
 			}

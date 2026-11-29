@@ -46,22 +46,22 @@ func (b *Builder) valueOf(ctx context.Context, node ast.Node) Value {
 }
 
 func (b *Builder) lookupValue(ctx context.Context, obj types.Object) Value {
-	// Lock the value cache mutex for reading.
+	// Check the current function's locals/freevars first so nested closures
+	// resolve captured variables via their enclosing closure's FreeVar rather
+	// than any outer entry in the global valueCache.
+	if data := currentFuncData(ctx); data != nil {
+		data.mutex.RLock()
+		value, ok := data.locals[obj]
+		data.mutex.RUnlock()
+		if ok {
+			return value
+		}
+	}
+
+	// Fall back to the global value cache (globals and constants).
 	b.valueCacheMutex.RLock()
 	defer b.valueCacheMutex.RUnlock()
-	value, ok := b.valueCache[obj]
-	if ok {
-		return value
-	}
-
-	data := currentFuncData(ctx)
-	if data != nil {
-		data.mutex.RLock()
-		defer data.mutex.RUnlock()
-		return data.locals[obj]
-	}
-
-	return nil
+	return b.valueCache[obj]
 }
 
 func (b *Builder) emitLocalVar(ctx context.Context, obj types.Object, T mlir.TypeLike, isArg bool) *LocalValue {
@@ -429,8 +429,14 @@ func (b *Builder) addressOfSymbol(ctx context.Context, symbol string, T mlir.Typ
 func (b *Builder) addressOf(ctx context.Context, expr ast.Expr, location mlir.LocationLike) mlir.Value {
 	switch expr := expr.(type) {
 	case *ast.Ident:
-		// Return the address of the original allocation for the value.
-		return b.valueOf(ctx, expr).Pointer(ctx, location)
+		// Return the address of the original allocation for the value if it is
+		// a variable; constant identifiers (true, false, consts) are copied to
+		// temporary stack storage.
+		if val := b.valueOf(ctx, expr); val != nil {
+			return val.Pointer(ctx, location)
+		}
+		value := b.emitExpr(ctx, expr)[0].AsValue()
+		return b.makeCopyOf(ctx, value, b.typeOf(ctx, expr), location)
 	case *ast.IndexExpr:
 		return b.emitIndexAddr(ctx, expr)
 	case *ast.SelectorExpr:

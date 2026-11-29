@@ -234,7 +234,7 @@ mlir::SmallVector<mlir::Type> specialCallOpResolveOperandTypes(OpT* op)
     assert(false && "unreachable");
   }
 
-  if (const auto recvT = fnT.getReceiver())
+  if (const auto recvT = fnT.getReceiver(); recvT && op->getSymName())
   {
     result.push_back(recvT);
   }

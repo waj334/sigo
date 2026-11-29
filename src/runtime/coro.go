@@ -84,15 +84,6 @@ func coroswitch(c *coro) {
 // back to the parent. The parent observes c.done = true and any subsequent
 // coroswitch on this coro panics.
 //
-// panicYieldAfterStop is called by range-over-func closures when the
-// iterator violates the protocol by calling yield after yield previously
-// returned false. Per Go 1.23 spec, this is a runtime panic.
-//
-//go:export panicYieldAfterStop runtime.panicYieldAfterStop
-func panicYieldAfterStop() {
-	panic("range-over-func: yield called after iterator stopped")
-}
-
 //sigo:export coroEntry runtime.coroEntry
 //sigo:attribute coroEntry noreturn
 func coroEntry(c *coro) {

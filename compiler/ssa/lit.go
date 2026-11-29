@@ -21,23 +21,148 @@ func (b *Builder) emitBasicLiteral(ctx context.Context, expr *ast.BasicLit) mlir
 }
 
 func (b *Builder) emitCompositeLiteral(ctx context.Context, expr *ast.CompositeLit) mlir.Value {
-	switch b.typeOf(ctx, expr).Underlying().(type) {
+	location := b.location(ctx, expr.Pos())
+
+	// In a generic function instance the literal's type may be (or contain)
+	// a type parameter (U{...} with U's core type a struct).
+	litType := b.typeOf(ctx, expr)
+	if typeMap := currentTypeMap(ctx); typeMap != nil && containsTypeParam(litType) {
+		litType = resolveTypeInTypeMap(litType, typeMap)
+	}
+	litType = resolveType(ctx, litType)
+
+	// An element literal with an elided &T (e.g. the {1} in []*T{{1}}) has
+	// the pointer type *T: build the T value and take its address.
+	if ptrType, ok := baseType(litType).(*types.Pointer); ok {
+		elemType := ptrType.Elem()
+		value := b.emitCompositeLiteralOfType(ctx, expr, elemType)
+		ptr := b.makeCopyOf(ctx, value, elemType, location)
+		if _, named := types.Unalias(litType).(*types.Named); named {
+			// A named pointer type (type PS *S).
+			ptr = b.bitcastTo(ctx, ptr, b.GetStoredType(ctx, litType), location)
+		}
+		return ptr
+	}
+	return b.emitCompositeLiteralOfType(ctx, expr, litType)
+}
+
+func (b *Builder) emitCompositeLiteralOfType(ctx context.Context, expr *ast.CompositeLit, litType types.Type) mlir.Value {
+	switch baseType(litType).(type) {
 	case *types.Array:
-		return b.emitArrayLiteral(ctx, expr)
+		return b.emitArrayLiteral(ctx, expr, litType)
 	case *types.Map:
-		return b.emitMapLiteral(ctx, expr)
+		return b.emitMapLiteral(ctx, expr, litType)
 	case *types.Slice:
-		return b.emitSliceLiteral(ctx, expr)
+		return b.emitSliceLiteral(ctx, expr, litType)
 	case *types.Struct:
-		return b.emitStructLiteral(ctx, expr)
+		return b.emitStructLiteral(ctx, expr, litType)
 	default:
 		panic("unhandled")
 	}
 }
 
-func (b *Builder) emitArrayLiteral(ctx context.Context, expr *ast.CompositeLit) mlir.Value {
+// literalIndices returns the index of each element of an array or slice
+// literal and the literal's length: elements are numbered consecutively,
+// starting from the index of the preceding keyed element (e.g. {5: a, b}
+// places b at index 6).
+func (b *Builder) literalIndices(ctx context.Context, elts []ast.Expr) (indices []int64, length int64) {
+	info := currentInfo(ctx)
+	indices = make([]int64, len(elts))
+	next := int64(0)
+	for i, e := range elts {
+		if kv, ok := e.(*ast.KeyValueExpr); ok {
+			next, _ = constant.Int64Val(constant.ToInt(info.Types[kv.Key].Value))
+		}
+		indices[i] = next
+		next++
+		if next > length {
+			length = next
+		}
+	}
+	return indices, length
+}
+
+// literalElementValue returns the value expression of a composite literal
+// element (the value of a key: value pair).
+func literalElementValue(e ast.Expr) ast.Expr {
+	if kv, ok := e.(*ast.KeyValueExpr); ok {
+		return kv.Value
+	}
+	return e
+}
+
+// emitAssignableValue converts value, of Go type srcT, so that it can be
+// stored where a value of type dstT is expected: it boxes values into
+// interfaces, converts between interface types, wraps function references
+// into function values, and adapts channel directions.
+func (b *Builder) emitAssignableValue(ctx context.Context, dstT, srcT types.Type, value mlir.ValueLike, location mlir.LocationLike) mlir.ValueLike {
+	if tm := currentTypeMap(ctx); tm != nil {
+		if containsTypeParam(dstT) {
+			dstT = resolveTypeInTypeMap(dstT, tm)
+		}
+		if containsTypeParam(srcT) {
+			srcT = resolveTypeInTypeMap(srcT, tm)
+		}
+	}
+	dstT = resolveType(ctx, dstT)
+	srcT = resolveType(ctx, srcT)
+
+	if isNil(srcT) {
+		return b.emitZeroValue(ctx, dstT, location)
+	}
+
+	switch baseType(dstT).(type) {
+	case *types.Interface:
+		if !types.Identical(dstT, srcT) {
+			if types.IsInterface(baseType(srcT)) {
+				// Convert from interface A to interface B.
+				return b.emitChangeType(ctx, dstT, value, location)
+			}
+			// Create an interface value from the value expression.
+			return b.emitInterfaceValue(ctx, dstT, srcT, value, location)
+		}
+	case *types.Signature:
+		// Wrap raw function pointers into the _func struct. Values that are
+		// already the _func struct type (e.g., closures, variables of
+		// function type) must not be wrapped again.
+		if ptrT, ok := goir.AsPointerType(value.Type()); ok {
+			elementT := ptrT.ElementType()
+			if !elementT.IsNull() && goir.TypeIsAFunctionType(elementT) {
+				value = b.createFunctionValue(ctx, value, nil, 0, location)
+			}
+		} else if goir.TypeIsAFunctionType(value.Type()) {
+			value = b.createFunctionValue(ctx, value, nil, 0, location)
+		}
+	case *types.Chan:
+		// Channel directions differ (e.g. chan T assigned to <-chan T). All
+		// directions have the same runtime representation, so bitcast.
+		if !types.Identical(dstT, srcT) {
+			return b.bitcastTo(ctx, value, b.GetStoredType(ctx, dstT), location)
+		}
+	}
+
+	dstMLIR := b.GetStoredType(ctx, dstT)
+	if !value.Type().Equal(dstMLIR) {
+		if isUntyped(srcT) {
+			return b.emitTypeConversion(ctx, value, srcT, dstT, location)
+		}
+		if types.Identical(baseType(dstT), baseType(srcT)) {
+			return b.bitcastTo(ctx, value, dstMLIR, location)
+		}
+	}
+	return value
+}
+
+// emitLiteralElement evaluates a composite literal element (or key) for
+// storing as a value of type T.
+func (b *Builder) emitLiteralElement(ctx context.Context, e ast.Expr, T types.Type) mlir.ValueLike {
+	location := b.location(ctx, e.Pos())
+	value := b.emitExpr(ctx, e)[0]
+	return b.emitAssignableValue(ctx, T, b.typeOf(ctx, e), value, location)
+}
+
+func (b *Builder) emitArrayLiteral(ctx context.Context, expr *ast.CompositeLit, litType types.Type) mlir.Value {
 	location := b.location(ctx, expr.Pos())
-	litType := b.typeOf(ctx, expr)
 	arrayType := baseType(litType).(*types.Array)
 	T := b.GetStoredType(ctx, litType)
 
@@ -47,40 +172,10 @@ func (b *Builder) emitArrayLiteral(ctx context.Context, expr *ast.CompositeLit) 
 	value := resultOf(zeroOp).AsValue()
 
 	// Insert each array element.
+	indices, _ := b.literalIndices(ctx, expr.Elts)
 	for i, e := range expr.Elts {
-		elementT := arrayType.Elem()
-
-		// Determine the actual array index and evaluate the element value.
-		index := uint64(i)
-		var elementValue mlir.Value
-		switch e := e.(type) {
-		case *ast.KeyValueExpr:
-			// Keyed element: extract the key's constant value as the array index.
-			info := currentInfo(ctx)
-			keyVal := info.Types[e.Key].Value
-			idx, _ := constant.Int64Val(keyVal)
-			index = uint64(idx)
-			elementValue = b.emitExpr(ctx, e.Value)[0].AsValue()
-		default:
-			elementValue = b.emitExpr(ctx, e)[0].AsValue()
-		}
-
-		switch baseType(elementT).(type) {
-		case *types.Interface:
-			valueT := resolveType(ctx, b.typeOf(ctx, e))
-			if !isNil(valueT) && !types.Identical(elementT, valueT) {
-				if types.IsInterface(baseType(valueT)) {
-					// Convert from interface A to interface B.
-					elementValue = b.emitChangeType(ctx, elementT, elementValue, location)
-				} else {
-					// Create an interface value from the value expression.
-					elementValue = b.emitInterfaceValue(ctx, elementT, valueT, elementValue, location)
-				}
-			}
-		}
-
-		// Insert the element value into the array.
-		insertOp := goir.NewInsertOperation(b.ctx, index, elementValue, value, T, location)
+		elementValue := b.emitLiteralElement(ctx, literalElementValue(e), arrayType.Elem())
+		insertOp := goir.NewInsertOperation(b.ctx, uint64(indices[i]), elementValue, value, T, location)
 		appendOperation(ctx, insertOp)
 		value = resultOf(insertOp).AsValue()
 	}
@@ -88,9 +183,8 @@ func (b *Builder) emitArrayLiteral(ctx context.Context, expr *ast.CompositeLit) 
 	return value
 }
 
-func (b *Builder) emitMapLiteral(ctx context.Context, expr *ast.CompositeLit) mlir.Value {
+func (b *Builder) emitMapLiteral(ctx context.Context, expr *ast.CompositeLit, litType types.Type) mlir.Value {
 	location := b.location(ctx, expr.Pos())
-	litType := b.typeOf(ctx, expr)
 	mapType := baseType(litType).(*types.Map)
 	mapT := b.GetStoredType(ctx, litType)
 	keyT := mapType.Key()
@@ -103,109 +197,60 @@ func (b *Builder) emitMapLiteral(ctx context.Context, expr *ast.CompositeLit) ml
 	// Create the map value.
 	makeOp := goir.NewMakeMapOperation(b.ctx, mapT, capacityVal, location)
 	appendOperation(ctx, makeOp)
-
-	// Spill the map to the stack.
 	mapValue := resultOf(makeOp).AsValue()
 
 	// Insert each value into the map.
-	for _, expr := range expr.Elts {
-		expr := expr.(*ast.KeyValueExpr)
+	for _, e := range expr.Elts {
+		kv := e.(*ast.KeyValueExpr)
 
-		// Evaluate the key and element values.
-		// The key must be passed as a pointer to the map.addr operation.
-		keyValue := mlir.ValueLike(b.makeCopyOf(ctx, b.emitExpr(ctx, expr.Key)[0].AsValue(), keyT, location))
-		elementValue := b.emitExpr(ctx, expr.Value)[0]
-
-		// Handle interface conversions.
-		switch baseType(keyT).(type) {
-		case *types.Interface:
-			valueT := resolveType(ctx, b.typeOf(ctx, expr.Key))
-			if !isNil(valueT) && !types.Identical(elementT, valueT) {
-				if types.IsInterface(baseType(valueT)) {
-					// Convert from interface A to interface B.
-					keyValue = b.emitChangeType(ctx, keyT, keyValue, location)
-				} else {
-					// Create an interface value from the value expression.
-					keyValue = b.emitInterfaceValue(ctx, keyT, valueT, keyValue, location)
-				}
-			}
-		}
-
-		switch baseType(elementT).(type) {
-		case *types.Interface:
-			valueT := resolveType(ctx, b.typeOf(ctx, expr.Value))
-			if !isNil(valueT) && !types.Identical(elementT, valueT) {
-				if types.IsInterface(baseType(valueT)) {
-					// Convert from interface A to interface B.
-					elementValue = b.emitChangeType(ctx, elementT, elementValue, location)
-				} else {
-					// Create an interface value from the value expression.
-					elementValue = b.emitInterfaceValue(ctx, elementT, valueT, elementValue, location)
-				}
-			}
-		}
+		// Evaluate the key and element values. The key is passed to
+		// map.addr by pointer.
+		keyValue := b.emitLiteralElement(ctx, kv.Key, keyT)
+		keyPtr := b.makeCopyOf(ctx, keyValue.AsValue(), keyT, location)
+		elementValue := b.emitLiteralElement(ctx, kv.Value, elementT)
 
 		// Update the map.
-		updateOp := goir.NewMapAddrOperation(b.ctx, elementPtrT, mapValue, keyValue, location)
+		updateOp := goir.NewMapAddrOperation(b.ctx, elementPtrT, mapValue, keyPtr, location)
 		appendOperation(ctx, updateOp)
-		addr := resultOf(updateOp)
-		b.emitStore(ctx, elementValue, addr, location)
+		b.emitStore(ctx, elementValue, resultOf(updateOp), location)
 	}
 
 	// Finally, return the map value.
 	return mapValue
 }
 
-func (b *Builder) emitSliceLiteral(ctx context.Context, expr *ast.CompositeLit) mlir.Value {
+func (b *Builder) emitSliceLiteral(ctx context.Context, expr *ast.CompositeLit, litType types.Type) mlir.Value {
 	location := b.location(ctx, expr.Pos())
-	litType := b.typeOf(ctx, expr)
 	sliceType := baseType(litType).(*types.Slice)
 	elementT := sliceType.Elem()
 	sliceT := b.GetStoredType(ctx, litType)
 
-	// Create the slice value.
-	lengthVal := b.emitConstInt(ctx, int64(len(expr.Elts)), b.si, location)
+	// Create the slice value. Its length is one past the highest index.
+	indices, length := b.literalIndices(ctx, expr.Elts)
+	lengthVal := b.emitConstInt(ctx, length, b.si, location)
 	makeOp := goir.NewMakeSliceOperation(b.ctx, sliceT, lengthVal, lengthVal, location)
 	appendOperation(ctx, makeOp)
 	sliceVal := resultOf(makeOp).AsValue()
 
 	// Fill the slice.
-	for i, expr := range expr.Elts {
-		// Evaluate the array element value.
-		elementValue := b.emitExpr(ctx, expr)[0]
-
-		// Handle interface conversion.
-		switch baseType(elementT).(type) {
-		case *types.Interface:
-			valueT := resolveType(ctx, b.typeOf(ctx, expr))
-			if !isNil(valueT) && !types.Identical(elementT, valueT) {
-				if types.IsInterface(baseType(valueT)) {
-					// Convert from interface A to interface B.
-					elementValue = b.emitChangeType(ctx, elementT, elementValue, location)
-				} else {
-					// Create an interface value from the value expression.
-					elementValue = b.emitInterfaceValue(ctx, elementT, valueT, elementValue, location)
-				}
-			}
-		}
+	pointerT := b.pointerOf(ctx, elementT)
+	for i, e := range expr.Elts {
+		elementValue := b.emitLiteralElement(ctx, literalElementValue(e), elementT)
 
 		// Calculate the address to store the value to.
-		pointerT := b.pointerOf(ctx, sliceType.Elem())
-		indexVal := b.emitConstInt(ctx, int64(i), b.si, location)
+		indexVal := b.emitConstInt(ctx, indices[i], b.si, location)
 		addrOp := goir.NewSliceAddrOperation(b.ctx, pointerT, sliceVal, indexVal, location)
 		appendOperation(ctx, addrOp)
-		addr := resultOf(addrOp)
 
 		// Store the value at the address.
-		b.emitStore(ctx, elementValue, addr, location)
+		b.emitStore(ctx, elementValue, resultOf(addrOp), location)
 	}
 
 	return sliceVal
 }
 
-func (b *Builder) emitStructLiteral(ctx context.Context, expr *ast.CompositeLit) mlir.Value {
+func (b *Builder) emitStructLiteral(ctx context.Context, expr *ast.CompositeLit, litType types.Type) mlir.Value {
 	location := b.location(ctx, expr.Pos())
-	litType := b.typeOf(ctx, expr)
 	structType := baseType(litType).(*types.Struct)
 	structT := b.GetStoredType(ctx, litType)
 
@@ -217,70 +262,96 @@ func (b *Builder) emitStructLiteral(ctx context.Context, expr *ast.CompositeLit)
 	// Set the struct elements.
 	for i, e := range expr.Elts {
 		elementLoc := b.location(ctx, e.Pos())
-		var index int
-		var valueExpr ast.Expr
-
-		var field *types.Var
 
 		switch e := e.(type) {
 		case *ast.KeyValueExpr:
-			// Get identifier that wil be used look up the specific struct field.
+			// Get identifier that will be used to look up the specific struct field.
 			identifier := e.Key.(*ast.Ident)
 
-			// Look up the struct field.
-			index, field = findStructField(identifier.Name, structType)
-			valueExpr = e.Value
+			// Look up the struct field (direct or promoted through embedded structs).
+			index, field := findStructField(identifier.Name, structType)
+			if field != nil {
+				elementValue := b.emitLiteralElement(ctx, e.Value, field.Type())
+				insertOp := goir.NewInsertOperation(b.ctx, uint64(index), elementValue, value, structT, elementLoc)
+				appendOperation(ctx, insertOp)
+				value = resultOf(insertOp).AsValue()
+			} else {
+				indices, promotedField := findPromotedStructField(identifier.Name, structType)
+				if promotedField == nil {
+					panic(fmt.Sprintf("struct field %q not found in %s", identifier.Name, litType))
+				}
+				elementValue := b.emitLiteralElement(ctx, e.Value, promotedField.Type())
+				value = b.insertNestedStructField(ctx, value, litType, indices, elementValue, elementLoc)
+			}
 		default:
 			// Get the struct field information by index.
-			index, field = i, structType.Field(i)
-			valueExpr = e
+			field := structType.Field(i)
+			elementValue := b.emitLiteralElement(ctx, e, field.Type())
+			insertOp := goir.NewInsertOperation(b.ctx, uint64(i), elementValue, value, structT, elementLoc)
+			appendOperation(ctx, insertOp)
+			value = resultOf(insertOp).AsValue()
 		}
-		fieldT := field.Type()
-
-		// Evaluate the array element value.
-		elementValue := b.emitExpr(ctx, valueExpr)[0]
-
-		switch baseType(fieldT).(type) {
-		case *types.Signature:
-			// Wrap raw function pointers into the _func struct. Values that
-			// are already the _func struct type (e.g., closures, variables of
-			// function type) must not be wrapped again.
-			if ptrT, ok := goir.AsPointerType(elementValue.Type()); ok {
-				elementT := ptrT.ElementType()
-				if !elementT.IsNull() && goir.TypeIsAFunctionType(elementT) {
-					elementValue = b.createFunctionValue(ctx, elementValue, nil, 0, elementLoc)
-				}
-			} else if goir.TypeIsAFunctionType(elementValue.Type()) {
-				elementValue = b.createFunctionValue(ctx, elementValue, nil, 0, elementLoc)
-			}
-		case *types.Interface:
-			// Handle interface conversion.
-			valueT := resolveType(ctx, b.typeOf(ctx, valueExpr))
-			if !isNil(valueT) && !types.Identical(fieldT, valueT) {
-				if types.IsInterface(baseType(valueT)) {
-					// Convert from interface A to interface B.
-					elementValue = b.emitChangeType(ctx, fieldT, elementValue, elementLoc)
-				} else {
-					// Create an interface value from the value expression.
-					elementValue = b.emitInterfaceValue(ctx, fieldT, valueT, elementValue, elementLoc)
-				}
-			}
-		case *types.Chan:
-			// Channel directions differ (e.g. chan T assigned to <-chan T).
-			// All directions have the same runtime representation, so bitcast.
-			valueT := b.typeOf(ctx, valueExpr)
-			if !types.Identical(fieldT, valueT) {
-				elementValue = b.bitcastTo(ctx, elementValue, b.GetStoredType(ctx, fieldT), elementLoc)
-			}
-		}
-
-		// Insert the value into the struct.
-		insertOp := goir.NewInsertOperation(b.ctx, uint64(index), elementValue, value, structT, elementLoc)
-		appendOperation(ctx, insertOp)
-		value = resultOf(insertOp).AsValue()
 	}
 
 	return value
+}
+
+// findPromotedStructField performs a breadth-first search for a promoted field
+// name through embedded struct fields, returning the field index path and field.
+func findPromotedStructField(name string, st *types.Struct) ([]int, *types.Var) {
+	type queueItem struct {
+		st   *types.Struct
+		path []int
+	}
+	queue := []queueItem{{st: st}}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for i := 0; i < cur.st.NumFields(); i++ {
+			f := cur.st.Field(i)
+			if f.Name() == name {
+				return append(append([]int(nil), cur.path...), i), f
+			}
+		}
+		for i := 0; i < cur.st.NumFields(); i++ {
+			f := cur.st.Field(i)
+			if f.Embedded() {
+				if sub, ok := baseType(f.Type()).(*types.Struct); ok {
+					nextPath := append(append([]int(nil), cur.path...), i)
+					queue = append(queue, queueItem{st: sub, path: nextPath})
+				}
+			}
+		}
+	}
+	return nil, nil
+}
+
+// insertNestedStructField inserts elemVal at the multi-level index path inside
+// aggregate value aggVal of Go type aggType, returning the updated aggregate.
+func (b *Builder) insertNestedStructField(
+	ctx context.Context,
+	aggVal mlir.Value,
+	aggType types.Type,
+	indices []int,
+	elemVal mlir.ValueLike,
+	location mlir.LocationLike,
+) mlir.Value {
+	aggMLIR := b.GetStoredType(ctx, aggType)
+	idx := indices[0]
+	if len(indices) == 1 {
+		insertOp := goir.NewInsertOperation(b.ctx, uint64(idx), elemVal, aggVal, aggMLIR, location)
+		appendOperation(ctx, insertOp)
+		return resultOf(insertOp).AsValue()
+	}
+	st := baseType(aggType).(*types.Struct)
+	subType := st.Field(idx).Type()
+	subMLIR := b.GetStoredType(ctx, subType)
+	extractOp := goir.NewExtractOperation(b.ctx, uint64(idx), subMLIR, aggVal, location)
+	appendOperation(ctx, extractOp)
+	updatedSub := b.insertNestedStructField(ctx, resultOf(extractOp).AsValue(), subType, indices[1:], elemVal, location)
+	insertOp := goir.NewInsertOperation(b.ctx, uint64(idx), updatedSub, aggVal, aggMLIR, location)
+	appendOperation(ctx, insertOp)
+	return resultOf(insertOp).AsValue()
 }
 
 func (b *Builder) emitFuncLiteral(ctx context.Context, expr *ast.FuncLit, setup ...func(*funcData)) mlir.Value {
@@ -334,7 +405,7 @@ func (b *Builder) emitFuncLiteral(ctx context.Context, expr *ast.FuncLit, setup 
 		locals:         map[types.Object]Value{},
 		anonymousFuncs: map[*ast.FuncLit]*funcData{},
 		instances:      []*funcData{},
-		typeMap:        map[int]types.Type{},
+		typeMap:        TypeParamMap{},
 		scope:          scope,
 		info:           info,
 
@@ -423,6 +494,13 @@ func (b *Builder) emitFuncLiteral(ctx context.Context, expr *ast.FuncLit, setup 
 						}
 					}
 				}
+
+			case *ast.CaseClause:
+				// Each type switch case clause defines an implicit variable
+				// for `switch x := y.(type)` in info.Implicits[node].
+				if obj := info.Implicits[node]; obj != nil {
+					localObj[obj] = struct{}{}
+				}
 			}
 			return true
 		})
@@ -445,19 +523,23 @@ func (b *Builder) emitFuncLiteral(ctx context.Context, expr *ast.FuncLit, setup 
 				return true
 			}
 
-			// Skip parameters.
+			// Skip parameters and named results.
 			for v := range originalSignature.Params().Variables() {
 				if v == obj {
 					return true
 				}
 			}
+			for v := range originalSignature.Results().Variables() {
+				if v == obj {
+					return true
+				}
+			}
 
-			// Skip package names, types, consts, labels, etc. Only
-			// *types.Var (and perhaps a few others bearing a real value
-			// type) is a legitimate capture candidate. *types.Label in
-			// particular has Invalid type and would crash GetStoredType.
-			switch obj.(type) {
-			case *types.PkgName, *types.Func, *types.TypeName, *types.Const, *types.Label, *types.Builtin, *types.Nil:
+			// Only non-field *types.Var objects are legitimate capture candidates.
+			// Struct field selectors (v.IsField()), package names, types, consts,
+			// labels, etc. must not be captured.
+			v, ok := obj.(*types.Var)
+			if !ok || v.IsField() {
 				return true
 			}
 

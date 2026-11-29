@@ -15,6 +15,13 @@ import (
 func (b *Builder) emitArith(ctx context.Context, op token.Token, X, Y mlir.ValueLike, XT types.Type, T mlir.TypeLike, location mlir.LocationLike) mlir.Value {
 	var result mlir.ValueLike
 
+	// In a generic function instance the operand type may be a type
+	// parameter; the operation depends on its concrete type.
+	if typeMap := currentTypeMap(ctx); typeMap != nil && containsTypeParam(XT) {
+		XT = resolveTypeInTypeMap(XT, typeMap)
+	}
+	XT = resolveType(ctx, XT)
+
 	// Create the respective binary expression operation.
 	switch op {
 	case token.ADD:

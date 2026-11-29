@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"strings"
 
 	"pkg.si-go.dev/go-mlir/mlir"
 	"pkg.si-go.dev/sigo/goir/binding/goir"
@@ -49,11 +50,15 @@ func (b *Builder) extractCallOpArgs(ctx context.Context, expr *ast.CallExpr) cal
 			case *types.Func:
 				call.calleeType = calleeIsSymbol
 				call.function = qualifiedFuncName(obj)
-				signature = baseType(obj.Type()).(*types.Signature)
+				signature = baseType(resolveType(ctx, obj.Type())).(*types.Signature)
 			case *types.Var:
 				call.calleeType = calleeIsClosure
 				call.callee = b.emitExpr(ctx, Fun)[0]
-				signature = baseType(obj.Type()).(*types.Signature)
+				varT := obj.Type()
+				if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(varT) {
+					varT = resolveTypeInTypeMap(varT, tm)
+				}
+				signature = baseType(resolveType(ctx, varT)).(*types.Signature)
 			default:
 				panic("unhandled")
 			}
@@ -63,14 +68,24 @@ func (b *Builder) extractCallOpArgs(ctx context.Context, expr *ast.CallExpr) cal
 			signature = b.typeOf(ctx, Fun).(*types.Signature)
 		case *ast.SelectorExpr:
 			sel := info.Selections[Fun]
-			signature = baseType(funcObj.Type()).(*types.Signature)
+			objT := funcObj.Type()
+			if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(objT) {
+				objT = resolveTypeInTypeMap(objT, tm)
+			}
+			signature = baseType(resolveType(ctx, objT)).(*types.Signature)
 
 			if sel != nil {
 				switch sel.Kind() {
 				case types.FieldVal:
 					call.calleeType = calleeIsClosure
 					call.callee = b.emitExpr(ctx, Fun)[0]
-				case types.MethodVal, types.MethodExpr:
+				case types.MethodExpr:
+					// T.M(x, args...): call the method expression's function
+					// value, whose first parameter is the receiver.
+					call.calleeType = calleeIsClosure
+					call.callee = b.emitExpr(ctx, Fun)[0]
+					signature = baseType(b.typeOf(ctx, Fun)).(*types.Signature)
+				case types.MethodVal:
 					funcObj := funcObj.(*types.Func)
 					recvT := sel.Recv()
 					origRecvT := recvT
@@ -220,6 +235,43 @@ func (b *Builder) extractCallOpArgs(ctx context.Context, expr *ast.CallExpr) cal
 								if originMethod != nil {
 									genericSymbol := qualifiedFuncName(originMethod)
 
+									// If the method itself declares method-level type parameters
+									// (e.g. func (l List[E]) apply[P any](...)), populate typeMap
+									// by *types.TypeParam identity so receiver and method type
+									// params (which both have Index() starting at 0) do not collide,
+									// and instantiate the method signature with the method type args.
+									origSig := originMethod.Signature()
+									if origSig.TypeParams().Len() > 0 {
+										if inst, ok := info.Instances[Fun.Sel]; ok && inst.TypeArgs.Len() == origSig.TypeParams().Len() {
+											mTypeMap := make(TypeParamMap)
+											for i := 0; i < origSig.RecvTypeParams().Len(); i++ {
+												mTypeMap[origSig.RecvTypeParams().At(i)] = typeMap[i]
+											}
+											mTargs := make([]types.Type, inst.TypeArgs.Len())
+											for i := 0; i < inst.TypeArgs.Len(); i++ {
+												mt := inst.TypeArgs.At(i)
+												if outerTypeMap != nil && containsTypeParam(mt) {
+													mt = resolveTypeInTypeMap(mt, outerTypeMap)
+												}
+												mTargs[i] = mt
+												mTypeMap[origSig.TypeParams().At(i)] = mt
+											}
+											typeMap = mTypeMap
+
+											// Instantiate the method's parameter/result signature and preserve its receiver.
+											instSigObj, err := types.Instantiate(types.NewContext(), sel.Type(), mTargs, false)
+											if err != nil {
+												panic(err.Error())
+											}
+											instSig := instSigObj.(*types.Signature)
+											recvVar := signature.Recv()
+											if recvVar != nil && outerTypeMap != nil && containsTypeParam(recvVar.Type()) {
+												recvVar = types.NewVar(recvVar.Pos(), recvVar.Pkg(), recvVar.Name(), resolveTypeInTypeMap(recvVar.Type(), outerTypeMap))
+											}
+											signature = types.NewSignatureType(recvVar, nil, nil, instSig.Params(), instSig.Results(), instSig.Variadic())
+										}
+									}
+
 									// Ensure the generic method is registered. It may not
 									// have been processed yet if the declaring type's methods
 									// are discovered through embedding during instance emission.
@@ -252,10 +304,17 @@ func (b *Builder) extractCallOpArgs(ctx context.Context, expr *ast.CallExpr) cal
 				}
 
 			} else {
-				// The selection is actually a qualified identifier.
-				funcObj := funcObj.(*types.Func)
-				call.calleeType = calleeIsSymbol
-				call.function = qualifiedFuncName(funcObj)
+				// The selection is actually a qualified identifier (pkg.Func or pkg.FuncVar).
+				switch obj := funcObj.(type) {
+				case *types.Func:
+					call.calleeType = calleeIsSymbol
+					call.function = qualifiedFuncName(obj)
+				case *types.Var:
+					call.calleeType = calleeIsClosure
+					call.callee = b.emitExpr(ctx, Fun)[0]
+				default:
+					panic("unhandled")
+				}
 			}
 		case *ast.IndexExpr:
 			// Distinguish generic instantiation (e.g. genericFunc[T]()) from
@@ -273,34 +332,39 @@ func (b *Builder) extractCallOpArgs(ctx context.Context, expr *ast.CallExpr) cal
 			}
 
 			if isGeneric {
-				// Generic type parameter instantiation — unwrap.
+				// Generic type parameter instantiation — unwrap without
+				// overwriting the caller's type map in ctx.
 				call.typeMap = resolveTypeParams(ctx, expr, info)
-				ctx = newContextWithTypeMap(ctx, call.typeMap)
 				calleeExpr = Fun.X
 				continue
 			}
 			// Regular index expression (array/slice/map) returning a callable.
 			call.calleeType = calleeIsClosure
 			call.callee = b.emitExpr(ctx, Fun)[0]
-			// Derive the element (callable) type from the collection type.
-			elemType := funcObj.Type()
-			switch t := baseType(elemType).(type) {
-			case *types.Array:
-				elemType = t.Elem()
-			case *types.Slice:
-				elemType = t.Elem()
-			case *types.Map:
-				elemType = t.Elem()
+			elemType := b.typeOf(ctx, Fun)
+			if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(elemType) {
+				elemType = resolveTypeInTypeMap(elemType, tm)
 			}
-			signature = baseType(elemType).(*types.Signature)
+			signature = baseType(resolveType(ctx, elemType)).(*types.Signature)
 		case *ast.IndexListExpr:
-			// Resolve type parameters.
+			// Resolve type parameters without overwriting the caller's type map in ctx.
 			call.typeMap = resolveTypeParams(ctx, expr, info)
 			calleeExpr = Fun.X
-			ctx = newContextWithTypeMap(ctx, call.typeMap)
+			continue
+		case *ast.ParenExpr:
+			calleeExpr = Fun.X
 			continue
 		default:
-			panic("unhandled")
+			// Any other expression of function type (the result of a call,
+			// a dereference, a type assertion, a conversion, ...) yields a
+			// function value to call.
+			call.calleeType = calleeIsClosure
+			call.callee = b.emitExpr(ctx, Fun)[0]
+			funT := b.typeOf(ctx, Fun)
+			if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(funT) {
+				funT = resolveTypeInTypeMap(funT, tm)
+			}
+			signature = baseType(resolveType(ctx, funT)).(*types.Signature)
 		}
 
 		if signature == nil {
@@ -324,11 +388,11 @@ func (b *Builder) extractCallOpArgs(ctx context.Context, expr *ast.CallExpr) cal
 			}
 
 			if data != nil {
-				typeMap := resolveTypeParams(ctx, expr, info)
-				targs := make([]types.Type, len(typeMap))
-				for index, typ := range typeMap {
-					targs[index] = typ
+				typeMap := call.typeMap
+				if typeMap == nil {
+					typeMap = resolveTypeParams(ctx, expr, info)
 				}
+				targs := typeMap.IndexArgs()
 
 				ictx := types.NewContext()
 				newType, err := types.Instantiate(ictx, signature, targs, false)
@@ -385,6 +449,20 @@ func (b *Builder) emitCallExpr(ctx context.Context, expr *ast.CallExpr) []mlir.V
 			}
 		}
 
+		// A constant operand converted to a type parameter (T(0) with T
+		// ~float64) is not a constant expression: emit the constant directly
+		// in the concrete destination type.
+		if argTV := info.Types[expr.Args[0]]; argTV.Value != nil {
+			concreteDest := destType
+			if typeMap := currentTypeMap(ctx); typeMap != nil && containsTypeParam(concreteDest) {
+				concreteDest = resolveTypeInTypeMap(concreteDest, typeMap)
+			}
+			concreteDest = resolveType(ctx, concreteDest)
+			if _, isBasic := baseType(concreteDest).(*types.Basic); isBasic {
+				return []mlir.ValueLike{b.emitConstantValue(ctx, argTV.Value, concreteDest, location)}
+			}
+		}
+
 		// Evaluate the value to convert.
 		X := b.emitExpr(ctx, expr.Args[0])[0]
 
@@ -438,53 +516,60 @@ func (b *Builder) createSyntheticClosureSignature(ctx context.Context, signature
 
 func (b *Builder) emitCallArgs(ctx context.Context, signature *types.Signature, expr *ast.CallExpr) []mlir.ValueLike {
 	location := b.location(ctx, expr.Pos())
-	argValues := make([]mlir.ValueLike, len(expr.Args))
-	for i, expr := range expr.Args {
-		argValues[i] = b.emitExpr(ctx, expr)[0]
-	}
 
-	// Handle interface and function-value arguments.
-	argTypes := make([]types.Type, len(expr.Args))
-	for i := range expr.Args {
-		argT := b.typeOf(ctx, expr.Args[i])
-		argTypes[i] = argT
-
-		paramT := signature.Params().At(min(i, signature.Params().Len()-1)).Type()
-
-		switch baseType(paramT).(type) {
-		case *types.Interface:
-			if !isNil(argT) && !types.Identical(paramT, argT) {
-				// Resolve TypeParams to their concrete types before checking
-				// whether the argument is an interface. A TypeParam's underlying
-				// type is its constraint interface, but the emitted value is the
-				// concrete instantiation type (e.g., a struct, not an interface).
-				resolvedArgT := resolveType(ctx, argT)
-				if types.IsInterface(baseType(resolvedArgT)) {
-					// Convert from interface A to interface B.
-					argValues[i] = b.emitChangeType(ctx, paramT, argValues[i], location)
-				} else {
-					// Create an interface value from the value expression.
-					argValues[i] = b.emitInterfaceValue(ctx, paramT, resolvedArgT, argValues[i], location)
-				}
-			}
-		case *types.Signature:
-			// Wrap raw function pointers into the _func struct. Values that
-			// are already the _func struct type (e.g., closures, variables of
-			// function type) must not be wrapped again.
-			if ptrT, ok := goir.AsPointerType(argValues[i].Type()); ok {
-				elementT := ptrT.ElementType()
-				if !elementT.IsNull() && goir.TypeIsAFunctionType(elementT) {
-					argValues[i] = b.createFunctionValue(ctx, argValues[i], nil, 0, location)
-				}
+	// Evaluate the arguments. A single multi-valued call supplies all the
+	// arguments: f(g()).
+	var argValues []mlir.ValueLike
+	var argTypes []types.Type
+	if len(expr.Args) == 1 {
+		if tuple, ok := b.typeOf(ctx, expr.Args[0]).(*types.Tuple); ok {
+			argValues = b.emitExpr(ctx, expr.Args[0])
+			for i := 0; i < tuple.Len(); i++ {
+				argTypes = append(argTypes, tuple.At(i).Type())
 			}
 		}
 	}
+	if argValues == nil {
+		for _, arg := range expr.Args {
+			argValues = append(argValues, b.emitExpr(ctx, arg)[0])
+			argTypes = append(argTypes, b.typeOf(ctx, arg))
+		}
+	}
 
-	return b.emitVariadicArgs(ctx, signature, argTypes, argValues, location)
+	// Convert each argument to its parameter type (interfaces, function
+	// values, channel directions). For non-ellipsis variadic calls, convert
+	// variadic arguments to the slice element type so `nil` or a slice whose
+	// type equals the variadic parameter (e.g. `type T []T; ln(nil, nil)` or
+	// `ln([]T{})`) is converted to T rather than []T.
+	hasEllipsis := expr.Ellipsis.IsValid()
+	variadicBegin := signature.Params().Len() - 1
+	var variadicElemT types.Type
+	if signature.Variadic() && !hasEllipsis && variadicBegin >= 0 {
+		if sliceT, ok := signature.Params().At(variadicBegin).Type().(*types.Slice); ok {
+			variadicElemT = sliceT.Elem()
+		}
+	}
+	for i := range argValues {
+		var paramT types.Type
+		if variadicElemT != nil && i >= variadicBegin {
+			paramT = variadicElemT
+		} else {
+			paramT = signature.Params().At(min(i, signature.Params().Len()-1)).Type()
+		}
+		argValues[i] = b.emitAssignableValue(ctx, paramT, argTypes[i], argValues[i], location)
+	}
+
+	return b.emitVariadicArgs(ctx, signature, argTypes, argValues, hasEllipsis, location)
 }
 
 func (b *Builder) emitGoStatement(ctx context.Context, stmt *ast.GoStmt) {
 	location := b.location(ctx, stmt.Pos())
+	if currentInfo(ctx).Types[stmt.Call.Fun].IsBuiltin() {
+		// go println(x), go panic(v), ...
+		fn, sigAttr := b.emitBuiltinClosure(ctx, stmt.Call, location)
+		appendOperation(ctx, goir.NewGoOperation3(b.ctx, sigAttr, fn, nil, location))
+		return
+	}
 	opArgs := b.extractCallOpArgs(ctx, stmt.Call)
 
 	// a //sigo:stacksize N pragma on this `go` statement (or on
@@ -510,7 +595,7 @@ func (b *Builder) emitGoStatement(ctx context.Context, stmt *ast.GoStmt) {
 		// Interface-method goroutines: the size hint is on the receiver's
 		// concrete func value, not addressable here. GoStmt-level pragma
 		// for this case is a no-op for now.
-		op := goir.NewGoOperation4(b.ctx, opArgs.callee, opArgs.function, opArgs.args, location)
+		op := goir.NewGoOperation5(b.ctx, opArgs.callee, b.strAttr(opArgs.function), opArgs.args, location)
 		appendOperation(ctx, op)
 	case calleeIsSymbol:
 		// If the callee or this `go` statement has a //sigo:stacksize
@@ -553,6 +638,12 @@ func (b *Builder) emitGoStatement(ctx context.Context, stmt *ast.GoStmt) {
 
 func (b *Builder) emitDeferStatement(ctx context.Context, stmt *ast.DeferStmt) {
 	location := b.location(ctx, stmt.Pos())
+	if currentInfo(ctx).Types[stmt.Call.Fun].IsBuiltin() {
+		// defer close(ch), defer println(x), ...
+		fn, sigAttr := b.emitBuiltinClosure(ctx, stmt.Call, location)
+		appendOperation(ctx, goir.NewDeferOperation3(b.ctx, sigAttr, fn, nil, location))
+		return
+	}
 	opArgs := b.extractCallOpArgs(ctx, stmt.Call)
 	switch opArgs.calleeType {
 	case calleeIsClosure:
@@ -560,7 +651,7 @@ func (b *Builder) emitDeferStatement(ctx context.Context, stmt *ast.DeferStmt) {
 		op := goir.NewDeferOperation3(b.ctx, signatureTypeAttr, opArgs.callee, opArgs.args, location)
 		appendOperation(ctx, op)
 	case calleeIsInterface:
-		op := goir.NewDeferOperation4(b.ctx, opArgs.callee, opArgs.function, opArgs.args, location)
+		op := goir.NewDeferOperation5(b.ctx, opArgs.callee, b.strAttr(opArgs.function), opArgs.args, location)
 		appendOperation(ctx, op)
 	case calleeIsSymbol:
 		// Emit the function that will be called.
@@ -574,18 +665,23 @@ func (b *Builder) emitDeferStatement(ctx context.Context, stmt *ast.DeferStmt) {
 	}
 }
 
-func (b *Builder) emitVariadicArgs(ctx context.Context, signature *types.Signature, argTypes []types.Type, args []mlir.ValueLike, location mlir.LocationLike) []mlir.ValueLike {
+func (b *Builder) emitVariadicArgs(ctx context.Context, signature *types.Signature, argTypes []types.Type, args []mlir.ValueLike, hasEllipsis bool, location mlir.LocationLike) []mlir.ValueLike {
 	if signature.Variadic() {
 		variadicBegin := signature.Params().Len() - 1
 		numVariadicArgs := len(args) - variadicBegin
 		variadicParamType := signature.Params().At(variadicBegin).Type()
+		if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(variadicParamType) {
+			variadicParamType = resolveTypeInTypeMap(variadicParamType, tm)
+		}
+		variadicParamType = resolveType(ctx, variadicParamType)
 
-		// Handle append([]byte, string...) — the param type is string, not a slice.
-		variadicArgType, isSlice := variadicParamType.(*types.Slice)
+		// Handle append([]byte, string...) — the param type is string (or a
+		// type parameter / named type with underlying string), not a slice.
+		variadicArgType, isSlice := baseType(variadicParamType).(*types.Slice)
 		if !isSlice {
 			// Special case: string spread into []byte (append([]byte, string...)).
 			// Convert the string to a byte slice so the types match at the MLIR level.
-			if typeHasFlags(variadicParamType, types.IsString) && variadicBegin < len(args) {
+			if typeHasFlags(baseType(variadicParamType), types.IsString) && variadicBegin < len(args) {
 				byteSliceType := types.NewSlice(types.Typ[types.Byte])
 				args[variadicBegin] = b.emitTypeConversion(ctx, args[variadicBegin], variadicParamType, byteSliceType, location)
 			}
@@ -603,8 +699,8 @@ func (b *Builder) emitVariadicArgs(ctx context.Context, signature *types.Signatu
 			return args
 		}
 
-		if args[variadicBegin].Type().Equal(b.GetStoredType(ctx, variadicArgType)) {
-			// This is ellipsis (...).
+		if hasEllipsis {
+			// Ellipsis (...): the single variadic argument is already the slice.
 			return args
 		}
 
@@ -621,17 +717,19 @@ func (b *Builder) emitVariadicArgs(ctx context.Context, signature *types.Signatu
 				b.ctx, resultOf(allocaOp), elementT, []int{i}, nil, []bool{false}, elementPtrT, location)
 			appendOperation(ctx, gepOp)
 
-			// Handle interface type conversion.
-			switch baseType(elementType).(type) {
-			case *types.Interface:
-				if !isNil(argT) && !types.Identical(elementType, argT) {
-					resolvedArgT := resolveType(ctx, argT)
-					if types.IsInterface(baseType(resolvedArgT)) {
-						// Convert from interface A to interface B.
-						arg = b.emitChangeType(ctx, elementType, arg, location)
-					} else {
-						// Create an interface value from the value expression.
-						arg = b.emitInterfaceValue(ctx, elementType, resolvedArgT, arg, location)
+			// Handle interface type conversion if not already converted by emitCallArgs.
+			if !arg.Type().Equal(elementT) {
+				switch baseType(elementType).(type) {
+				case *types.Interface:
+					if !isNil(argT) && !types.Identical(elementType, argT) {
+						resolvedArgT := resolveType(ctx, argT)
+						if types.IsInterface(baseType(resolvedArgT)) {
+							// Convert from interface A to interface B.
+							arg = b.emitChangeType(ctx, elementType, arg, location)
+						} else {
+							// Create an interface value from the value expression.
+							arg = b.emitInterfaceValue(ctx, elementType, resolvedArgT, arg, location)
+						}
 					}
 				}
 			}
@@ -764,7 +862,7 @@ func resolveTypeInContext(T types.Type, mapping TypeParamMap) types.Type {
 	}
 	switch T := T.(type) {
 	case *types.TypeParam:
-		if resolved := mapping[T.Index()]; resolved != nil {
+		if resolved := mapping.Lookup(T); resolved != nil {
 			return resolved
 		}
 		return T
@@ -825,9 +923,60 @@ func resolveTypeInContext(T types.Type, mapping TypeParamMap) types.Type {
 	}
 }
 
-func resolveTypeParams(ctx context.Context, callExpr *ast.CallExpr, info *types.Info) TypeParamMap {
-	currentMapping := currentTypeMap(ctx)
+// genericFuncIdent returns the identifier naming the (possibly instantiated)
+// function in a call's Fun expression: f, pkg.f, f[T], (f), ...
+func genericFuncIdent(fun ast.Expr) *ast.Ident {
+	for {
+		switch e := fun.(type) {
+		case *ast.Ident:
+			return e
+		case *ast.SelectorExpr:
+			return e.Sel
+		case *ast.IndexExpr:
+			fun = e.X
+		case *ast.IndexListExpr:
+			fun = e.X
+		case *ast.ParenExpr:
+			fun = e.X
+		default:
+			return nil
+		}
+	}
+}
 
+func resolveTypeParams(ctx context.Context, callExpr *ast.CallExpr, info *types.Info) TypeParamMap {
+	if mapping := instanceTypeParams(ctx, callExpr.Fun, info); mapping != nil {
+		return mapping
+	}
+	return resolveTypeParamsFromCall(ctx, callExpr, info)
+}
+
+// instanceTypeParams returns the type arguments of the generic function
+// instance named by fun (f, f[int], pkg.f[int, string], ...) as recorded by
+// the type checker, which includes inferred type arguments, resolved through
+// the enclosing instance's type map. It returns nil if fun is not an instance.
+func instanceTypeParams(ctx context.Context, fun ast.Expr, info *types.Info) TypeParamMap {
+	currentMapping := currentTypeMap(ctx)
+	if ident := genericFuncIdent(fun); ident != nil {
+		if instance, ok := info.Instances[ident]; ok && instance.TypeArgs.Len() > 0 {
+			if _, isFunc := instance.Type.(*types.Signature); isFunc {
+				mapping := TypeParamMap{}
+				for i := 0; i < instance.TypeArgs.Len(); i++ {
+					targ := instance.TypeArgs.At(i)
+					if currentMapping != nil && containsTypeParam(targ) {
+						targ = resolveTypeInTypeMap(targ, currentMapping)
+					}
+					mapping[i] = targ
+				}
+				return mapping
+			}
+		}
+	}
+	return nil
+}
+
+func resolveTypeParamsFromCall(ctx context.Context, callExpr *ast.CallExpr, info *types.Info) TypeParamMap {
+	currentMapping := currentTypeMap(ctx)
 	mapping := TypeParamMap{}
 	switch Fun := callExpr.Fun.(type) {
 	case *ast.Ident:
@@ -1091,77 +1240,315 @@ func resolveTypeParams(ctx context.Context, callExpr *ast.CallExpr, info *types.
 // and its Go type.
 func (b *Builder) emitMethodReceiver(ctx context.Context, X ast.Expr, sel *types.Selection, recvT types.Type,
 	signature *types.Signature, location mlir.LocationLike) (mlir.ValueLike, types.Type) {
-	sigRecvType := baseType(signature.Recv().Type())
-	wantsPtr := isPointer(sigRecvType)
+	if len(sel.Index()) == 1 {
+		if exprType := baseType(recvT); isPointer(exprType) {
+			// A direct method on a *T expression: use the pointer as is
+			// rather than spilling it.
+			ptr := b.emitExpr(ctx, X)[0]
+			if isPointer(baseType(signature.Recv().Type())) {
+				return ptr, recvT
+			}
+			return b.NewTempValue(ptr).Load(ctx, location), exprType.(*types.Pointer).Elem()
+		}
+	}
+	return b.emitMethodReceiverAt(ctx, b.addressOf(ctx, X, location), sel, recvT, signature, location)
+}
+
+// emitMethodReceiverAt is emitMethodReceiver for a receiver stored at addr, a
+// pointer to a value of type recvT.
+func (b *Builder) emitMethodReceiverAt(ctx context.Context, addr mlir.Value, sel *types.Selection, recvT types.Type,
+	signature *types.Signature, location mlir.LocationLike) (mlir.ValueLike, types.Type) {
+	wantsPtr := isPointer(baseType(signature.Recv().Type()))
+	basePtr := addr
+	currentType := recvT
 
 	// For promoted methods (sel.Index() has > 1 element), navigate through
 	// embedded fields to reach the effective receiver. The last element is the
 	// method index; the preceding elements are field indices.
 	indices := sel.Index()
-	if len(indices) > 1 {
-		// Start with the address of the outer struct.
-		basePtr := b.addressOf(ctx, X, location)
-		currentType := sel.Recv()
-
-		// Walk through field indices (all but last = method index).
-		for _, fieldIdx := range indices[:len(indices)-1] {
-			if isPointer(currentType) {
-				// Load through pointer.
-				ptrType := b.GetType(ctx, currentType)
-				basePtr = b.emitLoad(ctx, basePtr, ptrType, location)
-				currentType = currentType.(*types.Pointer).Elem()
-			}
-
-			structType := baseStructTypeOf(currentType)
-			fieldType := structType.Field(fieldIdx).Type()
-			fieldPtrType := b.pointerOf(ctx, fieldType)
-
-			// GEP to the struct field.
-			gepOp := goir.NewGepOperation(b.ctx,
-				basePtr, b.GetType(ctx, structType),
-				[]int{0, fieldIdx}, nil, []bool{false, false},
-				fieldPtrType, location)
-			appendOperation(ctx, gepOp)
-			basePtr = resultOf(gepOp).AsValue()
-			currentType = fieldType
-		}
-
-		// basePtr now points to the field that declares the method.
+	for _, fieldIdx := range indices[:len(indices)-1] {
 		if isPointer(currentType) {
-			// The field is a pointer type (e.g., *canonMap). Load it to get
-			// the actual pointer value.
+			// Load through pointer.
 			ptrType := b.GetType(ctx, currentType)
-			loaded := b.emitLoad(ctx, basePtr, ptrType, location)
-			if wantsPtr {
-				return loaded, currentType
-			}
-			elemType := baseType(currentType).(*types.Pointer).Elem()
-			return b.NewTempValue(loaded).Load(ctx, location), elemType
+			basePtr = b.emitLoad(ctx, basePtr, ptrType, location)
+			currentType = baseType(currentType).(*types.Pointer).Elem()
 		}
-		if wantsPtr {
-			return basePtr, types.NewPointer(currentType)
-		}
-		return b.emitLoad(ctx, basePtr, b.GetType(ctx, currentType), location), currentType
+
+		structType := baseStructTypeOf(currentType)
+		fieldType := structType.Field(fieldIdx).Type()
+		fieldPtrType := b.pointerOf(ctx, fieldType)
+
+		// GEP to the struct field.
+		gepOp := goir.NewGepOperation(b.ctx,
+			basePtr, b.GetType(ctx, structType),
+			[]int{0, fieldIdx}, nil, []bool{false, false},
+			fieldPtrType, location)
+		appendOperation(ctx, gepOp)
+		basePtr = resultOf(gepOp).AsValue()
+		currentType = fieldType
 	}
 
-	// Direct method (not promoted through embedding).
-	if exprType := baseType(recvT); isPointer(exprType) {
-		// The expression yields *T.
-		ptr := b.emitExpr(ctx, X)[0]
+	// basePtr now points to the value (or field) that declares the method.
+	if isPointer(currentType) {
+		// It holds a pointer (e.g., *canonMap): load it to get the pointer.
+		ptrType := b.GetType(ctx, currentType)
+		loaded := b.emitLoad(ctx, basePtr, ptrType, location)
 		if wantsPtr {
-			// The method wants *T: use it directly.
-			return ptr, recvT
+			return loaded, currentType
 		}
-		// The method wants T: load.
-		return b.NewTempValue(ptr).Load(ctx, location), exprType.(*types.Pointer).Elem()
+		elemType := baseType(currentType).(*types.Pointer).Elem()
+		return b.NewTempValue(loaded).Load(ctx, location), elemType
 	}
-
-	// The expression yields T.
-	addr := b.addressOf(ctx, X, location)
 	if wantsPtr {
-		// The method wants *T: pass the address.
-		return addr, types.NewPointer(recvT)
+		return basePtr, types.NewPointer(currentType)
 	}
-	// The method wants T: load.
-	return b.NewTempValue(addr).Load(ctx, location), recvT
+	return b.emitLoad(ctx, basePtr, b.GetType(ctx, currentType), location), currentType
+}
+
+// emitMethodExprValue returns a function value for the method expression
+// selected by sel (T.M, (*T).M or I.M): a function whose first parameter is
+// the receiver. For a concrete type it calls calleeSymbol, the method (or its
+// generic instance) with signature methodSig; for an interface it dispatches
+// on the receiver.
+func (b *Builder) emitMethodExprValue(ctx context.Context, sel *types.Selection, recvT types.Type, calleeSymbol string,
+	methodSig *types.Signature, location mlir.LocationLike) mlir.Value {
+	isIface := types.IsInterface(recvT)
+	if !isIface {
+		calleeSymbol = b.resolveSymbol(calleeSymbol)
+		b.queueJob(ctx, calleeSymbol)
+	}
+
+	recvStr := strings.NewReplacer("*", "ptr_", "/", "_", ".", "_", " ", "_").Replace(recvT.String())
+	var shimSymbol string
+	if isIface {
+		shimSymbol = fmt.Sprintf("%s.%s$methexpr", recvStr, sel.Obj().Name())
+	} else {
+		shimSymbol = fmt.Sprintf("%s_%s$methexpr", calleeSymbol, recvStr)
+	}
+
+	shimSig := b.getOrCreateMethodExprShim(ctx, shimSymbol, sel, recvT, calleeSymbol, methodSig)
+	shimAddr := b.addressOfSymbol(ctx, shimSymbol, b.funcPointerOf(ctx, shimSig), location)
+	return b.createFunctionValue(ctx, shimAddr, nil, 0, location)
+}
+
+func (b *Builder) getOrCreateMethodExprShim(ctx context.Context, shimSymbol string, sel *types.Selection, recvT types.Type,
+	calleeSymbol string, methodSig *types.Signature) *types.Signature {
+	b.thunkMutex.Lock()
+	defer b.thunkMutex.Unlock()
+
+	if t, ok := b.thunkTypes[shimSymbol]; ok {
+		return t.s
+	}
+
+	// Closure ABI: (ctx unsafe.Pointer, recv, ...params) -> results.
+	paramVars := []*types.Var{
+		types.NewVar(token.NoPos, nil, "ctx", types.Typ[types.UnsafePointer]),
+		types.NewVar(token.NoPos, nil, "recv", recvT),
+	}
+	for i := 0; i < methodSig.Params().Len(); i++ {
+		paramVars = append(paramVars, types.NewVar(token.NoPos, nil, fmt.Sprintf("arg$%d", i), methodSig.Params().At(i).Type()))
+	}
+	resultVars := make([]*types.Var, methodSig.Results().Len())
+	resultTypes := make([]mlir.TypeLike, methodSig.Results().Len())
+	for i := range resultVars {
+		r := methodSig.Results().At(i)
+		resultVars[i] = types.NewVar(token.NoPos, nil, fmt.Sprintf("result$%d", i), r.Type())
+		resultTypes[i] = b.GetStoredType(ctx, r.Type())
+	}
+	shimSig := types.NewSignatureType(nil, nil, nil,
+		types.NewTuple(paramVars...), types.NewTuple(resultVars...), methodSig.Variadic())
+
+	paramTypes := make([]mlir.TypeLike, len(paramVars))
+	paramLocs := make([]mlir.LocationLike, len(paramVars))
+	for i, p := range paramVars {
+		paramTypes[i] = b.GetStoredType(ctx, p.Type())
+		paramLocs[i] = b._noLoc
+	}
+
+	region := mlir.NewRegion()
+	shimCtx := newContextWithRegion(ctx, region)
+	shimCtx = newContextWithCurrentBlock(shimCtx)
+
+	entryBlock := mlir.NewBlock(paramTypes, paramLocs)
+	region.AppendOwnedBlock(entryBlock)
+	buildBlock(shimCtx, entryBlock, func() {
+		recvValue := entryBlock.Argument(1)
+		args := make([]mlir.ValueLike, 0, entryBlock.NumArguments()-2)
+		for i := 2; i < entryBlock.NumArguments(); i++ {
+			args = append(args, entryBlock.Argument(i))
+		}
+
+		var results []mlir.ValueLike
+		if types.IsInterface(recvT) {
+			op := goir.NewInterfaceCall(b.ctx, sel.Obj().Name(), resultTypes, recvValue, args, b._noLoc)
+			appendOperation(shimCtx, op)
+			results = resultsOf(op)
+		} else {
+			// Adjust the receiver to what the method declares: &recv,
+			// *recv, or an embedded field.
+			recvAddr := b.makeCopyOf(shimCtx, recvValue, recvT, b._noLoc)
+			recvArg, _ := b.emitMethodReceiverAt(shimCtx, recvAddr, sel, recvT, methodSig, b._noLoc)
+			op := goir.NewCallOperation(b.ctx, calleeSymbol, resultTypes,
+				append([]mlir.ValueLike{recvArg}, args...), b._noLoc)
+			appendOperation(shimCtx, op)
+			results = resultsOf(op)
+		}
+
+		returnOp := goir.NewReturnOperation(b.ctx, results, b._noLoc)
+		appendOperation(shimCtx, returnOp)
+	})
+
+	shimFuncType := goir.NewFunctionType(b.ctx, nil, paramTypes, resultTypes)
+	funcOp := mlir.NewOperationState("go.func", b._noLoc).
+		AddOwnedRegions(region).
+		AddAttributes(
+			mlir.NewNamedAttribute("function_type", mlir.NewTypeAttr(shimFuncType)),
+			mlir.NewNamedAttribute("sym_name", mlir.NewStringAttr(b.config.Ctx, shimSymbol)),
+			mlir.NewNamedAttribute("sym_visibility", mlir.NewStringAttr(b.config.Ctx, "private"))).
+		Create()
+
+	b.addToModuleMutex.Lock()
+	b.addToModule[shimSymbol] = funcOp
+	b.addToModuleMutex.Unlock()
+
+	b.thunks[shimSymbol] = struct{}{}
+	b.thunkTypes[shimSymbol] = thunkType{t: shimFuncType, s: shimSig}
+	return shimSig
+}
+
+// emitBuiltinClosure returns a func() value that performs the builtin call
+// `call` when invoked, with its (non-constant, non-type) arguments evaluated
+// now, as defer and go require. The closure's body re-emits the call with each
+// argument expression bound to its evaluated value, so every builtin gets its
+// usual lowering. It also returns the type attribute of func() for the
+// defer/go operation.
+func (b *Builder) emitBuiltinClosure(ctx context.Context, call *ast.CallExpr, location mlir.LocationLike) (mlir.Value, mlir.AttributeLike) {
+	info := currentInfo(ctx)
+
+	// Evaluate the arguments now.
+	var argExprs []ast.Expr
+	var argValues []mlir.ValueLike
+	var argTypes []types.Type
+	for _, arg := range call.Args {
+		if tv := info.Types[arg]; tv.IsType() || tv.Value != nil {
+			// Types and constants need no evaluation.
+			continue
+		}
+		argExprs = append(argExprs, arg)
+		argValues = append(argValues, b.emitExpr(ctx, arg)[0])
+		argTypes = append(argTypes, resolveType(ctx, b.typeOf(ctx, arg)))
+	}
+
+	// Store them in a heap-allocated argument pack.
+	var packPtr mlir.Value
+	var packPtrType mlir.TypeLike
+	hasPack := len(argValues) > 0
+	if hasPack {
+		packValue, packType, ptrType := b.createArgumentPack(ctx, argValues, argTypes, location)
+		allocOp := goir.NewAllocaOperation(b.ctx, ptrType, packType, 1, true, location)
+		appendOperation(ctx, allocOp)
+		b.emitStore(ctx, packValue, resultOf(allocOp), location)
+		packPtr = resultOf(allocOp).AsValue()
+		packPtrType = ptrType
+	}
+
+	// Build the closure function: func(ctx unsafe.Pointer).
+	symbol := fmt.Sprintf("builtin_closure_%s_%d", b.locationHashString(call.Pos()), b.builtinClosureCount.Add(1))
+	closureSig := types.NewSignatureType(nil, nil, nil,
+		types.NewTuple(types.NewVar(token.NoPos, nil, "ctx", types.Typ[types.UnsafePointer])), nil, false)
+
+	region := mlir.NewRegion()
+	bodyCtx := newContextWithRegion(ctx, region)
+	bodyCtx = newContextWithCurrentBlock(bodyCtx)
+	entryBlock := mlir.NewBlock(b.types(b.ptr), b.locations(b._noLoc))
+	region.AppendOwnedBlock(entryBlock)
+	buildBlock(bodyCtx, entryBlock, func() {
+		values := map[ast.Expr]mlir.ValueLike{}
+		if hasPack {
+			pack := b.bitcastTo(bodyCtx, entryBlock.Argument(0), packPtrType, location)
+			for i, v := range b.unpackArgPack(bodyCtx, argTypes, pack, location) {
+				values[argExprs[i]] = v
+			}
+		}
+		callCtx := newContextWithExprValues(bodyCtx, values)
+		b.emitBuiltinCall(callCtx, call)
+		if !blockHasTerminator(currentBlock(callCtx)) {
+			appendOperation(callCtx, goir.NewReturnOperation(b.ctx, nil, location))
+		}
+	})
+
+	funcOp := mlir.NewOperationState("go.func", location).
+		AddOwnedRegions(region).
+		AddAttributes(
+			mlir.NewNamedAttribute("function_type", mlir.NewTypeAttr(goir.NewFunctionType(b.ctx, nil, b.types(b.ptr), nil))),
+			mlir.NewNamedAttribute("sym_name", mlir.NewStringAttr(b.config.Ctx, symbol)),
+			mlir.NewNamedAttribute("sym_visibility", mlir.NewStringAttr(b.config.Ctx, "private"))).
+		Create()
+	b.addToModuleMutex.Lock()
+	b.addToModule[symbol] = funcOp
+	b.addToModuleMutex.Unlock()
+
+	fnAddr := b.addressOfSymbol(ctx, symbol, b.funcPointerOf(ctx, closureSig), location)
+	var args mlir.ValueLike
+	if hasPack {
+		args = packPtr
+	}
+	fn := b.createFunctionValue(ctx, fnAddr, args, 0, location)
+	sigAttr := mlir.NewTypeAttr(b.GetType(ctx, types.NewSignatureType(nil, nil, nil, nil, nil, false)))
+	return fn, sigAttr
+}
+
+// emitGenericFuncValue returns a function value for an instance of a generic
+// function referenced without calling it (f2[byte], Print[string], min[T]).
+// ok is false if expr does not denote such an instance.
+func (b *Builder) emitGenericFuncValue(ctx context.Context, expr ast.Expr) (value mlir.Value, ok bool) {
+	info := currentInfo(ctx)
+	ident := genericFuncIdent(expr)
+	if ident == nil {
+		return mlir.Value{}, false
+	}
+	funcObj, isFunc := info.Uses[ident].(*types.Func)
+	if !isFunc {
+		return mlir.Value{}, false
+	}
+	signature := funcObj.Signature()
+	if signature.TypeParams().Len() == 0 || signature.Recv() != nil {
+		return mlir.Value{}, false
+	}
+	typeMap := instanceTypeParams(ctx, expr, info)
+	if typeMap == nil {
+		return mlir.Value{}, false
+	}
+
+	symbol, signature := b.instantiateGenericFunc(ctx, qualifiedFuncName(funcObj), signature, typeMap)
+	return b.emitFuncReferenceValue(ctx, b.resolveSymbol(symbol), signature, b.location(ctx, expr.Pos())), true
+}
+
+// instantiateGenericFunc returns the symbol and signature of the instance of
+// the generic function symbol (with signature) for typeMap, creating the
+// instance if needed. It returns symbol and signature unchanged if the
+// function's declaration is unknown.
+func (b *Builder) instantiateGenericFunc(ctx context.Context, symbol string, signature *types.Signature, typeMap TypeParamMap) (string, *types.Signature) {
+	b.funcDeclDataMutex.RLock()
+	data, ok := b.genericFuncs[symbol]
+	b.funcDeclDataMutex.RUnlock()
+	if !ok {
+		b.funcDeclDataMutex.RLock()
+		decl := b.ungeneratedFuncs[symbol]
+		b.funcDeclDataMutex.RUnlock()
+		if decl != nil {
+			data = b.addFunctionDecl(ctx, decl)
+		}
+	}
+	if data == nil {
+		return symbol, signature
+	}
+
+	targs := typeMap.IndexArgs()
+	newType, err := types.Instantiate(types.NewContext(), signature, targs, false)
+	if err != nil {
+		panic(err.Error())
+	}
+	instanceData := b.createFuncInstance(ctx, newType.(*types.Signature), data, typeMap)
+	return instanceData.linkname, instanceData.signature
 }

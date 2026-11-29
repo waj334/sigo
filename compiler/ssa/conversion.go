@@ -13,13 +13,18 @@ func (b *Builder) emitTypeConversion(ctx context.Context, X mlir.ValueLike, src 
 	// Resolve TypeParams to their concrete types in generic function instances.
 	if tp, ok := baseType(src).(*types.TypeParam); ok {
 		if typeMap := currentTypeMap(ctx); typeMap != nil {
-			src = resolveTypeInTypeMap(typeMap[tp.Index()], typeMap)
+			src = resolveTypeInTypeMap(typeMap.Lookup(tp), typeMap)
 		}
 	}
 	if tp, ok := baseType(dest).(*types.TypeParam); ok {
 		if typeMap := currentTypeMap(ctx); typeMap != nil {
-			dest = resolveTypeInTypeMap(typeMap[tp.Index()], typeMap)
+			dest = resolveTypeInTypeMap(typeMap.Lookup(tp), typeMap)
 		}
+	}
+
+	if isNil(src) {
+		// Untyped nil converts to the zero value of the destination type.
+		return b.emitZeroValue(ctx, dest, location)
 	}
 
 	if typeHasFlags(src, types.IsUntyped) && typeHasFlags(dest, types.IsUntyped) {
@@ -36,6 +41,12 @@ func (b *Builder) emitTypeConversion(ctx context.Context, X mlir.ValueLike, src 
 			// The underlying types are exactly the same, so just perform a bitcast to the destination type.
 			destType = b.GetStoredType(ctx, dest)
 			return b.bitcastTo(ctx, result, destType, location)
+		}
+
+		if sameRepresentation(baseType(src), baseType(dest)) {
+			// Types that differ only in struct tags or channel direction
+			// share a representation.
+			return b.bitcastTo(ctx, result, b.GetStoredType(ctx, dest), location)
 		}
 
 		// Handle interface conversions.
@@ -171,6 +182,8 @@ func (b *Builder) emitTypeConversion(ctx context.Context, X mlir.ValueLike, src 
 				op := goir.NewSliceToStringOperation(b.ctx, X, destType, location)
 				appendOperation(ctx, op)
 				result = resultOf(op).AsValue()
+			case typeIs[*types.Pointer](dest), typeIs[*types.Array](dest):
+				result = b.emitSliceToArray(ctx, X, srcType, dest, location)
 			default:
 				panic("unhandled")
 			}
@@ -197,4 +210,43 @@ func (b *Builder) emitTypeConversion(ctx context.Context, X mlir.ValueLike, src 
 	}
 
 	return result
+}
+
+// emitSliceToArray converts slice X to an array pointer (*[N]T) or an array
+// ([N]T). Like Go, it panics if len(X) < N; the array pointer aliases the
+// slice's backing array, and a nil slice converts to a nil pointer when N is
+// 0.
+func (b *Builder) emitSliceToArray(ctx context.Context, X mlir.ValueLike, sliceType mlir.TypeLike, dest types.Type, location mlir.LocationLike) mlir.Value {
+	var arrayType *types.Array
+	ptrDest, isPtr := baseType(dest).(*types.Pointer)
+	if isPtr {
+		arrayType = baseType(ptrDest.Elem()).(*types.Array)
+	} else {
+		arrayType = baseType(dest).(*types.Array)
+	}
+
+	// X[:N] performs the length check.
+	n := b.emitConstInt(ctx, arrayType.Len(), b.si, location)
+	sliceOp := goir.NewSliceOperation(b.ctx, X, nil, n, nil, sliceType, location)
+	appendOperation(ctx, sliceOp)
+
+	dataOp := goir.NewBuiltInCallOperation(b.ctx, "unsafe.SliceData", b.types(b.ptr), b.values(resultOf(sliceOp)), location)
+	appendOperation(ctx, dataOp)
+	arrayPtr := b.bitcastTo(ctx, resultOf(dataOp), b.GetStoredType(ctx, types.NewPointer(arrayType)), location)
+	if isPtr {
+		return b.bitcastTo(ctx, arrayPtr, b.GetStoredType(ctx, baseType(dest)), location)
+	}
+	return b.emitLoad(ctx, arrayPtr, b.GetStoredType(ctx, arrayType), location)
+}
+
+// sameRepresentation reports whether values of types a and b have the same
+// runtime representation because the types are identical except for struct
+// tags or channel direction, which conversions may change.
+func sameRepresentation(a, b types.Type) bool {
+	if types.IdenticalIgnoreTags(a, b) {
+		return true
+	}
+	ca, okA := a.(*types.Chan)
+	cb, okB := b.(*types.Chan)
+	return okA && okB && types.IdenticalIgnoreTags(ca.Elem(), cb.Elem())
 }

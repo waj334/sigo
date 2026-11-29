@@ -60,7 +60,11 @@ extern "C"
   enum mlirGoCmpPredicate
   {
     mlirGoCmpPredicate_eq = 1,
-    mlirGoCmpPredicate_ne
+    mlirGoCmpPredicate_ne,
+    mlirGoCmpPredicate_lt,
+    mlirGoCmpPredicate_le,
+    mlirGoCmpPredicate_gt,
+    mlirGoCmpPredicate_ge
   };
   typedef enum mlirGoCmpPredicate mlirGoCmpPredicate;
 

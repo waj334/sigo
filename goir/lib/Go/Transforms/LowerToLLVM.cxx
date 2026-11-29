@@ -1651,21 +1651,56 @@ struct CmpStringOpLowering : ConvertOpToLLVMPattern<CmpStringOp>
   {
     const auto loc = op.getLoc();
     const auto i1Type = rewriter.getI1Type();
-    const Value one =
-      mlir::LLVM::ConstantOp::create(rewriter, loc, i1Type, rewriter.getIntegerAttr(i1Type, 1));
+    const auto predicate = adaptor.getPredicate();
 
-    // Replace with the runtime call to perform the string comparison.
-    Value result = createRuntimeCall(
-      rewriter,
-      loc,
-      "stringCompare",
-      this->getTypeConverter(),
-      { adaptor.getLhs(), adaptor.getRhs() })[0];
-
-    if (adaptor.getPredicate() == CmpPredicate::ne)
+    Value result;
+    if (predicate == CmpPredicate::eq || predicate == CmpPredicate::ne)
     {
-      // Invert the result.
-      result = mlir::LLVM::XOrOp::create(rewriter, loc, i1Type, result, one);
+      // Equality: runtime.stringCompare returns lhs == rhs.
+      result = createRuntimeCall(
+        rewriter,
+        loc,
+        "stringCompare",
+        this->getTypeConverter(),
+        { adaptor.getLhs(), adaptor.getRhs() })[0];
+
+      if (predicate == CmpPredicate::ne)
+      {
+        // Invert the result.
+        const Value one = mlir::LLVM::ConstantOp::create(
+          rewriter, loc, i1Type, rewriter.getIntegerAttr(i1Type, 1));
+        result = mlir::LLVM::XOrOp::create(rewriter, loc, i1Type, result, one);
+      }
+    }
+    else
+    {
+      // Ordering: compare the three-way result of runtime.stringCmp with 0.
+      const Value cmp = createRuntimeCall(
+        rewriter,
+        loc,
+        "stringCmp",
+        this->getTypeConverter(),
+        { adaptor.getLhs(), adaptor.getRhs() })[0];
+      const Value zero = mlir::LLVM::ConstantOp::create(
+        rewriter, loc, cmp.getType(), rewriter.getIntegerAttr(cmp.getType(), 0));
+
+      mlir::LLVM::ICmpPredicate icmpPredicate;
+      switch (predicate)
+      {
+        case CmpPredicate::lt:
+          icmpPredicate = mlir::LLVM::ICmpPredicate::slt;
+          break;
+        case CmpPredicate::le:
+          icmpPredicate = mlir::LLVM::ICmpPredicate::sle;
+          break;
+        case CmpPredicate::gt:
+          icmpPredicate = mlir::LLVM::ICmpPredicate::sgt;
+          break;
+        default:
+          icmpPredicate = mlir::LLVM::ICmpPredicate::sge;
+          break;
+      }
+      result = mlir::LLVM::ICmpOp::create(rewriter, loc, icmpPredicate, cmp, zero);
     }
 
     // Replace the operation.

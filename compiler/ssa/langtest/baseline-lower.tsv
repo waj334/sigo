@@ -1,14 +1,14 @@
 # Go language parity baseline (stage=lower)
 # path	action	status	step	signature
-235.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.UnaryExpr: interface conversion: types.Type is *types.Named, not *types.Chan
+235.go	run	pass	done	
 64bit.go	runoutput	skip	skip	skip: meta_output
-alg.go	build	xfail	ssa	ssa: crash: failure while emitting *ast.ReturnStmt: runtime error: index out of range [1] with length 1
+alg.go	build	pass	done	
 alias.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 alias1.go	run	pass	done	
 alias2.go	errorcheck	pass	done	
 alias3.go	rundir	skip	skip	skip: missing_stdlib:go/build
 align.go	run	pass	done	
-append.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+append.go	run	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
 append1.go	errorcheck	pass	done	
 args.go	run	xfail	typecheck	typecheck: args.go:14: undefined: os.Args
 armimm.go	run	pass	done	
@@ -16,8 +16,8 @@ asmhdr.go	buildrundir	skip	skip	skip: unsupported_action:buildrundir
 assign.go	errorcheck	pass	done	
 assign1.go	errorcheck	pass	done	
 atomicload.go	run	pass	done	
-bigalg.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison operation
-bigmap.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc(fused<#go<scope[loc("<file>":51:2) : loc("<file>":61:3)]>>["<file>":55:3]): error: 'go.alloca' op the alloca...
+bigalg.go	run	pass	done	
+bigmap.go	run	pass	done	
 blank.go	run	xfail	typecheck	typecheck: blank.go:115: undefined: os.Getenv
 blank1.go	errorcheck	pass	done	
 bloop.go	errorcheck	skip	skip	skip: gc_flag
@@ -26,7 +26,7 @@ bombad.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 bounds.go	errorcheck	skip	skip	skip: gc_flag
 cannotassign.go	errorcheck	pass	done	
 chan/doubleselect.go	run	skip	skip	skip: missing_stdlib:flag
-chan/fifo.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc(fused<#go<scope[loc("<file>":41:25) : loc("<file>":45:3)]>>["<file>":43:3]): error: 'go.call_go' op expected...
+chan/fifo.go	run	pass	done	
 chan/goroutines.go	run	xfail	typecheck	typecheck: goroutines.go:23: undefined: os.Args
 chan/nonblock.go	run	pass	done	
 chan/perm.go	errorcheck	pass	done	
@@ -34,14 +34,14 @@ chan/powser1.go	run	xfail	typecheck	typecheck: powser1.go:658: undefined: os.Arg
 chan/powser2.go	run	xfail	typecheck	typecheck: powser2.go:672: undefined: os.Args
 chan/select.go	run	pass	done	
 chan/select2.go	run	xfail	typecheck	typecheck: select2.go:31: undefined: runtime.MemProfileRate
-chan/select3.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.SelectStmt: interface conversion: ast.Expr is *ast.ParenExpr, not *ast.UnaryExpr
+chan/select3.go	run	pass	done	
 chan/select4.go	run	pass	done	
 chan/select5.go	runoutput	skip	skip	skip: meta_output
 chan/select6.go	run	pass	done	
 chan/select7.go	run	pass	done	
-chan/select8.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":26:3): error: operation with block successors must terminate its parent block
+chan/select8.go	run	pass	done	
 chan/sendstmt.go	run	pass	done	
-chan/sieve1.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
+chan/sieve1.go	run	pass	done	
 chan/sieve2.go	run	skip	skip	skip: missing_stdlib:container/heap
 chan/zerosize.go	run	pass	done	
 chancap.go	run	pass	done	
@@ -51,13 +51,13 @@ char_lit1.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 checkbce.go	errorcheck	skip	skip	skip: buildtag
 clear.go	run	pass	done	
 clearfat.go	runoutput	skip	skip	skip: meta_output
-closedchan.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.UnaryExpr: interface conversion: types.Type is *types.Named, not *types.Chan
+closedchan.go	run	pass	done	
 closure.go	run	xfail	typecheck	typecheck: closure.go:84: undefined: runtime.GOMAXPROCS
 closure1.go	run	pass	done	
 closure2.go	run	pass	done	
 closure3.go	errorcheckandrundir	skip	skip	skip: unsupported_action:errorcheckandrundir
 closure4.go	run	pass	done	
-closure5.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+closure5.go	compiledir	pass	done	
 closure6.go	compile	pass	done	
 closure7.go	run	pass	done	
 cmp.go	run	xfail	typecheck	typecheck: cmp.go:51: undefined: os.Getenv
@@ -65,33 +65,33 @@ cmp6.go	errorcheck	pass	done
 cmplx.go	errorcheck	pass	done	
 cmplxdivide.go	run	xfail	typecheck	typecheck: cmplxdivide.go:31: undefined: tests
 cmplxdivide1.go	skip	skip	skip	skip: upstream_skip
-complit.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CompositeLit: unhandled
+complit.go	run	pass	done	
 complit1.go	errorcheck	pass	done	
-complit2.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CompositeLit: runtime error: invalid memory address or nil pointer dereference
+complit2.go	run	pass	done	
 compos.go	run	pass	done	
 const.go	run	xfail	typecheck	typecheck: const.go:96: undefined: os.Getenv
 const1.go	errorcheck	pass	done	
 const2.go	errorcheck	pass	done	
 const3.go	run	pass	done	
-const4.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":27:7): error: 'go.call_builtin' op len: expected input of type array, chan, map, slice or string. G...
+const4.go	run	pass	done	
 const5.go	errorcheck	pass	done	
 const6.go	errorcheck	pass	done	
 const7.go	run	skip	skip	skip: missing_stdlib:io/ioutil
 const8.go	run	pass	done	
-convT2X.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":98:9): error: 'go.cmpi' op operand #1 must be untyped integer or untyped rune or or untyped boolean...
-convert.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+convT2X.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":52:10): error: ops with side effects not allowed in global initializers
+convert.go	run	pass	done	
 convert1.go	errorcheck	pass	done	
 convert2.go	errorcheck	pass	done	
 convert3.go	errorcheck	pass	done	
-convert4.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+convert4.go	run	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
 convert5.go	run	skip	skip	skip: buildtag
 convinline.go	runoutput	skip	skip	skip: meta_output
 convlit.go	errorcheck	pass	done	
 convlit1.go	errorcheck	pass	done	
-copy.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":111:6): error: 'go.call_builtin' op copy: expected slice type or string type but got '!go.named<und...
+copy.go	run	pass	done	
 copy1.go	errorcheck	pass	done	
 crlf.go	runoutput	skip	skip	skip: meta_output
-ddd.go	run	xfail	ssa	ssa: timeout: timed out after 2m0s
+ddd.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
 ddd1.go	errorcheck	pass	done	
 ddd2.go	rundir	xfail	typecheck	typecheck: ddd3.go:9: could not import ./ddd2 (package ./ddd2 is not in SiGo stdlib)
 decl.go	run	pass	done	
@@ -100,7 +100,7 @@ defer.go	run	pass	done
 defererrcheck.go	errorcheck	skip	skip	skip: gc_flag
 deferfin.go	run	xfail	typecheck	typecheck: deferfin.go:23: undefined: runtime.Compiler
 defernil.go	run	pass	done	
-deferprint.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.DeferStmt: unhandled
+deferprint.go	run	pass	done	
 devirt.go	errorcheck	skip	skip	skip: gc_flag
 devirtualization.go	errorcheck	skip	skip	skip: gc_flag
 devirtualization_nil_panics.go	run	xfail	typecheck	typecheck: devirtualization_nil_panics.go:79: undefined: runtime.Callers
@@ -201,9 +201,9 @@ fixedbugs/bug060.go	run	pass	done
 fixedbugs/bug061.go	run	pass	done	
 fixedbugs/bug062.go	errorcheck	pass	done	
 fixedbugs/bug063.go	compile	pass	done	
-fixedbugs/bug064.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: len(callArgs) != signature.Params().Len()
+fixedbugs/bug064.go	compile	pass	done	
 fixedbugs/bug065.go	run	pass	done	
-fixedbugs/bug066.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.ReturnStmt: runtime error: index out of range [1] with length 1
+fixedbugs/bug066.go	compile	pass	done	
 fixedbugs/bug067.go	run	pass	done	
 fixedbugs/bug068.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug069.go	compile	pass	done	
@@ -216,7 +216,7 @@ fixedbugs/bug075.go	run	pass	done
 fixedbugs/bug076.go	build	pass	done	
 fixedbugs/bug077.go	compile	pass	done	
 fixedbugs/bug078.go	run	pass	done	
-fixedbugs/bug080.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: len(callArgs) != signature.Params().Len()
+fixedbugs/bug080.go	compile	pass	done	
 fixedbugs/bug081.go	errorcheck	pass	done	
 fixedbugs/bug082.go	run	pass	done	
 fixedbugs/bug083.go	errorcheckdir	pass	done	
@@ -224,7 +224,7 @@ fixedbugs/bug084.go	run	pass	done
 fixedbugs/bug085.go	errorcheck	pass	done	
 fixedbugs/bug086.go	errorcheck	pass	done	
 fixedbugs/bug087.go	compile	pass	done	
-fixedbugs/bug088.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: interface conversion: types.Object is *types.Var, not *types.Func
+fixedbugs/bug088.go	compiledir	pass	done	
 fixedbugs/bug089.go	compile	pass	done	
 fixedbugs/bug090.go	errorcheck	pass	done	
 fixedbugs/bug091.go	errorcheck	pass	done	
@@ -261,7 +261,7 @@ fixedbugs/bug126.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug127.go	errorcheck	pass	done	
 fixedbugs/bug128.go	run	pass	done	
 fixedbugs/bug129.go	compile	pass	done	
-fixedbugs/bug130.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":20:2): error: 'go.call_go' op method_name must be specified when iface_value is used
+fixedbugs/bug130.go	run	pass	done	
 fixedbugs/bug131.go	errorcheck	pass	done	
 fixedbugs/bug132.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug133.go	errorcheckdir	pass	done	
@@ -271,7 +271,7 @@ fixedbugs/bug136.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug137.go	compile	pass	done	
 fixedbugs/bug139.go	compile	pass	done	
 fixedbugs/bug140.go	compile	pass	done	
-fixedbugs/bug141.go	run	xfail	ssa	ssa: error: assertion "successor && "successor cannot be null"" failed in function void mlir::OperationState::addSuccessors(Block *)
+fixedbugs/bug141.go	run	pass	done	
 fixedbugs/bug142.go	run	pass	done	
 fixedbugs/bug143.go	compile	pass	done	
 fixedbugs/bug144.go	compile	pass	done	
@@ -281,8 +281,8 @@ fixedbugs/bug147.go	run	pass	done
 fixedbugs/bug148.go	run	pass	done	
 fixedbugs/bug149.go	compile	pass	done	
 fixedbugs/bug150.go	compile	pass	done	
-fixedbugs/bug151.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison predicate type
-fixedbugs/bug1515.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison predicate type
+fixedbugs/bug151.go	compile	pass	done	
+fixedbugs/bug1515.go	run	pass	done	
 fixedbugs/bug152.go	run	pass	done	
 fixedbugs/bug154.go	run	pass	done	
 fixedbugs/bug155.go	build	pass	done	
@@ -301,11 +301,11 @@ fixedbugs/bug169.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug170.go	errorcheck	pass	done	
 fixedbugs/bug171.go	errorcheck	pass	done	
 fixedbugs/bug172.go	errorcheck	pass	done	
-fixedbugs/bug173.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: main.T
+fixedbugs/bug173.go	compile	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
 fixedbugs/bug174.go	compile	pass	done	
 fixedbugs/bug175.go	errorcheck	pass	done	
 fixedbugs/bug176.go	errorcheck	pass	done	
-fixedbugs/bug177.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/bug177.go	run	pass	done	
 fixedbugs/bug178.go	run	pass	done	
 fixedbugs/bug179.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug180.go	run	pass	done	
@@ -322,7 +322,7 @@ fixedbugs/bug190.go	compile	pass	done
 fixedbugs/bug191.go	rundir	pass	done	
 fixedbugs/bug192.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug193.go	errorcheck	pass	done	
-fixedbugs/bug194.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/bug194.go	run	pass	done	
 fixedbugs/bug19403.go	run	pass	done	
 fixedbugs/bug195.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/bug196.go	run	pass	done	
@@ -333,7 +333,7 @@ fixedbugs/bug200.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug201.go	run	pass	done	
 fixedbugs/bug202.go	run	pass	done	
 fixedbugs/bug203.go	run	pass	done	
-fixedbugs/bug204.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
+fixedbugs/bug204.go	run	pass	done	
 fixedbugs/bug205.go	errorcheck	pass	done	
 fixedbugs/bug206.go	run	skip	skip	skip: missing_stdlib:go/ast
 fixedbugs/bug207.go	run	pass	done	
@@ -369,7 +369,7 @@ fixedbugs/bug239.go	compile	pass	done
 fixedbugs/bug240.go	errorcheck	pass	done	
 fixedbugs/bug241.go	errorcheck	pass	done	
 fixedbugs/bug242.go	run	pass	done	
-fixedbugs/bug243.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.UnaryExpr: interface conversion: types.Type is *types.Named, not *types.Chan
+fixedbugs/bug243.go	run	pass	done	
 fixedbugs/bug244.go	run	pass	done	
 fixedbugs/bug245.go	compile	pass	done	
 fixedbugs/bug246.go	run	pass	done	
@@ -395,13 +395,13 @@ fixedbugs/bug265.go	run	pass	done
 fixedbugs/bug266.go	run	pass	done	
 fixedbugs/bug267.go	compile	pass	done	
 fixedbugs/bug269.go	run	pass	done	
-fixedbugs/bug271.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unreachable
+fixedbugs/bug271.go	run	pass	done	
 fixedbugs/bug272.go	run	pass	done	
 fixedbugs/bug273.go	run	pass	done	
 fixedbugs/bug274.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/bug275.go	compile	pass	done	
 fixedbugs/bug276.go	run	pass	done	
-fixedbugs/bug277.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/bug277.go	compile	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":30:2): error: failed to legalize operation 'go.bitcast': %N = "go.bitcast"(%N) : (!go.struct<{(x !go.si)}...
 fixedbugs/bug278.go	errorcheck	pass	done	
 fixedbugs/bug279.go	run	pass	done	
 fixedbugs/bug280.go	errorcheck	pass	done	
@@ -409,7 +409,7 @@ fixedbugs/bug281.go	run	pass	done
 fixedbugs/bug282.go	compiledir	pass	done	
 fixedbugs/bug283.go	compile	pass	done	
 fixedbugs/bug284.go	errorcheck	pass	done	
-fixedbugs/bug285.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.AssignStmt: runtime error: invalid memory address or nil pointer dereference
+fixedbugs/bug285.go	run	pass	done	
 fixedbugs/bug286.go	run	pass	done	
 fixedbugs/bug287.go	errorcheck	pass	done	
 fixedbugs/bug288.go	compile	pass	done	
@@ -418,7 +418,7 @@ fixedbugs/bug290.go	run	pass	done
 fixedbugs/bug291.go	run	pass	done	
 fixedbugs/bug292.go	run	pass	done	
 fixedbugs/bug293.go	run	pass	done	
-fixedbugs/bug294.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/bug294.go	run	pass	done	
 fixedbugs/bug295.go	run	skip	skip	skip: missing_stdlib:testing
 fixedbugs/bug296.go	run	pass	done	
 fixedbugs/bug297.go	errorcheck	pass	done	
@@ -458,7 +458,7 @@ fixedbugs/bug332.go	errorcheck	pass	done
 fixedbugs/bug333.go	run	pass	done	
 fixedbugs/bug334.go	compile	pass	done	
 fixedbugs/bug335.go	compiledir	pass	done	
-fixedbugs/bug336.go	run	xfail	ssa	ssa: timeout: timed out after 2m0s
+fixedbugs/bug336.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
 fixedbugs/bug337.go	errorcheck	pass	done	
 fixedbugs/bug338.go	compile	pass	done	
 fixedbugs/bug339.go	run	pass	done	
@@ -514,7 +514,7 @@ fixedbugs/bug388a.go	errorcheck	pass	done
 fixedbugs/bug389.go	errorcheck	pass	done	
 fixedbugs/bug390.go	errorcheck	pass	done	
 fixedbugs/bug391.go	compile	pass	done	
-fixedbugs/bug392.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.CompositeLit: unhandled
+fixedbugs/bug392.go	compiledir	pass	done	
 fixedbugs/bug393.go	compile	pass	done	
 fixedbugs/bug394.go	errorcheck	pass	done	
 fixedbugs/bug396.go	compiledir	pass	done	
@@ -527,7 +527,7 @@ fixedbugs/bug403.go	compile	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
 fixedbugs/bug404.go	compiledir	pass	done	
 fixedbugs/bug405.go	run	pass	done	
 fixedbugs/bug406.go	run	pass	done	
-fixedbugs/bug407.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
+fixedbugs/bug407.go	compiledir	pass	done	
 fixedbugs/bug409.go	run	pass	done	
 fixedbugs/bug410.go	compile	pass	done	
 fixedbugs/bug411.go	compile	pass	done	
@@ -539,11 +539,11 @@ fixedbugs/bug416.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug417.go	compile	pass	done	
 fixedbugs/bug418.go	errorcheck	pass	done	
 fixedbugs/bug419.go	compile	pass	done	
-fixedbugs/bug420.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
+fixedbugs/bug420.go	compile	pass	done	
 fixedbugs/bug421.go	errorcheck	pass	done	
 fixedbugs/bug422.go	compile	pass	done	
 fixedbugs/bug423.go	run	pass	done	
-fixedbugs/bug424.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/bug424.go	rundir	xfail	goir_lower	goir_lower: error: assertion "!globalOp.getInitializerBlock() || globalOp.getInitializerBlock()->empty()" failed in function ::mlir::LLVM::GlobalOp mlir...
 fixedbugs/bug425.go	compile	pass	done	
 fixedbugs/bug426.go	compile	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
 fixedbugs/bug427.go	compile	pass	done	
@@ -560,12 +560,12 @@ fixedbugs/bug438.go	compile	pass	done
 fixedbugs/bug439.go	compile	pass	done	
 fixedbugs/bug440_32.go	run	pass	done	
 fixedbugs/bug440_64.go	run	pass	done	
-fixedbugs/bug441.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: runtime error: invalid memory address or nil pointer dereference
+fixedbugs/bug441.go	run	pass	done	
 fixedbugs/bug442.go	run	pass	done	
 fixedbugs/bug443.go	compile	pass	done	
-fixedbugs/bug444.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/bug444.go	run	pass	done	
 fixedbugs/bug445.go	compile	pass	done	
-fixedbugs/bug446.go	run	xfail	ssa	ssa: error: assertion "!NodePtr->isKnownSentinel()" failed in function reference llvm::ilist_iterator<llvm::ilist_detail::node_options<mlir::Oper...
+fixedbugs/bug446.go	run	pass	done	
 fixedbugs/bug447.go	runoutput	skip	skip	skip: meta_output
 fixedbugs/bug448.go	compiledir	pass	done	
 fixedbugs/bug449.go	runoutput	skip	skip	skip: meta_output
@@ -580,21 +580,21 @@ fixedbugs/bug457.go	run	pass	done
 fixedbugs/bug458.go	compile	pass	done	
 fixedbugs/bug459.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug460.go	errorcheckdir	pass	done	
-fixedbugs/bug461.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/bug461.go	run	pass	done	
 fixedbugs/bug462.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug463.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug464.go	errorcheck	pass	done	
-fixedbugs/bug465.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison operation
+fixedbugs/bug465.go	rundir	pass	done	
 fixedbugs/bug466.go	rundir	pass	done	
 fixedbugs/bug467.go	compiledir	pass	done	
-fixedbugs/bug468.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/bug468.go	rundir	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":16:2): error: failed to legalize operation 'go.bitcast': %N = "go.bitcast"(%N) : (!go.struct<{(X !go.si),...
 fixedbugs/bug470.go	run	pass	done	
 fixedbugs/bug471.go	compile	pass	done	
 fixedbugs/bug472.go	rundir	xfail	typecheck	typecheck: p1.go:9: undefined: runtime.NumCPU
 fixedbugs/bug473.go	run	pass	done	
 fixedbugs/bug474.go	run	pass	done	
-fixedbugs/bug475.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.FuncLit: runtime error: invalid memory address or nil pointer dereference
-fixedbugs/bug476.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":22:9): error: 'go.store' op value type '!go.bool' is incompatible with pointer type '!go.ptr<"test/...
+fixedbugs/bug475.go	compile	pass	done	
+fixedbugs/bug476.go	compile	pass	done	
 fixedbugs/bug477.go	compile	pass	done	
 fixedbugs/bug478.go	compiledir	xfail	typecheck	typecheck: b.go:7: could not import ./a (package ./a is not in SiGo stdlib)
 fixedbugs/bug479.go	rundir	xfail	typecheck	typecheck: b.go:7: could not import ./a (package ./a is not in SiGo stdlib)
@@ -628,29 +628,29 @@ fixedbugs/bug506.go	rundir	pass	done
 fixedbugs/bug507.go	compiledir	pass	done	
 fixedbugs/bug508.go	compile	pass	done	
 fixedbugs/bug509.go	compile	pass	done	
-fixedbugs/bug510.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/bug510.go	rundir	pass	done	
 fixedbugs/bug511.go	compiledir	pass	done	
 fixedbugs/bug512.go	run	xfail	typecheck	typecheck: bug512.go:17: undefined: sync.WaitGroup
 fixedbugs/bug513.go	run	skip	skip	skip: buildtag
 fixedbugs/bug514.go	run	skip	skip	skip: buildtag
 fixedbugs/bug515.go	compile	skip	skip	skip: buildtag
-fixedbugs/bug516.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/bug516.go	compile	pass	done	
 fixedbugs/bug517.go	run	pass	done	
 fixedbugs/bug518.go	errorcheck	pass	done	
-fixedbugs/dse_move_auxint.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/dse_move_auxint.go	run	pass	done	
 fixedbugs/gcc101994.go	compile	pass	done	
-fixedbugs/gcc61204.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":15:2): error: 'go.store' op value type '!go.array<!go.si[0]>' is incompatible with pointer type '!g...
+fixedbugs/gcc61204.go	compile	pass	done	
 fixedbugs/gcc61244.go	compile	pass	done	
 fixedbugs/gcc61246.go	compile	pass	done	
 fixedbugs/gcc61248.go	compile	pass	done	
-fixedbugs/gcc61253.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":17:7): error: 'go.nilPtrCheck' op operand #0 must be Go Pointer Type, but got '!go.si'
+fixedbugs/gcc61253.go	compile	pass	done	
 fixedbugs/gcc61254.go	compile	pass	done	
 fixedbugs/gcc61255.go	compile	pass	done	
 fixedbugs/gcc61258.go	run	pass	done	
 fixedbugs/gcc61264.go	compile	pass	done	
 fixedbugs/gcc61265.go	compile	pass	done	
 fixedbugs/gcc61273.go	compile	pass	done	
-fixedbugs/gcc65755.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/gcc65755.go	run	pass	done	
 fixedbugs/gcc67968.go	compiledir	pass	done	
 fixedbugs/gcc78763.go	compile	pass	done	
 fixedbugs/gcc80226.go	compile	pass	done	
@@ -662,8 +662,8 @@ fixedbugs/issue10219.go	compiledir	pass	done
 fixedbugs/issue10253.go	run	pass	done	
 fixedbugs/issue10284.go	compile	pass	done	
 fixedbugs/issue10320.go	run	pass	done	
-fixedbugs/issue10332.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-fixedbugs/issue10353.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue10332.go	run	pass	done	
+fixedbugs/issue10353.go	run	pass	done	
 fixedbugs/issue10407.go	runoutput	skip	skip	skip: meta_output
 fixedbugs/issue10441.go	compile	pass	done	
 fixedbugs/issue10486.go	run	xfail	typecheck	typecheck: issue10486.go:21: undefined: runtime.Callers
@@ -697,7 +697,7 @@ fixedbugs/issue11699.go	compile	pass	done
 fixedbugs/issue11737.go	errorcheck	pass	done	
 fixedbugs/issue11750.go	compile	pass	done	
 fixedbugs/issue11771.go	run	skip	skip	skip: buildtag
-fixedbugs/issue11790.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.SelectorExpr: interface conversion: types.Type is *types.Named, not *types.Pointer
+fixedbugs/issue11790.go	compile	pass	done	
 fixedbugs/issue11945.go	run	pass	done	
 fixedbugs/issue11987.go	run	pass	done	
 fixedbugs/issue12006.go	errorcheck	skip	skip	skip: gc_flag
@@ -708,7 +708,7 @@ fixedbugs/issue12347.go	compile	pass	done
 fixedbugs/issue12411.go	run	pass	done	
 fixedbugs/issue12413.go	compile	pass	done	
 fixedbugs/issue12525.go	errorcheck	pass	done	
-fixedbugs/issue12536.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":12:8): error: 'go.store' op value type '!go.bool' is incompatible with pointer type '!go.ptr<!go.in...
+fixedbugs/issue12536.go	compile	pass	done	
 fixedbugs/issue12577.go	run	pass	done	
 fixedbugs/issue12588.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue12621.go	run	pass	done	
@@ -780,34 +780,34 @@ fixedbugs/issue15277.go	run	skip	skip	skip: buildtag
 fixedbugs/issue15281.go	run	xfail	typecheck	typecheck: issue15281.go:62: undefined: runtime.MemStats
 fixedbugs/issue15303.go	run	pass	done	
 fixedbugs/issue15311.go	errorcheck	pass	done	
-fixedbugs/issue15329.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-fixedbugs/issue15439.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue15329.go	run	pass	done	
+fixedbugs/issue15439.go	run	pass	done	
 fixedbugs/issue15470.go	compiledir	pass	done	
 fixedbugs/issue15514.go	errorcheckdir	pass	done	
 fixedbugs/issue15528.go	run	xfail	typecheck	typecheck: issue15528.go:45: undefined: os.File
 fixedbugs/issue15548.go	compiledir	pass	done	
 fixedbugs/issue15550.go	run	pass	done	
-fixedbugs/issue15572.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.CompositeLit: unhandled
+fixedbugs/issue15572.go	compiledir	pass	done	
 fixedbugs/issue15585.go	compile	pass	done	
 fixedbugs/issue15602.go	compile	pass	done	
 fixedbugs/issue15604.go	compile	xfail	typecheck	typecheck: issue15604.go:13: undefined: os.PathError
 fixedbugs/issue15609.go	runindir	skip	skip	skip: unsupported_action:runindir
 fixedbugs/issue15611.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-fixedbugs/issue15646.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.SelectorExpr: runtime error: invalid memory address or nil pointer dereference
+fixedbugs/issue15646.go	rundir	pass	done	
 fixedbugs/issue15722.go	errorcheck	pass	done	
 fixedbugs/issue15733.go	compile	pass	done	
 fixedbugs/issue15747.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue15747b.go	compile	pass	done	
 fixedbugs/issue15838.go	compiledir	pass	done	
-fixedbugs/issue15895.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.SwitchStmt: unhandled switch comparison operand type
+fixedbugs/issue15895.go	compile	pass	done	
 fixedbugs/issue15898.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue15902.go	run	pass	done	
 fixedbugs/issue15920.go	compiledir	pass	done	
-fixedbugs/issue15926.go	build	xfail	ssa	ssa: error: assertion "!NodePtr->isKnownSentinel()" failed in function reference llvm::ilist_iterator<llvm::ilist_detail::node_options<mlir::Oper...
+fixedbugs/issue15926.go	build	pass	done	
 fixedbugs/issue15961.go	compile	pass	done	
-fixedbugs/issue15975.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":17:2): error: 'go.call_defer' op method_name must be specified when iface_value is used
+fixedbugs/issue15975.go	run	pass	done	
 fixedbugs/issue15988.go	compile	pass	done	
-fixedbugs/issue15992.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unreachable
+fixedbugs/issue15992.go	run	pass	done	
 fixedbugs/issue16008.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/issue16016.go	run	xfail	typecheck	typecheck: issue16016.go:31: undefined: runtime.Compiler
 fixedbugs/issue16037_run.go	run	skip	skip	skip: missing_stdlib:html/template
@@ -820,12 +820,12 @@ fixedbugs/issue16241_64.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/issue16249.go	run	pass	done	
 fixedbugs/issue16306.go	compile	pass	done	
 fixedbugs/issue16317.go	compiledir	pass	done	
-fixedbugs/issue16331.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue16331.go	run	pass	done	
 fixedbugs/issue16369.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/issue16428.go	errorcheck	pass	done	
 fixedbugs/issue16439.go	errorcheck	pass	done	
 fixedbugs/issue16515.go	run	pass	done	
-fixedbugs/issue16616.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue16616.go	compiledir	pass	done	
 fixedbugs/issue16733.go	compile	pass	done	
 fixedbugs/issue16741.go	compile	pass	done	
 fixedbugs/issue16760.go	run	pass	done	
@@ -836,7 +836,7 @@ fixedbugs/issue16949.go	errorcheck	pass	done
 fixedbugs/issue16985.go	run	pass	done	
 fixedbugs/issue17005.go	compile	pass	done	
 fixedbugs/issue17038.go	errorcheck	pass	done	
-fixedbugs/issue17039.go	run	xfail	ssa	ssa: timeout: timed out after 2m0s
+fixedbugs/issue17039.go	run	pass	done	
 fixedbugs/issue17111.go	compile	pass	done	
 fixedbugs/issue17194.go	compile	pass	done	
 fixedbugs/issue17270.go	compile	pass	done	
@@ -851,7 +851,7 @@ fixedbugs/issue17631.go	errorcheck	pass	done
 fixedbugs/issue17640.go	run	pass	done	
 fixedbugs/issue17645.go	errorcheck	pass	done	
 fixedbugs/issue17710.go	compile	pass	done	
-fixedbugs/issue17752.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.ReturnStmt: runtime error: index out of range [1] with length 1
+fixedbugs/issue17752.go	run	pass	done	
 fixedbugs/issue17758.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue17918.go	compile	pass	done	
 fixedbugs/issue18089.go	compile	pass	done	
@@ -884,7 +884,7 @@ fixedbugs/issue19040.go	run	pass	done
 fixedbugs/issue19056.go	errorcheck	pass	done	
 fixedbugs/issue19078.go	run	pass	done	
 fixedbugs/issue19084.go	compile	pass	done	
-fixedbugs/issue19113.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue19113.go	run	pass	done	
 fixedbugs/issue19137.go	compile	pass	done	
 fixedbugs/issue19168.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue19182.go	run	xfail	typecheck	typecheck: issue19182.go:21: undefined: runtime.GOMAXPROCS
@@ -912,13 +912,13 @@ fixedbugs/issue19696.go	compile	pass	done
 fixedbugs/issue19699.go	compiledir	pass	done	
 fixedbugs/issue19699b.go	errorcheck	pass	done	
 fixedbugs/issue19705.go	compile	pass	done	
-fixedbugs/issue19710.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.DeferStmt: unhandled
+fixedbugs/issue19710.go	run	pass	done	
 fixedbugs/issue19743.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue19764.go	rundir	pass	done	
 fixedbugs/issue19783.go	compile	pass	done	
 fixedbugs/issue19799.go	run	xfail	typecheck	typecheck: issue19799.go:22: undefined: runtime.Callers
 fixedbugs/issue19880.go	errorcheck	pass	done	
-fixedbugs/issue19911.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":19:72): error: 'go.ptrtoint' op operand #0 must be Go Pointer Type, but got '!go.named<underlying =...
+fixedbugs/issue19911.go	run	pass	done	
 fixedbugs/issue19947.go	errorcheck	pass	done	
 fixedbugs/issue19977.go	errorcheck	pass	done	
 fixedbugs/issue20014.go	runindir	skip	skip	skip: gc_flag
@@ -950,9 +950,9 @@ fixedbugs/issue20789.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/issue20811.go	run	pass	done	
 fixedbugs/issue20812.go	errorcheck	pass	done	
 fixedbugs/issue20813.go	errorcheck	pass	done	
-fixedbugs/issue20923.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.SelectStmt: interface conversion: ast.Expr is *ast.ParenExpr, not *ast.UnaryExpr
+fixedbugs/issue20923.go	compile	pass	done	
 fixedbugs/issue21048.go	run	pass	done	
-fixedbugs/issue21120.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue21120.go	rundir	pass	done	
 fixedbugs/issue21221.go	run	pass	done	
 fixedbugs/issue21253.go	compile	pass	done	
 fixedbugs/issue21256.go	errorcheck	pass	done	
@@ -960,7 +960,7 @@ fixedbugs/issue21273.go	errorcheck	pass	done
 fixedbugs/issue21317.go	run	skip	skip	skip: buildtag
 fixedbugs/issue21576.go	run	skip	skip	skip: missing_stdlib:io/ioutil
 fixedbugs/issue21655.go	compile	pass	done	
-fixedbugs/issue21687.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.ReturnStmt: runtime error: index out of range [1] with length 1
+fixedbugs/issue21687.go	run	pass	done	
 fixedbugs/issue21709.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue21770.go	errorcheck	pass	done	
 fixedbugs/issue21808.go	run	pass	done	
@@ -987,11 +987,11 @@ fixedbugs/issue22389.go	errorcheck	pass	done
 fixedbugs/issue22429.go	compile	pass	done	
 fixedbugs/issue22458.go	compile	pass	done	
 fixedbugs/issue22581.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-fixedbugs/issue22605.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue22605.go	run	pass	done	
 fixedbugs/issue22660.go	run	skip	skip	skip: buildtag
 fixedbugs/issue22662.go	run	xfail	typecheck	typecheck: issue22662.go:24: undefined: runtime.Caller
 fixedbugs/issue22662b.go	run	skip	skip	skip: buildtag
-fixedbugs/issue22683.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.IndexExpr: runtime error: invalid memory address or nil pointer dereference
+fixedbugs/issue22683.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":25:2): error: type mismatch for bb argument #0 of successor #0
 fixedbugs/issue22781.go	run	skip	skip	skip: missing_stdlib:runtime/debug
 fixedbugs/issue22794.go	errorcheck	pass	done	
 fixedbugs/issue22822.go	errorcheck	pass	done	
@@ -1016,7 +1016,7 @@ fixedbugs/issue23504.go	compile	pass	done
 fixedbugs/issue23521.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue23522.go	run	pass	done	
 fixedbugs/issue23536.go	run	pass	done	
-fixedbugs/issue23545.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":13:19): error: 'go.extract' op element type at index 0 ('!go.interface<any>') does not match result...
+fixedbugs/issue23545.go	run	pass	done	
 fixedbugs/issue23546.go	run	pass	done	
 fixedbugs/issue23586.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue23587.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
@@ -1025,7 +1025,7 @@ fixedbugs/issue23664.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/issue23719.go	run	pass	done	
 fixedbugs/issue23732.go	errorcheck	pass	done	
 fixedbugs/issue23734.go	run	pass	done	
-fixedbugs/issue23780.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue23780.go	compile	pass	done	
 fixedbugs/issue23781.go	compile	skip	skip	skip: buildtag
 fixedbugs/issue23812.go	run	pass	done	
 fixedbugs/issue23814.go	run	pass	done	
@@ -1033,13 +1033,13 @@ fixedbugs/issue23823.go	errorcheck	pass	done
 fixedbugs/issue23837.go	run	pass	done	
 fixedbugs/issue23868.go	compile	pass	done	
 fixedbugs/issue23870.go	compile	pass	done	
-fixedbugs/issue23912.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":15:2): error: 'go.store' op value type '!go.named<underlying = !go.struct<test/p.X{}>, name = "test...
+fixedbugs/issue23912.go	compile	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":15:2): error: failed to legalize operation 'go.bitcast': %N = "go.bitcast"(%N) : (!go.named<underlying = ...
 fixedbugs/issue24120.go	compile	pass	done	
 fixedbugs/issue24159.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue24173.go	compile	pass	done	
 fixedbugs/issue24187.go	run	skip	skip	skip: buildtag
 fixedbugs/issue24339.go	errorcheck	pass	done	
-fixedbugs/issue24419.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":33:2): error: 'go.call_defer' op expected type '!go.slice<!go.ui8>' for parameter 0, but got '!go.u...
+fixedbugs/issue24419.go	run	pass	done	
 fixedbugs/issue24449.go	run	pass	done	
 fixedbugs/issue24470.go	errorcheck	pass	done	
 fixedbugs/issue24488.go	run	xfail	typecheck	typecheck: issue24488.go:27: undefined: runtime.Stack
@@ -1056,7 +1056,7 @@ fixedbugs/issue24761.go	compiledir	pass	done
 fixedbugs/issue24763.go	run	pass	done	
 fixedbugs/issue24799.go	run	pass	done	
 fixedbugs/issue24801.go	compiledir	pass	done	
-fixedbugs/issue24817.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison predicate type
+fixedbugs/issue24817.go	run	pass	done	
 fixedbugs/issue24937.go	run	pass	done	
 fixedbugs/issue24939.go	compile	pass	done	
 fixedbugs/issue25006.go	compile	pass	done	
@@ -1075,7 +1075,7 @@ fixedbugs/issue25966.go	compile	pass	done
 fixedbugs/issue25984.go	compiledir	pass	done	
 fixedbugs/issue25993.go	compile	pass	done	
 fixedbugs/issue26024.go	compile	pass	done	
-fixedbugs/issue26043.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison predicate type
+fixedbugs/issue26043.go	compile	pass	done	
 fixedbugs/issue26094.go	run	pass	done	
 fixedbugs/issue26097.go	run	pass	done	
 fixedbugs/issue26105.go	compile	pass	done	
@@ -1085,9 +1085,9 @@ fixedbugs/issue2615.go	run	pass	done
 fixedbugs/issue26153.go	run	pass	done	
 fixedbugs/issue26163.go	compile	pass	done	
 fixedbugs/issue26248.go	run	pass	done	
-fixedbugs/issue26335.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue26335.go	run	pass	done	
 fixedbugs/issue26340.go	compile	pass	done	
-fixedbugs/issue26341.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: test/a.M
+fixedbugs/issue26341.go	compiledir	pass	done	
 fixedbugs/issue26407.go	run	pass	done	
 fixedbugs/issue26411.go	run	skip	skip	skip: missing_stdlib:io/ioutil
 fixedbugs/issue26416.go	errorcheck	skip	skip	skip: gc_flag
@@ -1108,8 +1108,8 @@ fixedbugs/issue27518b.go	run	xfail	typecheck	typecheck: issue27518b.go:48: undef
 fixedbugs/issue27557.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue27595.go	errorcheck	pass	done	
 fixedbugs/issue27695.go	run	skip	skip	skip: missing_stdlib:runtime/debug
-fixedbugs/issue27695b.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-fixedbugs/issue27695c.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue27695b.go	run	pass	done	
+fixedbugs/issue27695c.go	run	pass	done	
 fixedbugs/issue27718.go	run	pass	done	
 fixedbugs/issue27732a.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue27829.go	run	pass	done	
@@ -1125,14 +1125,14 @@ fixedbugs/issue28079b.go	errorcheck	pass	done
 fixedbugs/issue28079c.go	errorcheck	pass	done	
 fixedbugs/issue28085.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue28268.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue28390.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: len(callArgs) != signature.Params().Len()
-fixedbugs/issue28430.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unreachable
+fixedbugs/issue28390.go	run	pass	done	
+fixedbugs/issue28430.go	compile	pass	done	
 fixedbugs/issue28445.go	compile	pass	done	
 fixedbugs/issue28450.go	errorcheck	pass	done	
 fixedbugs/issue28601.go	compile	pass	done	
 fixedbugs/issue28616.go	compile	pass	done	
 fixedbugs/issue28688.go	run	pass	done	
-fixedbugs/issue28748.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue28748.go	run	pass	done	
 fixedbugs/issue28797.go	run	pass	done	
 fixedbugs/issue28926.go	errorcheck	pass	done	
 fixedbugs/issue29013a.go	run	pass	done	
@@ -1142,12 +1142,12 @@ fixedbugs/issue29215.go	compile	pass	done
 fixedbugs/issue29218.go	compile	pass	done	
 fixedbugs/issue29220.go	compile	pass	done	
 fixedbugs/issue29264.go	run	xfail	goir_lower	goir_lower: error: assertion "!getParent() && "already inserted into a block!"" failed in function void mlir::Block::insertBefore(Block *)
-fixedbugs/issue29304.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
+fixedbugs/issue29304.go	run	pass	done	
 fixedbugs/issue29312.go	run	pass	done	
 fixedbugs/issue29329.go	run	skip	skip	skip: buildtag
 fixedbugs/issue29350.go	compile	pass	done	
 fixedbugs/issue29362.go	run	pass	done	
-fixedbugs/issue29362b.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc(fused<#go<scope[loc("<file>":48:25) : loc("<file>":52:3)]>>["<file>":50:3]): error: 'go.call_go' op expected...
+fixedbugs/issue29362b.go	run	pass	done	
 fixedbugs/issue29389.go	compile	pass	done	
 fixedbugs/issue29402.go	run	pass	done	
 fixedbugs/issue29504.go	run	xfail	typecheck	typecheck: issue29504.go:2124: undefined: runtime.Callers
@@ -1160,7 +1160,7 @@ fixedbugs/issue29870.go	compile	skip	skip	skip: missing_stdlib:log
 fixedbugs/issue29870b.go	errorcheck	pass	done	
 fixedbugs/issue29919.go	rundir	xfail	typecheck	typecheck: a.go:19: undefined: runtime.Stack
 fixedbugs/issue29943.go	run	pass	done	
-fixedbugs/issue30041.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue30041.go	run	pass	done	
 fixedbugs/issue30061.go	compile	pass	done	
 fixedbugs/issue30085.go	errorcheck	pass	done	
 fixedbugs/issue30087.go	errorcheck	pass	done	
@@ -1171,26 +1171,26 @@ fixedbugs/issue30430.go	compile	pass	done
 fixedbugs/issue30476.go	run	xfail	typecheck	typecheck: issue30476.go:15: undefined: runtime.SetFinalizer
 fixedbugs/issue30566a.go	run	pass	done	
 fixedbugs/issue30566b.go	run	pass	done	
-fixedbugs/issue30606.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-fixedbugs/issue30606b.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue30606.go	run	pass	done	
+fixedbugs/issue30606b.go	run	pass	done	
 fixedbugs/issue30659.go	compiledir	pass	done	
 fixedbugs/issue30679.go	compile	pass	done	
 fixedbugs/issue30709.go	run	pass	done	
 fixedbugs/issue30722.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue30862.go	runindir	skip	skip	skip: gc_flag
 fixedbugs/issue30898.go	errorcheck	skip	skip	skip: gc_flag
-fixedbugs/issue30907.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: len(callArgs) != signature.Params().Len()
+fixedbugs/issue30907.go	compiledir	pass	done	
 fixedbugs/issue30908.go	rundir	skip	skip	skip: missing_stdlib:io/ioutil
 fixedbugs/issue30956.go	run	pass	done	
 fixedbugs/issue30977.go	run	pass	done	
-fixedbugs/issue31010.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: len(callArgs) != signature.Params().Len()
+fixedbugs/issue31010.go	compile	pass	done	
 fixedbugs/issue31053.go	errorcheckdir	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/issue31060.go	errorcheck	pass	done	
 fixedbugs/issue31252.go	compiledir	pass	done	
 fixedbugs/issue31412a.go	compile	pass	done	
 fixedbugs/issue31412b.go	errorcheck	pass	done	
 fixedbugs/issue31419.go	run	pass	done	
-fixedbugs/issue31546.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue31546.go	run	pass	done	
 fixedbugs/issue31573.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue31636.go	rundir	pass	done	
 fixedbugs/issue31637.go	compiledir	pass	done	
@@ -1199,21 +1199,21 @@ fixedbugs/issue31777.go	compile	pass	done
 fixedbugs/issue31782.go	run	pass	done	
 fixedbugs/issue31915.go	compile	pass	done	
 fixedbugs/issue31959.go	rundir	pass	done	
-fixedbugs/issue31987.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue31987.go	run	pass	done	
 fixedbugs/issue32133.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-fixedbugs/issue32175.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.DeferStmt: unhandled
+fixedbugs/issue32175.go	run	pass	done	
 fixedbugs/issue32187.go	run	skip	skip	skip: missing_stdlib:log
 fixedbugs/issue32288.go	run	pass	done	
 fixedbugs/issue32347.go	compile	pass	done	
 fixedbugs/issue32454.go	compile	pass	done	
 fixedbugs/issue32477.go	run	xfail	typecheck	typecheck: issue32477.go:47: undefined: runtime.SetFinalizer
 fixedbugs/issue32560.go	run	pass	done	
-fixedbugs/issue32595.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue32595.go	rundir	pass	done	
 fixedbugs/issue32680.go	run	pass	done	
 fixedbugs/issue32680b.go	compile	pass	done	
 fixedbugs/issue32723.go	errorcheck	pass	done	
 fixedbugs/issue32778.go	compiledir	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
-fixedbugs/issue32901.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue32901.go	rundir	pass	done	
 fixedbugs/issue32922.go	compiledir	pass	done	
 fixedbugs/issue32959.go	compile	pass	done	
 fixedbugs/issue33013.go	compiledir	pass	done	
@@ -1231,26 +1231,26 @@ fixedbugs/issue33438.go	compile	pass	done
 fixedbugs/issue33460.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue33555.go	run	skip	skip	skip: missing_stdlib:io/ioutil
 fixedbugs/issue33724.go	run	skip	skip	skip: missing_stdlib:runtime/debug
-fixedbugs/issue33739.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue33739.go	rundir	pass	done	
 fixedbugs/issue33866.go	compiledir	pass	done	
 fixedbugs/issue33903.go	compile	pass	done	
 fixedbugs/issue34123.go	run	xfail	typecheck	typecheck: issue34123.go:30: undefined: runtime.Callers
 fixedbugs/issue34329.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue34395.go	run	pass	done	
-fixedbugs/issue34503.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue34503.go	compiledir	pass	done	
 fixedbugs/issue34520.go	compile	pass	done	
 fixedbugs/issue34577.go	compiledir	pass	done	
 fixedbugs/issue34723.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue34966.go	compile	pass	done	
 fixedbugs/issue34968.go	run	skip	skip	skip: buildtag
-fixedbugs/issue35027.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-fixedbugs/issue35073a.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue35027.go	run	pass	done	
+fixedbugs/issue35073a.go	run	pass	done	
 fixedbugs/issue35073b.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue35157.go	compile	pass	done	
 fixedbugs/issue35291.go	errorcheck	pass	done	
 fixedbugs/issue35518.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue3552.go	compiledir	pass	done	
-fixedbugs/issue35576.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unreachable
+fixedbugs/issue35576.go	run	pass	done	
 fixedbugs/issue35586.go	compiledir	pass	done	
 fixedbugs/issue35652.go	compile	pass	done	
 fixedbugs/issue35739.go	compiledir	pass	done	
@@ -1263,14 +1263,14 @@ fixedbugs/issue36723.go	compile	pass	done
 fixedbugs/issue3705.go	errorcheck	pass	done	
 fixedbugs/issue37246.go	compile	pass	done	
 fixedbugs/issue37513.go	buildrundir	skip	skip	skip: buildtag
-fixedbugs/issue37716.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue37716.go	run	pass	done	
 fixedbugs/issue37753.go	run	pass	done	
 fixedbugs/issue3783.go	errorcheck	pass	done	
 fixedbugs/issue37837.go	errorcheckandrundir	skip	skip	skip: unsupported_action:errorcheckandrundir
 fixedbugs/issue37975.go	run	pass	done	
 fixedbugs/issue38093.go	run	skip	skip	skip: buildtag
 fixedbugs/issue38117.go	errorcheck	pass	done	
-fixedbugs/issue38125.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.SelectorExpr: runtime error: invalid memory address or nil pointer dereference
+fixedbugs/issue38125.go	compile	pass	done	
 fixedbugs/issue38356.go	compile	pass	done	
 fixedbugs/issue38359.go	compile	pass	done	
 fixedbugs/issue38496.go	run	pass	done	
@@ -1286,16 +1286,16 @@ fixedbugs/issue39459.go	compile	pass	done
 fixedbugs/issue39472.go	compile	pass	done	
 fixedbugs/issue39505.go	compile	pass	done	
 fixedbugs/issue39505b.go	run	pass	done	
-fixedbugs/issue39541.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue39541.go	run	pass	done	
 fixedbugs/issue39651.go	run	pass	done	
-fixedbugs/issue40152.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":13:18): error: 'go.cmpi' op operand #1 must be untyped integer or untyped rune or or untyped boolea...
-fixedbugs/issue40252.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
+fixedbugs/issue40152.go	run	pass	done	
+fixedbugs/issue40252.go	rundir	pass	done	
 fixedbugs/issue40367.go	run	pass	done	
 fixedbugs/issue40629.go	run	pass	done	
 fixedbugs/issue4066.go	run	pass	done	
 fixedbugs/issue40746.go	compile	pass	done	
 fixedbugs/issue4085a.go	errorcheck	pass	done	
-fixedbugs/issue4085b.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":78:48): error: 'go.store' op value type '!go.named<underlying = !go.slice<!go.si>, name = "main.T",...
+fixedbugs/issue4085b.go	run	pass	done	
 fixedbugs/issue40917.go	run	pass	done	
 fixedbugs/issue40954.go	run	skip	skip	skip: buildtag
 fixedbugs/issue4097.go	errorcheck	pass	done	
@@ -1307,7 +1307,7 @@ fixedbugs/issue41500.go	errorcheck	pass	done
 fixedbugs/issue41575.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue4162.go	compile	pass	done	
 fixedbugs/issue41635.go	errorcheck	skip	skip	skip: gc_flag
-fixedbugs/issue4167.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: main.pa
+fixedbugs/issue4167.go	run	pass	done	
 fixedbugs/issue41680.go	compile	pass	done	
 fixedbugs/issue41736.go	compile	pass	done	
 fixedbugs/issue41780.go	run	pass	done	
@@ -1327,7 +1327,7 @@ fixedbugs/issue42568.go	compile	pass	done
 fixedbugs/issue42587.go	compile	pass	done	
 fixedbugs/issue4264.go	errorcheck	pass	done	
 fixedbugs/issue42686.go	compile	skip	skip	skip: gc_flag
-fixedbugs/issue42703.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue42703.go	run	pass	done	
 fixedbugs/issue42727.go	compile	pass	done	
 fixedbugs/issue42753.go	compile	pass	done	
 fixedbugs/issue42784.go	compile	pass	done	
@@ -1339,16 +1339,16 @@ fixedbugs/issue43099.go	compile	pass	done
 fixedbugs/issue43111.go	run	pass	done	
 fixedbugs/issue43112.go	compile	pass	done	
 fixedbugs/issue4313.go	run	pass	done	
-fixedbugs/issue4316.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":56:2): error: 'go.store' op value type '!go.ptr<main.Peano, !go.named<underlying = !go.ptr<main.Pea...
+fixedbugs/issue4316.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
 fixedbugs/issue43164.go	compiledir	pass	done	
 fixedbugs/issue43167.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue4323.go	compile	pass	done	
-fixedbugs/issue4326.go	compiledir	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":10:2): error: 'go.call_builtin' op delete: expected exactly 2 operands
+fixedbugs/issue4326.go	compiledir	pass	done	
 fixedbugs/issue43292.go	run	pass	done	
 fixedbugs/issue43384.go	errorcheck	pass	done	
 fixedbugs/issue43428.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/issue43444.go	run	pass	done	
-fixedbugs/issue43479.go	compiledir	xfail	ssa	ssa: error: assertion "!NodePtr->isKnownSentinel()" failed in function reference llvm::ilist_iterator<llvm::ilist_detail::node_options<mlir::Oper...
+fixedbugs/issue43479.go	compiledir	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
 fixedbugs/issue4348.go	skip	skip	skip	skip: upstream_skip
 fixedbugs/issue43480.go	run	pass	done	
 fixedbugs/issue4353.go	run	pass	done	
@@ -1379,7 +1379,7 @@ fixedbugs/issue44344.go	compile	pass	done
 fixedbugs/issue44355.go	compiledir	pass	done	
 fixedbugs/issue44370.go	compiledir	pass	done	
 fixedbugs/issue44378.go	compile	pass	done	
-fixedbugs/issue44383.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.ReturnStmt: runtime error: index out of range [1] with length 1
+fixedbugs/issue44383.go	compile	pass	done	
 fixedbugs/issue44432.go	errorcheck	pass	done	
 fixedbugs/issue44465.go	compile	pass	done	
 fixedbugs/issue4448.go	run	pass	done	
@@ -1391,8 +1391,8 @@ fixedbugs/issue4470.go	errorcheck	pass	done
 fixedbugs/issue44732.go	runindir	skip	skip	skip: unsupported_action:runindir
 fixedbugs/issue44739.go	compile	pass	done	
 fixedbugs/issue44823.go	run	pass	done	
-fixedbugs/issue44830.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-fixedbugs/issue4495.go	run	xfail	ssa	ssa: error: assertion "!NodePtr->isKnownSentinel()" failed in function reference llvm::ilist_iterator<llvm::ilist_detail::node_options<mlir::Oper...
+fixedbugs/issue44830.go	run	pass	done	
+fixedbugs/issue4495.go	run	pass	done	
 fixedbugs/issue45045.go	run	xfail	typecheck	typecheck: issue45045.go:17: undefined: runtime.SetFinalizer
 fixedbugs/issue4510.go	errorcheckdir	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue45175.go	run	pass	done	
@@ -1400,27 +1400,27 @@ fixedbugs/issue4517a.go	errorcheck	pass	done
 fixedbugs/issue4517b.go	errorcheck	pass	done	
 fixedbugs/issue4517c.go	errorcheck	pass	done	
 fixedbugs/issue4517d.go	errorcheck	pass	done	
-fixedbugs/issue4518.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: len(callArgs) != signature.Params().Len()
+fixedbugs/issue4518.go	run	pass	done	
 fixedbugs/issue45242.go	run	pass	done	
 fixedbugs/issue45258.go	compile	pass	done	
-fixedbugs/issue4529.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.GoStmt: len(callArgs) != signature.Params().Len()
+fixedbugs/issue4529.go	compile	pass	done	
 fixedbugs/issue45323.go	compile	pass	done	
 fixedbugs/issue45344.go	compile	pass	done	
 fixedbugs/issue45359.go	compile	pass	done	
 fixedbugs/issue4545.go	errorcheck	pass	done	
-fixedbugs/issue45503.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
-fixedbugs/issue45606.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue45503.go	compiledir	pass	done	
+fixedbugs/issue45606.go	compile	pass	done	
 fixedbugs/issue4562.go	run	xfail	typecheck	typecheck: issue4562.go:38: undefined: runtime.Caller
-fixedbugs/issue45665.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue45665.go	compile	pass	done	
 fixedbugs/issue45693.go	compile	pass	done	
-fixedbugs/issue45706.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":23:2): error: 'go.cmpi' op operand #0 must be untyped integer or untyped rune or or untyped boolean...
-fixedbugs/issue45743.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.FuncLit: runtime error: invalid memory address or nil pointer dereference
+fixedbugs/issue45706.go	compile	pass	done	
+fixedbugs/issue45743.go	compile	pass	done	
 fixedbugs/issue45804.go	errorcheck	pass	done	
 fixedbugs/issue4585.go	run	pass	done	
 fixedbugs/issue45851.go	run	pass	done	
 fixedbugs/issue4590.go	rundir	pass	done	
 fixedbugs/issue45913.go	errorcheck	pass	done	
-fixedbugs/issue45947.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc(fused<#llvm.di_compile_unit<id = distinct[0]<"/snap/go/11411/test/fixedbugs">, sourceLanguage = DW_LANG_C, f...
+fixedbugs/issue45947.go	compile	pass	done	
 fixedbugs/issue45948.go	compile	pass	done	
 fixedbugs/issue4610.go	errorcheck	pass	done	
 fixedbugs/issue4614.go	compile	pass	done	
@@ -1435,14 +1435,14 @@ fixedbugs/issue46556.go	compile	pass	done
 fixedbugs/issue4663.go	errorcheck	pass	done	
 fixedbugs/issue46653.go	runindir	skip	skip	skip: unsupported_action:runindir
 fixedbugs/issue4667.go	run	skip	skip	skip: missing_stdlib:testing
-fixedbugs/issue46720.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue46720.go	compile	pass	done	
 fixedbugs/issue46725.go	run	xfail	typecheck	typecheck: issue46725.go:21: undefined: runtime.SetFinalizer
 fixedbugs/issue46749.go	errorcheck	pass	done	
 fixedbugs/issue46903.go	run	skip	skip	skip: buildtag
-fixedbugs/issue46907.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue46907.go	compile	pass	done	
 fixedbugs/issue46938.go	run	pass	done	
 fixedbugs/issue46957.go	errorcheck	pass	done	
-fixedbugs/issue47068.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue47068.go	rundir	pass	done	
 fixedbugs/issue47087.go	rundir	pass	done	
 fixedbugs/issue47131.go	compiledir	pass	done	
 fixedbugs/issue47185.go	runindir	skip	skip	skip: buildtag
@@ -1459,14 +1459,14 @@ fixedbugs/issue4785.go	run	pass	done
 fixedbugs/issue47928.go	run	skip	skip	skip: gc_flag
 fixedbugs/issue48026.go	compile	pass	done	
 fixedbugs/issue48033.go	compile	pass	done	
-fixedbugs/issue48088.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.SelectorExpr: runtime error: invalid memory address or nil pointer dereference
+fixedbugs/issue48088.go	compiledir	pass	done	
 fixedbugs/issue48092.go	compile	pass	done	
 fixedbugs/issue48097.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/issue4813.go	errorcheck	pass	done	
 fixedbugs/issue48230.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/issue48289.go	run	pass	done	
 fixedbugs/issue48301.go	errorcheck	pass	done	
-fixedbugs/issue48357.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue48357.go	run	pass	done	
 fixedbugs/issue48459.go	compile	pass	done	
 fixedbugs/issue4847.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue48471.go	errorcheck	pass	done	
@@ -1478,7 +1478,7 @@ fixedbugs/issue48784.go	errorcheck	pass	done
 fixedbugs/issue4879.go	compiledir	pass	done	
 fixedbugs/issue48834.go	errorcheck	pass	done	
 fixedbugs/issue48835.go	errorcheck	pass	done	
-fixedbugs/issue48898.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.DeferStmt: unhandled
+fixedbugs/issue48898.go	run	pass	done	
 fixedbugs/issue48916.go	compile	pass	done	
 fixedbugs/issue49003.go	errorcheck	pass	done	
 fixedbugs/issue49005a.go	errorcheck	pass	done	
@@ -1489,19 +1489,19 @@ fixedbugs/issue49094.go	compiledir	pass	done
 fixedbugs/issue4909a.go	errorcheck	pass	done	
 fixedbugs/issue4909b.go	errorcheckoutput	skip	skip	skip: meta_output
 fixedbugs/issue49100.go	run	pass	done	
-fixedbugs/issue49100b.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
-fixedbugs/issue49110.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue49100b.go	run	pass	done	
+fixedbugs/issue49110.go	run	pass	done	
 fixedbugs/issue49122.go	compile	pass	done	
 fixedbugs/issue49143.go	compiledir	pass	done	
 fixedbugs/issue49145.go	run	pass	done	
-fixedbugs/issue49240.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.GoStmt: unhandled
+fixedbugs/issue49240.go	compile	pass	done	
 fixedbugs/issue49249.go	compile	pass	done	
 fixedbugs/issue49282.go	compile	pass	done	
 fixedbugs/issue4932.go	compiledir	pass	done	
 fixedbugs/issue49368.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue49378.go	compile	pass	done	
 fixedbugs/issue49512.go	run	pass	done	
-fixedbugs/issue49592.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":12:8): error: 'go.ptrtoint' op operand #0 must be Go Pointer Type, but got '!go.interface<any>'
+fixedbugs/issue49592.go	compile	pass	done	
 fixedbugs/issue49611.go	compile	pass	done	
 fixedbugs/issue49619.go	build	pass	done	
 fixedbugs/issue4964.go	rundir	pass	done	
@@ -1512,10 +1512,10 @@ fixedbugs/issue5002.go	build	pass	done
 fixedbugs/issue50169.go	compile	pass	done	
 fixedbugs/issue50190.go	run	pass	done	
 fixedbugs/issue50372.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-fixedbugs/issue50439.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue50439.go	compile	pass	done	
 fixedbugs/issue5056.go	run	pass	done	
 fixedbugs/issue50671.go	run	pass	done	
-fixedbugs/issue50672.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue50672.go	run	pass	done	
 fixedbugs/issue50788.go	errorcheckdir	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/issue50854.go	run	pass	done	
 fixedbugs/issue5089.go	errorcheck	skip	skip	skip: missing_stdlib:bufio
@@ -1533,34 +1533,34 @@ fixedbugs/issue51733.go	run	skip	skip	skip: buildtag
 fixedbugs/issue51839.go	compile	pass	done	
 fixedbugs/issue51913.go	run	pass	done	
 fixedbugs/issue52020.go	compile	pass	done	
-fixedbugs/issue52072.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":23:2): error: 'go.call_defer' op method_name must be specified when iface_value is used
+fixedbugs/issue52072.go	run	pass	done	
 fixedbugs/issue52127.go	run	skip	skip	skip: missing_stdlib:os/exec
 fixedbugs/issue52128.go	compiledir	pass	done	
 fixedbugs/issue52193.go	errorcheck	skip	skip	skip: gc_flag
-fixedbugs/issue52278.go	compile	xfail	ssa	ssa: crash: SIGSEGV: segmentation violation
-fixedbugs/issue52279.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.ReturnStmt: runtime error: index out of range [1] with length 1
+fixedbugs/issue52278.go	compile	pass	done	
+fixedbugs/issue52279.go	rundir	pass	done	
 fixedbugs/issue5231.go	compile	pass	done	
 fixedbugs/issue52438.go	run	pass	done	
 fixedbugs/issue5244.go	run	pass	done	
 fixedbugs/issue52535.go	compile	pass	done	
 fixedbugs/issue5259.go	compiledir	pass	done	
-fixedbugs/issue52590.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unreachable
+fixedbugs/issue52590.go	compiledir	pass	done	
 fixedbugs/issue5260.go	rundir	pass	done	
 fixedbugs/issue52612.go	run	pass	done	
-fixedbugs/issue52673.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison predicate type
+fixedbugs/issue52673.go	compile	pass	done	
 fixedbugs/issue52697.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/issue52701.go	compile	pass	done	
 fixedbugs/issue52748.go	errorcheck	pass	done	
-fixedbugs/issue52788.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-fixedbugs/issue52788a.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue52788.go	run	pass	done	
+fixedbugs/issue52788a.go	run	pass	done	
 fixedbugs/issue52841.go	compile	pass	done	
 fixedbugs/issue52846.go	compile	pass	done	
 fixedbugs/issue52856.go	rundir	pass	done	
 fixedbugs/issue52862.go	compiledir	pass	done	
 fixedbugs/issue52870.go	compile	pass	done	
-fixedbugs/issue52871.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
+fixedbugs/issue52871.go	compile	pass	done	
 fixedbugs/issue52907.go	compile	pass	done	
-fixedbugs/issue5291.go	rundir	xfail	mlir_verify	mlir_verify: module verification failed: loc(fused<#go<scope([loc("<file>":20:38) : loc("<file>":32:3)])[loc("<file>":28:28) : loc("<file>":31:4)]>>["<fi...
+fixedbugs/issue5291.go	rundir	pass	done	
 fixedbugs/issue52953.go	run	pass	done	
 fixedbugs/issue53018.go	compile	pass	done	
 fixedbugs/issue53137.go	run	pass	done	
@@ -1570,18 +1570,18 @@ fixedbugs/issue53454.go	compile	pass	done
 fixedbugs/issue5358.go	errorcheck	pass	done	
 fixedbugs/issue53600.go	run	pass	done	
 fixedbugs/issue53619.go	run	pass	done	
-fixedbugs/issue53635.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.SwitchStmt: unhandled switch comparison operand type
+fixedbugs/issue53635.go	run	pass	done	
 fixedbugs/issue53653.go	run	pass	done	
 fixedbugs/issue53702.go	run	pass	done	
 fixedbugs/issue5373.go	run	pass	done	
-fixedbugs/issue53982.go	build	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: 0: not enough type arguments for type func[K, V any](V): have 1, want 2
+fixedbugs/issue53982.go	build	pass	done	
 fixedbugs/issue54159.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue54220.go	run	pass	done	
 fixedbugs/issue54280.go	errorcheck	pass	done	
 fixedbugs/issue54307.go	compile	pass	done	
 fixedbugs/issue54343.go	run	xfail	typecheck	typecheck: issue54343.go:25: undefined: runtime.SetFinalizer
 fixedbugs/issue54348.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":15:5): error: 'func.call' op operand type mismatch: expected operand type '!go.struct<main.E{}>', but pro...
-fixedbugs/issue54467.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue54467.go	run	pass	done	
 fixedbugs/issue54542.go	run	skip	skip	skip: missing_stdlib:os/exec
 fixedbugs/issue54632.go	run	pass	done	
 fixedbugs/issue54638.go	compile	pass	done	
@@ -1589,7 +1589,7 @@ fixedbugs/issue5470.go	compiledir	pass	done
 fixedbugs/issue54722.go	compile	pass	done	
 fixedbugs/issue54722b.go	compile	pass	done	
 fixedbugs/issue54911.go	compile	pass	done	
-fixedbugs/issue54912.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue54912.go	rundir	pass	done	
 fixedbugs/issue5493.go	run	xfail	typecheck	typecheck: issue5493.go:27: undefined: runtime.SetFinalizer
 fixedbugs/issue54959.go	run	pass	done	
 fixedbugs/issue54991.go	compile	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
@@ -1604,7 +1604,7 @@ fixedbugs/issue5609.go	errorcheck	pass	done
 fixedbugs/issue56103.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/issue56105.go	compile	pass	done	
 fixedbugs/issue56109.go	compile	pass	done	
-fixedbugs/issue5614.go	compiledir	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":15:13): error: 'go.insert' op element type at index 0 ('!go.slice<!go.interface<any>>') does not ma...
+fixedbugs/issue5614.go	compiledir	pass	done	
 fixedbugs/issue56141.go	compile	pass	done	
 fixedbugs/issue56220.go	errorcheck	pass	done	
 fixedbugs/issue56280.go	errorcheckdir	skip	skip	skip: gc_flag
@@ -1623,7 +1623,7 @@ fixedbugs/issue5755.go	compiledir	pass	done
 fixedbugs/issue57778.go	compile	pass	done	
 fixedbugs/issue57823.go	run	xfail	typecheck	typecheck: issue57823.go:40: undefined: runtime.SetFinalizer
 fixedbugs/issue57846.go	compile	pass	done	
-fixedbugs/issue5793.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unreachable
+fixedbugs/issue5793.go	run	pass	done	
 fixedbugs/issue57955.go	compile	pass	done	
 fixedbugs/issue5809.go	run	pass	done	
 fixedbugs/issue58161.go	compile	pass	done	
@@ -1643,26 +1643,26 @@ fixedbugs/issue58572.go	compile	pass	done
 fixedbugs/issue58671.go	run	pass	done	
 fixedbugs/issue58826.go	compile	skip	skip	skip: gc_flag
 fixedbugs/issue5910.go	compiledir	pass	done	
-fixedbugs/issue59169.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue59169.go	compile	pass	done	
 fixedbugs/issue59174.go	compile	pass	done	
 fixedbugs/issue59190.go	errorcheck	pass	done	
 fixedbugs/issue59293.go	run	pass	done	
 fixedbugs/issue59334.go	run	skip	skip	skip: missing_stdlib:crypto/subtle
-fixedbugs/issue59338.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: no concrete type for type parameter could be determined
+fixedbugs/issue59338.go	run	pass	done	
 fixedbugs/issue59367.go	run	pass	done	
-fixedbugs/issue59378.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: 0: not enough type arguments for type func[S []E, E any](a S, fn func(*E) bool): have 1, want 2
-fixedbugs/issue59404.go	build	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":24:5): error: 'go.call_defer' op method_name must be specified when iface_value is used
+fixedbugs/issue59378.go	compile	pass	done	
+fixedbugs/issue59404.go	build	pass	done	
 fixedbugs/issue59404part2.go	run	pass	done	
 fixedbugs/issue59411.go	run	xfail	typecheck	typecheck: issue59411.go:67: v.Clear undefined (type reflect.Value has no field or method Clear)
 fixedbugs/issue5957.go	errorcheckdir	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/issue59572.go	run	pass	done	
 fixedbugs/issue5963.go	run	pass	done	
-fixedbugs/issue59638.go	build	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":22:6): error: 'go.call_defer' op method_name must be specified when iface_value is used
+fixedbugs/issue59638.go	build	pass	done	
 fixedbugs/issue59680.go	run	xfail	typecheck	typecheck: issue59680.go:17: undefined: sync.WaitGroup
 fixedbugs/issue59709.go	rundir	pass	done	
 fixedbugs/issue6004.go	errorcheck	pass	done	
 fixedbugs/issue6036.go	compile	skip	skip	skip: buildtag
-fixedbugs/issue6055.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":21:2): error: 'go.call_defer' op method_name must be specified when iface_value is used
+fixedbugs/issue6055.go	run	pass	done	
 fixedbugs/issue60582.go	build	pass	done	
 fixedbugs/issue60601.go	run	xfail	goir_lower	goir_lower: error: assertion "RHS.U.VAL != 0 && "Divide by zero?"" failed in function APInt llvm::APInt::udiv(const APInt &) const
 fixedbugs/issue60945.go	compiledir	pass	done	
@@ -1670,12 +1670,12 @@ fixedbugs/issue60982.go	compile	pass	done
 fixedbugs/issue60990.go	compile	pass	done	
 fixedbugs/issue60991.go	build	xfail	goir_lower	goir_lower: error: assertion "!getParent() && "already inserted into a block!"" failed in function void mlir::Block::insertBefore(Block *)
 fixedbugs/issue61127.go	compile	pass	done	
-fixedbugs/issue61187.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue61187.go	compile	pass	done	
 fixedbugs/issue6131.go	compile	pass	done	
 fixedbugs/issue6140.go	compile	pass	done	
 fixedbugs/issue61778.go	compile	pass	done	
 fixedbugs/issue61895.go	compile	pass	done	
-fixedbugs/issue61908.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison predicate type
+fixedbugs/issue61908.go	compile	pass	done	
 fixedbugs/issue61992.go	compile	pass	done	
 fixedbugs/issue62203.go	run	skip	skip	skip: missing_stdlib:maps
 fixedbugs/issue62313.go	compile	pass	done	
@@ -1683,13 +1683,13 @@ fixedbugs/issue62360.go	run	skip	skip	skip: missing_stdlib:math/big
 fixedbugs/issue62469.go	compile	pass	done	
 fixedbugs/issue6247.go	compile	pass	done	
 fixedbugs/issue62498.go	rundir	pass	done	
-fixedbugs/issue62515.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue62515.go	compile	xfail	llvm_verify	llvm_verify: translation of MLIR module to LLVM IR failed: loc("<file>":22:19): error: LLVM Translation failed for operation: builtin.unrealized_conversi...
 fixedbugs/issue6269.go	run	pass	done	
 fixedbugs/issue6295.go	compiledir	pass	done	
 fixedbugs/issue6298.go	compile	pass	done	
 fixedbugs/issue63333.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue63436.go	compile	pass	done	
-fixedbugs/issue63462.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison predicate type
+fixedbugs/issue63462.go	compile	pass	done	
 fixedbugs/issue63489a.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue63489b.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue63490.go	compile	pass	done	
@@ -1702,7 +1702,7 @@ fixedbugs/issue6403.go	errorcheck	skip	skip	skip: missing_stdlib:syscall
 fixedbugs/issue6405.go	errorcheck	pass	done	
 fixedbugs/issue6406.go	errorcheck	pass	done	
 fixedbugs/issue6428.go	errorcheck	skip	skip	skip: missing_stdlib:testing
-fixedbugs/issue64565.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
+fixedbugs/issue64565.go	run	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
 fixedbugs/issue64606.go	build	skip	skip	skip: buildtag
 fixedbugs/issue64715.go	run	pass	done	
 fixedbugs/issue64826.go	build	pass	done	
@@ -1715,12 +1715,12 @@ fixedbugs/issue6572.go	errorcheck	pass	done
 fixedbugs/issue65778.go	compile	pass	done	
 fixedbugs/issue65808.go	compile	pass	done	
 fixedbugs/issue65893.go	compile	pass	done	
-fixedbugs/issue65957.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue65957.go	rundir	pass	done	
 fixedbugs/issue65962.go	run	pass	done	
 fixedbugs/issue66066.go	run	pass	done	
 fixedbugs/issue66066b.go	run	pass	done	
 fixedbugs/issue66096.go	compile	pass	done	
-fixedbugs/issue66261.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue66261.go	run	pass	done	
 fixedbugs/issue66575.go	run	pass	done	
 fixedbugs/issue66585.go	run	pass	done	
 fixedbugs/issue66663.go	compile	pass	done	
@@ -1754,14 +1754,14 @@ fixedbugs/issue6703y.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue6703z.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue67141.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue67160.go	run	pass	done	
-fixedbugs/issue67190.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.SwitchStmt: unhandled switch comparison operand type
+fixedbugs/issue67190.go	run	pass	done	
 fixedbugs/issue67255.go	run	pass	done	
 fixedbugs/issue67329.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue6750.go	errorcheck	pass	done	
 fixedbugs/issue6772.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue6789.go	rundir	pass	done	
-fixedbugs/issue68054.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: cannot instantiate func[E any](seq test/p.Seq[E]): empty type argument list
-fixedbugs/issue68227.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":16:7): error: 'go.call_builtin' op append: expected result type '!go.slice<!go.ui64>' but got '!go....
+fixedbugs/issue68054.go	compile	pass	done	
+fixedbugs/issue68227.go	run	pass	done	
 fixedbugs/issue68264.go	compile	pass	done	
 fixedbugs/issue68292.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/issue68322.go	run	pass	done	
@@ -1777,16 +1777,16 @@ fixedbugs/issue68816.go	run	pass	done
 fixedbugs/issue6889.go	errorcheck	pass	done	
 fixedbugs/issue6899.go	run	pass	done	
 fixedbugs/issue6902.go	run	pass	done	
-fixedbugs/issue69434.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: iter.Seq[int]
-fixedbugs/issue69507.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: main.Seq[string]
+fixedbugs/issue69434.go	run	pass	done	
+fixedbugs/issue69507.go	run	pass	done	
 fixedbugs/issue6964.go	errorcheck	pass	done	
 fixedbugs/issue6977.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue69825.go	compile	pass	done	
-fixedbugs/issue70156.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-fixedbugs/issue70175.go	compile	xfail	ssa	ssa: crash: SIGSEGV: segmentation violation
+fixedbugs/issue70156.go	run	pass	done	
+fixedbugs/issue70175.go	compile	pass	done	
 fixedbugs/issue70189.go	run	pass	done	
 fixedbugs/issue7023.go	compiledir	pass	done	
-fixedbugs/issue7044.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue7044.go	run	pass	done	
 fixedbugs/issue70481.go	run	pass	done	
 fixedbugs/issue7050.go	run	pass	done	
 fixedbugs/issue7083.go	run	skip	skip	skip: missing_stdlib:runtime/debug
@@ -1797,30 +1797,30 @@ fixedbugs/issue7129.go	errorcheck	pass	done
 fixedbugs/issue7150.go	errorcheck	pass	done	
 fixedbugs/issue7153.go	errorcheck	pass	done	
 fixedbugs/issue71675.go	run	pass	done	
-fixedbugs/issue71680.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue71680.go	compile	pass	done	
 fixedbugs/issue71759.go	run	pass	done	
 fixedbugs/issue71852.go	compile	pass	done	
 fixedbugs/issue71857.go	run	xfail	typecheck	typecheck: issue71857.go:13: a.Or undefined (type *atomic.Uint64 has no field or method Or)
 fixedbugs/issue71932.go	run	pass	done	
-fixedbugs/issue72063.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: 0: not enough type arguments for type func[Endo ~func(RecFct) RecFct, RecFct ~func(T) R, T, R a...
-fixedbugs/issue72090.go	build	xfail	ssa	ssa: crash: failure while emitting *ast.ReturnStmt: runtime error: index out of range [1] with length 1
+fixedbugs/issue72063.go	run	pass	done	
+fixedbugs/issue72090.go	build	pass	done	
 fixedbugs/issue7214.go	errorcheck	pass	done	
 fixedbugs/issue7223.go	errorcheck	pass	done	
 fixedbugs/issue7272.go	compile	pass	done	
-fixedbugs/issue72844.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":21:6): error: 'go.call_builtin' op len: expected input of type array, chan, map, slice or string. G...
+fixedbugs/issue72844.go	run	pass	done	
 fixedbugs/issue72860.go	run	pass	done	
 fixedbugs/issue7310.go	errorcheck	pass	done	
 fixedbugs/issue7316.go	runoutput	skip	skip	skip: meta_output
 fixedbugs/issue73180.go	build	pass	done	
 fixedbugs/issue73200.go	build	pass	done	
 fixedbugs/issue73309.go	compile	pass	done	
-fixedbugs/issue73309b.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: main.Validator
+fixedbugs/issue73309b.go	compile	pass	done	
 fixedbugs/issue7346.go	compile	pass	done	
 fixedbugs/issue73476.go	run	pass	done	
 fixedbugs/issue73483.go	run	skip	skip	skip: buildtag
-fixedbugs/issue73491.go	build	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: main.T
+fixedbugs/issue73491.go	build	pass	done	
 fixedbugs/issue7366.go	compile	pass	done	
-fixedbugs/issue73716.go	build	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+fixedbugs/issue73716.go	build	pass	done	
 fixedbugs/issue73748a.go	run	skip	skip	skip: missing_stdlib:runtime/trace
 fixedbugs/issue73748b.go	run	skip	skip	skip: missing_stdlib:runtime/trace
 fixedbugs/issue73823.go	compile	pass	done	
@@ -1828,8 +1828,8 @@ fixedbugs/issue73888.go	run	pass	done
 fixedbugs/issue73888b.go	run	pass	done	
 fixedbugs/issue73916.go	run	pass	done	
 fixedbugs/issue73916b.go	run	pass	done	
-fixedbugs/issue73917.go	run	xfail	ssa	ssa: error: assertion "!NodePtr->isKnownSentinel()" failed in function reference llvm::ilist_iterator<llvm::ilist_detail::node_options<mlir::Oper...
-fixedbugs/issue73920.go	run	xfail	ssa	ssa: error: assertion "!NodePtr->isKnownSentinel()" failed in function reference llvm::ilist_iterator<llvm::ilist_detail::node_options<mlir::Oper...
+fixedbugs/issue73917.go	run	pass	done	
+fixedbugs/issue73920.go	run	pass	done	
 fixedbugs/issue7405.go	compile	pass	done	
 fixedbugs/issue7419.go	run	pass	done	
 fixedbugs/issue74379.go	run	pass	done	
@@ -1840,9 +1840,9 @@ fixedbugs/issue74648.go	runindir	skip	skip	skip: buildtag
 fixedbugs/issue74836.go	compile	pass	done	
 fixedbugs/issue74888.go	compile	pass	done	
 fixedbugs/issue74908.go	compile	pass	done	
-fixedbugs/issue74935.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue74935.go	run	pass	done	
 fixedbugs/issue75022.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-fixedbugs/issue75063.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: test/reorder.Elements
+fixedbugs/issue75063.go	compile	pass	done	
 fixedbugs/issue7525.go	errorcheck	pass	done	
 fixedbugs/issue7525b.go	errorcheck	pass	done	
 fixedbugs/issue7525c.go	errorcheck	pass	done	
@@ -1867,24 +1867,24 @@ fixedbugs/issue76950.go	compile	pass	done
 fixedbugs/issue77303.go	compile	pass	done	
 fixedbugs/issue7740.go	run	xfail	typecheck	typecheck: issue7740.go:22: undefined: runtime.Compiler
 fixedbugs/issue7742.go	compile	pass	done	
-fixedbugs/issue77435.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":14:2): error: 'go.call_builtin' op clear: expected exactly 1 operand
+fixedbugs/issue77435.go	compile	pass	done	
 fixedbugs/issue7746.go	errorcheck	pass	done	
 fixedbugs/issue77534.go	compile	pass	done	
 fixedbugs/issue7760.go	errorcheck	pass	done	
 fixedbugs/issue77604.go	compile	pass	done	
 fixedbugs/issue77613.go	run	pass	done	
-fixedbugs/issue77635.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue77635.go	compile	pass	done	
 fixedbugs/issue77635b.go	compile	pass	done	
-fixedbugs/issue77779.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue77779.go	run	pass	done	
 fixedbugs/issue77815.go	compile	pass	done	
 fixedbugs/issue77868.go	compile	pass	done	
 fixedbugs/issue77919.go	compile	pass	done	
 fixedbugs/issue7794.go	compile	pass	done	
 fixedbugs/issue78016.go	compile	pass	done	
-fixedbugs/issue78028.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: runtime error: index out of range [3] with length 3
+fixedbugs/issue78028.go	compile	pass	done	
 fixedbugs/issue78081.go	run	xfail	typecheck	typecheck: issue78081.go:12: undefined: runtime.GOMAXPROCS
-fixedbugs/issue78262.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CompositeLit: runtime error: invalid memory address or nil pointer dereference
-fixedbugs/issue78295.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.AssignStmt: interface conversion: types.Type is *types.Named, not *types.Pointer
+fixedbugs/issue78262.go	run	pass	done	
+fixedbugs/issue78295.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
 fixedbugs/issue78297.go	compile	pass	done	
 fixedbugs/issue78303_1.go	run	pass	done	
 fixedbugs/issue78303_2.go	run	pass	done	
@@ -1892,9 +1892,9 @@ fixedbugs/issue78313.go	compile	pass	done
 fixedbugs/issue78314.go	errorcheck	pass	done	
 fixedbugs/issue78355.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/issue78404.go	run	pass	done	
-fixedbugs/issue78408.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled
+fixedbugs/issue78408.go	compile	pass	done	
 fixedbugs/issue78410.go	compile	pass	done	
-fixedbugs/issue78599.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: iter.Seq[int]
+fixedbugs/issue78599.go	compile	pass	done	
 fixedbugs/issue7863.go	run	pass	done	
 fixedbugs/issue78641.go	run	pass	done	
 fixedbugs/issue7867.go	runoutput	skip	skip	skip: meta_output
@@ -1911,19 +1911,19 @@ fixedbugs/issue79274.go	compile	skip	skip	skip: missing_stdlib:math/big
 fixedbugs/issue79274a.go	compiledir	pass	done	
 fixedbugs/issue7944.go	run	pass	done	
 fixedbugs/issue79762.go	run	skip	skip	skip: missing_stdlib:runtime/debug
-fixedbugs/issue79812.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.IndexExpr: unhandled
+fixedbugs/issue79812.go	run	pass	done	
 fixedbugs/issue79874.go	run	skip	skip	skip: buildtag
 fixedbugs/issue79886.go	run	pass	done	
 fixedbugs/issue79887.go	build	pass	done	
 fixedbugs/issue79909.go	run	pass	done	
 fixedbugs/issue7995.go	run	pass	done	
 fixedbugs/issue7995b.go	rundir	pass	done	
-fixedbugs/issue7996.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":11:9): error: 'go.store' op value type '!go.bool' is incompatible with pointer type '!go.ptr<!go.in...
+fixedbugs/issue7996.go	compile	pass	done	
 fixedbugs/issue79960.go	compile	pass	done	
 fixedbugs/issue7997.go	compile	pass	done	
 fixedbugs/issue7998.go	compile	pass	done	
 fixedbugs/issue80004.go	run	pass	done	
-fixedbugs/issue8004.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+fixedbugs/issue8004.go	run	pass	done	
 fixedbugs/issue80096.go	compile	pass	done	
 fixedbugs/issue80097.go	compile	pass	done	
 fixedbugs/issue8011.go	run	pass	done	
@@ -1933,9 +1933,9 @@ fixedbugs/issue80188.go	run	xfail	typecheck	typecheck: issue80188.go:216: undefi
 fixedbugs/issue80196.go	run	pass	done	
 fixedbugs/issue8028.go	compile	pass	done	
 fixedbugs/issue8036.go	run	pass	done	
-fixedbugs/issue8039.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.DeferStmt: unhandled
+fixedbugs/issue8039.go	run	pass	done	
 fixedbugs/issue8042.go	compile	pass	done	
-fixedbugs/issue8047.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.DeferStmt: unhandled
+fixedbugs/issue8047.go	run	pass	done	
 fixedbugs/issue8047b.go	run	pass	done	
 fixedbugs/issue8048.go	run	pass	done	
 fixedbugs/issue80517_1.go	run	pass	done	
@@ -1944,12 +1944,12 @@ fixedbugs/issue80517_3.go	run	pass	done
 fixedbugs/issue80577.go	run	pass	done	
 fixedbugs/issue8060.go	compiledir	pass	done	
 fixedbugs/issue8073.go	compile	pass	done	
-fixedbugs/issue8074.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.GoStmt: unhandled
+fixedbugs/issue8074.go	compile	pass	done	
 fixedbugs/issue8076.go	compile	pass	done	
 fixedbugs/issue8079.go	compile	pass	done	
 fixedbugs/issue80976.go	run	pass	done	
 fixedbugs/issue81089.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
-fixedbugs/issue81165.go	build	xfail	ssa	ssa: panic: interface conversion: types.Type is *types.Alias, not *types.Pointer
+fixedbugs/issue81165.go	build	pass	done	
 fixedbugs/issue81240.go	compile	pass	done	
 fixedbugs/issue81242.go	compile	pass	done	
 fixedbugs/issue8132.go	run	pass	done	
@@ -1969,19 +1969,19 @@ fixedbugs/issue8347.go	run	pass	done
 fixedbugs/issue8385.go	errorcheck	pass	done	
 fixedbugs/issue8438.go	errorcheck	pass	done	
 fixedbugs/issue8440.go	errorcheck	pass	done	
-fixedbugs/issue8475.go	build	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":21:2): error: 'go.store' op value type '!go.bool' is incompatible with pointer type '!go.ptr<main.m...
+fixedbugs/issue8475.go	build	pass	done	
 fixedbugs/issue8501.go	errorcheck	pass	done	
 fixedbugs/issue8507.go	errorcheck	pass	done	
-fixedbugs/issue8606.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":82:10): error: 'go.insert' op using value defined outside the region
+fixedbugs/issue8606.go	run	pass	done	
 fixedbugs/issue8606b.go	run	skip	skip	skip: missing_stdlib:syscall
-fixedbugs/issue8612.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":27:10): error: 'go.extract' op operand #0 must be Array type or Go Struct Type, but got '!go.interf...
+fixedbugs/issue8612.go	compile	pass	done	
 fixedbugs/issue8613.go	run	pass	done	
 fixedbugs/issue8620.go	run	pass	done	
 fixedbugs/issue8745.go	errorcheck	pass	done	
-fixedbugs/issue8761.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":15:13): error: 'go.store' op value type '!go.chan<!go.si>' is incompatible with pointer type '!go.p...
+fixedbugs/issue8761.go	compile	pass	done	
 fixedbugs/issue8836.go	errorcheck	pass	done	
 fixedbugs/issue887.go	compile	pass	done	
-fixedbugs/issue8947.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.SwitchStmt: unhandled switch comparison operand type
+fixedbugs/issue8947.go	run	pass	done	
 fixedbugs/issue8961.go	run	pass	done	
 fixedbugs/issue9006.go	run	pass	done	
 fixedbugs/issue9017.go	errorcheck	pass	done	
@@ -2020,8 +2020,8 @@ func1.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 func2.go	compile	pass	done	
 func3.go	errorcheck	pass	done	
 func4.go	errorcheck	pass	done	
-func5.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.GoStmt: unhandled
-func6.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+func5.go	run	pass	done	
+func6.go	run	pass	done	
 func7.go	run	pass	done	
 func8.go	run	pass	done	
 funcdup.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
@@ -2032,8 +2032,8 @@ gc1.go	run	pass	done
 gc2.go	run	xfail	typecheck	typecheck: gc2.go:24: undefined: runtime.MemStats
 gcgort.go	run	skip	skip	skip: missing_stdlib:runtime/debug
 gcstring.go	run	xfail	typecheck	typecheck: gcstring.go:41: undefined: runtime.SetFinalizer
-genmeth.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: main.List[int]
-genmeth1.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.IndexListExpr: unreachable
+genmeth.go	run	pass	done	
+genmeth1.go	run	pass	done	
 genmeth2.go	run	pass	done	
 goprint.go	run	skip	skip	skip: missing_stdlib:log
 goto.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
@@ -2056,7 +2056,7 @@ init.go	errorcheck	pass	done
 init1.go	run	xfail	typecheck	typecheck: init1.go:28: undefined: runtime.MemStats
 initcomma.go	run	pass	done	
 initexp.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-initialize.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+initialize.go	run	pass	done	
 initializerr.go	errorcheck	pass	done	
 initloop.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 inline.go	errorcheckwithauto	skip	skip	skip: unsupported_action:errorcheckwithauto
@@ -2081,7 +2081,7 @@ interface/embed2.go	errorcheck	pass	done
 interface/embed3.go	rundir	xfail	typecheck	typecheck: embed1.go:7: could not import ./embed0 (package ./embed0 is not in SiGo stdlib)
 interface/explicit.go	errorcheck	pass	done	
 interface/fail.go	run	pass	done	
-interface/fake.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+interface/fake.go	run	pass	done	
 interface/noeq.go	run	pass	done	
 interface/pointer.go	errorcheck	pass	done	
 interface/private.go	errorcheckdir	xfail	errorcheck	errorcheck: missing error
@@ -2102,7 +2102,7 @@ ken/convert.go	run	pass	done
 ken/cplx0.go	run	pass	done	
 ken/cplx1.go	run	pass	done	
 ken/cplx2.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":57:8): error: failed to legalize operation 'complex.neg': %N = "complex.neg"(%N) <{fastmath = #arith.fast...
-ken/cplx3.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+ken/cplx3.go	run	pass	done	
 ken/cplx4.go	run	pass	done	
 ken/cplx5.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc(fused<#go<scope[loc("<file>":60:30) : loc("<file>":62:3)]>>["<file>":61:5]): error: failed to legalize operation '...
 ken/divconst.go	run	pass	done	
@@ -2132,7 +2132,7 @@ ken/simpswitch.go	run	pass	done
 ken/simpvar.go	run	pass	done	
 ken/slicearray.go	run	pass	done	
 ken/sliceslice.go	run	pass	done	
-ken/string.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison predicate type
+ken/string.go	run	pass	done	
 ken/strvar.go	run	pass	done	
 known_bits.go	errorcheck	skip	skip	skip: buildtag
 label.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
@@ -2157,22 +2157,22 @@ mainsig.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 makechan.go	errorcheck	pass	done	
 makemap.go	errorcheck	pass	done	
 makenew.go	errorcheck	pass	done	
-makeslice.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":108:43): error: 'go.alloca' op the alloca operation must return either !go.ptr or !go.ptr<'!go.name...
+makeslice.go	run	pass	done	
 mallocfin.go	run	xfail	typecheck	typecheck: mallocfin.go:55: undefined: runtime.GOMAXPROCS
-map.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc(fused<#go<scope[loc("<file>":148:29) : loc("<file>":197:3)]>>["<file>":174:19]): error: 'go.call_builtin' op...
+map.go	run	pass	done	
 map1.go	errorcheck	pass	done	
 mapclear.go	run	pass	done	
 maplinear.go	run	pass	done	
 maymorestack.go	run	pass	done	
 mergemul.go	runoutput	skip	skip	skip: meta_output
-method.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: runtime error: invalid memory address or nil pointer dereference
+method.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
 method1.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 method2.go	errorcheck	pass	done	
-method3.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: runtime error: invalid memory address or nil pointer dereference
-method4.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: runtime error: invalid memory address or nil pointer dereference
+method3.go	run	pass	done	
+method4.go	rundir	pass	done	
 method5.go	run	pass	done	
 method6.go	errorcheck	pass	done	
-method7.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
+method7.go	run	pass	done	
 named.go	run	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
 named1.go	errorcheck	pass	done	
 newexpr.go	run	pass	done	
@@ -2180,7 +2180,7 @@ newinline.go	errorcheckwithauto	skip	skip	skip: buildtag
 nil.go	run	pass	done	
 nilcheck.go	errorcheck	skip	skip	skip: gc_flag
 nilptr.go	run	pass	done	
-nilptr2.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":13:10): error: 'go.insert' op using value defined outside the region
+nilptr2.go	run	pass	done	
 nilptr3.go	errorcheck	skip	skip	skip: gc_flag
 nilptr4.go	build	pass	done	
 nilptr5.go	errorcheck	skip	skip	skip: gc_flag
@@ -2195,16 +2195,16 @@ opt_branchlikely.go	errorcheck	skip	skip	skip: buildtag
 parentype.go	compile	pass	done	
 peano.go	run	xfail	typecheck	typecheck: peano.go:122: undefined: runtime.GOARCH
 phiopt.go	errorcheck	skip	skip	skip: buildtag
-print.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.DeferStmt: unhandled
+print.go	run	pass	done	
 printbig.go	run	xfail	typecheck	typecheck: printbig.go:12: cannot use -(1 << 63) (untyped int constant -9223372036854775808) as int value in argument to built-in print (overflows)
 prove.go	errorcheck	skip	skip	skip: buildtag
 prove_constant_folding.go	errorcheck	skip	skip	skip: buildtag
 prove_invert_loop_with_unused_iterators.go	errorcheck	skip	skip	skip: buildtag
 prove_popcount.go	errorcheck	skip	skip	skip: buildtag
-range.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
+range.go	run	pass	done	
 range2.go	errorcheck	pass	done	
-range3.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: main.MyInt
-range4.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: range over func: only the := form is supported
+range3.go	run	pass	done	
+range4.go	run	pass	done	
 rangegen.go	runoutput	skip	skip	skip: meta_output
 recover.go	run	xfail	typecheck	typecheck: recover.go:21: undefined: os.Getenv
 recover1.go	run	xfail	typecheck	typecheck: recover1.go:25: undefined: runtime.Breakpoint
@@ -2212,18 +2212,18 @@ recover2.go	run	pass	done
 recover3.go	run	pass	done	
 recover4.go	run	skip	skip	skip: missing_stdlib:log
 recover5.go	errorcheck	pass	done	
-reflectmethod1.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-reflectmethod2.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-reflectmethod3.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-reflectmethod4.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-reflectmethod5.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-reflectmethod6.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-reflectmethod7.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-reflectmethod8.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
+reflectmethod1.go	run	pass	done	
+reflectmethod2.go	run	pass	done	
+reflectmethod3.go	run	pass	done	
+reflectmethod4.go	run	pass	done	
+reflectmethod5.go	run	pass	done	
+reflectmethod6.go	run	pass	done	
+reflectmethod7.go	run	pass	done	
+reflectmethod8.go	compile	pass	done	
 rename.go	run	xfail	typecheck	typecheck: rename.go:58: undefined: runtime.Breakpoint
 rename1.go	errorcheck	pass	done	
 reorder.go	run	pass	done	
-reorder2.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+reorder2.go	run	pass	done	
 retjmp.go	buildrundir	skip	skip	skip: unsupported_action:buildrundir
 return.go	errorcheck	pass	done	
 rotate.go	skip	skip	skip	skip: upstream_skip
@@ -2235,10 +2235,10 @@ rune.go	compile	pass	done
 runtime.go	errorcheck	pass	done	
 shift1.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 shift2.go	compile	pass	done	
-shift3.go	run	xfail	ssa	ssa: crash: SIGSEGV: segmentation violation
-sieve.go	build	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":33:2): error: 'go.call_go' op expected type '!go.chan<!go.si, SendOnly>' for parameter 0, but got '...
+shift3.go	run	pass	done	
+sieve.go	build	pass	done	
 sigchld.go	run	skip	skip	skip: missing_stdlib:syscall
-simassign.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: len(callArgs) != signature.Params().Len()
+simassign.go	run	pass	done	
 simd.go	errorcheck	skip	skip	skip: buildtag
 simd_inline.go	errorcheck	skip	skip	skip: buildtag
 sizeof.go	run	pass	done	
@@ -2251,12 +2251,12 @@ stack.go	run	pass	done
 stackobj.go	run	xfail	typecheck	typecheck: stackobj.go:45: undefined: runtime.SetFinalizer
 stackobj2.go	run	pass	done	
 stackobj3.go	run	xfail	typecheck	typecheck: stackobj3.go:65: undefined: runtime.SetFinalizer
-strcopy.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+strcopy.go	run	pass	done	
 strength.go	runoutput	skip	skip	skip: meta_output
 string_lit.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":47:14): error: ops with side effects not allowed in global initializers
-stringrange.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
+stringrange.go	run	pass	done	
 struct0.go	run	pass	done	
-switch.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.SwitchStmt: unhandled switch comparison operand type
+switch.go	run	pass	done	
 switch2.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 switch3.go	errorcheck	pass	done	
 switch4.go	errorcheck	pass	done	
@@ -2285,50 +2285,50 @@ syntax/vareq1.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 tailcall.go	errorcheck	skip	skip	skip: gc_flag
 tighten.go	errorcheck	skip	skip	skip: buildtag
 tinyfin.go	run	xfail	typecheck	typecheck: tinyfin.go:19: undefined: runtime.Compiler
-torture.go	compile	xfail	ssa	ssa: timeout: timed out after 2m0s
+torture.go	compile	pass	done	
 turing.go	run	pass	done	
 typecheck.go	errorcheck	pass	done	
 typecheckloop.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 typeparam/absdiff.go	run	pass	done	
-typeparam/absdiff2.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CompositeLit: unhandled
-typeparam/absdiff3.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.IndexExpr: unhandled
+typeparam/absdiff2.go	run	pass	done	
+typeparam/absdiff3.go	run	pass	done	
 typeparam/absdiffimp.go	rundir	pass	done	
-typeparam/absdiffimp2.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.CompositeLit: unhandled
+typeparam/absdiffimp2.go	rundir	pass	done	
 typeparam/adder.go	run	pass	done	
 typeparam/aliasimp.go	rundir	pass	done	
 typeparam/append.go	run	pass	done	
-typeparam/boundmethod.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+typeparam/boundmethod.go	run	pass	done	
 typeparam/builtins.go	compile	pass	done	
 typeparam/chans.go	run	skip	skip	skip: missing_stdlib:sort
 typeparam/chansimp.go	rundir	skip	skip	skip: missing_stdlib:sort
-typeparam/combine.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.IndexListExpr: unreachable
+typeparam/combine.go	run	pass	done	
 typeparam/cons.go	run	pass	done	
 typeparam/dedup.go	rundir	pass	done	
 typeparam/devirtualize1.go	run	pass	done	
 typeparam/devirtualize2.go	run	pass	done	
-typeparam/dictionaryCapture-noinline.go	run	xfail	ssa	ssa: error: assertion "!NodePtr->isKnownSentinel()" failed in function reference llvm::ilist_iterator<llvm::ilist_detail::node_options<mlir::Oper...
-typeparam/dictionaryCapture.go	run	xfail	ssa	ssa: error: assertion "!NodePtr->isKnownSentinel()" failed in function reference llvm::ilist_iterator<llvm::ilist_detail::node_options<mlir::Oper...
-typeparam/dottype.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unreachable
-typeparam/double.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+typeparam/dictionaryCapture-noinline.go	run	pass	done	
+typeparam/dictionaryCapture.go	run	pass	done	
+typeparam/dottype.go	run	pass	done	
+typeparam/double.go	run	pass	done	
 typeparam/eface.go	run	pass	done	
-typeparam/equal.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":19:11): error: 'go.cmpi' op operand #1 must be untyped integer or untyped rune or or untyped boolea...
+typeparam/equal.go	run	pass	done	
 typeparam/fact.go	run	pass	done	
 typeparam/factimp.go	rundir	pass	done	
 typeparam/gencrawler.go	rundir	pass	done	
-typeparam/genembed.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":37:15): error: 'go.call_interface' op result type 0 does not match signature
+typeparam/genembed.go	run	pass	done	
 typeparam/genembed2.go	run	pass	done	
 typeparam/geninline.go	rundir	pass	done	
 typeparam/graph.go	run	pass	done	
 typeparam/ifaceconv.go	run	pass	done	
 typeparam/importtest.go	compile	pass	done	
 typeparam/index.go	run	pass	done	
-typeparam/index2.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.ReturnStmt: runtime error: index out of range [1] with length 1
-typeparam/interfacearg.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.Ident: value is nil
+typeparam/index2.go	run	pass	done	
+typeparam/interfacearg.go	run	pass	done	
 typeparam/issue23536.go	run	pass	done	
-typeparam/issue376214.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":10:9): error: 'go.call_builtin' op append: expected type '!go.slice<!go.ui8>' for operand 1, but go...
+typeparam/issue376214.go	run	pass	done	
 typeparam/issue39755.go	compile	pass	done	
-typeparam/issue42758.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":14:9): error: 'go.store' op value type '!go.si' is incompatible with pointer type '!go.ptr<!go.inte...
-typeparam/issue44688.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.SelectorExpr: attempting to index non-addressable value
+typeparam/issue42758.go	run	pass	done	
+typeparam/issue44688.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
 typeparam/issue45547.go	compile	pass	done	
 typeparam/issue45722.go	run	skip	skip	skip: missing_stdlib:log
 typeparam/issue45738.go	compile	pass	done	
@@ -2336,7 +2336,7 @@ typeparam/issue45817.go	run	pass	done
 typeparam/issue46461.go	compile	pass	done	
 typeparam/issue46461b.go	compiledir	pass	done	
 typeparam/issue46472.go	run	pass	done	
-typeparam/issue46591.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":11:9): error: 'go.store' op value type '!go.named<underlying = !go.struct<main.T{}>, name = "main.T...
+typeparam/issue46591.go	run	pass	done	
 typeparam/issue47258.go	run	pass	done	
 typeparam/issue47272.go	run	pass	done	
 typeparam/issue47514.go	run	pass	done	
@@ -2346,23 +2346,23 @@ typeparam/issue47631.go	compile	pass	done
 typeparam/issue47676.go	run	pass	done	
 typeparam/issue47684.go	run	pass	done	
 typeparam/issue47684b.go	run	pass	done	
-typeparam/issue47684c.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+typeparam/issue47684c.go	run	pass	done	
 typeparam/issue47708.go	run	pass	done	
 typeparam/issue47710.go	compile	pass	done	
 typeparam/issue47713.go	run	skip	skip	skip: missing_stdlib:encoding
 typeparam/issue47716.go	run	pass	done	
 typeparam/issue47723.go	run	pass	done	
 typeparam/issue47740.go	run	pass	done	
-typeparam/issue47740b.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+typeparam/issue47740b.go	run	pass	done	
 typeparam/issue47775.go	rundir	pass	done	
 typeparam/issue47775b.go	run	pass	done	
 typeparam/issue47797.go	compile	pass	done	
 typeparam/issue47877.go	run	pass	done	
-typeparam/issue47878.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+typeparam/issue47878.go	compile	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":55:11): error: 'func.call' op operand type mismatch: expected operand type '!go.struct<runtime._func{(f !...
 typeparam/issue47892.go	rundir	pass	done	
 typeparam/issue47892b.go	compiledir	pass	done	
 typeparam/issue47896.go	compile	skip	skip	skip: missing_stdlib:database/sql
-typeparam/issue47901.go	run	xfail	ssa	ssa: timeout: timed out after 2m0s
+typeparam/issue47901.go	run	pass	done	
 typeparam/issue47924.go	compile	pass	done	
 typeparam/issue47925.go	run	pass	done	
 typeparam/issue47925b.go	run	pass	done	
@@ -2373,8 +2373,8 @@ typeparam/issue47948.go	compile	pass	done
 typeparam/issue47966.go	compile	pass	done	
 typeparam/issue48013.go	run	pass	done	
 typeparam/issue48016.go	run	pass	done	
-typeparam/issue48030.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: 0: not enough type arguments for type func[T1, T2 any](v1 T1, v2 T2) main.Src[T2]: have 1, want...
-typeparam/issue48042.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+typeparam/issue48030.go	run	pass	done	
+typeparam/issue48042.go	run	pass	done	
 typeparam/issue48047.go	run	pass	done	
 typeparam/issue48049.go	run	pass	done	
 typeparam/issue48056.go	compile	pass	done	
@@ -2383,10 +2383,10 @@ typeparam/issue48094b.go	compiledir	pass	done
 typeparam/issue48137.go	run	pass	done	
 typeparam/issue48185a.go	rundir	pass	done	
 typeparam/issue48185b.go	rundir	xfail	typecheck	typecheck: a.go:16: undefined: sync.Map
-typeparam/issue48191.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.IndexExpr: runtime error: invalid memory address or nil pointer dereference
+typeparam/issue48191.go	compile	pass	done	
 typeparam/issue48198.go	compile	pass	done	
-typeparam/issue48225.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-typeparam/issue48253.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+typeparam/issue48225.go	run	pass	done	
+typeparam/issue48253.go	run	pass	done	
 typeparam/issue48276a.go	run	pass	done	
 typeparam/issue48276b.go	run	pass	done	
 typeparam/issue48280.go	rundir	pass	done	
@@ -2396,19 +2396,19 @@ typeparam/issue48318.go	run	skip	skip	skip: missing_stdlib:encoding/xml
 typeparam/issue48337a.go	rundir	pass	done	
 typeparam/issue48337b.go	rundir	pass	done	
 typeparam/issue48344.go	run	pass	done	
-typeparam/issue48424.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison predicate type
-typeparam/issue48453.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: 0: not enough type arguments for type func[M interface{~map[K]V}, K comparable, V any](m M) M: ...
+typeparam/issue48424.go	run	pass	done	
+typeparam/issue48453.go	run	pass	done	
 typeparam/issue48454.go	rundir	xfail	typecheck	typecheck: a.go:10: undefined: sync.RWMutex
-typeparam/issue48462.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+typeparam/issue48462.go	rundir	pass	done	
 typeparam/issue48537.go	compile	pass	done	
 typeparam/issue48538.go	compile	pass	done	
 typeparam/issue48598.go	run	pass	done	
 typeparam/issue48602.go	run	pass	done	
-typeparam/issue48604.go	build	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+typeparam/issue48604.go	build	pass	done	
 typeparam/issue48609.go	compile	pass	done	
 typeparam/issue48617.go	run	pass	done	
-typeparam/issue48645a.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-typeparam/issue48645b.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: nil
+typeparam/issue48645a.go	run	pass	done	
+typeparam/issue48645b.go	run	pass	done	
 typeparam/issue48711.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 typeparam/issue48716.go	rundir	pass	done	
 typeparam/issue48838.go	run	pass	done	
@@ -2416,13 +2416,13 @@ typeparam/issue48962.go	errorcheckdir	xfail	errorcheck	errorcheck: unexpected er
 typeparam/issue49027.go	rundir	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":29:9): error: failed to legalize operation 'go.bitcast': %N = "go.bitcast"(%N) : (!go.named<underlying = ...
 typeparam/issue49049.go	run	pass	done	
 typeparam/issue49241.go	rundir	pass	done	
-typeparam/issue49246.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
-typeparam/issue49295.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
-typeparam/issue49309.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: cannot instantiate func[T any](f func(c T)): empty type argument list
+typeparam/issue49246.go	compiledir	pass	done	
+typeparam/issue49295.go	run	pass	done	
+typeparam/issue49309.go	run	pass	done	
 typeparam/issue49421.go	run	pass	done	
 typeparam/issue49432.go	compile	pass	done	
 typeparam/issue49497.go	rundir	pass	done	
-typeparam/issue49516.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.IndexExpr: unhandled
+typeparam/issue49516.go	compile	pass	done	
 typeparam/issue49524.go	rundir	pass	done	
 typeparam/issue49536.go	compiledir	pass	done	
 typeparam/issue49538.go	compile	pass	done	
@@ -2433,14 +2433,14 @@ typeparam/issue49659b.go	run	pass	done
 typeparam/issue49667.go	rundir	pass	done	
 typeparam/issue49875.go	compile	pass	done	
 typeparam/issue49893.go	compiledir	pass	done	
-typeparam/issue50002.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":63:12): error: 'func.call' op operand type mismatch: expected operand type '!go.interface<"main.I", {"M" ...
-typeparam/issue50109.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":70:9): error: 'go.alloca' op the alloca operation must return either !go.ptr or !go.ptr<'!go.named<...
+typeparam/issue50002.go	run	pass	done	
+typeparam/issue50109.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
 typeparam/issue50109b.go	run	pass	done	
 typeparam/issue50121.go	rundir	pass	done	
 typeparam/issue50121b.go	rundir	pass	done	
 typeparam/issue50147.go	compile	pass	done	
-typeparam/issue50177.go	compile	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":39:2): error: 'go.alloca' op the alloca operation must return either !go.ptr or !go.ptr<'!go.named<...
-typeparam/issue50193.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unimplemented
+typeparam/issue50177.go	compile	pass	done	
+typeparam/issue50193.go	run	pass	done	
 typeparam/issue50259.go	compile	pass	done	
 typeparam/issue50264.go	run	pass	done	
 typeparam/issue50317.go	errorcheck	pass	done	
@@ -2450,16 +2450,16 @@ typeparam/issue50419.go	run	pass	done
 typeparam/issue50437.go	compiledir	pass	done	
 typeparam/issue50481b.go	rundir	pass	done	
 typeparam/issue50481c.go	rundir	pass	done	
-typeparam/issue50485.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: no concrete type for type parameter could be determined
-typeparam/issue50486.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: test/goerror_fp.Seq[T]
+typeparam/issue50485.go	compiledir	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":225:80): error: 'func.call' op operand type mismatch: expected operand type '!go.struct<runtime._func{(f ...
+typeparam/issue50486.go	compiledir	pass	done	
 typeparam/issue50552.go	compiledir	pass	done	
 typeparam/issue50561.go	compiledir	pass	done	
 typeparam/issue50598.go	rundir	pass	done	
 typeparam/issue50642.go	run	pass	done	
-typeparam/issue50690a.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: runtime error: index out of range [2] with length 1
-typeparam/issue50690b.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.IndexExpr: unhandled
-typeparam/issue50690c.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.IndexExpr: unhandled
-typeparam/issue50833.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CompositeLit: unhandled
+typeparam/issue50690a.go	run	pass	done	
+typeparam/issue50690b.go	run	pass	done	
+typeparam/issue50690c.go	run	pass	done	
+typeparam/issue50833.go	run	pass	done	
 typeparam/issue50841.go	compiledir	pass	done	
 typeparam/issue50993.go	compile	pass	done	
 typeparam/issue51219.go	rundir	pass	done	
@@ -2469,11 +2469,11 @@ typeparam/issue51233.go	errorcheck	pass	done
 typeparam/issue51236.go	run	pass	done	
 typeparam/issue51245.go	build	pass	done	
 typeparam/issue51250a.go	rundir	pass	done	
-typeparam/issue51303.go	run	xfail	ssa	ssa: crash: fatal error: stack overflow
+typeparam/issue51303.go	run	pass	done	
 typeparam/issue51355.go	compile	pass	done	
 typeparam/issue51367.go	rundir	pass	done	
-typeparam/issue51423.go	compiledir	xfail	ssa	ssa: crash: failure while emitting *ast.IndexExpr: unhandled
-typeparam/issue51521.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.InterfaceType: unhandled expression statement
+typeparam/issue51423.go	compiledir	pass	done	
+typeparam/issue51521.go	run	pass	done	
 typeparam/issue51522a.go	run	pass	done	
 typeparam/issue51522b.go	run	pass	done	
 typeparam/issue51700.go	run	pass	done	
@@ -2481,14 +2481,14 @@ typeparam/issue51765.go	compile	pass	done
 typeparam/issue51832.go	compile	pass	done	
 typeparam/issue51836.go	compiledir	xfail	typecheck	typecheck: p.go:8: could not import ./aa (package ./aa is not in SiGo stdlib)
 typeparam/issue51840.go	compile	pass	done	
-typeparam/issue51909.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: cannot instantiate func[Body any](path string, h main.HandlerFunc[struct{Body Body}]): empty ty...
-typeparam/issue51925.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: runtime error: index out of range [2] with length 2
+typeparam/issue51909.go	compile	pass	done	
+typeparam/issue51925.go	compile	pass	done	
 typeparam/issue52026.go	run	pass	done	
 typeparam/issue52117.go	compiledir	pass	done	
 typeparam/issue52124.go	compile	pass	done	
 typeparam/issue52228.go	run	pass	done	
 typeparam/issue52241.go	compile	pass	done	
-typeparam/issue53087.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: 0: not enough type arguments for type func[M ~map[K]V, K comparable, V any](m M) M: have 1, wan...
+typeparam/issue53087.go	run	pass	done	
 typeparam/issue53254.go	compile	pass	done	
 typeparam/issue53390.go	compile	pass	done	
 typeparam/issue53406.go	compile	pass	done	
@@ -2496,30 +2496,30 @@ typeparam/issue53419.go	run	pass	done
 typeparam/issue53477.go	run	pass	done	
 typeparam/issue53762.go	compile	pass	done	
 typeparam/issue54135.go	run	pass	done	
-typeparam/issue54225.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
-typeparam/issue54302.go	rundir	xfail	mlir_verify	mlir_verify: module verification failed: loc(fused<#llvm.di_compile_unit<id = distinct[0]<"/snap/go/11411/test/typeparam/issue54302.dir">, sourceLanguage...
-typeparam/issue54456.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+typeparam/issue54225.go	run	pass	done	
+typeparam/issue54302.go	rundir	pass	done	
+typeparam/issue54456.go	run	pass	done	
 typeparam/issue54497.go	errorcheck	skip	skip	skip: gc_flag
-typeparam/issue54535.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.IndexExpr: unhandled
-typeparam/issue54537.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.IndexExpr: unhandled
+typeparam/issue54535.go	run	pass	done	
+typeparam/issue54537.go	run	pass	done	
 typeparam/issue54765.go	errorcheck	skip	skip	skip: buildtag
 typeparam/issue55101.go	compile	pass	done	
 typeparam/issue58513.go	run	xfail	typecheck	typecheck: issue58513.go:55: undefined: runtime.Caller
-typeparam/list.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison predicate type
-typeparam/list2.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":107:31): error: 'go.insert' op element type at index 3 ('!go.string') does not match input value ty...
-typeparam/listimp.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison predicate type
-typeparam/listimp2.go	rundir	xfail	mlir_verify	mlir_verify: module verification failed: loc(fused<#go<scope[loc("<file>":99:45) : loc("<file>":106:3)]>>["<file>":102:9]): error: 'go.cmpi' op operand #...
-typeparam/lockable.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":42:22): error: 'go.insert' op element type at index 0 ('!go.string') does not match input value typ...
-typeparam/map.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-typeparam/mapimp.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+typeparam/list.go	run	pass	done	
+typeparam/list2.go	run	pass	done	
+typeparam/listimp.go	rundir	pass	done	
+typeparam/listimp2.go	rundir	pass	done	
+typeparam/lockable.go	run	pass	done	
+typeparam/map.go	run	pass	done	
+typeparam/mapimp.go	rundir	pass	done	
 typeparam/maps.go	run	skip	skip	skip: missing_stdlib:sort
 typeparam/mapsimp.go	rundir	skip	skip	skip: missing_stdlib:sort
 typeparam/metrics.go	run	skip	skip	skip: missing_stdlib:sort
-typeparam/min.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison predicate type
+typeparam/min.go	run	pass	done	
 typeparam/mincheck.go	errorcheckdir	pass	done	
-typeparam/minimp.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison predicate type
+typeparam/minimp.go	rundir	pass	done	
 typeparam/mutualimp.go	compiledir	pass	done	
-typeparam/nested.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+typeparam/nested.go	run	pass	done	
 typeparam/ordered.go	run	skip	skip	skip: missing_stdlib:sort
 typeparam/orderedmap.go	run	xfail	typecheck	typecheck: orderedmap.go:237: undefined: runtime.SetFinalizer
 typeparam/orderedmapsimp.go	rundir	xfail	typecheck	typecheck: a.go:177: undefined: runtime.SetFinalizer
@@ -2530,27 +2530,27 @@ typeparam/recoverimp.go	rundir	pass	done
 typeparam/select.go	rundir	skip	skip	skip: missing_stdlib:sort
 typeparam/sets.go	run	skip	skip	skip: missing_stdlib:sort
 typeparam/setsimp.go	rundir	skip	skip	skip: missing_stdlib:sort
-typeparam/settable.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: 0: not enough type arguments for type func[T any, PT main.Setter[T]](s []string) []T: have 1, w...
+typeparam/settable.go	run	pass	done	
 typeparam/shape1.go	run	pass	done	
 typeparam/shape_assert.go	run	pass	done	
-typeparam/sliceimp.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.IndexExpr: unhandled
-typeparam/slices.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.IndexExpr: unhandled
-typeparam/smallest.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.BinaryExpr: unhandled comparison predicate type
+typeparam/sliceimp.go	rundir	pass	done	
+typeparam/slices.go	run	pass	done	
+typeparam/smallest.go	run	pass	done	
 typeparam/smoketest.go	compile	pass	done	
-typeparam/stringable.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.RangeStmt: unhandled range type: main.StringableList[T]
-typeparam/stringer.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-typeparam/stringerimp.go	rundir	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-typeparam/struct.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc("<file>":41:26): error: 'go.insert' op element type at index 0 ('!go.si') does not match input value type ('...
+typeparam/stringable.go	run	pass	done	
+typeparam/stringer.go	run	pass	done	
+typeparam/stringerimp.go	rundir	pass	done	
+typeparam/struct.go	run	pass	done	
 typeparam/structinit.go	rundir	pass	done	
 typeparam/subdict.go	run	pass	done	
 typeparam/sum.go	run	pass	done	
 typeparam/tparam1.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-typeparam/typelist.go	compile	xfail	ssa	ssa: crash: failure while emitting *ast.IndexExpr: unhandled
+typeparam/typelist.go	compile	pass	done	
 typeparam/typeswitch1.go	run	pass	done	
 typeparam/typeswitch2.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":12:9): error: failed to legalize operation 'go.bitcast': %N = "go.bitcast"(%N) : (!go.named<underlying = ...
 typeparam/typeswitch3.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":29:9): error: failed to legalize operation 'go.bitcast': %N = "go.bitcast"(%N) : (!go.named<underlying = ...
 typeparam/typeswitch4.go	run	pass	done	
-typeparam/typeswitch5.go	run	xfail	mlir_verify	mlir_verify: module verification failed: loc(fused<#go<scope[loc("<file>":17:2) : loc("<file>":18:28)]>>["<file>":18:25]): error: 'go.call_interface' op ...
+typeparam/typeswitch5.go	run	pass	done	
 typeparam/typeswitch6.go	run	pass	done	
 typeparam/typeswitch7.go	run	pass	done	
 typeparam/valimp.go	rundir	pass	done	
@@ -2565,10 +2565,10 @@ uintptrescapes2.go	errorcheck	skip	skip	skip: gc_flag
 uintptrescapes3.go	run	xfail	typecheck	typecheck: uintptrescapes3.go:51: undefined: runtime.SetFinalizer
 uintptrkeepalive.go	errorcheck	skip	skip	skip: gc_flag
 undef.go	errorcheck	pass	done	
-unsafe_slice_data.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
+unsafe_slice_data.go	run	pass	done	
 unsafe_string.go	run	pass	done	
-unsafe_string_data.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.KeyValueExpr: unreachable
-unsafebuiltins.go	run	xfail	ssa	ssa: crash: failure while emitting *ast.CallExpr: unhandled
+unsafe_string_data.go	run	pass	done	
+unsafebuiltins.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":45:26): error: 'llvm.call' op operand type mismatch for operand 1: 'i64' != 'i32'
 used.go	errorcheck	pass	done	
 utf.go	run	pass	done	
 varerr.go	errorcheck	pass	done	

@@ -102,18 +102,26 @@ func (b *Builder) emitInterfaceCompare(ctx context.Context, predicate token.Toke
 }
 
 func (b *Builder) emitStringCompare(ctx context.Context, predicate token.Token, X mlir.ValueLike, Y mlir.ValueLike, location mlir.LocationLike) mlir.Value {
+	var cmpPredicate goir.CmpPredicate
 	switch predicate {
 	case token.EQL:
-		op := goir.NewCmpStringOperation(b.ctx, b.i1, goir.NewCmpPredicateAttr(b.ctx, goir.CmpPredicateEq), X, Y, location)
-		appendOperation(ctx, op)
-		return resultOf(op).AsValue()
+		cmpPredicate = goir.CmpPredicateEq
 	case token.NEQ:
-		op := goir.NewCmpStringOperation(b.ctx, b.i1, goir.NewCmpPredicateAttr(b.ctx, goir.CmpPredicateNe), X, Y, location)
-		appendOperation(ctx, op)
-		return resultOf(op).AsValue()
+		cmpPredicate = goir.CmpPredicateNe
+	case token.LSS:
+		cmpPredicate = goir.CmpPredicateLt
+	case token.LEQ:
+		cmpPredicate = goir.CmpPredicateLe
+	case token.GTR:
+		cmpPredicate = goir.CmpPredicateGt
+	case token.GEQ:
+		cmpPredicate = goir.CmpPredicateGe
 	default:
 		panic("unhandled comparison predicate type")
 	}
+	op := goir.NewCmpStringOperation(b.ctx, b.i1, goir.NewCmpPredicateAttr(b.ctx, cmpPredicate), X, Y, location)
+	appendOperation(ctx, op)
+	return resultOf(op).AsValue()
 }
 
 func (b *Builder) emitPointerCompare(ctx context.Context, op token.Token, X mlir.ValueLike, Y mlir.ValueLike, location mlir.LocationLike) mlir.Value {
@@ -165,29 +173,7 @@ func (b *Builder) emitStructCompare(ctx context.Context, op token.Token, X mlir.
 		Yi := resultOf(extractOp).AsValue()
 
 		// Compare the values for equality.
-		var cond mlir.Value
-		switch {
-		case typeHasFlags(field.Type(), types.IsBoolean), typeHasFlags(field.Type(), types.IsInteger):
-			cond = b.emitIntegerCompare(ctx, token.EQL, Xi, Yi, location)
-		case typeHasFlags(field.Type(), types.IsFloat):
-			cond = b.emitFloatCompare(ctx, token.EQL, Xi, Yi, location)
-		case typeHasFlags(field.Type(), types.IsComplex):
-			cond = b.emitComplexCompare(ctx, token.EQL, Xi, Yi, location)
-		case typeHasFlags(field.Type(), types.IsString):
-			cond = b.emitStringCompare(ctx, token.EQL, Xi, Yi, location)
-		case isPointer(field.Type()):
-			cond = b.emitPointerCompare(ctx, token.EQL, Xi, Yi, location)
-		case typeIs[*types.Interface](field.Type()):
-			cond = b.emitInterfaceCompare(ctx, token.EQL, Xi, Yi, location)
-		case typeIs[*types.Signature](field.Type()):
-			cond = b.emitFuncCompare(ctx, token.EQL, Xi, Yi, location)
-		case typeIs[*types.Struct](field.Type()):
-			cond = b.emitStructCompare(ctx, token.EQL, Xi, Yi, field.Type().Underlying().(*types.Struct), location)
-		case typeIs[*types.Array](field.Type()):
-			cond = b.emitArrayCompare(ctx, token.EQL, Xi, Yi, field.Type().Underlying().(*types.Array), location)
-		default:
-			panic("unhandled switch comparison operand type")
-		}
+		cond := b.emitEqual(ctx, field.Type(), Xi, Yi, location)
 
 		// AND the field comparison result with the running result.
 		andOp := goir.NewAndOperation(b.ctx, b.i1, result, cond, location)
@@ -221,27 +207,7 @@ func (b *Builder) emitArrayCompare(ctx context.Context, op token.Token, X mlir.V
 		Yi := resultOf(extractOp).AsValue()
 
 		// Compare the values for equality.
-		var cond mlir.Value
-		switch {
-		case typeHasFlags(elemType, types.IsBoolean), typeHasFlags(elemType, types.IsInteger):
-			cond = b.emitIntegerCompare(ctx, token.EQL, Xi, Yi, location)
-		case typeHasFlags(elemType, types.IsFloat):
-			cond = b.emitFloatCompare(ctx, token.EQL, Xi, Yi, location)
-		case typeHasFlags(elemType, types.IsComplex):
-			cond = b.emitComplexCompare(ctx, token.EQL, Xi, Yi, location)
-		case typeHasFlags(elemType, types.IsString):
-			cond = b.emitStringCompare(ctx, token.EQL, Xi, Yi, location)
-		case isPointer(elemType):
-			cond = b.emitPointerCompare(ctx, token.EQL, Xi, Yi, location)
-		case typeIs[*types.Interface](elemType):
-			cond = b.emitInterfaceCompare(ctx, token.EQL, Xi, Yi, location)
-		case typeIs[*types.Struct](elemType):
-			cond = b.emitStructCompare(ctx, token.EQL, Xi, Yi, elemType.Underlying().(*types.Struct), location)
-		case typeIs[*types.Array](elemType):
-			cond = b.emitArrayCompare(ctx, token.EQL, Xi, Yi, elemType.Underlying().(*types.Array), location)
-		default:
-			panic("unhandled array element comparison operand type")
-		}
+		cond := b.emitEqual(ctx, elemType, Xi, Yi, location)
 
 		// AND the element comparison result with the running result.
 		andOp := goir.NewAndOperation(b.ctx, b.i1, result, cond, location)
@@ -256,112 +222,139 @@ func (b *Builder) emitArrayCompare(ctx context.Context, op token.Token, X mlir.V
 	return result
 }
 
+// emitIsNil emits X == nil for a value X of type T, which must be a type with
+// a nil value.
+func (b *Builder) emitIsNil(ctx context.Context, T types.Type, X mlir.ValueLike, location mlir.LocationLike) mlir.Value {
+	T = baseType(resolveType(ctx, T))
+	switch T.(type) {
+	case *types.Chan, *types.Slice, *types.Map:
+		op := goir.NewCmpNilOperation(b.ctx, b.i1, X, location)
+		appendOperation(ctx, op)
+		return resultOf(op).AsValue()
+	case *types.Signature:
+		// Compare the function pointer of the function value with nil.
+		zeroOp := goir.NewZeroOperation(b.ctx, b.ptr, location)
+		appendOperation(ctx, zeroOp)
+		if goir.TypeIsAFunctionType(X.Type()) {
+			funcToPtrOp := goir.NewFunctionToPointerOperation(b.ctx, X, b.ptr, location)
+			appendOperation(ctx, funcToPtrOp)
+			return b.emitPointerCompare(ctx, token.EQL, resultOf(funcToPtrOp), resultOf(zeroOp), location)
+		}
+		extractOp := goir.NewExtractOperation(b.ctx, 0, b.ptr, X, location)
+		appendOperation(ctx, extractOp)
+		return b.emitPointerCompare(ctx, token.EQL, resultOf(extractOp), resultOf(zeroOp), location)
+	default:
+		// Pointers and interfaces: compare with the zero value.
+		return b.emitEqual(ctx, T, X, b.emitZeroValue(ctx, T, location), location)
+	}
+}
+
+// emitEqual emits X == Y for two values of the comparable type T.
+func (b *Builder) emitEqual(ctx context.Context, T types.Type, X, Y mlir.ValueLike, location mlir.LocationLike) mlir.Value {
+	if typeMap := currentTypeMap(ctx); typeMap != nil && containsTypeParam(T) {
+		T = resolveTypeInTypeMap(T, typeMap)
+	}
+	T = resolveType(ctx, T)
+	switch {
+	case typeHasFlags(T, types.IsBoolean), typeHasFlags(T, types.IsInteger):
+		return b.emitIntegerCompare(ctx, token.EQL, X, Y, location)
+	case typeHasFlags(T, types.IsFloat):
+		return b.emitFloatCompare(ctx, token.EQL, X, Y, location)
+	case typeHasFlags(T, types.IsComplex):
+		return b.emitComplexCompare(ctx, token.EQL, X, Y, location)
+	case typeHasFlags(T, types.IsString):
+		return b.emitStringCompare(ctx, token.EQL, X, Y, location)
+	case isPointer(T), isUnsafePointer(T):
+		return b.emitPointerCompare(ctx, token.EQL, X, Y, location)
+	case typeIs[*types.Chan](T):
+		// Channels are equal if they are the same channel, i.e. share the
+		// runtime channel state.
+		return b.emitPointerCompare(ctx, token.EQL, b.chanState(ctx, X, location), b.chanState(ctx, Y, location), location)
+	case typeIs[*types.Interface](T):
+		return b.emitInterfaceCompare(ctx, token.EQL, X, Y, location)
+	case typeIs[*types.Signature](T):
+		return b.emitFuncCompare(ctx, token.EQL, X, Y, location)
+	case typeIs[*types.Struct](T):
+		return b.emitStructCompare(ctx, token.EQL, X, Y, baseType(T).(*types.Struct), location)
+	case typeIs[*types.Array](T):
+		return b.emitArrayCompare(ctx, token.EQL, X, Y, baseType(T).(*types.Array), location)
+	default:
+		panic("unhandled comparison operand type " + T.String())
+	}
+}
+
 func (b *Builder) emitComparison(ctx context.Context, expr *ast.BinaryExpr) mlir.Value {
-	X := b.emitExpr(ctx, expr.X)[0]
 	location := b.location(ctx, expr.OpPos)
 
-	XT := baseType(resolveType(ctx, b.typeOf(ctx, expr.X)))
-	YT := baseType(resolveType(ctx, b.typeOf(ctx, expr.Y)))
+	rawXT := b.typeOf(ctx, expr.X)
+	rawYT := b.typeOf(ctx, expr.Y)
+	if tm := currentTypeMap(ctx); tm != nil {
+		if containsTypeParam(rawXT) {
+			rawXT = resolveTypeInTypeMap(rawXT, tm)
+		}
+		if containsTypeParam(rawYT) {
+			rawYT = resolveTypeInTypeMap(rawYT, tm)
+		}
+	}
+	rawXT = resolveType(ctx, rawXT)
+	rawYT = resolveType(ctx, rawYT)
+	XT := baseType(rawXT)
+	YT := baseType(rawYT)
+
+	if isNil(XT) {
+		Y := b.emitExpr(ctx, expr.Y)[0]
+		val := b.emitIsNil(ctx, YT, Y, location)
+		if expr.Op == token.NEQ {
+			val = b.emitNegation(ctx, val, location)
+		}
+		return val
+	}
+
+	X := b.emitExpr(ctx, expr.X)[0]
+
+	if isNil(YT) {
+		val := b.emitIsNil(ctx, XT, X, location)
+		if expr.Op == token.NEQ {
+			val = b.emitNegation(ctx, val, location)
+		}
+		return val
+	}
+
+	if typeIs[*types.Interface](XT) || typeIs[*types.Interface](YT) {
+		Y := b.emitExpr(ctx, expr.Y)[0]
+		if !typeIs[*types.Interface](XT) {
+			X = b.emitInterfaceValue(ctx, rawYT, rawXT, X, location)
+		} else if !typeIs[*types.Interface](YT) {
+			Y = b.emitInterfaceValue(ctx, rawXT, rawYT, Y, location)
+		}
+		return b.emitInterfaceCompare(ctx, expr.Op, X, Y, location)
+	}
 
 	switch {
 	case typeHasFlags(XT, types.IsBoolean), typeHasFlags(XT, types.IsInteger):
-		var Y mlir.ValueLike
-		if isNil(YT) {
-			Y = b.emitZeroValue(ctx, XT, location)
-		} else {
-			Y = b.emitExpr(ctx, expr.Y)[0]
-		}
+		Y := b.emitExpr(ctx, expr.Y)[0]
 		return b.emitIntegerCompare(ctx, expr.Op, X, Y, location)
 	case typeHasFlags(XT, types.IsFloat):
-		var Y mlir.ValueLike
-		if isNil(YT) {
-			Y = b.emitZeroValue(ctx, XT, location)
-		} else {
-			Y = b.emitExpr(ctx, expr.Y)[0]
-		}
+		Y := b.emitExpr(ctx, expr.Y)[0]
 		return b.emitFloatCompare(ctx, expr.Op, X, Y, location)
 	case typeHasFlags(XT, types.IsComplex):
-		var Y mlir.ValueLike
-		if isNil(YT) {
-			Y = b.emitZeroValue(ctx, XT, location)
-		} else {
-			Y = b.emitExpr(ctx, expr.Y)[0]
-		}
+		Y := b.emitExpr(ctx, expr.Y)[0]
 		return b.emitComplexCompare(ctx, expr.Op, X, Y, location)
 	case typeHasFlags(XT, types.IsString):
-		var Y mlir.ValueLike
-		if isNil(YT) {
-			Y = b.emitZeroValue(ctx, XT, location)
-		} else {
-			Y = b.emitExpr(ctx, expr.Y)[0]
-		}
+		Y := b.emitExpr(ctx, expr.Y)[0]
 		return b.emitStringCompare(ctx, expr.Op, X, Y, location)
-	case isPointer(XT):
-		var Y mlir.ValueLike
-		if isNil(YT) {
-			Y = b.emitZeroValue(ctx, XT, location)
-		} else {
-			Y = b.emitExpr(ctx, expr.Y)[0]
-		}
+	case isPointer(XT), isUnsafePointer(XT):
+		Y := b.emitExpr(ctx, expr.Y)[0]
 		return b.emitPointerCompare(ctx, expr.Op, X, Y, location)
-	case typeIs[*types.Interface](XT):
-		var Y mlir.ValueLike
-		if isNil(YT) {
-			Y = b.emitZeroValue(ctx, XT, location)
-			YT = XT
-		} else {
-			Y = b.emitExpr(ctx, expr.Y)[0]
-		}
-		return b.emitInterfaceCompare(ctx, expr.Op, X, Y, location)
+	case typeIs[*types.Chan](XT):
+		Y := b.emitExpr(ctx, expr.Y)[0]
+		return b.emitPointerCompare(ctx, expr.Op, b.chanState(ctx, X, location), b.chanState(ctx, Y, location), location)
 	case typeIs[*types.Struct](XT):
-		var Y mlir.ValueLike
-		if isNil(YT) {
-			Y = b.emitZeroValue(ctx, XT, location)
-		} else {
-			Y = b.emitExpr(ctx, expr.Y)[0]
-		}
+		Y := b.emitExpr(ctx, expr.Y)[0]
 		return b.emitStructCompare(ctx, expr.Op, X, Y, XT.Underlying().(*types.Struct), location)
 	case typeIs[*types.Array](XT):
-		var Y mlir.ValueLike
-		if isNil(YT) {
-			Y = b.emitZeroValue(ctx, XT, location)
-		} else {
-			Y = b.emitExpr(ctx, expr.Y)[0]
-		}
+		Y := b.emitExpr(ctx, expr.Y)[0]
 		return b.emitArrayCompare(ctx, expr.Op, X, Y, XT.Underlying().(*types.Array), location)
-
-		// The following are special cases when compared against nil:
-	case typeIs[*types.Signature](XT):
-		// X is either a function pointer or a struct representing a struct. Create the respective zero value to compare
-		// against.
-
-		zeroOp := goir.NewZeroOperation(b.ctx, b.ptr, location)
-		appendOperation(ctx, zeroOp)
-		Y := resultOf(zeroOp).AsValue()
-
-		if goir.TypeIsAFunctionType(X.Type()) {
-			// Compare as pointers.
-			funcToPtrOp := goir.NewFunctionToPointerOperation(b.ctx, X, b.ptr, location)
-			appendOperation(ctx, funcToPtrOp)
-			X = resultOf(funcToPtrOp).AsValue()
-			return b.emitPointerCompare(ctx, expr.Op, X, Y, location)
-		}
-
-		// Compare the function pointer struct member to nullptr.
-		extractOp := goir.NewExtractOperation(b.ctx, 0, b.ptr, X, location)
-		appendOperation(ctx, extractOp)
-		X = resultOf(extractOp).AsValue()
-		return b.emitPointerCompare(ctx, expr.Op, X, Y, location)
-	case typeIs[*types.Chan](XT), typeIs[*types.Slice](XT), typeIs[*types.Map](XT):
-		op := goir.NewCmpNilOperation(b.ctx, b.i1, X, location)
-		appendOperation(ctx, op)
-		value := resultOf(op).AsValue()
-		if expr.Op == token.NEQ {
-			// Negate the result.
-			value = b.emitNegation(ctx, value, location)
-		}
-
-		return value
 	default:
 		panic("unhandled comparison operation")
 	}
@@ -380,17 +373,33 @@ func (b *Builder) emitNegation(ctx context.Context, X mlir.ValueLike, location m
 func (b *Builder) emitLogicalComparison(ctx context.Context, expr *ast.BinaryExpr) mlir.Value {
 	location := b.location(ctx, expr.Pos())
 
+	// Determine the result type: untyped boolean expressions yield !go.bool,
+	// whereas logical operations on named bool types (e.g. `type B bool; a && b`)
+	// yield the named type B. Keep the merge block argument as !go.bool so
+	// control-flow lowering stays on native bools, and bitcast at the merge.
+	exprT := resolveType(ctx, b.typeOf(ctx, expr))
+	var resultT mlir.TypeLike = b.i1
+	if exprT != nil && !isUntyped(exprT) {
+		resultT = b.GetStoredType(ctx, exprT)
+	}
+
 	// Create the exit block where execution should continue following the expression.
 	exitBlock := mlir.NewBlock([]mlir.TypeLike{b.i1}, []mlir.LocationLike{location})
 
-	// Evaluate X the current block.
+	// Evaluate X in the current block.
 	X := b.emitExpr(ctx, expr.X)[0]
+	if !X.Type().Equal(b.i1) {
+		X = b.bitcastTo(ctx, X, b.i1, location)
+	}
 
 	// Create the block in which to evaluate Y.
 	yBlock := mlir.NewBlock(nil, nil)
 	buildBlock(ctx, yBlock, func() {
 		// Evaluate Y in the other block.
 		Y := b.emitExpr(ctx, expr.Y)[0]
+		if !Y.Type().Equal(b.i1) {
+			Y = b.bitcastTo(ctx, Y, b.i1, location)
+		}
 
 		// The result of the above expression is the result of the entire logical comparison.
 		brOp := goir.NewBranchOperation(b.ctx, exitBlock, []mlir.ValueLike{Y}, location)
@@ -418,5 +427,20 @@ func (b *Builder) emitLogicalComparison(ctx context.Context, expr *ast.BinaryExp
 
 	// Continue emission in the exit block and return the block parameter.
 	setCurrentBlock(ctx, exitBlock)
-	return exitBlock.Argument(0).AsValue()
+	result := exitBlock.Argument(0).AsValue()
+	if !result.Type().Equal(resultT) {
+		result = b.bitcastTo(ctx, result, resultT, location)
+	}
+	return result
+}
+
+// chanState returns the pointer to the runtime state shared by all copies of
+// channel value X (the state field of runtime._channel).
+func (b *Builder) chanState(ctx context.Context, X mlir.ValueLike, location mlir.LocationLike) mlir.Value {
+	chanT := b.config.Program.LookupType("runtime", "_channel")
+	index, field := findStructField("state", baseType(chanT).(*types.Struct))
+	X = b.bitcastTo(ctx, X, b.GetStoredType(ctx, chanT), location)
+	extractOp := goir.NewExtractOperation(b.ctx, uint64(index), b.GetStoredType(ctx, field.Type()), X, location)
+	appendOperation(ctx, extractOp)
+	return resultOf(extractOp).AsValue()
 }

@@ -82,6 +82,18 @@ MlirAttribute mlirGoCreateCmpPredicate(MlirContext context, enum mlirGoCmpPredic
     case mlirGoCmpPredicate_ne:
       _predicate = ::mlir::go::CmpPredicate::ne;
       break;
+    case mlirGoCmpPredicate_lt:
+      _predicate = ::mlir::go::CmpPredicate::lt;
+      break;
+    case mlirGoCmpPredicate_le:
+      _predicate = ::mlir::go::CmpPredicate::le;
+      break;
+    case mlirGoCmpPredicate_gt:
+      _predicate = ::mlir::go::CmpPredicate::gt;
+      break;
+    case mlirGoCmpPredicate_ge:
+      _predicate = ::mlir::go::CmpPredicate::ge;
+      break;
     default:
       assert(false&&"unreachable");
   }

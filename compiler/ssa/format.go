@@ -25,9 +25,9 @@ func qualifiedFuncName(obj *types.Func) string {
 	// Get the name of the method receiver's named type.
 	var typename string
 	if signature.Recv() != nil {
-		recvT := signature.Recv().Type()
+		recvT := types.Unalias(signature.Recv().Type())
 		if isPointer(recvT) {
-			recvT = recvT.(*types.Pointer).Elem()
+			recvT = types.Unalias(baseType(recvT).(*types.Pointer).Elem())
 		}
 		if named, ok := recvT.(*types.Named); ok {
 			typename = named.Obj().Name()

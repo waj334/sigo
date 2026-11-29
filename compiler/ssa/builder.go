@@ -52,8 +52,9 @@ type Builder struct {
 	funcDeclData      map[string]*funcData
 	ungeneratedFuncs  map[string]*ast.FuncDecl
 
-	typeCache      map[types.Type]mlir.TypeLike
-	typeCacheMutex sync.Mutex
+	typeCache          map[types.Type]mlir.TypeLike
+	typeCacheMutex     sync.Mutex
+	activeDeferredPtrs map[string]bool
 
 	valueCache      map[types.Object]Value
 	valueCacheMutex sync.RWMutex
@@ -80,6 +81,10 @@ type Builder struct {
 
 	builtinWrapperMutex sync.Mutex
 	builtinWrappers     map[string]string
+
+	// Counter making deferred/go'd builtin call closures unique (a call site
+	// in a generic function is emitted once per instance).
+	builtinClosureCount atomic.Uint64
 
 	// Misc:
 	generateQueue      chan *funcData
@@ -120,22 +125,52 @@ type Builder struct {
 	initPackageCounter map[*packages.Package]*atomic.Uint32
 }
 
-type TypeParamMap map[int]types.Type
+type TypeParamMap map[any]types.Type
+
+func (m TypeParamMap) Lookup(tp *types.TypeParam) types.Type {
+	if m == nil || tp == nil {
+		return nil
+	}
+	if t, ok := m[tp]; ok {
+		return t
+	}
+	return m[tp.Index()]
+}
+
+func (m TypeParamMap) IndexArgs() []types.Type {
+	maxIdx := -1
+	for k := range m {
+		if idx, ok := k.(int); ok && idx > maxIdx {
+			maxIdx = idx
+		}
+	}
+	if maxIdx < 0 {
+		return nil
+	}
+	args := make([]types.Type, maxIdx+1)
+	for k, v := range m {
+		if idx, ok := k.(int); ok {
+			args[idx] = v
+		}
+	}
+	return args
+}
 
 func NewBuilder(config Config) *Builder {
 	builder := &Builder{
-		config:          config,
-		typeCache:       map[types.Type]mlir.TypeLike{},
-		valueCache:      map[types.Object]Value{},
-		ctx:             config.Ctx,
-		program:         config.Program,
-		symbols:         mlir.NewSymbolTable(config.Module.Operation()),
-		generateQueue:   make(chan *funcData),
-		thunks:          map[string]struct{}{},
-		thunkTypes:      map[string]thunkType{},
-		genericFuncs:    map[string]*funcData{},
-		builtinWrappers: map[string]string{},
-		trampolines:     map[string]struct{}{},
+		config:             config,
+		typeCache:          map[types.Type]mlir.TypeLike{},
+		activeDeferredPtrs: map[string]bool{},
+		valueCache:         map[types.Object]Value{},
+		ctx:                config.Ctx,
+		program:            config.Program,
+		symbols:            mlir.NewSymbolTable(config.Module.Operation()),
+		generateQueue:      make(chan *funcData),
+		thunks:             map[string]struct{}{},
+		thunkTypes:         map[string]thunkType{},
+		genericFuncs:       map[string]*funcData{},
+		builtinWrappers:    map[string]string{},
+		trampolines:        map[string]struct{}{},
 
 		ungeneratedFuncs:    map[string]*ast.FuncDecl{},
 		funcDeclData:        map[string]*funcData{},
@@ -363,30 +398,7 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 					result := b.emitExpr(ctx, initializer.Rhs)[0]
 
 					if rhsType != nil {
-						switch baseType(lhs.Type()).(type) {
-						case *types.Interface:
-							if !types.Identical(lhs.Type(), rhsType) {
-								switch rhsType.(type) {
-								case *types.Interface:
-									result = b.emitChangeType(ctx, lhs.Type(), result, location)
-								default:
-									result = b.emitInterfaceValue(ctx, lhs.Type(), rhsType, result, location)
-								}
-							}
-						default:
-							switch b.typeOf(ctx, initializer.Rhs).(type) {
-							case *types.Signature:
-								// Only wrap raw function pointers; values that are
-								// already a runtime._func struct (e.g. function
-								// references or closures) must not be re-wrapped.
-								if ptrT, ok := goir.AsPointerType(result.Type()); ok {
-									elementT := ptrT.ElementType()
-									if !elementT.IsNull() && goir.TypeIsAFunctionType(elementT) {
-										result = b.createFunctionValue(ctx, result, nil, 0, location)
-									}
-								}
-							}
-						}
+						result = b.emitAssignableValue(ctx, lhs.Type(), rhsType, result, location)
 					}
 
 					return result.AsValue(), nil
@@ -627,7 +639,7 @@ func (b *Builder) queueNamedTypeJobs(ctx context.Context, T *types.Named) {
 		// Inside a generic function body, the type args may still be TypeParams.
 		allConcrete := true
 		for i := 0; i < T.TypeArgs().Len(); i++ {
-			if _, isParam := T.TypeArgs().At(i).(*types.TypeParam); isParam {
+			if containsTypeParam(T.TypeArgs().At(i)) {
 				allConcrete = false
 				break
 			}
@@ -647,9 +659,9 @@ func (b *Builder) queueNamedTypeJobs(ctx context.Context, T *types.Named) {
 				targs[i] = T.TypeArgs().At(i)
 			}
 
-			// Instantiate the generic type.
+			// Instantiate the generic type from its origin.
 			ictx := types.NewContext()
-			newType, err := types.Instantiate(ictx, T, targs, true)
+			newType, err := types.Instantiate(ictx, origin, targs, false)
 			if err != nil {
 				panic(err)
 			}
@@ -657,6 +669,11 @@ func (b *Builder) queueNamedTypeJobs(ctx context.Context, T *types.Named) {
 
 			for i := 0; i < instantiatedType.NumMethods(); i++ {
 				method := instantiatedType.Method(i)
+				if method.Signature().TypeParams().Len() > 0 {
+					// Generic methods have their own type parameters and are
+					// instantiated at each call site.
+					continue
+				}
 				symbol := qualifiedFuncName(method)
 
 				// Ensure the generic method declaration is processed first.
@@ -748,7 +765,7 @@ func (b *Builder) addFunctionDecl(ctx context.Context, decl *ast.FuncDecl) *func
 		locals:         map[types.Object]Value{},
 		anonymousFuncs: map[*ast.FuncLit]*funcData{},
 		instances:      []*funcData{},
-		typeMap:        map[int]types.Type{},
+		typeMap:        TypeParamMap{},
 		decl:           decl,
 		info:           info,
 		scope:          obj.Scope(),
@@ -787,6 +804,8 @@ func (b *Builder) objectOf(ctx context.Context, node ast.Node) types.Object {
 	case *ast.IndexExpr:
 		return b.objectOf(ctx, node.X)
 	case *ast.IndexListExpr:
+		return b.objectOf(ctx, node.X)
+	case *ast.ParenExpr:
 		return b.objectOf(ctx, node.X)
 	case *ast.SelectorExpr:
 		if selection := info.Selections[node]; selection != nil {
@@ -831,8 +850,12 @@ func (b *Builder) setAddr(ctx context.Context, ident *ast.Ident, addr Value) {
 	obj := info.ObjectOf(ident)
 	data := currentFuncData(ctx)
 	if data != nil {
-		_, ok := data.locals[obj]
-		if ok {
+		// Function-local values (e.g. per-iteration range variables) hold MLIR
+		// SSA values bound to data's region and must stay in data.locals so they
+		// never leak into the global valueCache. Local constants (ConstantValue)
+		// re-materialize their constant on demand and can be referenced from
+		// nested closures via valueCache.
+		if _, isConst := addr.(ConstantValue); !isConst {
 			data.mutex.Lock()
 			defer data.mutex.Unlock()
 			data.locals[obj] = addr

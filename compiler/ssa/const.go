@@ -161,7 +161,12 @@ func (b *Builder) emitConstantDecl(ctx context.Context, decl *ast.GenDecl) {
 }
 
 func (b *Builder) emitConstantValue(ctx context.Context, value constant.Value, T types.Type, location mlir.LocationLike) mlir.Value {
-	T = types.Unalias(T)
+	// In a generic function instance a constant can have a type parameter's
+	// type (e.g. Clip in x < Clip with x of type T): use the concrete type.
+	if typeMap := currentTypeMap(ctx); typeMap != nil && containsTypeParam(T) {
+		T = resolveTypeInTypeMap(T, typeMap)
+	}
+	T = types.Unalias(resolveType(ctx, T))
 	constT, ok := baseType(T).(*types.Basic)
 	if !ok {
 		panic("invalid constant type")

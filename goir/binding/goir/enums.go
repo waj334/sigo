@@ -71,6 +71,10 @@ type CmpPredicate C.mlirGoCmpPredicate
 const (
 	CmpPredicateEq CmpPredicate = C.mlirGoCmpPredicate_eq
 	CmpPredicateNe CmpPredicate = C.mlirGoCmpPredicate_ne
+	CmpPredicateLt CmpPredicate = C.mlirGoCmpPredicate_lt
+	CmpPredicateLe CmpPredicate = C.mlirGoCmpPredicate_le
+	CmpPredicateGt CmpPredicate = C.mlirGoCmpPredicate_gt
+	CmpPredicateGe CmpPredicate = C.mlirGoCmpPredicate_ge
 )
 
 func (p CmpPredicate) Attribute(ctx mlir.Context) mlir.Attribute {

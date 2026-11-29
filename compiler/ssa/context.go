@@ -2,6 +2,7 @@ package ssa
 
 import (
 	"context"
+	"go/ast"
 	"go/types"
 
 	"pkg.si-go.dev/go-mlir/mlir"
@@ -112,6 +113,13 @@ type rangeFuncFrame struct {
 	// (yield called after the iterator was told to stop). Implements the
 	// Go 1.23 yield-after-stop runtime check.
 	stoppedVar types.Object
+
+	// gotoLabels and gotoSentinels record outer-function labels targeted by
+	// `goto` statements inside the range-over-func body (stored on the root
+	// frame). Negative state codes (-(i+1)) dispatch to gotoLabels[i] after
+	// the outermost iterator call returns.
+	gotoLabels    []string
+	gotoSentinels map[string]int64
 }
 
 // findRangeFuncFrameByLabel walks the frame stack (current → parent)
@@ -312,4 +320,22 @@ func currentScope(ctx context.Context) goir.ScopeAttr {
 		return val.(goir.ScopeAttr)
 	}
 	return goir.ScopeAttr{}
+}
+
+type exprValuesKey struct{}
+
+// newContextWithExprValues returns a context in which emitExpr yields the
+// given precomputed values for the given expressions instead of evaluating
+// them. It is used to emit a builtin call deferred by defer or go with the
+// argument values evaluated at the statement.
+func newContextWithExprValues(ctx context.Context, values map[ast.Expr]mlir.ValueLike) context.Context {
+	return context.WithValue(ctx, exprValuesKey{}, values)
+}
+
+func exprValueOverride(ctx context.Context, expr ast.Expr) (mlir.ValueLike, bool) {
+	if values, ok := ctx.Value(exprValuesKey{}).(map[ast.Expr]mlir.ValueLike); ok {
+		v, ok := values[expr]
+		return v, ok
+	}
+	return nil, false
 }

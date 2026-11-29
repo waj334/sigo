@@ -48,13 +48,12 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 			resultType := b.typeOf(ctx, expr)
 			resultTuple := types.NewTuple(types.NewVar(token.NoPos, nil, "result", resultType))
 
-			inputs := make([]*types.Var, len(expr.Args))
-			for i, arg := range expr.Args {
-				argType := b.typeOf(ctx, arg)
+			var inputs []*types.Var
+			for _, argType := range flattenArgTypes(b.argTypes(ctx, expr.Args)) {
 				if isUntyped(argType) {
 					argType = types.Default(argType)
 				}
-				inputs[i] = types.NewVar(token.NoPos, nil, fmt.Sprintf("param$%d", i), argType)
+				inputs = append(inputs, types.NewVar(token.NoPos, nil, fmt.Sprintf("param$%d", len(inputs)), argType))
 			}
 			paramsTuple := types.NewTuple(inputs...)
 			signature = types.NewSignatureType(nil, nil, nil, paramsTuple, resultTuple, false)
@@ -75,8 +74,11 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 	case "new", "make":
 		// First argument is a type. Unwrap named types so the verifier sees
 		// the underlying map/slice/chan type.
-		results = append(results, b.GetStoredType(ctx, baseType(b.typeOf(ctx, expr))))
+		results = append(results, b.GetStoredType(ctx, baseType(resolveType(ctx, b.typeOf(ctx, expr)))))
 		offset = 1
+	case "append":
+		// Unwrap named slice types so the verifier sees the underlying slice type.
+		results = append(results, b.GetStoredType(ctx, baseType(resolveType(ctx, b.typeOf(ctx, expr)))))
 	case "panic":
 		valueType := b.typeOf(ctx, expr.Args[0])
 		value := b.emitExpr(ctx, expr.Args[0])[0]
@@ -88,6 +90,20 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 		op := goir.NewRecoverOperation(b.ctx, b._any, location)
 		appendOperation(ctx, op)
 		return resultsOf(op)
+	case "len", "cap":
+		// The length of an array, or of the array a pointer points to, is
+		// part of its type. (When the operand has no calls or receives the
+		// type checker folds this to a constant before we get here.)
+		argType := baseType(resolveType(ctx, b.typeOf(ctx, expr.Args[0])))
+		if ptr, ok := argType.(*types.Pointer); ok {
+			argType = baseType(ptr.Elem())
+		}
+		if arrayType, ok := argType.(*types.Array); ok {
+			// Evaluate the operand for its side effects.
+			b.emitExpr(ctx, expr.Args[0])
+			return b.values(b.emitConstInt(ctx, arrayType.Len(), b.GetStoredType(ctx, b.typeOf(ctx, expr)), location))
+		}
+		fallthrough
 	default:
 		resultType := b.typeOf(ctx, expr)
 		if resultType != nil {
@@ -105,9 +121,21 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 	var operands []mlir.ValueLike
 	if signature.Variadic() {
 		operands = b.emitCallArgs(ctx, signature, expr)
+		if name == "append" && len(results) == 1 {
+			for i := range operands {
+				if !operands[i].Type().Equal(results[0]) && goir.GetBaseType(operands[i].Type()).Equal(results[0]) {
+					operands[i] = b.bitcastTo(ctx, operands[i], results[0], location)
+				}
+			}
+		}
 	} else {
 		for _, argExpr := range expr.Args[offset:] {
-			operands = append(operands, b.emitExpr(ctx, argExpr)...)
+			vals := b.emitExpr(ctx, argExpr)
+			if _, isTuple := b.typeOf(ctx, argExpr).(*types.Tuple); isTuple {
+				operands = append(operands, vals...)
+			} else {
+				operands = append(operands, vals[0])
+			}
 		}
 
 		switch name {
@@ -117,13 +145,38 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 				// TODO: This should be done during IR lowering.
 				operands[i] = b.emitTypeConversion(ctx, operands[i], b.typeOf(ctx, expr.Args[offset+i]), types.Typ[types.Int], location)
 			}
+		case "copy":
+			// First convert arguments to match the builtin's signature (e.g. untyped string -> string).
+			argTypes := flattenArgTypes(b.argTypes(ctx, expr.Args))
+			for i := 0; i < len(operands) && i < len(argTypes); i++ {
+				opT := argTypes[i]
+				if i < signature.Params().Len() {
+					paramType := signature.Params().At(i).Type()
+					if !types.Identical(opT, paramType) {
+						operands[i] = b.emitTypeConversion(ctx, operands[i], opT, paramType, location)
+						opT = paramType
+					}
+				} else if isUntyped(opT) {
+					defT := types.Default(opT)
+					operands[i] = b.emitTypeConversion(ctx, operands[i], opT, defT, location)
+					opT = defT
+				}
+				opT = resolveType(ctx, opT)
+				if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(opT) {
+					opT = resolveTypeInTypeMap(opT, tm)
+				}
+				if _, isNamed := types.Unalias(opT).(*types.Named); isNamed {
+					operands[i] = b.bitcastTo(ctx, operands[i], b.GetStoredType(ctx, baseType(opT)), location)
+				}
+			}
 		default:
-			// Handle argument type conversions.
+			// Handle argument type conversions. A single multi-valued call
+			// can supply all the arguments (copy(f())).
+			argTypes := flattenArgTypes(b.argTypes(ctx, expr.Args))
 			argIndex := 0
-			for i := offset; i < signature.Params().Len(); i++ {
+			for i := offset; i < signature.Params().Len() && i < len(argTypes); i++ {
 				paramType := signature.Params().At(i).Type()
-				argExpr := expr.Args[i]
-				argType := b.typeOf(ctx, argExpr)
+				argType := argTypes[i]
 				if !types.Identical(argType, paramType) {
 					operands[argIndex] = b.emitTypeConversion(ctx, operands[argIndex], argType, paramType, location)
 				}
@@ -137,12 +190,16 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 	appendOperation(ctx, op)
 	callResults := resultsOf(op)
 
-	// For make/new: the builtin result uses the underlying type (map/slice/chan),
-	// but if the Go type is a named type, we need to bitcast back so that stores
-	// to the named-type variable match.
-	if name == "make" || name == "new" {
+	// For make/new/append: the builtin result uses the underlying type
+	// (map/slice/chan), so if the Go type is a named type, bitcast back so
+	// stores to the named-type variable match.
+	if name == "make" || name == "new" || name == "append" {
 		goType := b.typeOf(ctx, expr)
-		if _, isNamed := goType.(*types.Named); isNamed {
+		if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(goType) {
+			goType = resolveTypeInTypeMap(goType, tm)
+		}
+		goType = resolveType(ctx, goType)
+		if _, isNamed := types.Unalias(goType).(*types.Named); isNamed {
 			namedT := b.GetStoredType(ctx, goType)
 			for i := range callResults {
 				callResults[i] = b.bitcastTo(ctx, callResults[i], namedT, location)
@@ -151,4 +208,29 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 	}
 
 	return callResults
+}
+
+// argTypes returns the types of the argument expressions args.
+func (b *Builder) argTypes(ctx context.Context, args []ast.Expr) []types.Type {
+	T := make([]types.Type, len(args))
+	for i, arg := range args {
+		T[i] = b.typeOf(ctx, arg)
+	}
+	return T
+}
+
+// flattenArgTypes expands the result tuple of a multi-valued call into its
+// element types: the types of the arguments that call supplies.
+func flattenArgTypes(argTypes []types.Type) []types.Type {
+	var out []types.Type
+	for _, T := range argTypes {
+		if tuple, ok := T.(*types.Tuple); ok {
+			for i := 0; i < tuple.Len(); i++ {
+				out = append(out, tuple.At(i).Type())
+			}
+			continue
+		}
+		out = append(out, T)
+	}
+	return out
 }

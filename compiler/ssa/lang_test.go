@@ -42,6 +42,7 @@ var (
 	langDir         = flag.String("lang-dir", "", "Go language test directory (default: $SIGO_GO_TEST_DIR or $(go env GOROOT)/test)")
 	langSuites      = flag.String("lang-suite", "", "comma-separated suites to run (core,ken,interface,chan,syntax,typeparam,fixedbugs); default all")
 	langFilter      = flag.String("lang-filter", "", "only run tests whose relative path contains this substring")
+	langList        = flag.String("lang-list", "", "only run the tests listed (one relative path per line) in this file")
 	langStageFlag   = flag.String("lang-stage", "lower", "deepest stage to run: typecheck, ssa, lower, run")
 	langJobs        = flag.Int("lang-jobs", 0, "number of parallel worker processes (default: NumCPU/2)")
 	langTimeout     = flag.Duration("lang-timeout", 120*time.Second, "per-test compile timeout")
@@ -91,6 +92,25 @@ func TestGoLanguageSuite(t *testing.T) {
 	cases, err := langtest.Discover(testDir, suites, *langFilter)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if *langList != "" {
+		b, err := os.ReadFile(*langList)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]bool{}
+		for _, l := range strings.Split(string(b), "\n") {
+			if l = strings.TrimSpace(l); l != "" {
+				want[l] = true
+			}
+		}
+		filtered := cases[:0]
+		for _, tc := range cases {
+			if want[tc.RelPath] {
+				filtered = append(filtered, tc)
+			}
+		}
+		cases = filtered
 	}
 	if len(cases) == 0 {
 		t.Skip("no Go language tests matched")

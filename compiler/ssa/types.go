@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/types"
+	"strings"
 
 	"pkg.si-go.dev/go-mlir/mlir"
 	"pkg.si-go.dev/sigo/goir/binding/goir"
@@ -91,7 +92,7 @@ func (b *Builder) getTypeImpl(ctx context.Context, T types.Type) (result mlir.Ty
 			panic("no type mapping exists in the current context")
 		}
 
-		concreteType := typeMap[T.Index()]
+		concreteType := typeMap.Lookup(T)
 		if concreteType == T {
 			panic("unreachable")
 		} else if concreteType == nil {
@@ -123,7 +124,7 @@ func (b *Builder) getTypeImpl(ctx context.Context, T types.Type) (result mlir.Ty
 
 func (b *Builder) createArrayType(ctx context.Context, T *types.Array) goir.ArrayType {
 	// Create the element type.
-	elementType := b.getStoredTypeImpl(ctx, T.Elem())
+	elementType := b.getRecursiveSafeElemType(ctx, T.Elem())
 
 	// Return the array type.
 	return goir.NewArrayType(elementType, int(T.Len()))
@@ -186,21 +187,25 @@ func (b *Builder) createBasicType(T *types.Basic) mlir.TypeLike {
 	}
 }
 
-func (b *Builder) createChanType(ctx context.Context, T *types.Chan) goir.ChanType {
-	// Create the element type.
-	elementType := b.getStoredTypeImpl(ctx, T.Elem())
-
-	// Return the chan type
-	switch T.Dir() {
+func chanDirToGoir(dir types.ChanDir) goir.ChanDirection {
+	switch dir {
 	case types.SendRecv:
-		return goir.NewChanType(elementType, goir.ChanDirectionSendRecv)
+		return goir.ChanDirectionSendRecv
 	case types.SendOnly:
-		return goir.NewChanType(elementType, goir.ChanDirectionSendOnly)
+		return goir.ChanDirectionSendOnly
 	case types.RecvOnly:
-		return goir.NewChanType(elementType, goir.ChanDirectionRecvOnly)
+		return goir.ChanDirectionRecvOnly
 	default:
 		panic("invalid chan direction")
 	}
+}
+
+func (b *Builder) createChanType(ctx context.Context, T *types.Chan) goir.ChanType {
+	// Create the element type.
+	elementType := b.getRecursiveSafeElemType(ctx, T.Elem())
+
+	// Return the chan type
+	return goir.NewChanType(elementType, chanDirToGoir(T.Dir()))
 }
 
 func (b *Builder) createInterfaceType(ctx context.Context, T *types.Interface) goir.InterfaceType {
@@ -213,11 +218,23 @@ func (b *Builder) createInterfaceType(ctx context.Context, T *types.Interface) g
 	// Unset the name in a new context.
 	ctx = context.WithValue(ctx, identifierKey{}, "")
 
-	// For literal interfaces with methods, use a synthetic name so we can
-	// break self-referencing cycles (e.g., interface{ Timeout() bool } where
-	// the method receiver is the interface itself).
+	// Within a generic instance, resolve anonymous interfaces containing type
+	// parameters to their concrete counterpart so every occurrence gets the
+	// same MLIR interface name and method signatures.
+	if len(identifier) == 0 {
+		if typeMap := currentTypeMap(ctx); typeMap != nil && containsTypeParam(T) {
+			if resolved, ok := resolveTypeInTypeMap(T, typeMap).(*types.Interface); ok && resolved != T && !containsTypeParam(resolved) {
+				return b.getTypeImpl(ctx, resolved).(goir.InterfaceType)
+			}
+		}
+	}
+
+	// For literal interfaces with methods, use a canonical synthetic name so we
+	// can break self-referencing cycles (e.g., interface{ Timeout() bool } where
+	// the method receiver is the interface itself) while matching across generic
+	// and non-generic contexts.
 	if len(identifier) == 0 && T.NumMethods() > 0 {
-		identifier = T.String()
+		identifier = b.canonicalTypeKey(ctx, T)
 	}
 
 	// NOTE: Named interfaces need to declare the interface type first before creating the methods in order to prevent
@@ -227,7 +244,16 @@ func (b *Builder) createInterfaceType(ctx context.Context, T *types.Interface) g
 		result := goir.NewNamedInterfaceType(b.ctx, identifier)
 
 		// Prevent infinite recursion when mutually recursive types are encountered.
-		b.typeCache[T] = result
+		if instCache := currentInstanceTypeCache(ctx); instCache != nil && containsTypeParam(T) {
+			procSet := currentTypeProcessingSet(ctx)
+			if procSet != nil && procSet[T] {
+				b.typeCache[T] = result
+			} else {
+				instCache[T] = result
+			}
+		} else {
+			b.typeCache[T] = result
+		}
 
 		// Create the function signatures.
 		for i := 0; i < T.NumMethods(); i++ {
@@ -256,14 +282,67 @@ func (b *Builder) createInterfaceType(ctx context.Context, T *types.Interface) g
 	}
 }
 
-func (b *Builder) createNamedType(ctx context.Context, T *types.Named) goir.NamedType {
+// namedTypeIdentifier returns the identifier of named type T: its qualified
+// name, plus its (resolved) type arguments for an instance of a generic type.
+// It names T's underlying identified struct type and pointers to T, which MLIR
+// uniques by name, so instances like _List[int] and _List[byte] must not
+// share it.
+func (b *Builder) namedTypeIdentifier(ctx context.Context, T *types.Named) string {
+	return b.namedTypeIdentifierImpl(ctx, T, map[types.Type]bool{})
+}
+
+func (b *Builder) namedTypeIdentifierImpl(ctx context.Context, T *types.Named, visited map[types.Type]bool) string {
 	identifier := qualifiedName(T.Obj().Name(), T.Obj().Pkg())
-	ctx = newContextWithIdentifier(ctx, identifier)
-	underlyingType := b.getTypeImpl(ctx, T.Underlying())
-	underlyingTypeHash := goir.TypeHash(underlyingType)
-	if T.TypeArgs().Len() > 0 {
-		identifier += fmt.Sprintf("$%X", underlyingTypeHash)
+	if T.Obj().Pkg() != nil && T.Obj().Parent() != T.Obj().Pkg().Scope() {
+		identifier = fmt.Sprintf("%s$local_%d", identifier, T.Obj().Pos())
 	}
+	if T.TypeArgs().Len() == 0 {
+		return identifier
+	}
+	if visited[T] {
+		return identifier
+	}
+	visited[T] = true
+	defer delete(visited, T)
+
+	typeMap := currentTypeMap(ctx)
+	args := make([]string, T.TypeArgs().Len())
+	for i := range args {
+		arg := T.TypeArgs().At(i)
+		if typeMap != nil && containsTypeParam(arg) {
+			arg = resolveTypeInTypeMap(arg, typeMap)
+		}
+		arg = resolveType(ctx, arg)
+		if containsTypeParam(arg) {
+			// Not a concrete instance here (no mapping for its type
+			// parameters); naming it by its unresolved arguments would give
+			// the same type different names in different contexts.
+			return identifier
+		}
+		args[i] = b.canonicalTypeKeyImpl(ctx, arg, visited)
+	}
+	return identifier + "[" + strings.Join(args, ",") + "]"
+}
+
+func (b *Builder) createNamedType(ctx context.Context, T *types.Named) goir.NamedType {
+	// Within a generic instance, build Node[T] as the concrete instance it
+	// denotes (e.g. Node[uint64]) so every use of an instance gets the same
+	// identifier and layout.
+	if typeMap := currentTypeMap(ctx); typeMap != nil && containsTypeParam(T) {
+		if resolved, ok := resolveTypeInTypeMap(T, typeMap).(*types.Named); ok && resolved != T && !containsTypeParam(resolved) {
+			return b.getTypeImpl(ctx, resolved).(goir.NamedType)
+		}
+	}
+
+	identifier := b.namedTypeIdentifier(ctx, T)
+	underlyingCtx := ctx
+	switch types.Unalias(T.Underlying()).(type) {
+	case *types.Struct, *types.Interface:
+		underlyingCtx = newContextWithIdentifier(ctx, identifier)
+	default:
+		underlyingCtx = newContextWithIdentifier(ctx, "")
+	}
+	underlyingType := b.getTypeImpl(underlyingCtx, T.Underlying())
 
 	// Direct methods.
 	entries := make([]mlir.AttributeLike, 0, T.NumMethods())
@@ -308,10 +387,10 @@ func (b *Builder) createNamedType(ctx context.Context, T *types.Named) goir.Name
 
 func (b *Builder) createMapType(ctx context.Context, T *types.Map) goir.MapType {
 	// Create the key type.
-	keyType := b.getStoredTypeImpl(ctx, T.Key())
+	keyType := b.getRecursiveSafeElemType(ctx, T.Key())
 
 	// Create the element type.
-	elementType := b.getStoredTypeImpl(ctx, T.Elem())
+	elementType := b.getRecursiveSafeElemType(ctx, T.Elem())
 
 	// Return the map type.
 	return goir.NewMapType(keyType, elementType)
@@ -340,18 +419,7 @@ func (b *Builder) createPointerType(ctx context.Context, T *types.Pointer) goir.
 		return b._funcPtr.(goir.PointerType)
 	}
 
-	if namedType, ok := resolveToNamed(elem); ok {
-		// Determine the fully qualified name of the element type.
-		qualName := qualifiedName(namedType.Obj().Name(), namedType.Obj().Pkg())
-
-		// Create the pointer type now. It's element type will be set later.
-		ptrType := goir.NewDeferredPointerType(b.ctx, qualName)
-
-		// It's possible for this pointer type to already have been created. Check that the element type is null before
-		// attempting to set it.
-		// Cache this pointer type now to break any recursion.
-		// When in recursion-fallback mode (processing set has T), write to
-		// the global cache so the cycle can be broken on re-entry.
+	cachePtr := func(ptrType goir.PointerType) {
 		if instCache := currentInstanceTypeCache(ctx); instCache != nil && containsTypeParam(T) {
 			procSet := currentTypeProcessingSet(ctx)
 			if procSet != nil && procSet[T] {
@@ -362,6 +430,24 @@ func (b *Builder) createPointerType(ctx context.Context, T *types.Pointer) goir.
 		} else {
 			b.typeCache[T] = ptrType
 		}
+	}
+
+	if namedType, ok := resolveToNamed(elem); ok {
+		// Determine the fully qualified name of the element type.
+		qualName := b.namedTypeIdentifier(ctx, namedType)
+
+		// Create the pointer type now. Its element type will be set later.
+		ptrType := goir.NewDeferredPointerType(b.ctx, qualName)
+		cachePtr(ptrType)
+
+		// Guard against re-entering the same deferred pointer while its element
+		// type is still being constructed (e.g., type P *P or mutually recursive
+		// named types referenced by distinct *types.Pointer instances).
+		if !ptrType.ElementType().IsNull() || b.activeDeferredPtrs[qualName] {
+			return ptrType
+		}
+		b.activeDeferredPtrs[qualName] = true
+		defer delete(b.activeDeferredPtrs, qualName)
 
 		// Create the element type.
 		elementType := b.getStoredTypeImpl(ctx, namedType)
@@ -371,6 +457,27 @@ func (b *Builder) createPointerType(ctx context.Context, T *types.Pointer) goir.
 			ptrType.SetElementType(elementType)
 		}
 
+		return ptrType
+	}
+
+	// Non-named cyclic pointers (e.g. `type T18 *[10]T19; type T19 T18` or `type P **P`)
+	// cannot be constructed with immutable PointerType::get without infinite recursion;
+	// use a canonically-keyed deferred pointer so all identical pointer types share identity.
+	if isCyclicNonNamedPointer(elem) {
+		ptrID := "$ptr:" + b.canonicalTypeKey(ctx, elem)
+		ptrType := goir.NewDeferredPointerType(b.ctx, ptrID)
+		cachePtr(ptrType)
+
+		if !ptrType.ElementType().IsNull() || b.activeDeferredPtrs[ptrID] {
+			return ptrType
+		}
+		b.activeDeferredPtrs[ptrID] = true
+		defer delete(b.activeDeferredPtrs, ptrID)
+
+		elementType := b.getStoredTypeImpl(ctx, T.Elem())
+		if ptrType.ElementType().IsNull() {
+			ptrType.SetElementType(elementType)
+		}
 		return ptrType
 	}
 
@@ -401,10 +508,192 @@ func (b *Builder) funcPointerOf(ctx context.Context, T *types.Signature) goir.Po
 
 func (b *Builder) createSliceType(ctx context.Context, T *types.Slice) goir.SliceType {
 	// Create the element type
-	elementType := b.getStoredTypeImpl(ctx, T.Elem())
+	elementType := b.getRecursiveSafeElemType(ctx, T.Elem())
 
 	// Create the slice type
 	return goir.NewSliceType(elementType)
+}
+
+// getRecursiveSafeElemType builds the MLIR element type for Slice, Chan, Map,
+// and Array containers. If elem is a directly self-recursive named reference
+// type (e.g. `type S []S`, `type Chan[T] chan Chan[T]`, `type M map[K]M`),
+// MLIR cannot construct a cycle purely through immutable Named/Slice/Chan/Map
+// types; return a layout-identical placeholder so every occurrence of the
+// container type produces the same MLIR type.
+func (b *Builder) getRecursiveSafeElemType(ctx context.Context, elem types.Type) mlir.TypeLike {
+	resolved := elem
+	if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(resolved) {
+		resolved = resolveTypeInTypeMap(resolved, tm)
+	}
+	resolved = types.Unalias(resolveType(ctx, resolved))
+	if named, ok := resolved.(*types.Named); ok && isImmutableRecursiveNamed(named) {
+		switch u := types.Unalias(named.Underlying()).(type) {
+		case *types.Slice:
+			return goir.NewSliceType(b.ptr)
+		case *types.Chan:
+			return goir.NewChanType(b.ptr, chanDirToGoir(u.Dir()))
+		case *types.Map:
+			return goir.NewMapType(b.ptr, b.ptr)
+		default:
+			return b.ptr
+		}
+	}
+	return b.getStoredTypeImpl(ctx, elem)
+}
+
+// isImmutableRecursiveNamed reports whether named reaches itself solely
+// through immutable MLIR container types (Named, Slice, Chan, Map, Array)
+// without crossing a mutable cycle-breaker (Struct, Interface, Pointer).
+func isImmutableRecursiveNamed(target *types.Named) bool {
+	var visited []*types.Named
+	var walk func(types.Type) bool
+	walk = func(T types.Type) bool {
+		switch T := types.Unalias(T).(type) {
+		case *types.Named:
+			if T == target || types.Identical(T, target) {
+				return true
+			}
+			for _, v := range visited {
+				if v == T || types.Identical(v, T) {
+					return false
+				}
+			}
+			visited = append(visited, T)
+			return walk(T.Underlying())
+		case *types.Slice:
+			return walk(T.Elem())
+		case *types.Chan:
+			return walk(T.Elem())
+		case *types.Array:
+			return walk(T.Elem())
+		case *types.Map:
+			return walk(T.Key()) || walk(T.Elem())
+		default:
+			return false
+		}
+	}
+	return walk(target.Underlying())
+}
+
+// isCyclicNonNamedPointer reports whether a pointer whose element type is elem
+// participates in a type cycle without crossing Struct or Interface (which
+// already break cycles via named MLIR types).
+func isCyclicNonNamedPointer(elem types.Type) bool {
+	var walk func(T types.Type, path []*types.Named) bool
+	walk = func(T types.Type, path []*types.Named) bool {
+		switch T := types.Unalias(T).(type) {
+		case *types.Named:
+			for _, p := range path {
+				if p == T || types.Identical(p, T) {
+					return true
+				}
+			}
+			return walk(T.Underlying(), append(path, T))
+		case *types.Pointer:
+			return walk(T.Elem(), path)
+		case *types.Array:
+			return walk(T.Elem(), path)
+		case *types.Slice:
+			return walk(T.Elem(), path)
+		case *types.Chan:
+			return walk(T.Elem(), path)
+		case *types.Map:
+			return walk(T.Key(), path) || walk(T.Elem(), path)
+		default:
+			return false
+		}
+	}
+	return walk(elem, nil)
+}
+
+// canonicalTypeKey produces a stable, collision-free key for T within ctx
+// (including local-type disambiguation and resolved generic type arguments).
+func (b *Builder) canonicalTypeKey(ctx context.Context, T types.Type) string {
+	return b.canonicalTypeKeyImpl(ctx, T, map[types.Type]bool{})
+}
+
+func (b *Builder) canonicalTypeKeyImpl(ctx context.Context, T types.Type, visited map[types.Type]bool) string {
+	if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(T) {
+		T = resolveTypeInTypeMap(T, tm)
+	}
+	T = types.Unalias(resolveType(ctx, T))
+	switch T := T.(type) {
+	case *types.Named:
+		return b.namedTypeIdentifierImpl(ctx, T, visited)
+	case *types.Pointer:
+		return "*" + b.canonicalTypeKeyImpl(ctx, T.Elem(), visited)
+	case *types.Array:
+		return fmt.Sprintf("[%d]%s", T.Len(), b.canonicalTypeKeyImpl(ctx, T.Elem(), visited))
+	case *types.Slice:
+		return "[]" + b.canonicalTypeKeyImpl(ctx, T.Elem(), visited)
+	case *types.Chan:
+		return fmt.Sprintf("chan(%d)%s", T.Dir(), b.canonicalTypeKeyImpl(ctx, T.Elem(), visited))
+	case *types.Map:
+		return fmt.Sprintf("map[%s]%s", b.canonicalTypeKeyImpl(ctx, T.Key(), visited), b.canonicalTypeKeyImpl(ctx, T.Elem(), visited))
+	case *types.Struct:
+		if visited[T] {
+			return "struct{...}"
+		}
+		visited[T] = true
+		defer delete(visited, T)
+		parts := make([]string, T.NumFields())
+		for i := range T.NumFields() {
+			f := T.Field(i)
+			ft := b.canonicalTypeKeyImpl(ctx, f.Type(), visited)
+			tag := T.Tag(i)
+			if f.Embedded() {
+				parts[i] = ft
+			} else {
+				parts[i] = f.Name() + " " + ft
+			}
+			if tag != "" {
+				parts[i] += fmt.Sprintf(" %q", tag)
+			}
+		}
+		return "struct{" + strings.Join(parts, ";") + "}"
+	case *types.Interface:
+		if T.NumMethods() == 0 {
+			return "interface{}"
+		}
+		if visited[T] {
+			return "interface{...}"
+		}
+		visited[T] = true
+		defer delete(visited, T)
+		parts := make([]string, T.NumMethods())
+		for i := range T.NumMethods() {
+			m := T.Method(i)
+			sig := m.Type().(*types.Signature)
+			parts[i] = m.Name() + b.canonicalSigKey(ctx, sig, visited)
+		}
+		return "interface{" + strings.Join(parts, ";") + "}"
+	case *types.Signature:
+		return "func" + b.canonicalSigKey(ctx, T, visited)
+	default:
+		return types.TypeString(T, nil)
+	}
+}
+
+func (b *Builder) canonicalSigKey(ctx context.Context, sig *types.Signature, visited map[types.Type]bool) string {
+	params := make([]string, sig.Params().Len())
+	for i := range sig.Params().Len() {
+		pt := b.canonicalTypeKeyImpl(ctx, sig.Params().At(i).Type(), visited)
+		if sig.Variadic() && i == sig.Params().Len()-1 {
+			pt = "..." + strings.TrimPrefix(pt, "[]")
+		}
+		params[i] = pt
+	}
+	results := make([]string, sig.Results().Len())
+	for i := range sig.Results().Len() {
+		results[i] = b.canonicalTypeKeyImpl(ctx, sig.Results().At(i).Type(), visited)
+	}
+	out := "(" + strings.Join(params, ",") + ")"
+	if len(results) == 1 {
+		out += " " + results[0]
+	} else if len(results) > 1 {
+		out += " (" + strings.Join(results, ",") + ")"
+	}
+	return out
 }
 
 func (b *Builder) createSignatureType(ctx context.Context, T *types.Signature) goir.FunctionType {
@@ -486,9 +775,13 @@ func (b *Builder) getStoredTypeImpl(ctx context.Context, T types.Type) mlir.Type
 func (b *Builder) exprTypeHasFlags(ctx context.Context, expr ast.Expr, flags ...types.BasicInfo) bool {
 	info := currentInfo(ctx)
 
-	// Look the type information about the input expression.
+	// Look the type information about the input expression, resolving type
+	// parameters in a generic function instance.
 	T := info.TypeOf(expr)
-	return typeHasFlags(T, flags...)
+	if typeMap := currentTypeMap(ctx); typeMap != nil && containsTypeParam(T) {
+		T = resolveTypeInTypeMap(T, typeMap)
+	}
+	return typeHasFlags(resolveType(ctx, T), flags...)
 }
 
 func typeHasFlags(T types.Type, flags ...types.BasicInfo) bool {
@@ -591,6 +884,8 @@ func baseStructTypeOf(T types.Type) *types.Struct {
 // arguments.
 func containsTypeParam(T types.Type) bool {
 	switch T := T.(type) {
+	case *types.Alias:
+		return containsTypeParam(types.Unalias(T))
 	case *types.TypeParam:
 		return true
 	case *types.Pointer:
@@ -603,6 +898,28 @@ func containsTypeParam(T types.Type) bool {
 		return containsTypeParam(T.Key()) || containsTypeParam(T.Elem())
 	case *types.Chan:
 		return containsTypeParam(T.Elem())
+	case *types.Struct:
+		for i := range T.NumFields() {
+			if containsTypeParam(T.Field(i).Type()) {
+				return true
+			}
+		}
+		return false
+	case *types.Interface:
+		for i := range T.NumMethods() {
+			sig := T.Method(i).Type().(*types.Signature)
+			for j := range sig.Params().Len() {
+				if containsTypeParam(sig.Params().At(j).Type()) {
+					return true
+				}
+			}
+			for j := range sig.Results().Len() {
+				if containsTypeParam(sig.Results().At(j).Type()) {
+					return true
+				}
+			}
+		}
+		return false
 	case *types.Named:
 		if ta := T.TypeArgs(); ta != nil {
 			for i := range ta.Len() {
@@ -613,6 +930,11 @@ func containsTypeParam(T types.Type) bool {
 		}
 		return false
 	case *types.Signature:
+		// Uninstantiated generic function/method signatures bind their own type
+		// parameters and cannot reference an enclosing function's type parameters.
+		if T.TypeParams().Len() > 0 || T.RecvTypeParams().Len() > 0 {
+			return false
+		}
 		for i := range T.Params().Len() {
 			if containsTypeParam(T.Params().At(i).Type()) {
 				return true
@@ -674,7 +996,8 @@ func isSigned(T mlir.TypeLike) bool {
 		return true
 	}
 
-	intT, ok := goir.AsIntegerType(T)
+	// Look through named types (type MyInt int).
+	intT, ok := goir.AsIntegerType(goir.GetBaseType(T))
 	if !ok {
 		panic("invalid type")
 	}
@@ -686,7 +1009,8 @@ func isUnsigned(T mlir.TypeLike) bool {
 		return true
 	}
 
-	intT, ok := goir.AsIntegerType(T)
+	// Look through named types (type MyInt int).
+	intT, ok := goir.AsIntegerType(goir.GetBaseType(T))
 	if !ok {
 		panic("invalid type")
 	}
@@ -711,20 +1035,22 @@ func isUintptr(T mlir.TypeLike) bool {
 // leaving the inner TypeParam unresolved (it will be resolved by getTypeImpl's
 // normal TypeParam handling on the next recursion).
 func resolveTypeInTypeMap(T types.Type, typeMap TypeParamMap) types.Type {
-	return resolveTypeInTypeMapImpl(T, typeMap, map[int]bool{})
+	return resolveTypeInTypeMapImpl(T, typeMap, map[*types.TypeParam]bool{})
 }
 
-func resolveTypeInTypeMapImpl(T types.Type, typeMap TypeParamMap, visited map[int]bool) types.Type {
+func resolveTypeInTypeMapImpl(T types.Type, typeMap TypeParamMap, visited map[*types.TypeParam]bool) types.Type {
 	switch T := T.(type) {
+	case *types.Alias:
+		return resolveTypeInTypeMapImpl(types.Unalias(T), typeMap, visited)
 	case *types.TypeParam:
-		if visited[T.Index()] {
+		if visited[T] {
 			// Cycle detected — leave this TypeParam unresolved to break it.
 			return T
 		}
-		if resolved := typeMap[T.Index()]; resolved != nil && resolved != T {
-			visited[T.Index()] = true
+		if resolved := typeMap.Lookup(T); resolved != nil && resolved != T {
+			visited[T] = true
 			result := resolveTypeInTypeMapImpl(resolved, typeMap, visited)
-			delete(visited, T.Index())
+			delete(visited, T)
 			return result
 		}
 		return T
@@ -759,6 +1085,120 @@ func resolveTypeInTypeMapImpl(T types.Type, typeMap TypeParamMap, visited map[in
 			return T
 		}
 		return types.NewChan(T.Dir(), elem)
+	case *types.Struct:
+		changed := false
+		fields := make([]*types.Var, T.NumFields())
+		tags := make([]string, T.NumFields())
+		for i := range T.NumFields() {
+			f := T.Field(i)
+			tags[i] = T.Tag(i)
+			ft := resolveTypeInTypeMapImpl(f.Type(), typeMap, visited)
+			if ft != f.Type() {
+				changed = true
+				fields[i] = types.NewField(f.Pos(), f.Pkg(), f.Name(), ft, f.Embedded())
+			} else {
+				fields[i] = f
+			}
+		}
+		if !changed {
+			return T
+		}
+		return types.NewStruct(fields, tags)
+	case *types.Interface:
+		if T.NumMethods() == 0 {
+			return T
+		}
+		changed := false
+		methods := make([]*types.Func, T.NumMethods())
+		for i := range T.NumMethods() {
+			m := T.Method(i)
+			sig := m.Type().(*types.Signature)
+			sigChanged := false
+			resolveTuple := func(tup *types.Tuple) *types.Tuple {
+				if tup == nil {
+					return nil
+				}
+				vars := make([]*types.Var, tup.Len())
+				tupChanged := false
+				for j := range tup.Len() {
+					v := tup.At(j)
+					vt := resolveTypeInTypeMapImpl(v.Type(), typeMap, visited)
+					if vt != v.Type() {
+						tupChanged = true
+						sigChanged = true
+						vars[j] = types.NewVar(v.Pos(), v.Pkg(), v.Name(), vt)
+					} else {
+						vars[j] = v
+					}
+				}
+				if !tupChanged {
+					return tup
+				}
+				return types.NewTuple(vars...)
+			}
+			params := resolveTuple(sig.Params())
+			results := resolveTuple(sig.Results())
+			if sigChanged {
+				changed = true
+				newSig := types.NewSignatureType(nil, nil, nil, params, results, sig.Variadic())
+				methods[i] = types.NewFunc(m.Pos(), m.Pkg(), m.Name(), newSig)
+			} else {
+				// Re-bind with nil receiver so NewInterfaceType attaches the new interface.
+				newSig := types.NewSignatureType(nil, nil, nil, sig.Params(), sig.Results(), sig.Variadic())
+				methods[i] = types.NewFunc(m.Pos(), m.Pkg(), m.Name(), newSig)
+			}
+		}
+		if !changed {
+			return T
+		}
+		iface := types.NewInterfaceType(methods, nil)
+		iface.Complete()
+		return iface
+	case *types.Signature:
+		// Uninstantiated generic function/method signatures bind their own type
+		// parameters and must not have them rewritten by an enclosing typeMap.
+		if T.TypeParams().Len() > 0 || T.RecvTypeParams().Len() > 0 {
+			return T
+		}
+		changed := false
+		var recv *types.Var
+		if r := T.Recv(); r != nil {
+			rt := resolveTypeInTypeMapImpl(r.Type(), typeMap, visited)
+			if rt != r.Type() {
+				changed = true
+				recv = types.NewVar(r.Pos(), r.Pkg(), r.Name(), rt)
+			} else {
+				recv = r
+			}
+		}
+		resolveTuple := func(tup *types.Tuple) *types.Tuple {
+			if tup == nil {
+				return nil
+			}
+			vars := make([]*types.Var, tup.Len())
+			tupChanged := false
+			for i := range tup.Len() {
+				v := tup.At(i)
+				vt := resolveTypeInTypeMapImpl(v.Type(), typeMap, visited)
+				if vt != v.Type() {
+					tupChanged = true
+					changed = true
+					vars[i] = types.NewVar(v.Pos(), v.Pkg(), v.Name(), vt)
+				} else {
+					vars[i] = v
+				}
+			}
+			if !tupChanged {
+				return tup
+			}
+			return types.NewTuple(vars...)
+		}
+		params := resolveTuple(T.Params())
+		results := resolveTuple(T.Results())
+		if !changed {
+			return T
+		}
+		return types.NewSignatureType(recv, nil, nil, params, results, T.Variadic())
 	case *types.Named:
 		typeArgs := T.TypeArgs()
 		if typeArgs == nil || typeArgs.Len() == 0 {
@@ -789,7 +1229,7 @@ func resolveType(ctx context.Context, T types.Type) types.Type {
 	if typeParam, ok := T.(*types.TypeParam); ok {
 		typeMap := currentTypeMap(ctx)
 		if typeMap != nil {
-			if resolvedT, ok := typeMap[typeParam.Index()]; ok {
+			if resolvedT := typeMap.Lookup(typeParam); resolvedT != nil {
 				return resolvedT
 			}
 		}

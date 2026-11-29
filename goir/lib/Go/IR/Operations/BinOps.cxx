@@ -296,6 +296,18 @@ OpFoldResult CmpStringOp::fold(FoldAdaptor adaptor)
     case CmpPredicate::ne:
       value = lhs.getValue() != rhs.getValue();
       break;
+    case CmpPredicate::lt:
+      value = lhs.getValue() < rhs.getValue();
+      break;
+    case CmpPredicate::le:
+      value = lhs.getValue() <= rhs.getValue();
+      break;
+    case CmpPredicate::gt:
+      value = lhs.getValue() > rhs.getValue();
+      break;
+    case CmpPredicate::ge:
+      value = lhs.getValue() >= rhs.getValue();
+      break;
   }
   return mlir::BoolAttr::get(getContext(), value);
 }

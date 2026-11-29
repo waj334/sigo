@@ -134,7 +134,7 @@ std::optional<resultT> getOrFold(opT op, adaptorT adaptor, const size_t index)
 
   // Validate receiver type.
   size_t operandIdx = 0;
-  if (Fn.hasReceiver())
+  if (Fn.hasReceiver() && hasSym)
   {
     auto got = this->getCalleeOperands()[0].getType();
     auto expected = Fn.getReceiver();
@@ -251,7 +251,7 @@ std::optional<resultT> getOrFold(opT op, adaptorT adaptor, const size_t index)
 
   // Validate receiver type.
   size_t operandIdx = 0;
-  if (Fn.hasReceiver())
+  if (Fn.hasReceiver() && hasSym)
   {
     auto got = this->getCalleeOperands()[0].getType();
     auto expected = Fn.getReceiver();

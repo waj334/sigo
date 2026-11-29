@@ -37,10 +37,11 @@ func (b *Builder) emitSelectStatement(ctx context.Context, stmt *ast.SelectStmt)
 			send := false
 			switch stmt := clause.Comm.(type) {
 			case *ast.AssignStmt:
-				chanExpr = stmt.Rhs[0].(*ast.UnaryExpr).X
+				// x := <-ch, or x := (<-ch).
+				chanExpr = ast.Unparen(stmt.Rhs[0]).(*ast.UnaryExpr).X
 				value = b.emitExpr(ctx, chanExpr)[0]
 			case *ast.ExprStmt:
-				chanExpr = stmt.X.(*ast.UnaryExpr).X
+				chanExpr = ast.Unparen(stmt.X).(*ast.UnaryExpr).X
 				value = b.emitExpr(ctx, chanExpr)[0]
 			case *ast.SendStmt:
 				chanExpr = stmt.Chan
@@ -51,7 +52,9 @@ func (b *Builder) emitSelectStatement(ctx context.Context, stmt *ast.SelectStmt)
 			// All channel directions are identical at runtime. If the channel
 			// is directional, bitcast it to the bidirectional (SendRecv) type
 			// so the variadic channel array has a uniform element type.
-			if chanT, ok := b.typeOf(ctx, chanExpr).Underlying().(*types.Chan); ok && chanT.Dir() != types.SendRecv {
+			// The same applies to named channel types.
+			_, isNamed := types.Unalias(b.typeOf(ctx, chanExpr)).(*types.Named)
+			if chanT, ok := b.typeOf(ctx, chanExpr).Underlying().(*types.Chan); ok && (chanT.Dir() != types.SendRecv || isNamed) {
 				sendRecvT := b.GetType(ctx, types.NewChan(types.SendRecv, chanT.Elem()))
 				value = b.bitcastTo(ctx, value, sendRecvT, b.location(ctx, chanExpr.Pos()))
 			}
@@ -73,9 +76,7 @@ func (b *Builder) emitSelectStatement(ctx context.Context, stmt *ast.SelectStmt)
 			}
 
 			// Emit the body block statements.
-			for _, stmt := range clause.Body {
-				b.emitStmt(ctx, stmt)
-			}
+			b.emitStatements(ctx, clause.Body)
 
 			if !blockHasTerminator(currentBlock(ctx)) {
 				// Branch to the successor block.
@@ -110,14 +111,15 @@ func (b *Builder) emitSelectStatement(ctx context.Context, stmt *ast.SelectStmt)
 func (b *Builder) emitReceiveExpression(ctx context.Context, expr *ast.UnaryExpr) []mlir.ValueLike {
 	loc := b.location(ctx, expr.Pos())
 
-	// Get the channel type.
-	chanType := b.typeOf(ctx, expr.X).(*types.Chan)
+	// Get the channel type (the underlying type of a named channel type or
+	// type parameter).
+	chanType := b.chanTypeOf(ctx, expr.X)
 
 	// Get the element type of the channel.
 	elementType := b.GetStoredType(ctx, chanType.Elem())
 
-	// Evaluate the channel over which the value will be sent.
-	channel := b.emitExpr(ctx, expr.X)[0]
+	// Evaluate the channel over which the value will be received.
+	channel := b.emitChanValue(ctx, expr.X, chanType, loc)
 
 	var resultT []mlir.TypeLike
 	resultType := b.typeOf(ctx, expr)
@@ -137,10 +139,12 @@ func (b *Builder) emitSendStatement(ctx context.Context, stmt *ast.SendStmt) {
 	loc := b.location(ctx, stmt.Pos())
 
 	// Evaluate the channel over which the value will be sent.
-	channel := b.emitExpr(ctx, stmt.Chan)[0]
+	chanType := b.chanTypeOf(ctx, stmt.Chan)
+	channel := b.emitChanValue(ctx, stmt.Chan, chanType, loc)
 
-	// Evaluate the value to send.
+	// Evaluate the value to send as the channel's element type.
 	value := b.emitExpr(ctx, stmt.Value)[0]
+	value = b.emitAssignableValue(ctx, chanType.Elem(), b.typeOf(ctx, stmt.Value), value, loc)
 
 	// Emit the channel send operation.
 	op := goir.NewChanSendOp(b.ctx, channel, value, loc)
@@ -152,7 +156,7 @@ func (b *Builder) emitChanRange(ctx context.Context, stmt *ast.RangeStmt) {
 	endLocation := b.location(ctx, stmt.End())
 	tokLocation := b.location(ctx, stmt.TokPos)
 
-	chanType := b.typeOf(ctx, stmt.X).(*types.Chan)
+	chanType := b.rangeOperandType(ctx, stmt).(*types.Chan)
 	elementT := b.GetStoredType(ctx, chanType.Elem())
 
 	// Create the exit block where execution will continue following the range statement.
@@ -168,7 +172,9 @@ func (b *Builder) emitChanRange(ctx context.Context, stmt *ast.RangeStmt) {
 	// Evaluate the chan value that will be iterated over.
 	X := b.emitExpr(ctx, stmt.X)[0]
 
-	elementVar := b.valueOf(ctx, stmt.Value)
+	// A channel range has at most one iteration variable, in the key
+	// position: for v := range ch.
+	elementVar := b.valueOf(ctx, stmt.Key)
 
 	// Branch to the condition block from the current block.
 	brOp := goir.NewBranchOperation(b.ctx, rangeBlock, nil, location)
@@ -191,12 +197,12 @@ func (b *Builder) emitChanRange(ctx context.Context, stmt *ast.RangeStmt) {
 		// Any continue statement should branch to the condition block.
 		ctx = newContextWithPredecessorBlock(ctx, rangeBlock, nil)
 
-		if stmt.Tok == token.DEFINE && stmt.Value != nil {
-			ident := stmt.Value.(*ast.Ident)
+		if stmt.Tok == token.DEFINE && stmt.Key != nil {
+			ident := stmt.Key.(*ast.Ident)
 			if identIsValid(ident) {
 				// A copy should be emitted into this block. Heap escape analysis should handle converting the stack
 				// allocation to a heap allocation in the event that the loop variable escapes the current scope.
-				copyAddr := b.emitNamedAlloca(ctx, ident.Name, elementT, chanType.Elem(), b.location(ctx, stmt.Value.Pos()))
+				copyAddr := b.emitNamedAlloca(ctx, ident.Name, elementT, chanType.Elem(), b.location(ctx, stmt.Key.Pos()))
 				elementVar = b.NewTempValue(copyAddr)
 				b.setAddr(ctx, ident, elementVar)
 			}
@@ -220,4 +226,24 @@ func (b *Builder) emitChanRange(ctx context.Context, stmt *ast.RangeStmt) {
 	// Continue emission in the successor block.
 	appendBlock(ctx, exitBlock)
 	setCurrentBlock(ctx, exitBlock)
+}
+
+// chanTypeOf returns the channel type of expr, looking through named channel
+// types and type parameters.
+func (b *Builder) chanTypeOf(ctx context.Context, expr ast.Expr) *types.Chan {
+	T := b.typeOf(ctx, expr)
+	if typeMap := currentTypeMap(ctx); typeMap != nil && containsTypeParam(T) {
+		T = resolveTypeInTypeMap(T, typeMap)
+	}
+	return baseType(resolveType(ctx, T)).(*types.Chan)
+}
+
+// emitChanValue evaluates the channel expression expr as a value of its
+// underlying (unnamed) channel type chanType, which channel operations take.
+func (b *Builder) emitChanValue(ctx context.Context, expr ast.Expr, chanType *types.Chan, location mlir.LocationLike) mlir.Value {
+	channel := b.emitExpr(ctx, expr)[0].AsValue()
+	if _, named := types.Unalias(b.typeOf(ctx, expr)).(*types.Named); named {
+		channel = b.bitcastTo(ctx, channel, b.GetStoredType(ctx, chanType), location)
+	}
+	return channel
 }

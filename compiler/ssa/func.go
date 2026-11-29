@@ -256,7 +256,13 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 		// up later. The ast.LabeledStmt will actually append them to the current region at the appropriate time.
 		labeledBlocks := map[string]mlir.Block{}
 		ast.Inspect(data.body, func(node ast.Node) bool {
+			if _, isFuncLit := node.(*ast.FuncLit); isFuncLit {
+				return false
+			}
 			if stmt, ok := node.(*ast.LabeledStmt); ok {
+				if stmt.Label.Name == "_" {
+					return true
+				}
 				labeledBlock := mlir.NewBlock(nil, nil)
 				labeledBlocks[stmt.Label.Name] = labeledBlock
 
@@ -413,11 +419,6 @@ func (b *Builder) createFuncInstance(ctx context.Context, signature *types.Signa
 		if match {
 			return instanceData
 		}
-	}
-
-	targs := make([]types.Type, len(typeMap))
-	for index, typ := range typeMap {
-		targs[index] = typ
 	}
 
 	// Create the function data for this instance.

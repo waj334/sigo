@@ -250,7 +250,7 @@ endif
 #   make test-lang-update             # refresh langtest/baseline-lower.tsv + PARITY-lower.md
 #   make test-lang-run-update         # refresh langtest/baseline-run.tsv + PARITY-run.md
 #
-# Options: SUITE=ken,chan  FILTER=closure  JOBS=8  LANG_ARGS="-lang-v ..."
+# Options: SUITE=ken,chan  FILTER=closure  LIST=tests.txt  JOBS=8  LANG_ARGS="-lang-v ..."
 # Tests are read from $(go env GOROOT)/test (override: GO_TEST_DIR=...).
 # The run stage needs bin/sigoc, qemu-system-arm (or QEMU_SYSTEM_ARM=...) and
 # the chip checkout at ../chip (or SIGO_CHIP_DIR=...).
@@ -260,11 +260,13 @@ SUITE       ?=
 FILTER      ?=
 JOBS        ?= 0
 GO_TEST_DIR ?=
+LIST        ?=
 LANG_ARGS   ?=
 
 define run-lang
 	cd ./compiler/ssa && $(ABS_SSA_TEST_EXE) -test.run='^TestGoLanguageSuite$$' -test.timeout=0 -lang \
 		-lang-stage=$(1) -lang-suite=$(SUITE) -lang-filter=$(FILTER) -lang-jobs=$(JOBS) \
+		$(if $(LIST),-lang-list=$(abspath $(LIST))) \
 		$(if $(GO_TEST_DIR),-lang-dir=$(GO_TEST_DIR)) $(2) $(LANG_ARGS)
 endef
 

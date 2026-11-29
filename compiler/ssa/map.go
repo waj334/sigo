@@ -15,7 +15,7 @@ func (b *Builder) emitMapRange(ctx context.Context, stmt *ast.RangeStmt) {
 	endLocation := b.location(ctx, stmt.End())
 	tokLocation := b.location(ctx, stmt.TokPos)
 
-	mapType := b.typeOf(ctx, stmt.X).(*types.Map)
+	mapType := b.rangeOperandType(ctx, stmt).(*types.Map)
 	keyT := b.GetStoredType(ctx, mapType.Key())
 	elementT := b.GetStoredType(ctx, mapType.Elem())
 

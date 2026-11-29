@@ -142,28 +142,33 @@ func (b *Builder) emitExpressionSwitchStatement(ctx context.Context, stmt *ast.S
 			value := b.emitExpr(ctx, expr)[0]
 
 			if tagValue != nil {
-				// Emit a comparison the result of the clause expression and the tag value.
-				// Use the tag type to determine the comparison kind, since the case expression
-				// may have a different (more specific) type than the tag.
-				T := b.typeOf(ctx, stmt.Tag)
-				switch {
-				case typeHasFlags(T, types.IsBoolean), typeHasFlags(T, types.IsInteger):
-					value = b.emitIntegerCompare(ctx, token.EQL, value, tagValue, location)
-				case typeHasFlags(T, types.IsFloat):
-					value = b.emitFloatCompare(ctx, token.EQL, value, tagValue, location)
-				case typeHasFlags(T, types.IsComplex):
-					value = b.emitComplexCompare(ctx, token.EQL, value, tagValue, location)
-				case typeHasFlags(T, types.IsString):
-					value = b.emitStringCompare(ctx, token.EQL, value, tagValue, location)
-				case isPointer(T):
-					value = b.emitPointerCompare(ctx, token.EQL, value, tagValue, location)
-				case typeIs[*types.Interface](T):
-					value = b.emitInterfaceCompare(ctx, token.EQL, value, tagValue, location)
-				case typeIs[*types.Struct](T):
-					value = b.emitStructCompare(ctx, token.EQL, value, tagValue, baseType(T).(*types.Struct), location)
-				default:
-					panic("unhandled switch comparison operand type")
+				// Compare the clause value with the tag value. Either may be
+				// an interface while the other is not (switch x { case 1: }
+				// with x of type any): compare as the interface type.
+				T := resolveType(ctx, b.typeOf(ctx, stmt.Tag))
+				caseT := resolveType(ctx, b.typeOf(ctx, expr))
+				tag := tagValue
+				if isNil(caseT) {
+					// case nil: also for maps, slices and funcs, which are
+					// only comparable to nil.
+					value = b.emitIsNil(ctx, T, tag, location)
+				} else {
+					switch {
+					case types.IsInterface(T) && !types.IsInterface(caseT):
+						value = b.emitInterfaceValue(ctx, T, caseT, value, location)
+					case !types.IsInterface(T) && types.IsInterface(caseT):
+						tag = b.emitInterfaceValue(ctx, caseT, T, tagValue, location)
+						T = caseT
+					}
+					value = b.emitEqual(ctx, T, value, tag, location)
 				}
+			} else if caseT := resolveType(ctx, b.typeOf(ctx, expr)); types.IsInterface(caseT) {
+				// A switch without a tag compares each case with true; an
+				// interface-typed case (case i: with i of type any) is
+				// compared as an interface.
+				boolT := types.Typ[types.Bool]
+				trueValue := b.emitInterfaceValue(ctx, caseT, boolT, b.emitConstBool(ctx, true, b.GetStoredType(ctx, boolT), location), location)
+				value = b.emitEqual(ctx, caseT, value, trueValue, location)
 			}
 
 			// Conditionally branch to the respective clause body block (EXPR = true) or the next clause condition block
@@ -322,19 +327,32 @@ func (b *Builder) emitForStatement(ctx context.Context, stmt *ast.ForStmt) {
 	setCurrentBlock(ctx, exitBlock)
 }
 
-func (b *Builder) emitRangeStatement(ctx context.Context, stmt *ast.RangeStmt) {
+// rangeOperandType returns the underlying type of a range statement's operand,
+// with type parameters resolved, so that ranging over named types (type S
+// []int) and type parameters (S ~[]E) behaves like ranging over their
+// underlying types.
+func (b *Builder) rangeOperandType(ctx context.Context, stmt *ast.RangeStmt) types.Type {
 	T := b.typeOf(ctx, stmt.X)
+	if typeMap := currentTypeMap(ctx); typeMap != nil && containsTypeParam(T) {
+		T = resolveTypeInTypeMap(T, typeMap)
+	}
+	return baseType(resolveType(ctx, T))
+}
+
+func (b *Builder) emitRangeStatement(ctx context.Context, stmt *ast.RangeStmt) {
+	T := b.rangeOperandType(ctx, stmt)
 	switch T := T.(type) {
 	case *types.Array:
 		b.emitArrayRange(ctx, stmt)
 	case *types.Pointer:
-		if _, ok := T.Elem().(*types.Array); ok {
+		if _, ok := baseType(T.Elem()).(*types.Array); ok {
 			b.emitArrayRange(ctx, stmt)
 		} else {
 			panic("unhandled range type: " + T.String())
 		}
 	case *types.Basic:
-		if T.Kind() == types.String {
+		// Includes untyped string and integer constants (range "abc").
+		if typeHasFlags(T, types.IsString) {
 			b.emitStringRange(ctx, stmt)
 		} else {
 			b.emitIntRange(ctx, stmt)
@@ -357,7 +375,15 @@ func (b *Builder) emitIntRange(ctx context.Context, stmt *ast.RangeStmt) {
 	endLocation := b.location(ctx, stmt.End())
 	tokLocation := b.location(ctx, stmt.TokPos)
 
-	elementType := b.typeOf(ctx, stmt.X).(*types.Basic)
+	// The loop variable has the operand's type; an untyped constant operand
+	// (range 10) takes the type of the key variable, or int.
+	elementType := resolveType(ctx, b.typeOf(ctx, stmt.X))
+	if typeHasFlags(elementType, types.IsUntyped) {
+		elementType = types.Typ[types.Int]
+		if keyType := b.typeOf(ctx, stmt.Key); keyType != nil && !typeHasFlags(keyType, types.IsUntyped) {
+			elementType = keyType
+		}
+	}
 	elementT := b.GetStoredType(ctx, elementType)
 
 	// Create the exit block where execution will continue following the range statement.
@@ -541,6 +567,7 @@ func (b *Builder) emitTypeSwitchStatement(ctx context.Context, stmt *ast.TypeSwi
 
 			scope := currentInfo(ctx).Scopes[clause]
 			ctx := newContextWithScope(ctx, b.scopeAttr(scope, currentScope(ctx)))
+			ctx = newContextWithSuccessorBlock(ctx, successor, nil)
 
 			// Emit the body block statements.
 			b.emitStatements(ctx, clause.Body)

@@ -10,9 +10,6 @@ type _string struct {
 	len   int
 }
 
-//sigo:extern strncmp strncmp
-func strncmp(str1, str2 unsafe.Pointer, size uintptr) int
-
 func stringLen(s _string) int {
 	return s.len
 }
@@ -47,7 +44,31 @@ func stringCompare(lhs, rhs _string) bool {
 	if lhs.len != rhs.len {
 		return false
 	}
-	return strncmp(lhs.array, rhs.array, uintptr(lhs.len)) == 0
+	// memcmp, not strncmp: Go strings may contain NUL bytes.
+	return memcmp(lhs.array, rhs.array, uintptr(lhs.len)) == 0
+}
+
+// stringCmp compares two strings lexically by bytes and returns -1, 0 or +1.
+// It implements the <, <=, > and >= operators on strings.
+//
+//go:export stringCmp runtime.stringCmp
+func stringCmp(lhs, rhs string) int {
+	n := min(len(lhs), len(rhs))
+	if n > 0 {
+		if c := memcmp(unsafe.Pointer(unsafe.StringData(lhs)), unsafe.Pointer(unsafe.StringData(rhs)), uintptr(n)); c != 0 {
+			if c < 0 {
+				return -1
+			}
+			return 1
+		}
+	}
+	switch {
+	case len(lhs) < len(rhs):
+		return -1
+	case len(lhs) > len(rhs):
+		return 1
+	}
+	return 0
 }
 
 type _stringIterator struct {
