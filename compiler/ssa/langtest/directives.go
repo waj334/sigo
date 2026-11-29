@@ -308,9 +308,11 @@ type ExpectedError struct {
 	Raw      string
 }
 
+// These match cmd/internal/testdir exactly: the pattern between double
+// quotes is used raw (no unescaping, no escaped quotes).
 var (
-	errorCommentRe = regexp.MustCompile(`//\s*(?:GC_)?ERROR\s+(.*)$`)
-	quotedStringRe = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"`)
+	errorCommentRe = regexp.MustCompile(`// (?:GC_)?ERROR (.*)`)
+	quotedStringRe = regexp.MustCompile(`"([^"]*)"`)
 	lineMacroRe    = regexp.MustCompile(`LINE([+-]\d+)?`)
 )
 
@@ -339,7 +341,7 @@ func ParseExpectedErrors(filename string, src []byte) ([]ExpectedError, error) {
 		lineNum := idx + 1
 		var patterns []*regexp.Regexp
 		for _, qm := range matches {
-			pat := unescapeQuoted(qm[1])
+			pat := qm[1]
 			pat = lineMacroRe.ReplaceAllStringFunc(pat, func(tok string) string {
 				n := lineNum
 				if len(tok) > 4 {
@@ -394,22 +396,4 @@ func itoa(n int) string {
 		buf[i] = '-'
 	}
 	return string(buf[i:])
-}
-
-func unescapeQuoted(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) {
-			next := s[i+1]
-			switch next {
-			case '"', '\\':
-				b.WriteByte(next)
-				i++
-				continue
-			}
-		}
-		b.WriteByte(s[i])
-	}
-	return b.String()
 }

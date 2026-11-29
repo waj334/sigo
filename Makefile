@@ -121,6 +121,7 @@ GO_COMPILER_SSA_SRCS 		:= $(wildcard $(ROOT_DIR)/compiler/ssa/*.go) \
 							   $(wildcard $(ROOT_DIR)/compiler/ssa/langtest/*.go) \
 							   $(wildcard $(ROOT_DIR)/compiler/pipeline/*.go) \
 							   $(wildcard $(ROOT_DIR)/compiler/check/*.go) \
+							   $(wildcard $(ROOT_DIR)/compiler/diag/*.go) \
 							   $(wildcard $(ROOT_DIR)/internal/goroot/*.go)
 GO_CMD_SIGOC_SRCS    		:= $(wildcard $(ROOT_DIR)/cmd/sigoc/*.go)
 GO_SRCS 					:= $(GO_BUILDER_SRCS) $(GO_COMPILER_SSA_SRCS) $(GO_CMD_SIGOC_SRCS)
@@ -237,7 +238,7 @@ ifeq ($(DEBUG),1)
 else
 	cd ./compiler/ssa && PATH="$(GOIR_INSTALL_DIR)/bin:$(LLVM_PREFIX)/bin:$(PATH)" $(ABS_SSA_TEST_EXE) -tests=$(TESTS)
 endif
-	go test ./compiler/ssa/langtest
+	go test ./compiler/ssa/langtest ./compiler/diag
 
 # ----------------------------------------------------------------------------
 # Go language parity suite ($GOROOT/test)

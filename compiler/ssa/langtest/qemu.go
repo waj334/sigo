@@ -205,8 +205,15 @@ func (q *QEMURunner) writeModule(tc TestCase, dir string) error {
 		}
 	} else {
 		files = []string{tc.AbsPath}
+		// Further files of the package listed on the directive line.
+		for _, flag := range tc.Directive.Flags {
+			if strings.HasSuffix(flag, ".go") && !strings.HasPrefix(flag, "-") {
+				files = append(files, filepath.Join(filepath.Dir(tc.AbsPath), flag))
+			}
+		}
 	}
 
+	pkgDirs := map[string]string{}
 	for _, f := range files {
 		if d, err := ParseDirectiveFile(f); err == nil && d.SkipReason == "buildtag" {
 			continue
@@ -220,9 +227,13 @@ func (q *QEMURunner) writeModule(tc TestCase, dir string) error {
 			return err
 		}
 		src = relImportRe.ReplaceAll(src, []byte(`"langtest/$1"`))
+		// A non-main package is imported by its first file's name ("./a").
 		dst := dir
 		if name != "main" {
-			dst = filepath.Join(dir, name)
+			if _, ok := pkgDirs[name]; !ok {
+				pkgDirs[name] = strings.TrimSuffix(filepath.Base(f), ".go")
+			}
+			dst = filepath.Join(dir, pkgDirs[name])
 			if err := os.MkdirAll(dst, 0o755); err != nil {
 				return err
 			}

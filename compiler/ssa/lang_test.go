@@ -11,6 +11,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/scanner"
+	"go/token"
 	"go/types"
 	"io"
 	"os"
@@ -30,6 +31,7 @@ import (
 
 	"pkg.si-go.dev/go-mlir/mlir"
 	"pkg.si-go.dev/sigo/compiler/check"
+	"pkg.si-go.dev/sigo/compiler/diag"
 	"pkg.si-go.dev/sigo/compiler/pipeline"
 	"pkg.si-go.dev/sigo/compiler/ssa/langtest"
 	"pkg.si-go.dev/sigo/goir/binding/goir"
@@ -633,6 +635,7 @@ func TestGoLanguageWorker(t *testing.T) {
 // of a <name>.dir directory).
 type langPkg struct {
 	name    string
+	stem    string // first file name without .go; the package's import name
 	path    string
 	files   []string
 	syntax  []*ast.File
@@ -643,7 +646,8 @@ type langPkg struct {
 type langError struct {
 	file string // base file name
 	line int
-	msg  string
+	msg  string // in gc's wording
+	raw  string // as reported by go/parser or go/types
 }
 
 func (e langError) String() string { return fmt.Sprintf("%s:%d: %s", e.file, e.line, e.msg) }
@@ -694,10 +698,18 @@ func runLangCase(env *stdlibEnv, tc langtest.TestCase, stage langtest.Stage, pro
 				var list scanner.ErrorList
 				if errors.As(err, &list) {
 					for _, e := range list {
-						p.errors = append(p.errors, langError{filepath.Base(e.Pos.Filename), e.Pos.Line, e.Msg})
+						if len(list) > 1 && diag.IsCascade(e.Msg) {
+							// gc does not report go/parser's follow-on
+							// errors.
+							continue
+						}
+						p.errors = append(p.errors, langError{filepath.Base(e.Pos.Filename), e.Pos.Line, translateDiag(e.Msg, e.Pos), e.Msg})
+						if diag.StopsParsing(e.Msg) {
+							break
+						}
 					}
 				} else {
-					p.errors = append(p.errors, langError{filepath.Base(f), 0, err.Error()})
+					p.errors = append(p.errors, langError{filepath.Base(f), 0, err.Error(), err.Error()})
 				}
 			}
 			if file != nil {
@@ -719,6 +731,10 @@ func runLangCase(env *stdlibEnv, tc langtest.TestCase, stage langtest.Stage, pro
 	setStep(langtest.StepTypecheck)
 	local := map[string]*packages.Package{}
 	for _, p := range pkgs {
+		if hasBlockingParseErrors(p.errors) {
+			// Like gc, do not type-check a package with syntax errors.
+			continue
+		}
 		var missing string
 		onError := func(err error) {
 			var te types.Error
@@ -732,10 +748,18 @@ func runLangCase(env *stdlibEnv, tc langtest.TestCase, stage langtest.Stage, pro
 						missing = m[1]
 					}
 				}
-				p.errors = append(p.errors, langError{filepath.Base(pos.Filename), pos.Line, te.Msg})
+				// go/types reports related details ("\tprevious case at ...",
+				// "\tother declaration of x") as separate errors; gc prints
+				// them as part of the error they belong to.
+				if strings.HasPrefix(te.Msg, "\t") && len(p.errors) > 0 {
+					last := &p.errors[len(p.errors)-1]
+					last.msg += "\n" + te.Msg
+					return
+				}
+				p.errors = append(p.errors, langError{filepath.Base(pos.Filename), pos.Line, translateDiag(te.Msg, pos), te.Msg})
 				return
 			}
-			p.errors = append(p.errors, langError{"", 0, err.Error()})
+			p.errors = append(p.errors, langError{"", 0, err.Error(), err.Error()})
 		}
 		checked, _ := env.checkPackageFiles(p.path, p.syntax, local, onError)
 		if missing != "" {
@@ -744,9 +768,42 @@ func runLangCase(env *stdlibEnv, tc langtest.TestCase, stage langtest.Stage, pro
 		if checked != nil {
 			p.checked = checked
 			local[p.path] = checked
-			local["./"+p.name] = checked
-			if p.name != "main" {
-				local[p.name] = checked
+			local["./"+p.stem] = checked
+			if !env.HasPackage(p.stem) {
+				// A bare import of a test package; it must not shadow a
+				// real package of the same name (./io next to "io").
+				local[p.stem] = checked
+			}
+		}
+	}
+
+	// gc does not report an unused label that an invalid break, continue or
+	// goto refers to.
+	for _, p := range pkgs {
+		msgs := make([]string, len(p.errors))
+		for i, e := range p.errors {
+			msgs[i] = e.msg
+		}
+		kept := p.errors[:0]
+		for _, e := range p.errors {
+			if !diag.RedundantLabelError(e.msg, msgs) {
+				kept = append(kept, e)
+			}
+		}
+		p.errors = kept
+	}
+
+	// Tests that depend on run-time stack introspection, which SiGo only
+	// stubs (no symbol or unwind tables on the target), are unsupported.
+	if !errorCheck {
+		for _, p := range pkgs {
+			if p.checked == nil {
+				continue
+			}
+			for _, obj := range p.checked.TypesInfo.Uses {
+				if obj.Pkg() != nil && obj.Pkg().Path() == "runtime" && unsupportedRuntimeAPIs[obj.Name()] {
+					return skipResult(tc, "unsupported:runtime_introspection"), false
+				}
 			}
 		}
 	}
@@ -758,8 +815,14 @@ func runLangCase(env *stdlibEnv, tc langtest.TestCase, stage langtest.Stage, pro
 			continue
 		}
 		for _, f := range p.syntax {
-			if err := check.CheckAST(env.fset, p.checked.Types, f, p.checked.TypesInfo); err != nil {
-				p.errors = append(p.errors, langError{filepath.Base(env.fset.Position(f.Pos()).Filename), 0, err.Error()})
+			for _, err := range unjoin(check.CheckAST(env.fset, p.checked.Types, f, p.checked.TypesInfo, env.sizes)) {
+				var te types.Error
+				if errors.As(err, &te) {
+					pos := te.Fset.Position(te.Pos)
+					p.errors = append(p.errors, langError{filepath.Base(pos.Filename), pos.Line, te.Msg, te.Msg})
+					continue
+				}
+				p.errors = append(p.errors, langError{filepath.Base(env.fset.Position(f.Pos()).Filename), 0, err.Error(), err.Error()})
 			}
 		}
 	}
@@ -781,6 +844,10 @@ func runLangCase(env *stdlibEnv, tc langtest.TestCase, stage langtest.Stage, pro
 
 	for _, p := range pkgs {
 		if len(p.errors) > 0 {
+			if allOverflowErrors(p.errors) {
+				// The test assumes a 64-bit int; SiGo's targets are 32-bit.
+				return skipResult(tc, "int_size"), false
+			}
 			step = langtest.StepTypecheck
 			return fail("", joinLangErrors(p.errors)), false
 		}
@@ -847,6 +914,18 @@ func runLangCase(env *stdlibEnv, tc langtest.TestCase, stage langtest.Stage, pro
 	return pass(), false
 }
 
+// unsupportedRuntimeAPIs are the runtime stack-introspection functions SiGo
+// stubs; tests using them are classified as unsupported.
+var unsupportedRuntimeAPIs = map[string]bool{
+	"Caller":        true,
+	"Callers":       true,
+	"CallersFrames": true,
+	"FuncForPC":     true,
+	"Stack":         true,
+	"Breakpoint":    true,
+	"MemProfile":    true,
+}
+
 var missingPkgRe = regexp.MustCompile(`package (\S+) is not in SiGo stdlib`)
 
 // isLocalTestImport reports whether path names one of the test's own packages.
@@ -855,7 +934,7 @@ func isLocalTestImport(path string, pkgs []*langPkg) bool {
 		return true
 	}
 	for _, p := range pkgs {
-		if path == p.name || path == p.path {
+		if path == p.stem || path == p.path {
 			return true
 		}
 	}
@@ -867,9 +946,23 @@ func langTestPackages(tc langtest.TestCase) ([]*langPkg, error) {
 	if !tc.Directive.Action.IsDirAction() {
 		name, err := langtest.PackageName(tc.AbsPath)
 		if err != nil {
-			return nil, err
+			if !tc.Directive.Action.IsErrorCheck() {
+				return nil, err
+			}
+			// A missing or malformed package clause is what some errorcheck
+			// tests check; let the parser report it.
+			name = "p"
 		}
-		return []*langPkg{{name: name, path: langPkgPath(name), files: []string{tc.AbsPath}}}, nil
+		// Further source files of the package may be listed on the
+		// directive line: // run cmplxdivide1.go.
+		files := []string{tc.AbsPath}
+		for _, flag := range tc.Directive.Flags {
+			if strings.HasSuffix(flag, ".go") && !strings.HasPrefix(flag, "-") {
+				files = append(files, filepath.Join(filepath.Dir(tc.AbsPath), flag))
+			}
+		}
+		stem := strings.TrimSuffix(filepath.Base(tc.AbsPath), ".go")
+		return []*langPkg{{name: name, stem: stem, path: langPkgPath(name, stem), files: files}}, nil
 	}
 	if tc.DirPath == "" {
 		return nil, fmt.Errorf("missing %s.dir directory", strings.TrimSuffix(tc.RelPath, ".go"))
@@ -900,7 +993,11 @@ func langTestPackages(tc langtest.TestCase) ([]*langPkg, error) {
 		}
 		p, ok := byName[name]
 		if singleFile || !ok {
-			p = &langPkg{name: name, path: langPkgPath(name)}
+			// Like cmd/internal/testdir, a package of a .dir test is
+			// imported by its first file's name ("./a" is test/a) whatever
+			// its package clause says.
+			stem := strings.TrimSuffix(e.Name(), ".go")
+			p = &langPkg{name: name, stem: stem, path: langPkgPath(name, stem)}
 			byName[name] = p
 			pkgs = append(pkgs, p)
 		}
@@ -912,14 +1009,59 @@ func langTestPackages(tc langtest.TestCase) ([]*langPkg, error) {
 	return pkgs, nil
 }
 
-// langPkgPath maps a test package name to its import path. Non-main packages
-// live under "test/" (like cmd/compile's -D test) so they cannot collide with
-// real SiGo stdlib packages.
-func langPkgPath(name string) string {
+// unjoin returns the errors joined in err (by errors.Join), or err itself.
+func unjoin(err error) []error {
+	if err == nil {
+		return nil
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var out []error
+		for _, e := range joined.Unwrap() {
+			out = append(out, unjoin(e)...)
+		}
+		return out
+	}
+	return []error{err}
+}
+
+// hasBlockingParseErrors reports whether errs (the parse errors of a
+// package) include one after which gc would not type-check the package.
+func hasBlockingParseErrors(errs []langError) bool {
+	for _, e := range errs {
+		if !diag.IsRecoverableParseError(e.raw) {
+			return true
+		}
+	}
+	return false
+}
+
+// translateDiag rewrites a go/parser or go/types diagnostic at pos into gc's
+// wording, which errorcheck tests match.
+func translateDiag(msg string, pos token.Position) string {
+	src, _ := os.ReadFile(pos.Filename)
+	return diag.Translate(msg, pos.Filename, src, pos.Offset)
+}
+
+// allOverflowErrors reports whether every error is a constant overflowing a
+// type, which in a test that gc accepts means the test assumes a 64-bit int.
+func allOverflowErrors(errs []langError) bool {
+	for _, e := range errs {
+		if !strings.Contains(e.msg, "(overflows)") && !strings.Contains(e.msg, "overflows int") {
+			return false
+		}
+	}
+	return len(errs) > 0
+}
+
+// langPkgPath returns the import path of a test package with the given
+// package name whose first file is stem.go. Non-main packages live under
+// "test/" (like cmd/compile's -D test), so "./a" imports test/a and cannot
+// collide with real SiGo stdlib packages.
+func langPkgPath(name, stem string) string {
 	if name == "main" {
 		return "main"
 	}
-	return "test/" + name
+	return "test/" + stem
 }
 
 func joinLangErrors(errs []langError) string {
@@ -952,6 +1094,13 @@ func matchExpectedErrors(p *langPkg) (kind, detail string) {
 			return "bad ERROR annotation", err.Error()
 		}
 		want = append(want, exp...)
+	}
+
+	if os.Getenv("SIGO_LANG_DUMP_ERRORS") != "" {
+		// Debugging aid: show every error collected for the package.
+		for _, e := range p.errors {
+			fmt.Fprintf(os.Stderr, "collected: %s\n", e)
+		}
 	}
 
 	// Deduplicate identical messages (parser + type checker can repeat).
