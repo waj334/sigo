@@ -129,7 +129,7 @@ def AddIOp : Go_IntBinOp<"addi", [Pure, Commutative, HasCompatibleOperandsAndRes
 // addstr
 //===----------------------------------------------------------------------===//
 
-def AddStrOp : Go_BinOp<"addstr", [Pure, HasCompatibleOperandsAndResultTypes]>,
+def AddStrOp : Go_BinOp<"addstr", [HasCompatibleOperandsAndResultTypes]>,
         Arguments<(ins Go_String:$lhs, Go_String:$rhs)>,
         Results<(outs Go_String:$result)>{
     let summary = "Accepts two string inputs and concatenates them.";

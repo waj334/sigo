@@ -824,6 +824,57 @@ func (b *Builder) createPromotedMethodTrampoline(
 	targetSymbol := qualifiedFuncName(method)
 	symbol := promotedTrampolineSymbol(outerNamed, method.Name())
 
+	// If the promoted method belongs to an instantiated generic embedded type
+	// (e.g. AnyCache[any] embedding *anyCache[any]), resolve targetSymbol to
+	// the concrete method instance instead of the uninstantiated generic symbol.
+	if innerSig := method.Type().(*types.Signature); innerSig.Recv() != nil {
+		if nr, ok := namedRecvType(innerSig.Recv().Type()); ok && nr.TypeArgs().Len() > 0 {
+			origin := nr.Origin()
+			typeMap := make(TypeParamMap)
+			allConcrete := true
+			outerTypeMap := currentTypeMap(ctx)
+			for i := 0; i < origin.TypeParams().Len(); i++ {
+				targ := nr.TypeArgs().At(i)
+				if containsTypeParam(targ) {
+					if outerTypeMap != nil {
+						targ = resolveTypeInTypeMap(targ, outerTypeMap)
+						if containsTypeParam(targ) {
+							allConcrete = false
+							break
+						}
+					} else {
+						allConcrete = false
+						break
+					}
+				}
+				typeMap[origin.TypeParams().At(i).Index()] = targ
+			}
+			if allConcrete {
+				var originMethod *types.Func
+				for i := 0; i < origin.NumMethods(); i++ {
+					if origin.Method(i).Name() == method.Name() {
+						originMethod = origin.Method(i)
+						break
+					}
+				}
+				if originMethod != nil {
+					genericSymbol := qualifiedFuncName(originMethod)
+					b.queueJob(ctx, genericSymbol)
+					b.funcDeclDataMutex.RLock()
+					genericData, ok := b.genericFuncs[genericSymbol]
+					b.funcDeclDataMutex.RUnlock()
+					if ok {
+						instanceData := b.findFuncInstance(genericData, typeMap)
+						if instanceData == nil {
+							instanceData = b.createFuncInstance(ctx, innerSig, genericData, typeMap)
+						}
+						targetSymbol = instanceData.linkname
+					}
+				}
+			}
+		}
+	}
+
 	// Build under the trampoline mutex, but release before calling queueJob
 	// to avoid taking trampolineMutex -> (whatever queueJob locks) lock order.
 	// The closure scopes the defer so the unlock fires before queueJob below.

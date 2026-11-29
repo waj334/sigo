@@ -356,6 +356,14 @@ func (b *Builder) emitZeroValue(ctx context.Context, T types.Type, location mlir
 }
 
 func (b *Builder) emitInterfaceValue(ctx context.Context, T types.Type, valueType types.Type, value mlir.ValueLike, location mlir.LocationLike) mlir.Value {
+	valueType = resolveType(ctx, valueType)
+	if typeMap := currentTypeMap(ctx); typeMap != nil && containsTypeParam(valueType) {
+		valueType = resolveTypeInTypeMap(valueType, typeMap)
+	}
+	if isNil(valueType) {
+		return b.emitZeroValue(ctx, T, location)
+	}
+
 	var addr mlir.Value
 	if isPointer(valueType) {
 		// Use the pointer value directly.
@@ -368,17 +376,23 @@ func (b *Builder) emitInterfaceValue(ctx context.Context, T types.Type, valueTyp
 
 	// Generate methods for named types.
 	var namedType *types.Named
-	switch valueType := valueType.(type) {
+	switch vt := types.Unalias(valueType).(type) {
 	case *types.Named:
-		namedType = valueType
+		namedType = vt
 	case *types.Pointer:
-		if T, ok := valueType.Elem().(*types.Named); ok {
-			namedType = T
+		if nt, ok := types.Unalias(vt.Elem()).(*types.Named); ok {
+			namedType = nt
 		}
 	}
 
+	visited := map[*types.Named]bool{}
 	var generate func(ctx context.Context, namedType *types.Named)
 	generate = func(ctx context.Context, namedType *types.Named) {
+		if visited[namedType] {
+			return
+		}
+		visited[namedType] = true
+
 		// Queue the methods of this named type to be generated.
 		b.queueNamedTypeJobs(ctx, namedType)
 
@@ -386,7 +400,11 @@ func (b *Builder) emitInterfaceValue(ctx context.Context, T types.Type, valueTyp
 		if structType, ok := types.Unalias(namedType.Underlying()).(*types.Struct); ok {
 			for field := range structType.Fields() {
 				if field.Embedded() {
-					if embeddedType, ok := types.Unalias(field.Type()).(*types.Named); ok {
+					ft := types.Unalias(field.Type())
+					if ptr, ok := ft.(*types.Pointer); ok {
+						ft = types.Unalias(ptr.Elem())
+					}
+					if embeddedType, ok := ft.(*types.Named); ok {
 						// Generate the methods of the embedded named type.
 						generate(ctx, embeddedType)
 					}

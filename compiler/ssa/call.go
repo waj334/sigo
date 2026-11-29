@@ -89,6 +89,7 @@ func (b *Builder) extractCallOpArgs(ctx context.Context, expr *ast.CallExpr) cal
 					funcObj := funcObj.(*types.Func)
 					recvT := sel.Recv()
 					origRecvT := recvT
+					indices := sel.Index()
 
 					// Resolve any nested TypeParams in the receiver type through
 					// the enclosing function's type map. This handles cases like
@@ -103,30 +104,38 @@ func (b *Builder) extractCallOpArgs(ctx context.Context, expr *ast.CallExpr) cal
 					}
 
 					// If the receiver was resolved from a TypeParam to a concrete
-					// Named type, find the matching method on that type instead of
+					// type, find the matching method on that type instead of
 					// using the interface constraint's method.
-					if recvT != origRecvT {
-						// Dereference pointer if present to get the named type.
+					if recvT != origRecvT && !types.IsInterface(types.Unalias(recvT)) {
+						pkg := funcObj.Pkg()
 						lookupT := types.Unalias(recvT)
 						if ptr, ok := lookupT.(*types.Pointer); ok {
 							lookupT = types.Unalias(ptr.Elem())
 						}
-						if namedRecvT, ok := lookupT.(*types.Named); ok && !types.IsInterface(namedRecvT) {
-							// Use types.LookupFieldOrMethod to find the method,
-							// which handles pointer receivers and promoted methods.
-							obj, _, _ := types.LookupFieldOrMethod(recvT, true, namedRecvT.Obj().Pkg(), funcObj.Name())
-							if method, ok := obj.(*types.Func); ok {
-								funcObj = method
-							}
+						if namedRecvT, ok := lookupT.(*types.Named); ok {
+							pkg = namedRecvT.Obj().Pkg()
+						}
+						// Use types.LookupFieldOrMethod to find the method,
+						// which handles pointer receivers and promoted methods.
+						obj, index, _ := types.LookupFieldOrMethod(recvT, true, pkg, funcObj.Name())
+						if method, ok := obj.(*types.Func); ok {
+							funcObj = method
+							indices = index
 						}
 					}
 
 					// Update the signature.
 					signature = funcObj.Signature()
 
-					if types.IsInterface(types.Unalias(recvT)) {
+					isIfaceRecv := types.IsInterface(types.Unalias(recvT))
+					isIfaceMethod := isIfaceRecv || (signature.Recv() != nil && types.IsInterface(types.Unalias(signature.Recv().Type())))
+					if isIfaceMethod {
 						call.calleeType = calleeIsInterface
-						call.callee = b.emitExpr(ctx, Fun.X)[0]
+						if isIfaceRecv {
+							call.callee = b.emitExpr(ctx, Fun.X)[0]
+						} else {
+							call.callee, _ = b.emitMethodReceiverWithIndices(ctx, Fun.X, indices, recvT, signature, location)
+						}
 						call.function = funcObj.Name()
 					} else {
 						call.calleeType = calleeIsSymbol
@@ -293,7 +302,7 @@ func (b *Builder) extractCallOpArgs(ctx context.Context, expr *ast.CallExpr) cal
 							}
 						}
 
-						recvArg, _ := b.emitMethodReceiver(ctx, Fun.X, sel, recvT, signature, location)
+						recvArg, _ := b.emitMethodReceiverWithIndices(ctx, Fun.X, indices, recvT, signature, location)
 
 						// Append the receiver value to the argument list.
 						call.args = append(call.args, recvArg)
@@ -751,7 +760,7 @@ func (b *Builder) emitVariadicArgs(ctx context.Context, signature *types.Signatu
 	return args
 }
 
-func (b *Builder) createInterfaceCallWrapper2(ctx context.Context, symbol string, callee string, iface *types.Interface, signature *types.Signature, argTypes []types.Type) thunkType {
+func (b *Builder) createInterfaceCallWrapper2(ctx context.Context, symbol string, callee string, iface types.Type, signature *types.Signature, argTypes []types.Type) thunkType {
 	b.thunkMutex.Lock()
 	defer b.thunkMutex.Unlock()
 
@@ -774,9 +783,9 @@ func (b *Builder) createInterfaceCallWrapper2(ctx context.Context, symbol string
 		paramTypes := []mlir.TypeLike{argPackPtrType}
 		paramVars := []*types.Var{types.NewVar(token.NoPos, nil, "param$0", argPackPtrT)}
 		for i := len(argTypes); i < signature.Params().Len()+1; i++ {
-			paramT := signature.Params().At(i).Type()
+			paramT := signature.Params().At(i - 1).Type()
 			paramTypes = append(paramTypes, b.GetStoredType(ctx, paramT))
-			paramVars = append(paramVars, types.NewVar(token.NoPos, nil, fmt.Sprintf("param$%d", i+1), paramT))
+			paramVars = append(paramVars, types.NewVar(token.NoPos, nil, fmt.Sprintf("param$%d", i), paramT))
 		}
 		paramLocs := make([]mlir.LocationLike, len(paramTypes))
 		fill(paramLocs, b._noLoc)
@@ -1240,7 +1249,12 @@ func resolveTypeParamsFromCall(ctx context.Context, callExpr *ast.CallExpr, info
 // and its Go type.
 func (b *Builder) emitMethodReceiver(ctx context.Context, X ast.Expr, sel *types.Selection, recvT types.Type,
 	signature *types.Signature, location mlir.LocationLike) (mlir.ValueLike, types.Type) {
-	if len(sel.Index()) == 1 {
+	return b.emitMethodReceiverWithIndices(ctx, X, sel.Index(), recvT, signature, location)
+}
+
+func (b *Builder) emitMethodReceiverWithIndices(ctx context.Context, X ast.Expr, indices []int, recvT types.Type,
+	signature *types.Signature, location mlir.LocationLike) (mlir.ValueLike, types.Type) {
+	if len(indices) == 1 {
 		if exprType := baseType(recvT); isPointer(exprType) {
 			// A direct method on a *T expression: use the pointer as is
 			// rather than spilling it.
@@ -1251,21 +1265,25 @@ func (b *Builder) emitMethodReceiver(ctx context.Context, X ast.Expr, sel *types
 			return b.NewTempValue(ptr).Load(ctx, location), exprType.(*types.Pointer).Elem()
 		}
 	}
-	return b.emitMethodReceiverAt(ctx, b.addressOf(ctx, X, location), sel, recvT, signature, location)
+	return b.emitMethodReceiverAtWithIndices(ctx, b.addressOf(ctx, X, location), indices, recvT, signature, location)
 }
 
 // emitMethodReceiverAt is emitMethodReceiver for a receiver stored at addr, a
 // pointer to a value of type recvT.
 func (b *Builder) emitMethodReceiverAt(ctx context.Context, addr mlir.Value, sel *types.Selection, recvT types.Type,
 	signature *types.Signature, location mlir.LocationLike) (mlir.ValueLike, types.Type) {
+	return b.emitMethodReceiverAtWithIndices(ctx, addr, sel.Index(), recvT, signature, location)
+}
+
+func (b *Builder) emitMethodReceiverAtWithIndices(ctx context.Context, addr mlir.Value, indices []int, recvT types.Type,
+	signature *types.Signature, location mlir.LocationLike) (mlir.ValueLike, types.Type) {
 	wantsPtr := isPointer(baseType(signature.Recv().Type()))
 	basePtr := addr
 	currentType := recvT
 
-	// For promoted methods (sel.Index() has > 1 element), navigate through
+	// For promoted methods (indices has > 1 element), navigate through
 	// embedded fields to reach the effective receiver. The last element is the
 	// method index; the preceding elements are field indices.
-	indices := sel.Index()
 	for _, fieldIdx := range indices[:len(indices)-1] {
 		if isPointer(currentType) {
 			// Load through pointer.
@@ -1275,7 +1293,10 @@ func (b *Builder) emitMethodReceiverAt(ctx context.Context, addr mlir.Value, sel
 		}
 
 		structType := baseStructTypeOf(currentType)
-		fieldType := structType.Field(fieldIdx).Type()
+		fieldType := resolveType(ctx, structType.Field(fieldIdx).Type())
+		if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(fieldType) {
+			fieldType = resolveTypeInTypeMap(fieldType, tm)
+		}
 		fieldPtrType := b.pointerOf(ctx, fieldType)
 
 		// GEP to the struct field.
@@ -1302,36 +1323,37 @@ func (b *Builder) emitMethodReceiverAt(ctx context.Context, addr mlir.Value, sel
 	if wantsPtr {
 		return basePtr, types.NewPointer(currentType)
 	}
-	return b.emitLoad(ctx, basePtr, b.GetType(ctx, currentType), location), currentType
+	return b.emitLoad(ctx, basePtr, b.GetStoredType(ctx, currentType), location), currentType
 }
 
 // emitMethodExprValue returns a function value for the method expression
 // selected by sel (T.M, (*T).M or I.M): a function whose first parameter is
 // the receiver. For a concrete type it calls calleeSymbol, the method (or its
-// generic instance) with signature methodSig; for an interface it dispatches
-// on the receiver.
-func (b *Builder) emitMethodExprValue(ctx context.Context, sel *types.Selection, recvT types.Type, calleeSymbol string,
+// generic instance) with signature methodSig; for an interface (or a struct
+// promoting a method from an embedded interface) it dispatches on the interface.
+func (b *Builder) emitMethodExprValue(ctx context.Context, sel *types.Selection, indices []int, recvT types.Type, calleeSymbol string,
 	methodSig *types.Signature, location mlir.LocationLike) mlir.Value {
-	isIface := types.IsInterface(recvT)
-	if !isIface {
+	isIfaceRecv := types.IsInterface(types.Unalias(recvT))
+	isIfaceMethod := isIfaceRecv || (methodSig.Recv() != nil && types.IsInterface(types.Unalias(methodSig.Recv().Type())))
+	if !isIfaceMethod {
 		calleeSymbol = b.resolveSymbol(calleeSymbol)
 		b.queueJob(ctx, calleeSymbol)
 	}
 
 	recvStr := strings.NewReplacer("*", "ptr_", "/", "_", ".", "_", " ", "_").Replace(recvT.String())
 	var shimSymbol string
-	if isIface {
+	if isIfaceMethod {
 		shimSymbol = fmt.Sprintf("%s.%s$methexpr", recvStr, sel.Obj().Name())
 	} else {
 		shimSymbol = fmt.Sprintf("%s_%s$methexpr", calleeSymbol, recvStr)
 	}
 
-	shimSig := b.getOrCreateMethodExprShim(ctx, shimSymbol, sel, recvT, calleeSymbol, methodSig)
+	shimSig := b.getOrCreateMethodExprShim(ctx, shimSymbol, sel, indices, recvT, calleeSymbol, methodSig)
 	shimAddr := b.addressOfSymbol(ctx, shimSymbol, b.funcPointerOf(ctx, shimSig), location)
 	return b.createFunctionValue(ctx, shimAddr, nil, 0, location)
 }
 
-func (b *Builder) getOrCreateMethodExprShim(ctx context.Context, shimSymbol string, sel *types.Selection, recvT types.Type,
+func (b *Builder) getOrCreateMethodExprShim(ctx context.Context, shimSymbol string, sel *types.Selection, indices []int, recvT types.Type,
 	calleeSymbol string, methodSig *types.Signature) *types.Signature {
 	b.thunkMutex.Lock()
 	defer b.thunkMutex.Unlock()
@@ -1378,16 +1400,25 @@ func (b *Builder) getOrCreateMethodExprShim(ctx context.Context, shimSymbol stri
 			args = append(args, entryBlock.Argument(i))
 		}
 
+		isIfaceRecv := types.IsInterface(types.Unalias(recvT))
+		isIfaceMethod := isIfaceRecv || (methodSig.Recv() != nil && types.IsInterface(types.Unalias(methodSig.Recv().Type())))
+
 		var results []mlir.ValueLike
-		if types.IsInterface(recvT) {
+		if isIfaceRecv {
 			op := goir.NewInterfaceCall(b.ctx, sel.Obj().Name(), resultTypes, recvValue, args, b._noLoc)
+			appendOperation(shimCtx, op)
+			results = resultsOf(op)
+		} else if isIfaceMethod {
+			recvAddr := b.makeCopyOf(shimCtx, recvValue, recvT, b._noLoc)
+			ifaceVal, _ := b.emitMethodReceiverAtWithIndices(shimCtx, recvAddr, indices, recvT, methodSig, b._noLoc)
+			op := goir.NewInterfaceCall(b.ctx, sel.Obj().Name(), resultTypes, ifaceVal, args, b._noLoc)
 			appendOperation(shimCtx, op)
 			results = resultsOf(op)
 		} else {
 			// Adjust the receiver to what the method declares: &recv,
 			// *recv, or an embedded field.
 			recvAddr := b.makeCopyOf(shimCtx, recvValue, recvT, b._noLoc)
-			recvArg, _ := b.emitMethodReceiverAt(shimCtx, recvAddr, sel, recvT, methodSig, b._noLoc)
+			recvArg, _ := b.emitMethodReceiverAtWithIndices(shimCtx, recvAddr, indices, recvT, methodSig, b._noLoc)
 			op := goir.NewCallOperation(b.ctx, calleeSymbol, resultTypes,
 				append([]mlir.ValueLike{recvArg}, args...), b._noLoc)
 			appendOperation(shimCtx, op)

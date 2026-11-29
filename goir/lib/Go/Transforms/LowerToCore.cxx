@@ -1108,7 +1108,13 @@ struct NegCOpLowering : public OpConversionPattern<NegCOp>
   mlir::LogicalResult
   matchAndRewrite(NegCOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
   {
-    rewriter.replaceOpWithNewOp<mlir::complex::NegOp>(op, adaptor.getOperand());
+    const auto loc = op.getLoc();
+    const Value operand = adaptor.getOperand();
+    const Value re = mlir::complex::ReOp::create(rewriter, loc, operand);
+    const Value im = mlir::complex::ImOp::create(rewriter, loc, operand);
+    const Value negRe = mlir::arith::NegFOp::create(rewriter, loc, re);
+    const Value negIm = mlir::arith::NegFOp::create(rewriter, loc, im);
+    rewriter.replaceOpWithNewOp<mlir::complex::CreateOp>(op, operand.getType(), negRe, negIm);
     return success();
   }
 };

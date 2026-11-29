@@ -8,7 +8,7 @@ alias1.go	run	pass	done
 alias2.go	errorcheck	pass	done	
 alias3.go	rundir	skip	skip	skip: missing_stdlib:go/build
 align.go	run	pass	done	
-append.go	run	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
+append.go	run	pass	done	
 append1.go	errorcheck	pass	done	
 args.go	run	xfail	typecheck	typecheck: args.go:14: undefined: os.Args
 armimm.go	run	pass	done	
@@ -78,12 +78,12 @@ const5.go	errorcheck	pass	done
 const6.go	errorcheck	pass	done	
 const7.go	run	skip	skip	skip: missing_stdlib:io/ioutil
 const8.go	run	pass	done	
-convT2X.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":52:10): error: ops with side effects not allowed in global initializers
+convT2X.go	run	pass	done	
 convert.go	run	pass	done	
 convert1.go	errorcheck	pass	done	
 convert2.go	errorcheck	pass	done	
 convert3.go	errorcheck	pass	done	
-convert4.go	run	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
+convert4.go	run	pass	done	
 convert5.go	run	skip	skip	skip: buildtag
 convinline.go	runoutput	skip	skip	skip: meta_output
 convlit.go	errorcheck	pass	done	
@@ -91,7 +91,7 @@ convlit1.go	errorcheck	pass	done
 copy.go	run	pass	done	
 copy1.go	errorcheck	pass	done	
 crlf.go	runoutput	skip	skip	skip: meta_output
-ddd.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
+ddd.go	run	pass	done	
 ddd1.go	errorcheck	pass	done	
 ddd2.go	rundir	xfail	typecheck	typecheck: ddd3.go:9: could not import ./ddd2 (package ./ddd2 is not in SiGo stdlib)
 decl.go	run	pass	done	
@@ -301,7 +301,7 @@ fixedbugs/bug169.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug170.go	errorcheck	pass	done	
 fixedbugs/bug171.go	errorcheck	pass	done	
 fixedbugs/bug172.go	errorcheck	pass	done	
-fixedbugs/bug173.go	compile	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
+fixedbugs/bug173.go	compile	pass	done	
 fixedbugs/bug174.go	compile	pass	done	
 fixedbugs/bug175.go	errorcheck	pass	done	
 fixedbugs/bug176.go	errorcheck	pass	done	
@@ -401,7 +401,7 @@ fixedbugs/bug273.go	run	pass	done
 fixedbugs/bug274.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/bug275.go	compile	pass	done	
 fixedbugs/bug276.go	run	pass	done	
-fixedbugs/bug277.go	compile	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":30:2): error: failed to legalize operation 'go.bitcast': %N = "go.bitcast"(%N) : (!go.struct<{(x !go.si)}...
+fixedbugs/bug277.go	compile	pass	done	
 fixedbugs/bug278.go	errorcheck	pass	done	
 fixedbugs/bug279.go	run	pass	done	
 fixedbugs/bug280.go	errorcheck	pass	done	
@@ -425,7 +425,7 @@ fixedbugs/bug297.go	errorcheck	pass	done
 fixedbugs/bug298.go	errorcheck	pass	done	
 fixedbugs/bug299.go	errorcheck	pass	done	
 fixedbugs/bug300.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/bug301.go	compile	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
+fixedbugs/bug301.go	compile	pass	done	
 fixedbugs/bug303.go	run	pass	done	
 fixedbugs/bug304.go	compile	pass	done	
 fixedbugs/bug305.go	errorcheck	pass	done	
@@ -458,7 +458,7 @@ fixedbugs/bug332.go	errorcheck	pass	done
 fixedbugs/bug333.go	run	pass	done	
 fixedbugs/bug334.go	compile	pass	done	
 fixedbugs/bug335.go	compiledir	pass	done	
-fixedbugs/bug336.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
+fixedbugs/bug336.go	run	pass	done	
 fixedbugs/bug337.go	errorcheck	pass	done	
 fixedbugs/bug338.go	compile	pass	done	
 fixedbugs/bug339.go	run	pass	done	
@@ -523,7 +523,7 @@ fixedbugs/bug398.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/bug399.go	compile	pass	done	
 fixedbugs/bug401.go	run	pass	done	
 fixedbugs/bug402.go	run	pass	done	
-fixedbugs/bug403.go	compile	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
+fixedbugs/bug403.go	compile	pass	done	
 fixedbugs/bug404.go	compiledir	pass	done	
 fixedbugs/bug405.go	run	pass	done	
 fixedbugs/bug406.go	run	pass	done	
@@ -543,9 +543,9 @@ fixedbugs/bug420.go	compile	pass	done
 fixedbugs/bug421.go	errorcheck	pass	done	
 fixedbugs/bug422.go	compile	pass	done	
 fixedbugs/bug423.go	run	pass	done	
-fixedbugs/bug424.go	rundir	xfail	goir_lower	goir_lower: error: assertion "!globalOp.getInitializerBlock() || globalOp.getInitializerBlock()->empty()" failed in function ::mlir::LLVM::GlobalOp mlir...
+fixedbugs/bug424.go	rundir	pass	done	
 fixedbugs/bug425.go	compile	pass	done	
-fixedbugs/bug426.go	compile	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
+fixedbugs/bug426.go	compile	pass	done	
 fixedbugs/bug427.go	compile	pass	done	
 fixedbugs/bug428.go	run	pass	done	
 fixedbugs/bug430.go	compile	pass	done	
@@ -587,7 +587,7 @@ fixedbugs/bug464.go	errorcheck	pass	done
 fixedbugs/bug465.go	rundir	pass	done	
 fixedbugs/bug466.go	rundir	pass	done	
 fixedbugs/bug467.go	compiledir	pass	done	
-fixedbugs/bug468.go	rundir	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":16:2): error: failed to legalize operation 'go.bitcast': %N = "go.bitcast"(%N) : (!go.struct<{(X !go.si),...
+fixedbugs/bug468.go	rundir	pass	done	
 fixedbugs/bug470.go	run	pass	done	
 fixedbugs/bug471.go	compile	pass	done	
 fixedbugs/bug472.go	rundir	xfail	typecheck	typecheck: p1.go:9: undefined: runtime.NumCPU
@@ -761,7 +761,7 @@ fixedbugs/issue14636.go	run	skip	skip	skip: buildtag
 fixedbugs/issue14646.go	run	xfail	typecheck	typecheck: issue14646.go:16: undefined: runtime.Caller
 fixedbugs/issue14651.go	run	pass	done	
 fixedbugs/issue14652.go	compile	pass	done	
-fixedbugs/issue14725.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
+fixedbugs/issue14725.go	run	pass	done	
 fixedbugs/issue14729.go	errorcheck	pass	done	
 fixedbugs/issue14988.go	errorcheck	pass	done	
 fixedbugs/issue14999.go	errorcheck	skip	skip	skip: gc_flag
@@ -811,7 +811,7 @@ fixedbugs/issue15992.go	run	pass	done
 fixedbugs/issue16008.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/issue16016.go	run	xfail	typecheck	typecheck: issue16016.go:31: undefined: runtime.Compiler
 fixedbugs/issue16037_run.go	run	skip	skip	skip: missing_stdlib:html/template
-fixedbugs/issue16095.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
+fixedbugs/issue16095.go	run	pass	done	
 fixedbugs/issue16130.go	run	pass	done	
 fixedbugs/issue16133.go	errorcheckdir	xfail	errorcheck	errorcheck: dependency: b.go:3: could not import ./a2 (package ./a2 is not in SiGo stdlib)
 fixedbugs/issue16193.go	compile	pass	done	
@@ -888,7 +888,7 @@ fixedbugs/issue19113.go	run	pass	done
 fixedbugs/issue19137.go	compile	pass	done	
 fixedbugs/issue19168.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue19182.go	run	xfail	typecheck	typecheck: issue19182.go:21: undefined: runtime.GOMAXPROCS
-fixedbugs/issue19201.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":17:15): error: ops with side effects not allowed in global initializers
+fixedbugs/issue19201.go	run	pass	done	
 fixedbugs/issue19217.go	compile	pass	done	
 fixedbugs/issue19246.go	run	pass	done	
 fixedbugs/issue19261.go	errorcheckdir	skip	skip	skip: gc_flag
@@ -902,7 +902,7 @@ fixedbugs/issue19515.go	compile	pass	done
 fixedbugs/issue19548.go	rundir	pass	done	
 fixedbugs/issue19555.go	compile	pass	done	
 fixedbugs/issue19610.go	errorcheck	pass	done	
-fixedbugs/issue19632.go	compile	xfail	goir_lower	goir_lower: error: assertion "!getParent() && "already inserted into a block!"" failed in function void mlir::Block::insertBefore(Block *)
+fixedbugs/issue19632.go	compile	pass	done	
 fixedbugs/issue19658.go	run	skip	skip	skip: missing_stdlib:io/ioutil
 fixedbugs/issue19667.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue19671.go	compile	pass	done	
@@ -991,7 +991,7 @@ fixedbugs/issue22605.go	run	pass	done
 fixedbugs/issue22660.go	run	skip	skip	skip: buildtag
 fixedbugs/issue22662.go	run	xfail	typecheck	typecheck: issue22662.go:24: undefined: runtime.Caller
 fixedbugs/issue22662b.go	run	skip	skip	skip: buildtag
-fixedbugs/issue22683.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":25:2): error: type mismatch for bb argument #0 of successor #0
+fixedbugs/issue22683.go	run	pass	done	
 fixedbugs/issue22781.go	run	skip	skip	skip: missing_stdlib:runtime/debug
 fixedbugs/issue22794.go	errorcheck	pass	done	
 fixedbugs/issue22822.go	errorcheck	pass	done	
@@ -1007,7 +1007,7 @@ fixedbugs/issue23094.go	errorcheck	pass	done
 fixedbugs/issue23116.go	errorcheck	pass	done	
 fixedbugs/issue23179.go	compiledir	pass	done	
 fixedbugs/issue23188.go	run	pass	done	
-fixedbugs/issue23298.go	compile	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":13:12): error: ops with side effects not allowed in global initializers
+fixedbugs/issue23298.go	compile	pass	done	
 fixedbugs/issue23305.go	run	xfail	typecheck	typecheck: issue23305.go:21: cannot use <addr> (untyped int constant 4294967295) as int value in argument to built-in println (overflows)
 fixedbugs/issue23311.go	compiledir	pass	done	
 fixedbugs/issue23414.go	compile	pass	done	
@@ -1033,7 +1033,7 @@ fixedbugs/issue23823.go	errorcheck	pass	done
 fixedbugs/issue23837.go	run	pass	done	
 fixedbugs/issue23868.go	compile	pass	done	
 fixedbugs/issue23870.go	compile	pass	done	
-fixedbugs/issue23912.go	compile	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":15:2): error: failed to legalize operation 'go.bitcast': %N = "go.bitcast"(%N) : (!go.named<underlying = ...
+fixedbugs/issue23912.go	compile	pass	done	
 fixedbugs/issue24120.go	compile	pass	done	
 fixedbugs/issue24159.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue24173.go	compile	pass	done	
@@ -1049,7 +1049,7 @@ fixedbugs/issue24503.go	run	pass	done
 fixedbugs/issue24547.go	run	pass	done	
 fixedbugs/issue24651a.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/issue24651b.go	errorcheck	skip	skip	skip: gc_flag
-fixedbugs/issue24693.go	rundir	xfail	goir_lower	goir_lower: error: assertion "!globalOp.getInitializerBlock() || globalOp.getInitializerBlock()->empty()" failed in function ::mlir::LLVM::GlobalOp mlir...
+fixedbugs/issue24693.go	rundir	pass	done	
 fixedbugs/issue24755.go	errorcheck	pass	done	
 fixedbugs/issue24760.go	compile	pass	done	
 fixedbugs/issue24761.go	compiledir	pass	done	
@@ -1141,7 +1141,7 @@ fixedbugs/issue29190.go	run	pass	done
 fixedbugs/issue29215.go	compile	pass	done	
 fixedbugs/issue29218.go	compile	pass	done	
 fixedbugs/issue29220.go	compile	pass	done	
-fixedbugs/issue29264.go	run	xfail	goir_lower	goir_lower: error: assertion "!getParent() && "already inserted into a block!"" failed in function void mlir::Block::insertBefore(Block *)
+fixedbugs/issue29264.go	run	pass	done	
 fixedbugs/issue29304.go	run	pass	done	
 fixedbugs/issue29312.go	run	pass	done	
 fixedbugs/issue29329.go	run	skip	skip	skip: buildtag
@@ -1212,7 +1212,7 @@ fixedbugs/issue32595.go	rundir	pass	done
 fixedbugs/issue32680.go	run	pass	done	
 fixedbugs/issue32680b.go	compile	pass	done	
 fixedbugs/issue32723.go	errorcheck	pass	done	
-fixedbugs/issue32778.go	compiledir	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
+fixedbugs/issue32778.go	compiledir	pass	done	
 fixedbugs/issue32901.go	rundir	pass	done	
 fixedbugs/issue32922.go	compiledir	pass	done	
 fixedbugs/issue32959.go	compile	pass	done	
@@ -1339,7 +1339,7 @@ fixedbugs/issue43099.go	compile	pass	done
 fixedbugs/issue43111.go	run	pass	done	
 fixedbugs/issue43112.go	compile	pass	done	
 fixedbugs/issue4313.go	run	pass	done	
-fixedbugs/issue4316.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
+fixedbugs/issue4316.go	run	pass	done	
 fixedbugs/issue43164.go	compiledir	pass	done	
 fixedbugs/issue43167.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue4323.go	compile	pass	done	
@@ -1348,7 +1348,7 @@ fixedbugs/issue43292.go	run	pass	done
 fixedbugs/issue43384.go	errorcheck	pass	done	
 fixedbugs/issue43428.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
 fixedbugs/issue43444.go	run	pass	done	
-fixedbugs/issue43479.go	compiledir	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
+fixedbugs/issue43479.go	compiledir	pass	done	
 fixedbugs/issue4348.go	skip	skip	skip	skip: upstream_skip
 fixedbugs/issue43480.go	run	pass	done	
 fixedbugs/issue4353.go	run	pass	done	
@@ -1472,7 +1472,7 @@ fixedbugs/issue4847.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue48471.go	errorcheck	pass	done	
 fixedbugs/issue48473.go	run	pass	done	
 fixedbugs/issue48476.go	run	pass	done	
-fixedbugs/issue48536.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":18:10): error: 'llvm.add' op requires the same type for all operands and results
+fixedbugs/issue48536.go	run	pass	done	
 fixedbugs/issue48558.go	errorcheck	pass	done	
 fixedbugs/issue48784.go	errorcheck	pass	done	
 fixedbugs/issue4879.go	compiledir	pass	done	
@@ -1565,7 +1565,7 @@ fixedbugs/issue52953.go	run	pass	done
 fixedbugs/issue53018.go	compile	pass	done	
 fixedbugs/issue53137.go	run	pass	done	
 fixedbugs/issue53309.go	run	pass	done	
-fixedbugs/issue53439.go	compile	xfail	llvm_verify	llvm_verify: translation of MLIR module to LLVM IR failed: loc("<file>":12:25): error: LLVM Translation failed for operation: builtin.unrealized_conversi...
+fixedbugs/issue53439.go	compile	pass	done	
 fixedbugs/issue53454.go	compile	pass	done	
 fixedbugs/issue5358.go	errorcheck	pass	done	
 fixedbugs/issue53600.go	run	pass	done	
@@ -1580,7 +1580,7 @@ fixedbugs/issue54220.go	run	pass	done
 fixedbugs/issue54280.go	errorcheck	pass	done	
 fixedbugs/issue54307.go	compile	pass	done	
 fixedbugs/issue54343.go	run	xfail	typecheck	typecheck: issue54343.go:25: undefined: runtime.SetFinalizer
-fixedbugs/issue54348.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":15:5): error: 'func.call' op operand type mismatch: expected operand type '!go.struct<main.E{}>', but pro...
+fixedbugs/issue54348.go	run	pass	done	
 fixedbugs/issue54467.go	run	pass	done	
 fixedbugs/issue54542.go	run	skip	skip	skip: missing_stdlib:os/exec
 fixedbugs/issue54632.go	run	pass	done	
@@ -1592,7 +1592,7 @@ fixedbugs/issue54911.go	compile	pass	done
 fixedbugs/issue54912.go	rundir	pass	done	
 fixedbugs/issue5493.go	run	xfail	typecheck	typecheck: issue5493.go:27: undefined: runtime.SetFinalizer
 fixedbugs/issue54959.go	run	pass	done	
-fixedbugs/issue54991.go	compile	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
+fixedbugs/issue54991.go	compile	pass	done	
 fixedbugs/issue55122.go	run	pass	done	
 fixedbugs/issue55122b.go	run	pass	done	
 fixedbugs/issue5515.go	run	pass	done	
@@ -1664,11 +1664,11 @@ fixedbugs/issue6004.go	errorcheck	pass	done
 fixedbugs/issue6036.go	compile	skip	skip	skip: buildtag
 fixedbugs/issue6055.go	run	pass	done	
 fixedbugs/issue60582.go	build	pass	done	
-fixedbugs/issue60601.go	run	xfail	goir_lower	goir_lower: error: assertion "RHS.U.VAL != 0 && "Divide by zero?"" failed in function APInt llvm::APInt::udiv(const APInt &) const
+fixedbugs/issue60601.go	run	pass	done	
 fixedbugs/issue60945.go	compiledir	pass	done	
 fixedbugs/issue60982.go	compile	pass	done	
 fixedbugs/issue60990.go	compile	pass	done	
-fixedbugs/issue60991.go	build	xfail	goir_lower	goir_lower: error: assertion "!getParent() && "already inserted into a block!"" failed in function void mlir::Block::insertBefore(Block *)
+fixedbugs/issue60991.go	build	pass	done	
 fixedbugs/issue61127.go	compile	pass	done	
 fixedbugs/issue61187.go	compile	pass	done	
 fixedbugs/issue6131.go	compile	pass	done	
@@ -1683,7 +1683,7 @@ fixedbugs/issue62360.go	run	skip	skip	skip: missing_stdlib:math/big
 fixedbugs/issue62469.go	compile	pass	done	
 fixedbugs/issue6247.go	compile	pass	done	
 fixedbugs/issue62498.go	rundir	pass	done	
-fixedbugs/issue62515.go	compile	xfail	llvm_verify	llvm_verify: translation of MLIR module to LLVM IR failed: loc("<file>":22:19): error: LLVM Translation failed for operation: builtin.unrealized_conversi...
+fixedbugs/issue62515.go	compile	pass	done	
 fixedbugs/issue6269.go	run	pass	done	
 fixedbugs/issue6295.go	compiledir	pass	done	
 fixedbugs/issue6298.go	compile	pass	done	
@@ -1702,7 +1702,7 @@ fixedbugs/issue6403.go	errorcheck	skip	skip	skip: missing_stdlib:syscall
 fixedbugs/issue6405.go	errorcheck	pass	done	
 fixedbugs/issue6406.go	errorcheck	pass	done	
 fixedbugs/issue6428.go	errorcheck	skip	skip	skip: missing_stdlib:testing
-fixedbugs/issue64565.go	run	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
+fixedbugs/issue64565.go	run	pass	done	
 fixedbugs/issue64606.go	build	skip	skip	skip: buildtag
 fixedbugs/issue64715.go	run	pass	done	
 fixedbugs/issue64826.go	build	pass	done	
@@ -1884,7 +1884,7 @@ fixedbugs/issue78016.go	compile	pass	done
 fixedbugs/issue78028.go	compile	pass	done	
 fixedbugs/issue78081.go	run	xfail	typecheck	typecheck: issue78081.go:12: undefined: runtime.GOMAXPROCS
 fixedbugs/issue78262.go	run	pass	done	
-fixedbugs/issue78295.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
+fixedbugs/issue78295.go	run	pass	done	
 fixedbugs/issue78297.go	compile	pass	done	
 fixedbugs/issue78303_1.go	run	pass	done	
 fixedbugs/issue78303_2.go	run	pass	done	
@@ -1948,7 +1948,7 @@ fixedbugs/issue8074.go	compile	pass	done
 fixedbugs/issue8076.go	compile	pass	done	
 fixedbugs/issue8079.go	compile	pass	done	
 fixedbugs/issue80976.go	run	pass	done	
-fixedbugs/issue81089.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
+fixedbugs/issue81089.go	run	pass	done	
 fixedbugs/issue81165.go	build	pass	done	
 fixedbugs/issue81240.go	compile	pass	done	
 fixedbugs/issue81242.go	compile	pass	done	
@@ -2075,7 +2075,7 @@ interface/bigdata.go	run	pass	done
 interface/convert.go	run	pass	done	
 interface/convert1.go	run	pass	done	
 interface/convert2.go	run	pass	done	
-interface/embed.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
+interface/embed.go	run	pass	done	
 interface/embed1.go	rundir	xfail	typecheck	typecheck: embed1.go:9: could not import ./embed0 (package ./embed0 is not in SiGo stdlib)
 interface/embed2.go	errorcheck	pass	done	
 interface/embed3.go	rundir	xfail	typecheck	typecheck: embed1.go:7: could not import ./embed0 (package ./embed0 is not in SiGo stdlib)
@@ -2101,10 +2101,10 @@ ken/complit.go	run	pass	done
 ken/convert.go	run	pass	done	
 ken/cplx0.go	run	pass	done	
 ken/cplx1.go	run	pass	done	
-ken/cplx2.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":57:8): error: failed to legalize operation 'complex.neg': %N = "complex.neg"(%N) <{fastmath = #arith.fast...
+ken/cplx2.go	run	pass	done	
 ken/cplx3.go	run	pass	done	
 ken/cplx4.go	run	pass	done	
-ken/cplx5.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc(fused<#go<scope[loc("<file>":60:30) : loc("<file>":62:3)]>>["<file>":61:5]): error: failed to legalize operation '...
+ken/cplx5.go	run	pass	done	
 ken/divconst.go	run	pass	done	
 ken/divmod.go	run	pass	done	
 ken/embed.go	run	pass	done	
@@ -2165,7 +2165,7 @@ mapclear.go	run	pass	done
 maplinear.go	run	pass	done	
 maymorestack.go	run	pass	done	
 mergemul.go	runoutput	skip	skip	skip: meta_output
-method.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
+method.go	run	pass	done	
 method1.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 method2.go	errorcheck	pass	done	
 method3.go	run	pass	done	
@@ -2173,7 +2173,7 @@ method4.go	rundir	pass	done
 method5.go	run	pass	done	
 method6.go	errorcheck	pass	done	
 method7.go	run	pass	done	
-named.go	run	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
+named.go	run	pass	done	
 named1.go	errorcheck	pass	done	
 newexpr.go	run	pass	done	
 newinline.go	errorcheckwithauto	skip	skip	skip: buildtag
@@ -2187,7 +2187,7 @@ nilptr5.go	errorcheck	skip	skip	skip: gc_flag
 nilptr5_aix.go	errorcheck	skip	skip	skip: buildtag
 nilptr5_wasm.go	errorcheck	skip	skip	skip: buildtag
 nilptr_aix.go	run	skip	skip	skip: buildtag
-noinit.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":33:36): error: ops with side effects not allowed in global initializers
+noinit.go	run	pass	done	
 nosplit.go	run	skip	skip	skip: buildtag
 nowritebarrier.go	errorcheck	skip	skip	skip: gc_flag
 nul1.go	errorcheckoutput	skip	skip	skip: meta_output
@@ -2246,14 +2246,14 @@ slice3.go	runoutput	skip	skip	skip: meta_output
 slice3err.go	errorcheck	pass	done	
 slicecap.go	run	pass	done	
 sliceopt.go	errorcheck	skip	skip	skip: gc_flag
-solitaire.go	build	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":21:19): error: ops with side effects not allowed in global initializers
+solitaire.go	build	pass	done	
 stack.go	run	pass	done	
 stackobj.go	run	xfail	typecheck	typecheck: stackobj.go:45: undefined: runtime.SetFinalizer
 stackobj2.go	run	pass	done	
 stackobj3.go	run	xfail	typecheck	typecheck: stackobj3.go:65: undefined: runtime.SetFinalizer
 strcopy.go	run	pass	done	
 strength.go	runoutput	skip	skip	skip: meta_output
-string_lit.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":47:14): error: ops with side effects not allowed in global initializers
+string_lit.go	run	pass	done	
 stringrange.go	run	pass	done	
 struct0.go	run	pass	done	
 switch.go	run	pass	done	
@@ -2328,7 +2328,7 @@ typeparam/issue23536.go	run	pass	done
 typeparam/issue376214.go	run	pass	done	
 typeparam/issue39755.go	compile	pass	done	
 typeparam/issue42758.go	run	pass	done	
-typeparam/issue44688.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
+typeparam/issue44688.go	run	pass	done	
 typeparam/issue45547.go	compile	pass	done	
 typeparam/issue45722.go	run	skip	skip	skip: missing_stdlib:log
 typeparam/issue45738.go	compile	pass	done	
@@ -2358,7 +2358,7 @@ typeparam/issue47775.go	rundir	pass	done
 typeparam/issue47775b.go	run	pass	done	
 typeparam/issue47797.go	compile	pass	done	
 typeparam/issue47877.go	run	pass	done	
-typeparam/issue47878.go	compile	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":55:11): error: 'func.call' op operand type mismatch: expected operand type '!go.struct<runtime._func{(f !...
+typeparam/issue47878.go	compile	pass	done	
 typeparam/issue47892.go	rundir	pass	done	
 typeparam/issue47892b.go	compiledir	pass	done	
 typeparam/issue47896.go	compile	skip	skip	skip: missing_stdlib:database/sql
@@ -2413,7 +2413,7 @@ typeparam/issue48711.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 typeparam/issue48716.go	rundir	pass	done	
 typeparam/issue48838.go	run	pass	done	
 typeparam/issue48962.go	errorcheckdir	xfail	errorcheck	errorcheck: unexpected error
-typeparam/issue49027.go	rundir	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":29:9): error: failed to legalize operation 'go.bitcast': %N = "go.bitcast"(%N) : (!go.named<underlying = ...
+typeparam/issue49027.go	rundir	pass	done	
 typeparam/issue49049.go	run	pass	done	
 typeparam/issue49241.go	rundir	pass	done	
 typeparam/issue49246.go	compiledir	pass	done	
@@ -2434,7 +2434,7 @@ typeparam/issue49667.go	rundir	pass	done
 typeparam/issue49875.go	compile	pass	done	
 typeparam/issue49893.go	compiledir	pass	done	
 typeparam/issue50002.go	run	pass	done	
-typeparam/issue50109.go	run	xfail	goir_lower	goir_lower: crash: SIGSEGV: segmentation violation
+typeparam/issue50109.go	run	pass	done	
 typeparam/issue50109b.go	run	pass	done	
 typeparam/issue50121.go	rundir	pass	done	
 typeparam/issue50121b.go	rundir	pass	done	
@@ -2450,7 +2450,7 @@ typeparam/issue50419.go	run	pass	done
 typeparam/issue50437.go	compiledir	pass	done	
 typeparam/issue50481b.go	rundir	pass	done	
 typeparam/issue50481c.go	rundir	pass	done	
-typeparam/issue50485.go	compiledir	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":225:80): error: 'func.call' op operand type mismatch: expected operand type '!go.struct<runtime._func{(f ...
+typeparam/issue50485.go	compiledir	pass	done	
 typeparam/issue50486.go	compiledir	pass	done	
 typeparam/issue50552.go	compiledir	pass	done	
 typeparam/issue50561.go	compiledir	pass	done	
@@ -2523,8 +2523,8 @@ typeparam/nested.go	run	pass	done
 typeparam/ordered.go	run	skip	skip	skip: missing_stdlib:sort
 typeparam/orderedmap.go	run	xfail	typecheck	typecheck: orderedmap.go:237: undefined: runtime.SetFinalizer
 typeparam/orderedmapsimp.go	rundir	xfail	typecheck	typecheck: a.go:177: undefined: runtime.SetFinalizer
-typeparam/pair.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":32:14): error: failed to legalize operation 'go.bitcast': %N = "go.bitcast"(%N) : (!go.named<underlying =...
-typeparam/pairimp.go	rundir	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":26:14): error: failed to legalize operation 'go.bitcast': %N = "go.bitcast"(%N) : (!go.named<underlying =...
+typeparam/pair.go	run	pass	done	
+typeparam/pairimp.go	rundir	pass	done	
 typeparam/pragma.go	errorcheck	skip	skip	skip: gc_flag
 typeparam/recoverimp.go	rundir	pass	done	
 typeparam/select.go	rundir	skip	skip	skip: missing_stdlib:sort
@@ -2547,16 +2547,16 @@ typeparam/sum.go	run	pass	done
 typeparam/tparam1.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 typeparam/typelist.go	compile	pass	done	
 typeparam/typeswitch1.go	run	pass	done	
-typeparam/typeswitch2.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":12:9): error: failed to legalize operation 'go.bitcast': %N = "go.bitcast"(%N) : (!go.named<underlying = ...
-typeparam/typeswitch3.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":29:9): error: failed to legalize operation 'go.bitcast': %N = "go.bitcast"(%N) : (!go.named<underlying = ...
+typeparam/typeswitch2.go	run	pass	done	
+typeparam/typeswitch3.go	run	pass	done	
 typeparam/typeswitch4.go	run	pass	done	
 typeparam/typeswitch5.go	run	pass	done	
 typeparam/typeswitch6.go	run	pass	done	
 typeparam/typeswitch7.go	run	pass	done	
 typeparam/valimp.go	rundir	pass	done	
 typeparam/value.go	run	pass	done	
-typeswitch.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc(fused<#go<scope[loc("<file>":70:31) : loc("<file>":93:3)]>>["<file>":88:8]): error: 'llvm.load' op result #0 must ...
-typeswitch1.go	run	xfail	goir_lower	goir_lower: crash: SIGABRT: abort
+typeswitch.go	run	pass	done	
+typeswitch1.go	run	pass	done	
 typeswitch2.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 typeswitch2b.go	errorcheck	pass	done	
 typeswitch3.go	errorcheck	pass	done	
@@ -2568,7 +2568,7 @@ undef.go	errorcheck	pass	done
 unsafe_slice_data.go	run	pass	done	
 unsafe_string.go	run	pass	done	
 unsafe_string_data.go	run	pass	done	
-unsafebuiltins.go	run	xfail	goir_lower	goir_lower: GoIR lowering failed: loc("<file>":45:26): error: 'llvm.call' op operand type mismatch for operand 1: 'i64' != 'i32'
+unsafebuiltins.go	run	pass	done	
 used.go	errorcheck	pass	done	
 utf.go	run	pass	done	
 varerr.go	errorcheck	pass	done	

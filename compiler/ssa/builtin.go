@@ -20,10 +20,18 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 	var builtinName string
 	switch T := expr.Fun.(type) {
 	case *ast.Ident:
-		builtinName = T.Name
+		if obj := b.objectOf(ctx, T); obj != nil && obj.Pkg() == types.Unsafe {
+			builtinName = "unsafe." + T.Name
+		} else {
+			builtinName = T.Name
+		}
 	case *ast.SelectorExpr:
 		X := T.X.(*ast.Ident)
-		builtinName = X.Name + "." + T.Sel.Name
+		if pkgName, ok := b.objectOf(ctx, X).(*types.PkgName); ok && pkgName.Imported() == types.Unsafe {
+			builtinName = "unsafe." + T.Sel.Name
+		} else {
+			builtinName = X.Name + "." + T.Sel.Name
+		}
 	}
 
 	var signature *types.Signature
@@ -71,6 +79,79 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 
 	offset := 0
 	switch name {
+	case "unsafe.Sizeof", "unsafe.Alignof", "unsafe.Offsetof":
+		var sizes types.Sizes = b.config.Sizes
+		if sizes == nil {
+			sizes = &types.StdSizes{WordSize: 8, MaxAlign: 8}
+		}
+		var resolveForSize func(t types.Type) types.Type
+		resolveForSize = func(t types.Type) types.Type {
+			t = resolveType(ctx, t)
+			if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(t) {
+				t = resolveTypeInTypeMap(t, tm)
+			}
+			if isUntyped(t) {
+				t = types.Default(t)
+			}
+			switch u := types.Unalias(t).(type) {
+			case *types.Named:
+				if containsTypeParam(u.Underlying()) {
+					return resolveForSize(u.Underlying())
+				}
+				return u
+			case *types.Array:
+				elem := resolveForSize(u.Elem())
+				if elem != u.Elem() {
+					return types.NewArray(elem, u.Len())
+				}
+				return u
+			case *types.Struct:
+				changed := false
+				fields := make([]*types.Var, u.NumFields())
+				tags := make([]string, u.NumFields())
+				for i := 0; i < u.NumFields(); i++ {
+					f := u.Field(i)
+					tags[i] = u.Tag(i)
+					ft := resolveForSize(f.Type())
+					if ft != f.Type() {
+						changed = true
+						fields[i] = types.NewField(f.Pos(), f.Pkg(), f.Name(), ft, f.Embedded())
+					} else {
+						fields[i] = f
+					}
+				}
+				if changed {
+					return types.NewStruct(fields, tags)
+				}
+				return u
+			default:
+				return u
+			}
+		}
+		var val int64
+		switch name {
+		case "unsafe.Sizeof":
+			val = sizes.Sizeof(resolveForSize(b.typeOf(ctx, expr.Args[0])))
+		case "unsafe.Alignof":
+			val = sizes.Alignof(resolveForSize(b.typeOf(ctx, expr.Args[0])))
+		case "unsafe.Offsetof":
+			selExpr := ast.Unparen(expr.Args[0]).(*ast.SelectorExpr)
+			sel := currentInfo(ctx).Selections[selExpr]
+			curr := baseType(resolveForSize(sel.Recv()))
+			for _, idx := range sel.Index() {
+				if ptr, ok := curr.(*types.Pointer); ok {
+					curr = baseType(ptr.Elem())
+				}
+				st := curr.(*types.Struct)
+				fields := make([]*types.Var, st.NumFields())
+				for i := 0; i < st.NumFields(); i++ {
+					fields[i] = st.Field(i)
+				}
+				val += sizes.Offsetsof(fields)[idx]
+				curr = baseType(resolveForSize(st.Field(idx).Type()))
+			}
+		}
+		return b.values(b.emitConstInt(ctx, val, b.GetStoredType(ctx, b.typeOf(ctx, expr)), location))
 	case "new", "make":
 		// First argument is a type. Unwrap named types so the verifier sees
 		// the underlying map/slice/chan type.

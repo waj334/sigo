@@ -32,12 +32,12 @@ mlir::Value convert(
 {
   const mlir::Type convertedTo = converter->convertType(toType);
   const mlir::Value result =
-    mlir::TypeSwitch<mlir::Type, mlir::Value>(fromType)
+    mlir::TypeSwitch<mlir::Type, mlir::Value>(mlir::go::baseType(fromType))
       .Case(
         [&](mlir::go::IntegerType from) -> mlir::Value
         {
           const intptr_t fromWidth = layout.getTypeSizeInBits(from);
-          return mlir::TypeSwitch<mlir::Type, mlir::Value>(toType)
+          return mlir::TypeSwitch<mlir::Type, mlir::Value>(mlir::go::baseType(toType))
             .Case(
               [&](mlir::go::IntegerType to) -> mlir::Value
               {
@@ -547,20 +547,96 @@ struct BitcastOpLowering : ConvertOpToLLVMPattern<BitcastOp>
         }
       }
 
-      // Both sides are structurally-equivalent LLVM struct types.
-      if (auto srcStruct = dyn_cast<mlir::LLVM::LLVMStructType>(convertedInputType))
+      // Both sides are structurally-equivalent LLVM aggregate types (e.g.
+      // identified vs literal struct, or two distinct named structs with
+      // identical underlying layouts). Rebuild element-wise when LLVM types
+      // differ so LLVM IR type verification succeeds.
+      std::function<bool(Type, Type)> isStructurallyCompatible = [&](Type a, Type b) -> bool
       {
-        if (auto dstStruct = dyn_cast<mlir::LLVM::LLVMStructType>(effectiveResultType))
+        if (a == b)
         {
-          if (
-            srcStruct == dstStruct ||
-            (srcStruct.isIdentified() && dstStruct.isIdentified() &&
-             srcStruct.getBody() == dstStruct.getBody()))
-          {
-            rewriter.replaceOp(op, inputValue);
-            return success();
-          }
+          return true;
         }
+        if (auto sa = dyn_cast<mlir::LLVM::LLVMStructType>(a))
+        {
+          auto sb = dyn_cast<mlir::LLVM::LLVMStructType>(b);
+          if (!sb || sa.getBody().size() != sb.getBody().size())
+          {
+            return false;
+          }
+          for (size_t i = 0; i < sa.getBody().size(); ++i)
+          {
+            if (!isStructurallyCompatible(sa.getBody()[i], sb.getBody()[i]))
+            {
+              return false;
+            }
+          }
+          return true;
+        }
+        if (auto aa = dyn_cast<mlir::LLVM::LLVMArrayType>(a))
+        {
+          auto ab = dyn_cast<mlir::LLVM::LLVMArrayType>(b);
+          if (!ab || aa.getNumElements() != ab.getNumElements())
+          {
+            return false;
+          }
+          return isStructurallyCompatible(aa.getElementType(), ab.getElementType());
+        }
+        return false;
+      };
+
+      const auto loc = op.getLoc();
+      std::function<Value(Value, Type)> rebuildAggregate = [&](Value src, Type dstType) -> Value
+      {
+        if (src.getType() == dstType)
+        {
+          return src;
+        }
+        if (auto dstStruct = dyn_cast<mlir::LLVM::LLVMStructType>(dstType))
+        {
+          Value dst = mlir::LLVM::UndefOp::create(rewriter, loc, dstStruct);
+          const auto dstBody = dstStruct.getBody();
+          for (size_t i = 0; i < dstBody.size(); ++i)
+          {
+            const int64_t idx = static_cast<int64_t>(i);
+            Value elem = mlir::LLVM::ExtractValueOp::create(rewriter, loc, src, idx);
+            elem = rebuildAggregate(elem, dstBody[i]);
+            dst = mlir::LLVM::InsertValueOp::create(rewriter, loc, dst, elem, idx);
+          }
+          return dst;
+        }
+        if (auto dstArr = dyn_cast<mlir::LLVM::LLVMArrayType>(dstType))
+        {
+          Value dst = mlir::LLVM::UndefOp::create(rewriter, loc, dstArr);
+          const Type elemDstType = dstArr.getElementType();
+          for (unsigned i = 0; i < dstArr.getNumElements(); ++i)
+          {
+            const int64_t idx = static_cast<int64_t>(i);
+            Value elem = mlir::LLVM::ExtractValueOp::create(rewriter, loc, src, idx);
+            elem = rebuildAggregate(elem, elemDstType);
+            dst = mlir::LLVM::InsertValueOp::create(rewriter, loc, dst, elem, idx);
+          }
+          return dst;
+        }
+        return src;
+      };
+
+      if (isStructurallyCompatible(convertedInputType, effectiveResultType))
+      {
+        if (convertedInputType == effectiveResultType)
+        {
+          rewriter.replaceOp(op, inputValue);
+        }
+        else if (convertedResultType == effectiveResultType)
+        {
+          rewriter.replaceOp(op, rebuildAggregate(inputValue, effectiveResultType));
+        }
+        else
+        {
+          // CGo dialect-boundary cast where convertedResultType was unconverted.
+          rewriter.replaceOp(op, inputValue);
+        }
+        return success();
       }
     }
 
@@ -882,104 +958,60 @@ struct BuiltInCallOpLowering : ConvertOpToLLVMPattern<BuiltInCallOp>
     }
     else if (callee == "max" || callee == "min")
     {
-      const auto operandType = operands[0].getType();
-      const auto originalOperandType = op.getOperand(0).getType();
+      const auto originalOperandType = mlir::go::baseType(op.getOperand(0).getType());
 
-      // TODO: Implement fast path for scenario where all values are constants.
-
-      if (operands.size() == 1)
+      Value current = operands[0];
+      for (size_t i = 1; i < operands.size(); ++i)
       {
-        rewriter.replaceOp(op, { operands[0] });
+        const Value xValue = current;
+        const Value yValue = operands[i];
+
+        const Value cond =
+          TypeSwitch<Type, Value>(originalOperandType)
+            .Case(
+              [&](mlir::go::IntegerType) -> Value
+              {
+                mlir::LLVM::ICmpPredicate predicate;
+                if (callee == "max")
+                {
+                  predicate = isUnsigned(originalOperandType) ? mlir::LLVM::ICmpPredicate::ugt
+                                                              : mlir::LLVM::ICmpPredicate::sgt;
+                }
+                else
+                {
+                  predicate = isUnsigned(originalOperandType) ? mlir::LLVM::ICmpPredicate::ult
+                                                              : mlir::LLVM::ICmpPredicate::slt;
+                }
+                return mlir::LLVM::ICmpOp::create(
+                  rewriter, loc, boolType, predicate, xValue, yValue);
+              })
+            .Case(
+              [&](FloatType) -> Value
+              {
+                return mlir::LLVM::FCmpOp::create(
+                  rewriter,
+                  loc,
+                  boolType,
+                  callee == "max" ? mlir::LLVM::FCmpPredicate::ogt : mlir::LLVM::FCmpPredicate::olt,
+                  xValue,
+                  yValue);
+              })
+            .Case(
+              [&](StringType) -> Value
+              {
+                const Value cmp = createRuntimeCall(
+                  rewriter, loc, "stringCmp", this->getTypeConverter(), { xValue, yValue })[0];
+                const Value zero = mlir::LLVM::ConstantOp::create(
+                  rewriter, loc, cmp.getType(), rewriter.getIntegerAttr(cmp.getType(), 0));
+                const auto predicate =
+                  callee == "max" ? mlir::LLVM::ICmpPredicate::sgt : mlir::LLVM::ICmpPredicate::slt;
+                return mlir::LLVM::ICmpOp::create(rewriter, loc, boolType, predicate, cmp, zero);
+              });
+
+        current = mlir::LLVM::SelectOp::create(rewriter, loc, cond, xValue, yValue);
       }
-      else
-      {
-        const auto predecessorBlock = op->getBlock();
 
-        // Create the exit block by splitting at the original operation.
-        const auto exitBlock = rewriter.splitBlock(op->getBlock(), op->getIterator());
-        const auto resultValue = exitBlock->addArgument(operandType, op->getResult(0).getLoc());
-        rewriter.replaceOp(op, resultValue);
-
-        // Create the initial block where the comparison will be performed.
-        auto block = new mlir::Block;
-        block->addArgument(operandType, operands[0].getLoc());
-        block->insertBefore(exitBlock);
-
-        // Branch to the first comparison block passing the first operand.
-        rewriter.setInsertionPointToEnd(predecessorBlock);
-        mlir::LLVM::BrOp::create(rewriter, loc, mlir::ValueRange{ operands[0] }, block);
-
-        // Populate each comparison block.
-        for (size_t i = 1; i < operands.size(); ++i)
-        {
-          assert(block != exitBlock && "the compare block cannot be the exit block");
-          const auto xValue = block->getArgument(0);
-          const auto yValue = operands[i];
-
-          // Set the insertion point to the start of the first comparison block.
-          rewriter.setInsertionPointToStart(block);
-
-          // Compare the incoming value against the next value using the respective comparison
-          // operation.
-          const Value cond = TypeSwitch<Type, Value>(originalOperandType)
-                               .Case(
-                                 [&](mlir::go::IntegerType) -> Value
-                                 {
-                                   mlir::LLVM::ICmpPredicate predicate;
-                                   if (callee == "max")
-                                   {
-                                     predicate = isUnsigned(op->getOperandTypes()[0])
-                                       ? mlir::LLVM::ICmpPredicate::ugt
-                                       : mlir::LLVM::ICmpPredicate::sgt;
-                                   }
-                                   else
-                                   {
-                                     predicate = isUnsigned(op->getOperandTypes()[0])
-                                       ? mlir::LLVM::ICmpPredicate::ult
-                                       : mlir::LLVM::ICmpPredicate::slt;
-                                   }
-                                   return mlir::LLVM::ICmpOp::create(
-                                     rewriter, loc, boolType, predicate, xValue, yValue);
-                                 })
-                               .Case(
-                                 [&](FloatType) -> Value
-                                 {
-                                   return mlir::LLVM::FCmpOp::create(
-                                     rewriter,
-                                     loc,
-                                     boolType,
-                                     callee == "max" ? mlir::LLVM::FCmpPredicate::ogt
-                                                     : mlir::LLVM::FCmpPredicate::olt,
-                                     xValue,
-                                     yValue);
-                                 });
-
-          mlir::Block* nextBlock = nullptr;
-          if (i == operands.size() - 1)
-          {
-            // Branch to the exit block.
-            nextBlock = exitBlock;
-          }
-          else
-          {
-            // Create a new block where the next comparison will be performed.
-            nextBlock = new mlir::Block;
-            block->addArgument(operandType, operands[i].getLoc());
-            block->insertBefore(exitBlock);
-            block = nextBlock;
-          }
-
-          // Branch to the next block passing the dependent value.
-          mlir::LLVM::CondBrOp::create(
-            rewriter,
-            loc,
-            cond,
-            nextBlock,
-            SmallVector<Value>{ xValue },
-            nextBlock,
-            SmallVector<Value>{ yValue });
-        }
-      }
+      rewriter.replaceOp(op, { current });
     }
     else if (callee == "new")
     {
@@ -1014,9 +1046,20 @@ struct BuiltInCallOpLowering : ConvertOpToLLVMPattern<BuiltInCallOp>
     }
     else if (callee == "unsafe.Add")
     {
+      const auto originalOffsetType = op.getOperand(1).getType();
+      const auto expectedOffsetType =
+        mlir::go::IntegerType::get(this->getContext(), mlir::go::IntegerType::Uintptr);
+      const mlir::Value offsetValue = convert(
+        rewriter,
+        dataLayout,
+        this->getTypeConverter(),
+        operands[1],
+        originalOffsetType,
+        expectedOffsetType,
+        loc);
       Value addrValue =
         mlir::LLVM::PtrToIntOp::create(rewriter, loc, this->getIntPtrType(), operands[0]);
-      addrValue = mlir::LLVM::AddOp::create(rewriter, loc, addrValue, operands[1]);
+      addrValue = mlir::LLVM::AddOp::create(rewriter, loc, addrValue, offsetValue);
       rewriter.replaceOpWithNewOp<mlir::LLVM::IntToPtrOp>(op, ptrType, addrValue);
     }
     else if (callee == "unsafe.Alignof")
@@ -1037,8 +1080,19 @@ struct BuiltInCallOpLowering : ConvertOpToLLVMPattern<BuiltInCallOp>
     }
     else if (callee == "unsafe.Slice")
     {
+      const auto originalLenType = op.getOperand(1).getType();
+      const auto expectedLenType =
+        mlir::go::IntegerType::get(this->getContext(), mlir::go::IntegerType::Signed);
+      const mlir::Value lenValue = convert(
+        rewriter,
+        dataLayout,
+        this->getTypeConverter(),
+        operands[1],
+        originalLenType,
+        expectedLenType,
+        loc);
       const auto runtimeCallResults = createRuntimeCall(
-        rewriter, loc, "slice", this->getTypeConverter(), { operands[0], operands[1] });
+        rewriter, loc, "slice", this->getTypeConverter(), { operands[0], lenValue });
       rewriter.replaceOp(op, runtimeCallResults);
     }
     else if (callee == "unsafe.SliceData")
@@ -1194,12 +1248,50 @@ struct ChanRangeOpLowering : public ConvertOpToLLVMPattern<ChanRangeOp>
     const auto loc = op.getLoc();
     const auto ptrType = this->getPtrType();
     const auto block = op->getBlock();
-    const auto chanType = mlir::go::dyn_cast<ChanType>(op.getChannel().getType());
-    const auto elementType = this->getTypeConverter()->convertType(chanType.getElementType());
+    const auto typeConverter = this->getTypeConverter();
+    const auto chanType = mlir::go::dyn_cast<ChanType>(mlir::go::baseType(op.getChannel().getType()));
+    if (!chanType)
+      return rewriter.notifyMatchFailure(op, "expected channel type");
+    const auto elementType = typeConverter->convertType(chanType.getElementType());
+    if (!elementType)
+      return rewriter.notifyMatchFailure(op, "failed to convert channel element type");
+
+    mlir::Block* bodyBlock = op.getBodyBlock();
+    mlir::Block* exitBlock = op.getExitBlock();
+
+    // Convert the body block signature so it matches the lowered LLVM element type.
+    if (bodyBlock->getNumArguments() > 0)
+    {
+      bool needsSignatureConversion = false;
+      mlir::SmallVector<mlir::Type> convertedArgTypes;
+      convertedArgTypes.reserve(bodyBlock->getNumArguments());
+
+      for (auto [index, arg] : llvm::enumerate(bodyBlock->getArguments()))
+      {
+        mlir::Type convertedType =
+          (index == 0) ? elementType : typeConverter->convertType(arg.getType());
+        if (!convertedType)
+          return rewriter.notifyMatchFailure(
+            op, "failed to convert channel range body block argument type");
+        if (convertedType != arg.getType())
+          needsSignatureConversion = true;
+        convertedArgTypes.push_back(convertedType);
+      }
+
+      if (needsSignatureConversion)
+      {
+        mlir::TypeConverter::SignatureConversion signatureConversion(
+          bodyBlock->getNumArguments());
+        for (auto [index, convertedType] : llvm::enumerate(convertedArgTypes))
+          signatureConversion.addInputs(index, { convertedType });
+        bodyBlock = rewriter.applySignatureConversion(
+          bodyBlock, signatureConversion, typeConverter);
+      }
+    }
 
     // Replace the range op with the respective runtime call.
     auto results = createRuntimeCall(
-      rewriter, loc, "channelRange", this->getTypeConverter(), { adaptor.getChannel() });
+      rewriter, loc, "channelRange", typeConverter, { adaptor.getChannel() });
     rewriter.eraseOp(op);
 
     mlir::Value addrVal = results[0];
@@ -1216,7 +1308,7 @@ struct ChanRangeOpLowering : public ConvertOpToLLVMPattern<ChanRangeOp>
         mlir::SmallVector<mlir::Location>{ loc });
       Value value =
         mlir::LLVM::LoadOp::create(rewriter, loc, elementType, loadBlock->getArgument(0));
-      mlir::LLVM::BrOp::create(rewriter, loc, SmallVector<mlir::Value>{ value }, op.getBodyBlock());
+      mlir::LLVM::BrOp::create(rewriter, loc, SmallVector<mlir::Value>{ value }, bodyBlock);
     }
 
     // Conditionally branch to the load block if the range iteration was successful. Otherwise,
@@ -1227,7 +1319,7 @@ struct ChanRangeOpLowering : public ConvertOpToLLVMPattern<ChanRangeOp>
       okValue,
       loadBlock,
       SmallVector<mlir::Value>{ addrVal },
-      op.getExitBlock(),
+      exitBlock,
       SmallVector<mlir::Value>{});
 
     return success();
@@ -1487,6 +1579,27 @@ struct ConstantOpLowering : ConvertOpToLLVMPattern<ConstantOp>
           auto runeT = rewriter.getIntegerType(8);
           auto intT = this->getIntPtrType();
           const auto arrayT = mlir::LLVM::LLVMArrayType::get(runeT, strLen);
+
+          auto module = op->getParentOfType<ModuleOp>();
+          if (!module.lookupSymbol(name))
+          {
+            mlir::OpBuilder::InsertionGuard guard(rewriter);
+            rewriter.setInsertionPointToStart(module.getBody());
+            auto global = mlir::LLVM::GlobalOp::create(
+              rewriter,
+              loc,
+              arrayT,
+              /*isConstant=*/true,
+              mlir::LLVM::Linkage::External,
+              name,
+              strAttr,
+              /*alignment=*/0);
+            if (auto sectionAttr = op->getAttrOfType<mlir::StringAttr>("go.section"))
+            {
+              if (!sectionAttr.getValue().empty())
+                global.setSection(sectionAttr.getValue());
+            }
+          }
 
           // Get the pointer to the first character in the global string.
           Value globalPtr = mlir::LLVM::AddressOfOp::create(rewriter, loc, pointerT, name);
@@ -2839,7 +2952,7 @@ struct SliceOpLowering : ConvertOpToLLVMPattern<SliceOp>
 
     // Replace the operation with the respective runtime call.
     mlir::Value result =
-      mlir::TypeSwitch<mlir::Type, mlir::Value>(op.getInput().getType())
+      mlir::TypeSwitch<mlir::Type, mlir::Value>(mlir::go::baseType(op.getInput().getType()))
         .Case(
           [&](mlir::go::SliceType T)
           {
@@ -2885,7 +2998,7 @@ struct SliceOpLowering : ConvertOpToLLVMPattern<SliceOp>
         .Case(
           [&](mlir::go::PointerType T)
           {
-            const auto arrayT = go::cast<ArrayType>(*T.getElementType());
+            const auto arrayT = go::cast<ArrayType>(mlir::go::baseType(*T.getElementType()));
             const auto elementT = arrayT.getElementType();
             const auto length = arrayT.getLength();
             const auto stride = dataLayout.getTypeSize(elementT);

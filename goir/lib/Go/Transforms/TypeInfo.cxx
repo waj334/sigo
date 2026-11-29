@@ -75,8 +75,11 @@ std::string typeInfoSymbol(const mlir::Type& type, const std::string& prefix)
     globalOp = createUninitializedGlobal(builder, module, type, symbol, loc);
   }
 
-  // This global must NOT already be initialized.
-  assert(!globalOp.getInitializerBlock() || globalOp.getInitializerBlock()->empty());
+  // If this global was already initialized (e.g. via a recursive type reference), return it.
+  if (globalOp.getInitializerBlock() && !globalOp.getInitializerBlock()->empty())
+  {
+    return globalOp;
+  }
 
   // Create the initializer block.
   mlir::OpBuilder::InsertionGuard guard(builder);

@@ -174,6 +174,10 @@ inline mlir::SmallVector<mlir::Type> callOpResolveOperandTypes(mlir::go::CallOp*
   {
     auto moduleOp = op->getOperation()->getParentOfType<mlir::ModuleOp>();
     auto fnOp = moduleOp.lookupSymbol<mlir::go::FuncOp>(*symbolName);
+    if (!fnOp)
+    {
+      return {};
+    }
     fnT = fnOp.getFunctionType();
   }
   else
@@ -197,6 +201,10 @@ inline mlir::SmallVector<mlir::Type> callOpResolveResultTypes(mlir::go::CallOp* 
   {
     auto moduleOp = op->getOperation()->getParentOfType<mlir::ModuleOp>();
     auto fnOp = moduleOp.lookupSymbol<mlir::go::FuncOp>(*symbolName);
+    if (!fnOp)
+    {
+      return {};
+    }
     fnT = fnOp.getFunctionType();
   }
   else
@@ -215,6 +223,10 @@ mlir::SmallVector<mlir::Type> specialCallOpResolveOperandTypes(OpT* op)
   {
     auto moduleOp = op->getOperation()->template getParentOfType<mlir::ModuleOp>();
     auto fnOp = moduleOp.template lookupSymbol<mlir::go::FuncOp>(*symbolName);
+    if (!fnOp)
+    {
+      return {};
+    }
     fnT = fnOp.getFunctionType();
   }
   else if (op->getCalleeValue())

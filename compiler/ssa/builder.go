@@ -633,6 +633,12 @@ func (b *Builder) lookUpUngeneratedJob(symbol string) *ast.FuncDecl {
 }
 
 func (b *Builder) queueNamedTypeJobs(ctx context.Context, T *types.Named) {
+	if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(T) {
+		if resolved, ok := resolveTypeInTypeMap(T, tm).(*types.Named); ok {
+			T = resolved
+		}
+	}
+
 	if T.TypeArgs().Len() > 0 {
 		// Generic type instance — need to instantiate each method so it gets compiled.
 		// Only attempt instantiation when all type args are concrete (not type parameters).
@@ -645,56 +651,58 @@ func (b *Builder) queueNamedTypeJobs(ctx context.Context, T *types.Named) {
 			}
 		}
 
-		if allConcrete {
-			// Build the type parameter map from the instantiation's type arguments.
-			typeMap := make(TypeParamMap)
-			origin := T.Origin()
-			for i := 0; i < origin.TypeParams().Len(); i++ {
-				typeMap[origin.TypeParams().At(i).Index()] = T.TypeArgs().At(i)
-			}
-
-			// Collect the type arguments.
-			targs := make([]types.Type, T.TypeArgs().Len())
-			for i := range T.TypeArgs().Len() {
-				targs[i] = T.TypeArgs().At(i)
-			}
-
-			// Instantiate the generic type from its origin.
-			ictx := types.NewContext()
-			newType, err := types.Instantiate(ictx, origin, targs, false)
-			if err != nil {
-				panic(err)
-			}
-			instantiatedType := newType.(*types.Named)
-
-			for i := 0; i < instantiatedType.NumMethods(); i++ {
-				method := instantiatedType.Method(i)
-				if method.Signature().TypeParams().Len() > 0 {
-					// Generic methods have their own type parameters and are
-					// instantiated at each call site.
-					continue
-				}
-				symbol := qualifiedFuncName(method)
-
-				// Ensure the generic method declaration is processed first.
-				b.queueJob(ctx, symbol)
-
-				b.funcDeclDataMutex.RLock()
-				data, ok := b.genericFuncs[symbol]
-				b.funcDeclDataMutex.RUnlock()
-				if ok {
-					// Create (or find existing) function instance for this type instantiation.
-					b.createFuncInstance(ctx, method.Type().(*types.Signature), data, typeMap)
-				}
-			}
+		if !allConcrete {
 			return
 		}
-	}
 
-	for i := 0; i < T.NumMethods(); i++ {
-		// Need to generate methods for this named type in order for interfaces to function correctly.
-		symbol := qualifiedFuncName(T.Method(i))
-		b.queueJob(ctx, symbol)
+		// Build the type parameter map from the instantiation's type arguments.
+		typeMap := make(TypeParamMap)
+		origin := T.Origin()
+		for i := 0; i < origin.TypeParams().Len(); i++ {
+			typeMap[origin.TypeParams().At(i).Index()] = T.TypeArgs().At(i)
+		}
+
+		// Collect the type arguments.
+		targs := make([]types.Type, T.TypeArgs().Len())
+		for i := range T.TypeArgs().Len() {
+			targs[i] = T.TypeArgs().At(i)
+		}
+
+		// Instantiate the generic type from its origin.
+		ictx := types.NewContext()
+		newType, err := types.Instantiate(ictx, origin, targs, false)
+		if err != nil {
+			panic(err)
+		}
+		instantiatedType := newType.(*types.Named)
+
+		for i := 0; i < instantiatedType.NumMethods(); i++ {
+			method := instantiatedType.Method(i)
+			if method.Signature().TypeParams().Len() > 0 {
+				// Generic methods have their own type parameters and are
+				// instantiated at each call site.
+				continue
+			}
+			symbol := qualifiedFuncName(method)
+
+			// Ensure the generic method declaration is processed first.
+			b.queueJob(ctx, symbol)
+
+			b.funcDeclDataMutex.RLock()
+			data, ok := b.genericFuncs[symbol]
+			b.funcDeclDataMutex.RUnlock()
+			if ok {
+				// Create (or find existing) function instance for this type instantiation.
+				b.createFuncInstance(ctx, method.Type().(*types.Signature), data, typeMap)
+			}
+		}
+		T = instantiatedType
+	} else {
+		for i := 0; i < T.NumMethods(); i++ {
+			// Need to generate methods for this named type in order for interfaces to function correctly.
+			symbol := qualifiedFuncName(T.Method(i))
+			b.queueJob(ctx, symbol)
+		}
 	}
 
 	if _, ok := types.Unalias(T.Underlying()).(*types.Struct); ok {

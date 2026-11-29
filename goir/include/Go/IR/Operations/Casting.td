@@ -394,7 +394,7 @@ def ComplexTruncateOp : Go_Op<"ctrunc", [Pure]> {
 // StringToSliceOp
 //===----------------------------------------------------------------------===//
 
-def StringToSliceOp : Go_Op<"strtoslice", [Pure]> {
+def StringToSliceOp : Go_Op<"strtoslice"> {
     let arguments = (ins Go_String:$value);
     let results = (outs Go_Slice:$result);
     let assemblyFormat = [{
@@ -406,7 +406,7 @@ def StringToSliceOp : Go_Op<"strtoslice", [Pure]> {
 // SliceToStringOp
 //===----------------------------------------------------------------------===//
 
-def SliceToStringOp : Go_Op<"slicetostr", [Pure]> {
+def SliceToStringOp : Go_Op<"slicetostr"> {
     let arguments = (ins Go_Slice:$value);
     let results = (outs Go_String:$result);
     let assemblyFormat = [{

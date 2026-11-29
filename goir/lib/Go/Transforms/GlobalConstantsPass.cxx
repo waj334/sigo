@@ -150,20 +150,27 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
     module.walk(
       [&](ConstantOp constOp)
       {
-        if (go::isa<go::StringType>(constOp.getType()))
+        const auto baseT = mlir::go::baseType(constOp.getType());
+        const bool isStringConst = go::isa<go::StringType>(baseT) ||
+          (go::isa<go::UntypedType>(baseT) &&
+           go::cast<go::UntypedType>(baseT).getBasicKind().getValue() ==
+             go::UntypedBasicKind::String);
+        if (isStringConst && constOp.getValue())
         {
-          const auto strAttr = mlir::dyn_cast<mlir::StringAttr>(*constOp.getValue());
-
-          // Has this string already been encountered?
-          auto [it, inserted] = globalStringMap.try_emplace(strAttr.getValue(), constOp.getLoc());
-          if (inserted)
+          if (const auto strAttr = mlir::dyn_cast<mlir::StringAttr>(*constOp.getValue()))
           {
-            std::string section;
-            if (constOp->hasAttrOfType<mlir::StringAttr>("go.section"))
+            // Has this string already been encountered?
+            auto [it, inserted] = globalStringMap.try_emplace(strAttr.getValue(), constOp.getLoc());
+            if (inserted)
             {
-              section = constOp->getAttrOfType<mlir::StringAttr>("go.section").getValue();
+              std::string section;
+              if (constOp->hasAttrOfType<mlir::StringAttr>("go.section"))
+              {
+                section = constOp->getAttrOfType<mlir::StringAttr>("go.section").getValue();
+              }
+              globalStrings.push_back(
+                std::make_tuple(strAttr.getValue().str(), section, constOp.getLoc()));
             }
-            globalStrings.push_back(std::make_tuple(strAttr.getValue().str(), section, constOp.getLoc()));
           }
         }
       });

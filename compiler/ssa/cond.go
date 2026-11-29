@@ -525,7 +525,10 @@ func (b *Builder) emitTypeSwitchStatement(ctx context.Context, stmt *ast.TypeSwi
 				location := b.location(ctx, obj.Pos())
 				value := bodyBlocks[i].Argument(0).AsValue()
 				if len(clause.List) == 1 {
-					assertedGoType := obj.Type()
+					assertedGoType := resolveType(ctx, obj.Type())
+					if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(assertedGoType) {
+						assertedGoType = resolveTypeInTypeMap(assertedGoType, tm)
+					}
 					assertedType := b.GetStoredType(ctx, assertedGoType)
 
 					if types.IsInterface(baseType(assertedGoType)) {
@@ -599,16 +602,27 @@ func (b *Builder) emitTypeSwitchStatement(ctx context.Context, stmt *ast.TypeSwi
 			// Create the successor block in which will compute the next case comparison.
 			exprSuccessor := mlir.NewBlock(nil, nil)
 
-			// Emit the operation to perform the type assertion.
-			assertedT := b.GetType(ctx, b.typeOf(ctx, expr))
-			op := goir.NewTypeAssertOperation(b.ctx, ifaceValue, b.types(assertedT, b.i1), b.location(ctx, expr.Pos()))
-			appendOperation(ctx, op)
-			results := resultsOf(op)
+			caseType := resolveType(ctx, b.typeOf(ctx, expr))
+			if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(caseType) {
+				caseType = resolveTypeInTypeMap(caseType, tm)
+			}
+
+			var condVal mlir.ValueLike
+			if isNil(caseType) {
+				ifaceGoType := resolveType(ctx, b.typeOf(ctx, typeAssertExpr.X))
+				condVal = b.emitIsNil(ctx, ifaceGoType, ifaceValue, b.location(ctx, expr.Pos()))
+			} else {
+				// Emit the operation to perform the type assertion.
+				assertedT := b.GetStoredType(ctx, caseType)
+				op := goir.NewTypeAssertOperation(b.ctx, ifaceValue, b.types(assertedT, b.i1), b.location(ctx, expr.Pos()))
+				appendOperation(ctx, op)
+				condVal = resultsOf(op)[1]
+			}
 
 			// Conditionally branch to the body block if the type assertion was successful. Otherwise, branch to the
 			// next expression evaluator block. Pass the bitcasted interface value since the body block expects
 			// a runtime._interface-typed argument.
-			condBrOp := goir.NewCondBranchOperation(b.ctx, results[1], bodyBlocks[i], []mlir.ValueLike{ifaceForBlock}, exprSuccessor, nil,
+			condBrOp := goir.NewCondBranchOperation(b.ctx, condVal, bodyBlocks[i], []mlir.ValueLike{ifaceForBlock}, exprSuccessor, nil,
 				b.location(ctx, clause.Pos()))
 			appendOperation(ctx, condBrOp)
 

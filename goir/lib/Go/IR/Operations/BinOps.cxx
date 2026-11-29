@@ -358,6 +358,10 @@ OpFoldResult DivSIOp::fold(FoldAdaptor adaptor)
   {
     rval = rval.zextOrTrunc(lval.getBitWidth());
   }
+  if (rval.isZero() || (lval.isMinSignedValue() && rval.isAllOnes()))
+  {
+    return {};
+  }
   return IntegerAttr::get(lhs.getType(), lval.sdiv(rval));
 }
 
@@ -374,6 +378,10 @@ OpFoldResult DivUIOp::fold(FoldAdaptor adaptor)
   if (lval.getBitWidth() != rval.getBitWidth())
   {
     rval = rval.zextOrTrunc(lval.getBitWidth());
+  }
+  if (rval.isZero())
+  {
+    return {};
   }
   return IntegerAttr::get(lhs.getType(), lval.udiv(rval));
 }
@@ -466,6 +474,10 @@ OpFoldResult RemSIOp::fold(FoldAdaptor adaptor)
   {
     rval = rval.zextOrTrunc(lval.getBitWidth());
   }
+  if (rval.isZero() || (lval.isMinSignedValue() && rval.isAllOnes()))
+  {
+    return {};
+  }
   return IntegerAttr::get(lhs.getType(), lval.srem(rval));
 }
 
@@ -482,6 +494,10 @@ OpFoldResult RemUIOp::fold(FoldAdaptor adaptor)
   if (lval.getBitWidth() != rval.getBitWidth())
   {
     rval = rval.zextOrTrunc(lval.getBitWidth());
+  }
+  if (rval.isZero())
+  {
+    return {};
   }
   return IntegerAttr::get(lhs.getType(), lval.urem(rval));
 }

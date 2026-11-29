@@ -1011,27 +1011,27 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 		}
 	}
 
-	switch recvType := baseType(sel.Recv()).(type) {
+	selRecv := sel.Recv()
+	if outerTypeMap := currentTypeMap(ctx); outerTypeMap != nil && containsTypeParam(selRecv) {
+		selRecv = resolveTypeInTypeMap(selRecv, outerTypeMap)
+	}
+	selRecv = resolveType(ctx, selRecv)
+
+	switch baseType(selRecv).(type) {
 	case *types.Interface:
 		if sel.Kind() == types.MethodExpr {
 			// I.M: a function taking the interface value as its first
 			// parameter.
 			methodSig := sel.Obj().(*types.Func).Signature()
-			return b.values(b.emitMethodExprValue(ctx, sel, sel.Recv(), "", methodSig, location))
+			return b.values(b.emitMethodExprValue(ctx, sel, sel.Index(), selRecv, "", methodSig, location))
 		}
 		signature := sel.Type().(*types.Signature)
-
-		// Collect argument types.
-		var argTypes []types.Type
-		for i := 0; i < signature.Params().Len(); i++ {
-			argTypes = append(argTypes, signature.Params().At(i).Type())
-		}
 
 		// Evaluate the interface value.
 		ifaceValue := b.emitExpr(ctx, expr.X)
 
-		// Create the argument pack.
-		argsValue, argsType, argsPtrType := b.createArgumentPack(ctx, ifaceValue, []types.Type{b.typeOf(ctx, expr.X)}, location)
+		// Create the argument pack (captures only the interface value).
+		argsValue, argsType, argsPtrType := b.createArgumentPack(ctx, ifaceValue, []types.Type{selRecv}, location)
 
 		// Allocate heap to store the argument pack.
 		allocOp := goir.NewAllocaOperation(b.ctx, argsPtrType, argsType, 1, true, location)
@@ -1042,10 +1042,11 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 		argsValue = resultOf(allocOp)
 
 		// Format the wrapper function symbol name.
-		wrapperSymbol := fmt.Sprintf("%s.%s$wrapper$2", sel.Obj().Id(), expr.Sel.Name)
+		recvStr := strings.NewReplacer("*", "ptr_", "/", "_", ".", "_", " ", "_").Replace(selRecv.String())
+		wrapperSymbol := fmt.Sprintf("%s.%s.%s$wrapper$2", sel.Obj().Id(), recvStr, expr.Sel.Name)
 
 		// Create an interface call wrapper.
-		thunk := b.createInterfaceCallWrapper2(ctx, wrapperSymbol, expr.Sel.Name, recvType, signature, argTypes)
+		thunk := b.createInterfaceCallWrapper2(ctx, wrapperSymbol, expr.Sel.Name, selRecv, signature, nil)
 
 		// Get the address of the thunk.
 		fptrType := b.funcPointerOf(ctx, thunk.s)
@@ -1056,197 +1057,196 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 	default:
 		switch obj := sel.Obj().(type) {
 		case *types.Func:
-			// This is a method value.
+			// This is a method value or method expression.
 			funcObj := obj
 			signature := funcObj.Type().(*types.Signature)
 			calleeSymbol := qualifiedFuncName(funcObj)
 
-			recvT := sel.Recv()
-			origRecvT := recvT
+			recvT := selRecv
+			origRecvT := sel.Recv()
+			indices := sel.Index()
 
-			if outerTypeMap := currentTypeMap(ctx); outerTypeMap != nil && containsTypeParam(recvT) {
-				recvT = resolveTypeInTypeMap(recvT, outerTypeMap)
-			}
-
-			if typeParam, ok := recvT.(*types.TypeParam); ok {
-				recvT = resolveType(ctx, typeParam)
-			}
-
-			if recvT != origRecvT {
+			if recvT != origRecvT && !types.IsInterface(types.Unalias(recvT)) {
+				pkg := funcObj.Pkg()
 				lookupT := types.Unalias(recvT)
 				if ptr, ok := lookupT.(*types.Pointer); ok {
 					lookupT = types.Unalias(ptr.Elem())
 				}
-				if namedRecvT, ok := lookupT.(*types.Named); ok && !types.IsInterface(namedRecvT) {
-					fObj, _, _ := types.LookupFieldOrMethod(recvT, true, namedRecvT.Obj().Pkg(), funcObj.Name())
-					if method, ok := fObj.(*types.Func); ok {
-						funcObj = method
-					}
+				if namedRecvT, ok := lookupT.(*types.Named); ok {
+					pkg = namedRecvT.Obj().Pkg()
+				}
+				fObj, index, _ := types.LookupFieldOrMethod(recvT, true, pkg, funcObj.Name())
+				if method, ok := fObj.(*types.Func); ok {
+					funcObj = method
+					indices = index
 				}
 			}
 
 			signature = funcObj.Signature()
 			calleeSymbol = qualifiedFuncName(funcObj)
 
-			var namedRecv *types.Named
-			if nr, ok := namedRecvType(recvT); ok && nr.TypeArgs().Len() > 0 {
-				namedRecv = nr
-			} else if sigRecv := funcObj.Type().(*types.Signature).Recv(); sigRecv != nil {
-				if nr, ok := namedRecvType(sigRecv.Type()); ok && nr.TypeArgs().Len() > 0 {
+			isIfaceMethod := signature.Recv() != nil && types.IsInterface(types.Unalias(signature.Recv().Type()))
+			if !isIfaceMethod {
+				var namedRecv *types.Named
+				if nr, ok := namedRecvType(recvT); ok && nr.TypeArgs().Len() > 0 {
 					namedRecv = nr
+				} else if sigRecv := funcObj.Type().(*types.Signature).Recv(); sigRecv != nil {
+					if nr, ok := namedRecvType(sigRecv.Type()); ok && nr.TypeArgs().Len() > 0 {
+						namedRecv = nr
+					}
 				}
-			}
 
-			if namedRecv != nil {
-				origin := namedRecv.Origin()
-				typeMap := make(TypeParamMap)
-				allConcrete := true
-				outerTypeMap := currentTypeMap(ctx)
-				for i := 0; i < origin.TypeParams().Len(); i++ {
-					targ := namedRecv.TypeArgs().At(i)
-					if containsTypeParam(targ) {
-						if outerTypeMap != nil {
-							targ = resolveTypeInTypeMap(targ, outerTypeMap)
-							if containsTypeParam(targ) {
+				if namedRecv != nil {
+					origin := namedRecv.Origin()
+					typeMap := make(TypeParamMap)
+					allConcrete := true
+					outerTypeMap := currentTypeMap(ctx)
+					for i := 0; i < origin.TypeParams().Len(); i++ {
+						targ := namedRecv.TypeArgs().At(i)
+						if containsTypeParam(targ) {
+							if outerTypeMap != nil {
+								targ = resolveTypeInTypeMap(targ, outerTypeMap)
+								if containsTypeParam(targ) {
+									allConcrete = false
+									break
+								}
+							} else {
 								allConcrete = false
 								break
 							}
-						} else {
-							allConcrete = false
-							break
 						}
-					}
-					typeMap[origin.TypeParams().At(i).Index()] = targ
-				}
-
-				if allConcrete {
-					var originMethod *types.Func
-					for i := 0; i < origin.NumMethods(); i++ {
-						if origin.Method(i).Name() == funcObj.Name() {
-							originMethod = origin.Method(i)
-							break
-						}
+						typeMap[origin.TypeParams().At(i).Index()] = targ
 					}
 
-					if originMethod == nil {
-						sigRecvT := funcObj.Type().(*types.Signature).Recv().Type()
-						if ptr, ok := sigRecvT.(*types.Pointer); ok {
-							sigRecvT = ptr.Elem()
-						}
-						resolvedRecvT := resolveTypeInTypeMap(sigRecvT, typeMap)
-						if embeddedNamed, ok := resolvedRecvT.(*types.Named); ok && embeddedNamed.TypeArgs().Len() > 0 {
-							embeddedOrigin := embeddedNamed.Origin()
-							for i := 0; i < embeddedOrigin.NumMethods(); i++ {
-								if embeddedOrigin.Method(i).Name() == funcObj.Name() {
-									originMethod = embeddedOrigin.Method(i)
-									break
-								}
+					if allConcrete {
+						var originMethod *types.Func
+						for i := 0; i < origin.NumMethods(); i++ {
+							if origin.Method(i).Name() == funcObj.Name() {
+								originMethod = origin.Method(i)
+								break
 							}
-							if originMethod != nil {
-								for j := 0; j < embeddedNamed.NumMethods(); j++ {
-									if embeddedNamed.Method(j).Name() == funcObj.Name() {
-										signature = embeddedNamed.Method(j).Type().(*types.Signature)
+						}
+
+						if originMethod == nil {
+							sigRecvT := funcObj.Type().(*types.Signature).Recv().Type()
+							if ptr, ok := sigRecvT.(*types.Pointer); ok {
+								sigRecvT = ptr.Elem()
+							}
+							resolvedRecvT := resolveTypeInTypeMap(sigRecvT, typeMap)
+							if embeddedNamed, ok := resolvedRecvT.(*types.Named); ok && embeddedNamed.TypeArgs().Len() > 0 {
+								embeddedOrigin := embeddedNamed.Origin()
+								for i := 0; i < embeddedOrigin.NumMethods(); i++ {
+									if embeddedOrigin.Method(i).Name() == funcObj.Name() {
+										originMethod = embeddedOrigin.Method(i)
 										break
 									}
 								}
-								typeMap = make(TypeParamMap)
-								for j := 0; j < embeddedOrigin.TypeParams().Len(); j++ {
-									typeMap[embeddedOrigin.TypeParams().At(j).Index()] = embeddedNamed.TypeArgs().At(j)
+								if originMethod != nil {
+									for j := 0; j < embeddedNamed.NumMethods(); j++ {
+										if embeddedNamed.Method(j).Name() == funcObj.Name() {
+											signature = embeddedNamed.Method(j).Type().(*types.Signature)
+											break
+										}
+									}
+									typeMap = make(TypeParamMap)
+									for j := 0; j < embeddedOrigin.TypeParams().Len(); j++ {
+										typeMap[embeddedOrigin.TypeParams().At(j).Index()] = embeddedNamed.TypeArgs().At(j)
+									}
 								}
+							}
+						}
+
+						if originMethod != nil {
+							genericSymbol := qualifiedFuncName(originMethod)
+
+							// If the method itself declares method-level type parameters
+							// (e.g. func (s S[A, B]) n[C, D any]()), populate typeMap by
+							// *types.TypeParam identity so receiver and method type params
+							// do not collide, and instantiate the method signature.
+							origSig := originMethod.Signature()
+							if origSig.TypeParams().Len() > 0 {
+								if inst, ok := info.Instances[expr.Sel]; ok && inst.TypeArgs.Len() == origSig.TypeParams().Len() {
+									mTypeMap := make(TypeParamMap)
+									for i := 0; i < origSig.RecvTypeParams().Len(); i++ {
+										mTypeMap[origSig.RecvTypeParams().At(i)] = typeMap[i]
+									}
+									mTargs := make([]types.Type, inst.TypeArgs.Len())
+									for i := 0; i < inst.TypeArgs.Len(); i++ {
+										mt := inst.TypeArgs.At(i)
+										if outerTypeMap != nil && containsTypeParam(mt) {
+											mt = resolveTypeInTypeMap(mt, outerTypeMap)
+										}
+										mTargs[i] = mt
+										mTypeMap[origSig.TypeParams().At(i)] = mt
+									}
+									typeMap = mTypeMap
+
+									instSigObj, err := types.Instantiate(types.NewContext(), signature, mTargs, false)
+									if err != nil {
+										panic(err.Error())
+									}
+									instSig := instSigObj.(*types.Signature)
+									recvVar := signature.Recv()
+									if recvVar != nil && outerTypeMap != nil && containsTypeParam(recvVar.Type()) {
+										recvVar = types.NewVar(recvVar.Pos(), recvVar.Pkg(), recvVar.Name(), resolveTypeInTypeMap(recvVar.Type(), outerTypeMap))
+									}
+									signature = types.NewSignatureType(recvVar, nil, nil, instSig.Params(), instSig.Results(), instSig.Variadic())
+								}
+							}
+
+							b.queueJob(ctx, genericSymbol)
+
+							b.funcDeclDataMutex.RLock()
+							genericData, ok := b.genericFuncs[genericSymbol]
+							b.funcDeclDataMutex.RUnlock()
+
+							if ok {
+								instanceData := b.findFuncInstance(genericData, typeMap)
+								if instanceData == nil {
+									instanceData = b.createFuncInstance(ctx, signature, genericData, typeMap)
+								}
+								calleeSymbol = instanceData.linkname
+								signature = instanceData.signature
 							}
 						}
 					}
-
-					if originMethod != nil {
-						genericSymbol := qualifiedFuncName(originMethod)
-
-						// If the method itself declares method-level type parameters
-						// (e.g. func (s S[A, B]) n[C, D any]()), populate typeMap by
-						// *types.TypeParam identity so receiver and method type params
-						// do not collide, and instantiate the method signature.
-						origSig := originMethod.Signature()
-						if origSig.TypeParams().Len() > 0 {
-							if inst, ok := info.Instances[expr.Sel]; ok && inst.TypeArgs.Len() == origSig.TypeParams().Len() {
-								mTypeMap := make(TypeParamMap)
-								for i := 0; i < origSig.RecvTypeParams().Len(); i++ {
-									mTypeMap[origSig.RecvTypeParams().At(i)] = typeMap[i]
-								}
-								mTargs := make([]types.Type, inst.TypeArgs.Len())
-								for i := 0; i < inst.TypeArgs.Len(); i++ {
-									mt := inst.TypeArgs.At(i)
-									if outerTypeMap != nil && containsTypeParam(mt) {
-										mt = resolveTypeInTypeMap(mt, outerTypeMap)
-									}
-									mTargs[i] = mt
-									mTypeMap[origSig.TypeParams().At(i)] = mt
-								}
-								typeMap = mTypeMap
-
-								instSigObj, err := types.Instantiate(types.NewContext(), signature, mTargs, false)
-								if err != nil {
-									panic(err.Error())
-								}
-								instSig := instSigObj.(*types.Signature)
-								recvVar := signature.Recv()
-								if recvVar != nil && outerTypeMap != nil && containsTypeParam(recvVar.Type()) {
-									recvVar = types.NewVar(recvVar.Pos(), recvVar.Pkg(), recvVar.Name(), resolveTypeInTypeMap(recvVar.Type(), outerTypeMap))
-								}
-								signature = types.NewSignatureType(recvVar, nil, nil, instSig.Params(), instSig.Results(), instSig.Variadic())
+				} else if signature.TypeParams().Len() > 0 {
+					// Generic method on a non-generic receiver type.
+					if inst, ok := info.Instances[expr.Sel]; ok && inst.TypeArgs.Len() == signature.TypeParams().Len() {
+						outerTypeMap := currentTypeMap(ctx)
+						mTypeMap := make(TypeParamMap)
+						mTargs := make([]types.Type, inst.TypeArgs.Len())
+						for i := 0; i < inst.TypeArgs.Len(); i++ {
+							mt := inst.TypeArgs.At(i)
+							if outerTypeMap != nil && containsTypeParam(mt) {
+								mt = resolveTypeInTypeMap(mt, outerTypeMap)
 							}
+							mTargs[i] = mt
+							mTypeMap[signature.TypeParams().At(i)] = mt
 						}
+						instSigObj, err := types.Instantiate(types.NewContext(), signature, mTargs, false)
+						if err != nil {
+							panic(err.Error())
+						}
+						instSig := instSigObj.(*types.Signature)
+						recvVar := signature.Recv()
+						if recvVar != nil && outerTypeMap != nil && containsTypeParam(recvVar.Type()) {
+							recvVar = types.NewVar(recvVar.Pos(), recvVar.Pkg(), recvVar.Name(), resolveTypeInTypeMap(recvVar.Type(), outerTypeMap))
+						}
+						signature = types.NewSignatureType(recvVar, nil, nil, instSig.Params(), instSig.Results(), instSig.Variadic())
 
-						b.queueJob(ctx, genericSymbol)
-
+						b.queueJob(ctx, calleeSymbol)
 						b.funcDeclDataMutex.RLock()
-						genericData, ok := b.genericFuncs[genericSymbol]
+						genericData, ok := b.genericFuncs[calleeSymbol]
 						b.funcDeclDataMutex.RUnlock()
-
 						if ok {
-							instanceData := b.findFuncInstance(genericData, typeMap)
+							instanceData := b.findFuncInstance(genericData, mTypeMap)
 							if instanceData == nil {
-								instanceData = b.createFuncInstance(ctx, signature, genericData, typeMap)
+								instanceData = b.createFuncInstance(ctx, signature, genericData, mTypeMap)
 							}
 							calleeSymbol = instanceData.linkname
 							signature = instanceData.signature
 						}
-					}
-				}
-			} else if signature.TypeParams().Len() > 0 {
-				// Generic method on a non-generic receiver type.
-				if inst, ok := info.Instances[expr.Sel]; ok && inst.TypeArgs.Len() == signature.TypeParams().Len() {
-					outerTypeMap := currentTypeMap(ctx)
-					mTypeMap := make(TypeParamMap)
-					mTargs := make([]types.Type, inst.TypeArgs.Len())
-					for i := 0; i < inst.TypeArgs.Len(); i++ {
-						mt := inst.TypeArgs.At(i)
-						if outerTypeMap != nil && containsTypeParam(mt) {
-							mt = resolveTypeInTypeMap(mt, outerTypeMap)
-						}
-						mTargs[i] = mt
-						mTypeMap[signature.TypeParams().At(i)] = mt
-					}
-					instSigObj, err := types.Instantiate(types.NewContext(), signature, mTargs, false)
-					if err != nil {
-						panic(err.Error())
-					}
-					instSig := instSigObj.(*types.Signature)
-					recvVar := signature.Recv()
-					if recvVar != nil && outerTypeMap != nil && containsTypeParam(recvVar.Type()) {
-						recvVar = types.NewVar(recvVar.Pos(), recvVar.Pkg(), recvVar.Name(), resolveTypeInTypeMap(recvVar.Type(), outerTypeMap))
-					}
-					signature = types.NewSignatureType(recvVar, nil, nil, instSig.Params(), instSig.Results(), instSig.Variadic())
-
-					b.queueJob(ctx, calleeSymbol)
-					b.funcDeclDataMutex.RLock()
-					genericData, ok := b.genericFuncs[calleeSymbol]
-					b.funcDeclDataMutex.RUnlock()
-					if ok {
-						instanceData := b.findFuncInstance(genericData, mTypeMap)
-						if instanceData == nil {
-							instanceData = b.createFuncInstance(ctx, signature, genericData, mTypeMap)
-						}
-						calleeSymbol = instanceData.linkname
-						signature = instanceData.signature
 					}
 				}
 			}
@@ -1254,14 +1254,31 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 			if sel.Kind() == types.MethodExpr {
 				// T.M or (*T).M: a function taking the receiver as its first
 				// parameter.
-				return b.values(b.emitMethodExprValue(ctx, sel, recvT, calleeSymbol, signature, location))
+				return b.values(b.emitMethodExprValue(ctx, sel, indices, recvT, calleeSymbol, signature, location))
+			}
+
+			if isIfaceMethod {
+				// Method value promoted from an embedded interface field.
+				ifaceVal, ifaceGoType := b.emitMethodReceiverWithIndices(ctx, expr.X, indices, recvT, signature, location)
+				argsValue, argsType, argsPtrType := b.createArgumentPack(ctx, []mlir.ValueLike{ifaceVal}, []types.Type{ifaceGoType}, location)
+				allocOp := goir.NewAllocaOperation(b.ctx, argsPtrType, argsType, 1, true, location)
+				appendOperation(ctx, allocOp)
+				b.emitStore(ctx, argsValue, resultOf(allocOp), location)
+				argsValue = resultOf(allocOp)
+
+				recvStr := strings.NewReplacer("*", "ptr_", "/", "_", ".", "_", " ", "_").Replace(ifaceGoType.String())
+				wrapperSymbol := fmt.Sprintf("%s.%s.%s$wrapper$2", sel.Obj().Id(), recvStr, expr.Sel.Name)
+				thunk := b.createInterfaceCallWrapper2(ctx, wrapperSymbol, expr.Sel.Name, ifaceGoType, signature, nil)
+				fptrType := b.funcPointerOf(ctx, thunk.s)
+				wrapperAddr := b.addressOfSymbol(ctx, wrapperSymbol, fptrType, b._noLoc)
+				return []mlir.ValueLike{b.createFunctionValue(ctx, wrapperAddr, argsValue, 0, location)}
 			}
 
 			// Evaluate the receiver as the method expects it: &x for a
 			// pointer method on an addressable value, *p for a value method
 			// through a pointer, and through embedded fields for promoted
 			// methods.
-			receiverValue, receiverType := b.emitMethodReceiver(ctx, expr.X, sel, recvT, signature, location)
+			receiverValue, receiverType := b.emitMethodReceiverWithIndices(ctx, expr.X, indices, recvT, signature, location)
 
 			// Collect argument types for the thunk. This will just be the receiver.
 			argTypes := []types.Type{receiverType}

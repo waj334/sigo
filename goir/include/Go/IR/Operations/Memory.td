@@ -190,7 +190,7 @@ def GlobalOp : Go_Op<"global", [IsolatedFromAbove, Symbol]> {
         }
 
         LogicalResult hasValidInitializer() {
-            if (!getInitializerRegion().empty())
+            if (getInitializerRegion().hasOneBlock())
             {
                 auto& bodyBlock = getInitializerRegion().front();
                 for (Operation& op : bodyBlock) {

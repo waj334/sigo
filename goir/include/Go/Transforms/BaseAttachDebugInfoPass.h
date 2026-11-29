@@ -2,6 +2,7 @@
 
 #include <filesystem>
 
+#include <llvm/ADT/ScopeExit.h>
 #include <llvm/BinaryFormat/Dwarf.h>
 
 #include <mlir/Dialect/LLVMIR/LLVMDialect.h>
@@ -20,6 +21,7 @@ struct BaseAttachDebugInfoPass
   DenseMap<Type, DistinctAttr> m_idMap;
   DenseMap<Type, DictionaryAttr> m_typeDataMap;
   DenseMap<Type, LocationAttr> m_typeDeclareLocationMap;
+  DenseSet<Type> m_activeTypes;
 
   // Number of struct types whose debug info is currently being constructed.
   unsigned m_structDepth = 0;
@@ -52,6 +54,12 @@ struct BaseAttachDebugInfoPass
     {
       return m_typeMap[type];
     }
+
+    if (!m_activeTypes.insert(type).second)
+    {
+      return LLVM::DINullTypeAttr::get(context);
+    }
+    auto activeGuard = llvm::make_scope_exit([&] { m_activeTypes.erase(type); });
 
     // Clean up name.
     std::string _name = name.str();
@@ -307,6 +315,18 @@ struct BaseAttachDebugInfoPass
       case GoTypeId::Pointer:
       {
         const auto ptrType = go::cast<PointerType>(type);
+        LLVM::DITypeAttr baseTypeAttr = LLVM::DINullTypeAttr::get(context);
+        if (const auto elemType = ptrType.getElementType(); elemType.has_value())
+        {
+          baseTypeAttr = getDITypeAttr(
+            context,
+            *elemType,
+            fileAttr,
+            line,
+            scopeAttr,
+            dataLayout,
+            runtimeTypes);
+        }
         result = LLVM::DIDerivedTypeAttr::get(
           context,
           llvm::dwarf::DW_TAG_pointer_type,
@@ -314,14 +334,7 @@ struct BaseAttachDebugInfoPass
           fileAttr,
           line,
           /*scope=*/LLVM::DIScopeAttr{},
-          getDITypeAttr(
-            context,
-            *ptrType.getElementType(),
-            fileAttr,
-            line,
-            scopeAttr,
-            dataLayout,
-            runtimeTypes),
+          baseTypeAttr,
           size,
           align,
           0,
