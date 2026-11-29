@@ -183,23 +183,31 @@ func (b *Builder) emitConstantValue(ctx context.Context, value constant.Value, T
 	switch constT.Kind() {
 	case types.Bool, types.UntypedBool:
 		return b.emitConstBool(ctx, constant.BoolVal(value), resultT, location)
+	// A constant's value kind need not match its type's kind (e.g. the
+	// untyped constant 2.0 assigned to an int, or 1 to a complex128), so
+	// convert the value to the type's kind first.
 	case types.Complex64:
+		value = constant.ToComplex(value)
 		realValue, _ := constant.Float32Val(constant.Real(value))
 		imagValue, _ := constant.Float32Val(constant.Imag(value))
 		return b.emitConstComplex64(ctx, realValue, imagValue, resultT, location)
 	case types.Complex128, types.UntypedComplex:
+		value = constant.ToComplex(value)
 		realValue, _ := constant.Float64Val(constant.Real(value))
 		imagValue, _ := constant.Float64Val(constant.Imag(value))
 		return b.emitConstComplex128(ctx, realValue, imagValue, resultT, location)
 	case types.Float32:
-		constVal, _ := constant.Float32Val(value)
+		constVal, _ := constant.Float32Val(constant.ToFloat(value))
 		return b.emitConstFloat32(ctx, constVal, resultT, location)
 	case types.Float64, types.UntypedFloat:
-		constVal, _ := constant.Float64Val(value)
+		constVal, _ := constant.Float64Val(constant.ToFloat(value))
 		return b.emitConstFloat64(ctx, constVal, resultT, location)
-	case types.Int, types.Int8, types.Int16, types.Int32, types.Int64, types.Uint, types.Uint8, types.Uint16,
-		types.Uint32, types.Uint64, types.Uintptr, types.UntypedInt, types.UntypedRune:
-		constVal, _ := constant.Int64Val(value)
+	case types.Uint, types.Uint8, types.Uint16, types.Uint32, types.Uint64, types.Uintptr:
+		// Unsigned values above MaxInt64 do not fit Int64Val; emit their bits.
+		constVal, _ := constant.Uint64Val(constant.ToInt(value))
+		return b.emitConstInt(ctx, int64(constVal), resultT, location)
+	case types.Int, types.Int8, types.Int16, types.Int32, types.Int64, types.UntypedInt, types.UntypedRune:
+		constVal, _ := constant.Int64Val(constant.ToInt(value))
 		return b.emitConstInt(ctx, constVal, resultT, location)
 	case types.String, types.UntypedString:
 		return b.emitConstString(ctx, constant.StringVal(value), resultT, location)

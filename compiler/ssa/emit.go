@@ -439,6 +439,20 @@ func (b *Builder) emitExpr(ctx context.Context, expr ast.Expr) []mlir.ValueLike 
 		}
 	}()
 
+	// Expressions the type checker folded to a constant (e.g. 1 << 3,
+	// "a" == "b", complex(1, 2), -1.0) are emitted from that value with
+	// their final type rather than re-evaluated from untyped operands.
+	if tv, ok := currentInfo(ctx).Types[expr]; ok && tv.Value != nil {
+		if _, isBasic := baseType(tv.Type).(*types.Basic); isBasic {
+			switch expr.(type) {
+			case *ast.BasicLit, *ast.Ident:
+				// Handled below, preserving their existing lowering.
+			default:
+				return []mlir.ValueLike{b.emitConstantValue(ctx, tv.Value, tv.Type, b.location(ctx, expr.Pos()))}
+			}
+		}
+	}
+
 	switch expr := expr.(type) {
 	case *ast.BasicLit:
 		return []mlir.ValueLike{b.emitBasicLiteral(ctx, expr)}
