@@ -19,13 +19,15 @@ import (
 )
 
 type Config struct {
-	Fset               *token.FileSet
-	Ctx                mlir.Context
-	Module             mlir.Module
-	Sizes              *types.StdSizes
-	Program            *Program
-	NumWorkers         int
-	DisableUseAnalysis bool
+	Fset                *token.FileSet
+	Ctx                 mlir.Context
+	Module              mlir.Module
+	Sizes               *types.StdSizes
+	Program             *Program
+	NumWorkers          int
+	DisableUseAnalysis  bool
+	ForceEmitPackages   map[string]bool
+	SkipRuntimeAutoEmit bool
 }
 
 type thunkType struct {
@@ -230,37 +232,46 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 	queue := newJobQueue(1024)
 	ctx = context.WithValue(ctx, jobQueueKey{}, queue)
 
-	// Create debug information for each file.
+	// Create debug information for each syntax file in pkgs.
 	producerAttr := mlir.NewStringAttr(b.ctx, "SiGo")
-	b.config.Fset.Iterate(func(file *token.File) bool {
-		fname := file.Name()
-		if evalPath, err := filepath.EvalSymlinks(fname); err == nil {
-			fname = evalPath
+	for _, pkg := range pkgs {
+		for _, syntaxFile := range pkg.Syntax {
+			file := b.config.Fset.File(syntaxFile.Pos())
+			if file == nil {
+				continue
+			}
+			if _, exists := b.diFiles[file]; exists {
+				continue
+			}
+
+			fname := file.Name()
+			if evalPath, err := filepath.EvalSymlinks(fname); err == nil {
+				fname = evalPath
+			}
+
+			nameAttr := mlir.NewStringAttr(b.ctx, filepath.Base(fname))
+			fnameAttr := mlir.NewStringAttr(b.ctx, filepath.Dir(fname))
+			diFileAttr := mlir.NewLLVMDIFileAttr(b.ctx, nameAttr, fnameAttr)
+			b.diFiles[file] = diFileAttr
+
+			// Create a matching compile unit for this file.
+			idAttr := goir.NewDistinctAttr(fnameAttr)
+			compileUnitAttr := mlir.NewLLVMDICompileUnitAttr(
+				b.ctx,
+				idAttr,
+				mlir.LLVMDWARFSourceLanguageC,
+				diFileAttr,
+				producerAttr,
+				false,
+				mlir.LLVMDIEmissionKindFull,
+				false,
+				mlir.LLVMDINameTableKindDefault,
+				b.strAttr(""),
+				nil,
+			)
+			b.compileUnits[file] = compileUnitAttr
 		}
-
-		nameAttr := mlir.NewStringAttr(b.ctx, filepath.Base(fname))
-		fnameAttr := mlir.NewStringAttr(b.ctx, filepath.Dir(fname))
-		diFileAttr := mlir.NewLLVMDIFileAttr(b.ctx, nameAttr, fnameAttr)
-		b.diFiles[file] = diFileAttr
-
-		// Create a matching compile unit for this file.
-		idAttr := goir.NewDistinctAttr(fnameAttr)
-		compileUnitAttr := mlir.NewLLVMDICompileUnitAttr(
-			b.ctx,
-			idAttr,
-			mlir.LLVMDWARFSourceLanguageC,
-			diFileAttr,
-			producerAttr,
-			false,
-			mlir.LLVMDIEmissionKindFull,
-			false,
-			mlir.LLVMDINameTableKindDefault,
-			b.strAttr(""),
-			nil,
-		)
-		b.compileUnits[file] = compileUnitAttr
-		return true
-	})
+	}
 
 	// Map declarations to their respective type checked info.
 	for _, pkg := range pkgs {
@@ -497,7 +508,15 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 					}
 
 					// Perform use analysis.
+					forceEmit := b.config.ForceEmitPackages[pkg.PkgPath]
+					if b.config.SkipRuntimeAutoEmit && !forceEmit && !isMain {
+						// In test mode, defer all stdlib/runtime functions to lazy
+						// on-demand emission so only functions actually referenced
+						// by the test are generated.
+						continue
+					}
 					if !b.config.DisableUseAnalysis &&
+						!forceEmit &&
 						!isPackageInit &&
 						!symbolInfo.IsInterrupt &&
 						!symbolInfo.ExternalLinkage &&

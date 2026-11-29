@@ -6,10 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
-	"go/importer"
 	"go/parser"
-	"go/token"
-	"go/types"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,24 +22,17 @@ import (
 
 var enabledTests string
 
-type TestImporter struct {
-	pkgs            map[string]*types.Package
-	defaultImporter types.Importer
-}
-
-func (t *TestImporter) Import(path string) (*types.Package, error) {
-	if pkg, ok := t.pkgs[path]; ok {
-		return pkg, nil
-	}
-	return t.defaultImporter.Import(path)
-}
-
 func TestSSA(t *testing.T) {
 	var tests []string
 	if len(enabledTests) > 0 {
 		tests = strings.Split(enabledTests, ",")
 		fmt.Printf("Enabled tests: [%+v]\n", enabledTests)
 		println("Number of tests: ", len(tests))
+	}
+
+	env, err := getStdlibEnv()
+	if err != nil {
+		t.Fatalf("Failed to initialize staged SiGo stdlib: %v", err)
 	}
 
 	sourceFiles, _ := filepath.Glob("./_testdata/*.go")
@@ -66,210 +56,74 @@ func TestSSA(t *testing.T) {
 			mlirCtx := mlir.NewContext()
 			goir.DialectHandle().RegisterDialect(mlirCtx)
 			mlirCtx.LoadAllAvailableDialects()
-
-			// Destroy the context at the end of the test.
 			defer mlirCtx.Destroy()
 
-			// Set up type checker.
-			testImporter := &TestImporter{
-				pkgs:            map[string]*types.Package{},
-				defaultImporter: importer.Default(),
-			}
-			config := types.Config{Importer: testImporter}
-
-			fset := token.NewFileSet()
-
-			// Parse the SiGo runtime package.
-			runtimeGoFiles, err := filepath.Glob("../../src/runtime/*.go")
-			if err != nil {
-				t.Fatalf("Failed to glob runtime files: %v", err)
-			}
-			runtimeFiles := make([]*ast.File, 0, len(runtimeGoFiles))
-			for _, goFile := range runtimeGoFiles {
-				f, err := parser.ParseFile(fset, goFile, nil, parser.ParseComments)
-				if err != nil {
-					t.Fatalf("Failed to parse runtime file %s: %v", goFile, err)
-				}
-				runtimeFiles = append(runtimeFiles, f)
-			}
-
-			// Type check the runtime package.
-			runtimeInfo := types.Info{
-				Types:      map[ast.Expr]types.TypeAndValue{},
-				Instances:  map[*ast.Ident]types.Instance{},
-				Defs:       map[*ast.Ident]types.Object{},
-				Uses:       map[*ast.Ident]types.Object{},
-				Implicits:  map[ast.Node]types.Object{},
-				Selections: map[*ast.SelectorExpr]*types.Selection{},
-				Scopes:     map[ast.Node]*types.Scope{},
-				InitOrder:  []*types.Initializer{},
-			}
-
-			runtimePkg, err := config.Check("runtime", fset, runtimeFiles, &runtimeInfo)
-			if err != nil {
-				t.Fatal(err)
-			}
-			testImporter.pkgs[runtimePkg.Path()] = runtimePkg
-
-			// The SSA builder iterates every decl in the runtime package
-			// (use-analysis is bypassed for runtime — see builder.go:458). To
-			// keep the builder from following selectors into packages outside
-			// the SSA program (os, sync, internal/chacha8rand, ...), drop
-			// function bodies, top-level var decls (e.g. headGoroutine, whose
-			// type transitively references chacha8rand.State), and consts.
-			// Type definitions are kept — they're what the SSA builder
-			// actually consumes via Program.LookupType.
-			for _, f := range runtimeFiles {
-				kept := f.Decls[:0]
-				for _, decl := range f.Decls {
-					switch d := decl.(type) {
-					case *ast.FuncDecl:
-						d.Body = nil
-						kept = append(kept, d)
-					case *ast.GenDecl:
-						if d.Tok == token.VAR || d.Tok == token.CONST {
-							continue
-						}
-						kept = append(kept, d)
-					default:
-						kept = append(kept, decl)
-					}
-				}
-				f.Decls = kept
-			}
-			// InitOrder still references the dropped var initializers; clear
-			// it so GeneratePackages doesn't try to emit globals for them.
-			runtimeInfo.InitOrder = nil
-
-			// Parse the source file.
-			parsedFile, err := parser.ParseFile(fset, sourceFile, nil, parser.ParseComments)
+			// Parse the source file into the shared FileSet.
+			parsedFile, err := parser.ParseFile(env.fset, sourceFile, nil, parser.ParseComments)
 			if err != nil {
 				t.Fatalf("Failed to parse the source file: %v", err)
 			}
 
-			// Parse the imported packages.
-			imports := make(map[string]*packages.Package, len(parsedFile.Imports)+1)
-			imports["runtime"] = createPackage(runtimePkg, fset, &runtimeInfo, runtimeFiles)
+			// Resolve any test-local fixture packages (e.g. somepkg) from
+			// _testdata/src/<name>; all real SiGo stdlib packages (runtime,
+			// volatile, fmt, ...) are resolved automatically from env without
+			// stubbing.
+			localPkgs := map[string]*packages.Package{}
 			for _, importSpec := range parsedFile.Imports {
 				pkgPath := strings.Trim(importSpec.Path.Value, "\"")
+				if env.HasPackage(pkgPath) {
+					continue
+				}
 				pkgName := pkgPath
 				if last := strings.LastIndex(pkgPath, "/"); last >= 0 {
 					pkgName = pkgPath[last+1:]
 				}
-
-				if pkgName == "unsafe" {
-					// Skip the unsafe package since it is special.
-					continue
-				}
-
-				pkgDir := filepath.Join("./_testdata/src", pkgName, "*.go")
-				goFiles, err := filepath.Glob(pkgDir)
+				pkgDir := filepath.Join("./_testdata/src", pkgName)
+				localPkg, err := env.loadLocalDir(pkgPath, pkgDir, localPkgs)
 				if err != nil {
-					t.Fatal(err)
+					t.Fatalf("Failed to load local fixture package %s: %v", pkgPath, err)
 				}
-
-				// Parse the test package's sources.
-				files := make([]*ast.File, len(goFiles))
-				for i, goFile := range goFiles {
-					f, err := parser.ParseFile(fset, goFile, nil, parser.ParseComments)
-					if err != nil {
-						t.Fatal(err)
-					}
-					files[i] = f
-				}
-
-				// Construct and type check the test package.
-				info := types.Info{
-					Types:      map[ast.Expr]types.TypeAndValue{},
-					Instances:  map[*ast.Ident]types.Instance{},
-					Defs:       map[*ast.Ident]types.Object{},
-					Uses:       map[*ast.Ident]types.Object{},
-					Implicits:  map[ast.Node]types.Object{},
-					Selections: map[*ast.SelectorExpr]*types.Selection{},
-					Scopes:     map[ast.Node]*types.Scope{},
-					InitOrder:  []*types.Initializer{},
-				}
-				checked, err := config.Check(pkgPath, fset, files, &info)
-				if err != nil {
-					t.Fatal(err)
-				}
-				testImporter.pkgs[checked.Path()] = checked
-				imports[checked.Path()] = createPackage(checked, fset, &info, files)
+				localPkgs[pkgPath] = localPkg
 			}
 
-			// Finally, type check the test main package.
-			srcInfo := types.Info{
-				Types:      map[ast.Expr]types.TypeAndValue{},
-				Instances:  map[*ast.Ident]types.Instance{},
-				Defs:       map[*ast.Ident]types.Object{},
-				Uses:       map[*ast.Ident]types.Object{},
-				Implicits:  map[ast.Node]types.Object{},
-				Selections: map[*ast.SelectorExpr]*types.Selection{},
-				Scopes:     map[ast.Node]*types.Scope{},
-				InitOrder:  []*types.Initializer{},
-			}
-			srcPkg, err := config.Check("main", fset, []*ast.File{parsedFile}, &srcInfo)
+			srcPkg, err := env.checkPackageFiles("main", []*ast.File{parsedFile}, localPkgs, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			sizes := types.StdSizes{
-				WordSize: 4,
-				MaxAlign: 4,
-			}
-
-			pkg := &packages.Package{
-				Name:       srcPkg.Name(),
-				PkgPath:    srcPkg.Path(),
-				Imports:    imports,
-				Types:      srcPkg,
-				Fset:       fset,
-				Syntax:     []*ast.File{parsedFile},
-				TypesInfo:  &srcInfo,
-				TypesSizes: &sizes,
-			}
-
-			// Create the SSA Program.
-			program := NewProgram(&ProgramConfig{
-				Tags:               nil,
-				AdditionalPackages: nil,
-				Environment:        nil,
-				PackagePath:        "",
-				Sizes:              &sizes,
-			})
-
-			// Add the packages to the program.
-			program.AddPackage(pkg)
-
-			// Compute dependency graph.
-			err = program.computePackageOrder()
+			program, err := env.buildProgram(srcPkg)
 			if err != nil {
 				t.Fatal(err)
+			}
+
+			forceEmit := map[string]bool{"main": true}
+			for path := range localPkgs {
+				forceEmit[path] = true
 			}
 
 			builder := NewBuilder(Config{
-				NumWorkers: 1,
-				Fset:       fset,
-				Ctx:        mlirCtx,
-				Sizes: &types.StdSizes{
-					WordSize: 4,
-					MaxAlign: 4,
-				},
-				Module:             mlir.NewModule(mlir.NewUnknownLoc(mlirCtx)),
-				Program:            program,
-				DisableUseAnalysis: true,
+				NumWorkers:          1,
+				Fset:                env.fset,
+				Ctx:                 mlirCtx,
+				Sizes:               env.sizes,
+				Module:              env.NewMLIRModule(mlirCtx),
+				Program:             program,
+				ForceEmitPackages:   forceEmit,
+				SkipRuntimeAutoEmit: true,
 			})
 
 			// Build SSA for parsed file.
 			ctx := context.Background()
-			builder.GeneratePackages(ctx, program.OrderedPackages)
+			if err := builder.GeneratePackages(ctx, program.OrderedPackages); err != nil {
+				t.Fatalf("GeneratePackages failed: %v", err)
+			}
 
 			// Dump the module to a string.
 			inputText := builder.config.Module.Operation().String()
 
-			//Verify the module.
+			// Verify the module.
 			if !builder.config.Module.Operation().Verify() {
-				t.Errorf("Module verification failed: %v\n\n%s\n\n----------------------\n\n", err, inputText)
+				t.Errorf("Module verification failed:\n\n%s\n\n----------------------\n\n", inputText)
 			}
 
 			// Get the command from the comment on the first line.
@@ -315,31 +169,13 @@ func runCommand(command string, input string) error {
 	buf.WriteString(input)
 	cmd.Stdin = &buf
 
-	err := cmd.Run()
-	if err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func createPackage(pkg *types.Package, fset *token.FileSet, info *types.Info, files []*ast.File) *packages.Package {
-	return &packages.Package{
-		Name:      pkg.Name(),
-		PkgPath:   pkg.Path(),
-		Types:     pkg,
-		Fset:      fset,
-		Syntax:    files,
-		TypesInfo: info,
-		TypesSizes: &types.StdSizes{
-			WordSize: 4,
-			MaxAlign: 4,
-		},
-	}
+	return cmd.Run()
 }
 
 func TestMain(m *testing.M) {
 	flag.StringVar(&enabledTests, "tests", "", "Run only the specified tests.")
 	flag.Parse()
-	os.Exit(m.Run())
+	code := m.Run()
+	cleanupStdlibEnv()
+	os.Exit(code)
 }
