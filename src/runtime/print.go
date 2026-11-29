@@ -8,24 +8,30 @@ import (
 // _print writes the textual representation of each argument to os.Stdout, with
 // no separators. It is the lowering target of the Go `print` builtin.
 //
-// Only types that the runtime can reasonably format without pulling in fmt are
-// supported: bool, signed/unsigned integers, uintptr, string, []byte,
-// unsafe.Pointer. Anything else is rendered as "?<type>?".
+// Values are formatted like gc's runtime print: integers in decimal, floats as
+// +d.dddddde+ddd, complex numbers as (re+imi), unsafe.Pointer in hex. Types the
+// runtime cannot format without pulling in fmt are rendered as "?".
 func _print(args ...any) {
 	for _, a := range args {
 		printOne(a)
 	}
 }
 
-// _println is _print followed by a newline. It does not insert separators
-// between args (matching Go's `print`/`println` builtins, which only add a
-// trailing newline for `println`).
+// _println is the lowering target of the Go `println` builtin: like _print,
+// but with a space between arguments and a trailing newline.
 func _println(args ...any) {
-	for _, a := range args {
+	for i, a := range args {
+		if i > 0 {
+			printBytes([]byte{' '})
+		}
 		printOne(a)
 	}
+	printBytes([]byte{'\n'})
+}
+
+func printBytes(b []byte) {
 	if os.Stdout != nil {
-		_, _ = os.Stdout.Write([]byte{'\n'})
+		_, _ = os.Stdout.Write(b)
 	}
 }
 
@@ -65,7 +71,15 @@ func printOne(a any) {
 	case uint64:
 		writeUint64(v)
 	case uintptr:
-		writeHex64(uint64(v))
+		writeUint64(uint64(v))
+	case float32:
+		writeFloat(float64(v))
+	case float64:
+		writeFloat(v)
+	case complex64:
+		writeComplex(complex128(v))
+	case complex128:
+		writeComplex(v)
 	case unsafe.Pointer:
 		writeHex64(uint64(uintptr(v)))
 	default:
@@ -113,4 +127,85 @@ func writeHex64(v uint64) {
 	}
 	out := append([]byte("0x"), buf[i:]...)
 	_, _ = os.Stdout.Write(out)
+}
+
+// writeFloat formats v like gc's runtime.printfloat: a sign, one digit, a
+// point, six digits and a three-digit exponent (e.g. +1.500000e+000).
+func writeFloat(v float64) {
+	switch {
+	case v != v:
+		printBytes([]byte("NaN"))
+		return
+	case v+v == v && v > 0:
+		printBytes([]byte("+Inf"))
+		return
+	case v+v == v && v < 0:
+		printBytes([]byte("-Inf"))
+		return
+	}
+
+	const n = 7 // digits printed
+	var buf [n + 7]byte
+	buf[0] = '+'
+	e := 0 // exponent
+	if v == 0 {
+		if 1/v < 0 {
+			buf[0] = '-'
+		}
+	} else {
+		if v < 0 {
+			v = -v
+			buf[0] = '-'
+		}
+
+		// Normalize to [1, 10).
+		for v >= 10 {
+			e++
+			v /= 10
+		}
+		for v < 1 {
+			e--
+			v *= 10
+		}
+
+		// Round.
+		h := 5.0
+		for i := 0; i < n; i++ {
+			h /= 10
+		}
+		v += h
+		if v >= 10 {
+			e++
+			v /= 10
+		}
+	}
+
+	// Format +d.dddddde+ddd.
+	for i := 0; i < n; i++ {
+		s := int(v)
+		buf[i+2] = byte(s + '0')
+		v -= float64(s)
+		v *= 10
+	}
+	buf[1] = buf[2]
+	buf[2] = '.'
+
+	buf[n+2] = 'e'
+	buf[n+3] = '+'
+	if e < 0 {
+		e = -e
+		buf[n+3] = '-'
+	}
+	buf[n+4] = byte(e/100 + '0')
+	buf[n+5] = byte(e/10)%10 + '0'
+	buf[n+6] = byte(e%10) + '0'
+	printBytes(buf[:])
+}
+
+// writeComplex formats v like gc's runtime.printcomplex: (re+imi).
+func writeComplex(v complex128) {
+	printBytes([]byte{'('})
+	writeFloat(real(v))
+	writeFloat(imag(v))
+	printBytes([]byte("i)"))
 }
