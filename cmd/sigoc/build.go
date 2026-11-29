@@ -145,7 +145,9 @@ func init() {
 	buildCmd.Flags().BoolVar(&buildOpts.ctypes, "ctypenames", false, "use C type names for primitives in debug information")
 	buildCmd.Flags().IntVarP(&buildOpts.jobs, "jobs", "j", runtime.NumCPU(), "number of concurrent builds")
 	buildCmd.Flags().StringVarP(&buildOpts.optimize, "opt", "O", "0", "optimization level")
-	buildCmd.Flags().IntVarP(&buildOpts.stackSize, "stack-size", "s", 2048, "stack size of each goroutine")
+	// fmt formats numbers through picolibc's snprintf, which needs about 3KB of
+	// goroutine stack at -O0; 2KB overflowed into a HardFault.
+	buildCmd.Flags().IntVarP(&buildOpts.stackSize, "stack-size", "s", 4096, "stack size of each goroutine")
 	buildCmd.Flags().IntVar(&buildOpts.coroStackSize, "coro-stack-size", 512, "default stack size of each coroutine (iter.Pull)")
 	buildCmd.Flags().BoolVar(&buildOpts.keepWorkDir, "work", false, "do not delete the work directory upon build")
 	buildCmd.Flags().BoolVar(&buildOpts.debugLowering, "debug-lowering", false, "output the IR before and after each lowering pass")

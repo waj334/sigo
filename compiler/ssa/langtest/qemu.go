@@ -20,8 +20,9 @@ const (
 	qemuMachine     = "mps2-an500"
 	qemuCPU         = "mps2an500"
 	qemuPlatformPkg = "pkg.si-go.dev/chip/arm/cortexm/platform/qemu/mps2an500"
-	qemuStackSize   = "16384"
-	qemuBuildLimit  = 10 * time.Minute
+	qemuStackSize   = "16384" // Go tests assume growable stacks; some recurse deeply
+
+	qemuBuildLimit = 10 * time.Minute
 )
 
 // QEMURunner builds runnable language tests with sigoc for the QEMU
