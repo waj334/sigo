@@ -6,7 +6,7 @@
 // SSE instructions on x86 machines, and those are classified as
 // floating point instructions, which are illegal in a note handler.
 
-//go:build !arm && !riscv64
+//go:build !riscv64
 
 package bytealg
 
