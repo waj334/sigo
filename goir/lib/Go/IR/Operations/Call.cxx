@@ -765,8 +765,8 @@ mlir::LogicalResult BuiltInCallOp::verify()
                                  << " and " << operand1Type;
     }
 
-    // The bit-width of the resulting float must match that of the respective complex number type.
-    if (operand0Type.getIntOrFloatBitWidth() != resultType.getIntOrFloatBitWidth())
+    // The operand bit-width must match that of the resulting complex number's element type.
+    if (operand0Type.getIntOrFloatBitWidth() != resultType.getElementType().getIntOrFloatBitWidth())
     {
       return this->emitOpError() << callee << ": "
                                  << "expected result bit-width of "
@@ -898,14 +898,15 @@ mlir::LogicalResult BuiltInCallOp::verify()
                                  << this->getResult(0).getType();
     }
 
-    // The bit-width of the resulting float must match that of the respective complex number type.
+    // The bit-width of the resulting float must match that of the complex number's element type.
     const auto inputType = go::cast<ComplexType>(this->getOperand(0).getType());
     const auto resultType = go::cast<FloatType>(this->getResult(0).getType());
-    if (inputType.getIntOrFloatBitWidth() != resultType.getIntOrFloatBitWidth())
+    const auto elementWidth = inputType.getElementType().getIntOrFloatBitWidth();
+    if (elementWidth != resultType.getIntOrFloatBitWidth())
     {
       return this->emitOpError() << callee << ": "
                                  << "expected result bit-width of "
-                                 << inputType.getIntOrFloatBitWidth() << " but got " << resultType;
+                                 << elementWidth << " but got " << resultType;
     }
   }
   else if (callee == "len")

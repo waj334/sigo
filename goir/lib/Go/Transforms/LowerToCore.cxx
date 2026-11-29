@@ -836,6 +836,67 @@ struct FloatExtendOpLowering : public OpConversionPattern<FloatExtendOp>
   }
 };
 
+// Converts a complex value between complex64 and complex128 by converting its
+// real and imaginary parts with the given float cast op.
+template <typename CastOp>
+static mlir::Value convertComplexPrecision(
+  ConversionPatternRewriter& rewriter, mlir::Location loc, mlir::Value value,
+  mlir::ComplexType resultType)
+{
+  const auto elementType = resultType.getElementType();
+  auto realValue = mlir::complex::ReOp::create(rewriter, loc, value);
+  auto imagValue = mlir::complex::ImOp::create(rewriter, loc, value);
+  auto realCast = CastOp::create(rewriter, loc, elementType, realValue.getResult());
+  auto imagCast = CastOp::create(rewriter, loc, elementType, imagValue.getResult());
+  return mlir::complex::CreateOp::create(rewriter, loc, resultType, realCast, imagCast);
+}
+
+struct ComplexExtendOpLowering : public OpConversionPattern<ComplexExtendOp>
+{
+  using OpConversionPattern::OpConversionPattern;
+
+  mlir::LogicalResult matchAndRewrite(
+    ComplexExtendOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    const auto resultType =
+      mlir::dyn_cast<mlir::ComplexType>(typeConverter->convertType(op.getResult().getType()));
+    if (!resultType)
+    {
+      return op->emitOpError("expected complex result type");
+    }
+    rewriter.replaceOp(
+      op,
+      convertComplexPrecision<mlir::arith::ExtFOp>(
+        rewriter, op.getLoc(), adaptor.getValue(), resultType));
+    return success();
+  }
+};
+
+struct ComplexTruncateOpLowering : public OpConversionPattern<ComplexTruncateOp>
+{
+  using OpConversionPattern::OpConversionPattern;
+
+  mlir::LogicalResult matchAndRewrite(
+    ComplexTruncateOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    const auto resultType =
+      mlir::dyn_cast<mlir::ComplexType>(typeConverter->convertType(op.getResult().getType()));
+    if (!resultType)
+    {
+      return op->emitOpError("expected complex result type");
+    }
+    rewriter.replaceOp(
+      op,
+      convertComplexPrecision<mlir::arith::TruncFOp>(
+        rewriter, op.getLoc(), adaptor.getValue(), resultType));
+    return success();
+  }
+};
+
 struct IntTruncateOpLowering : public OpConversionPattern<IntTruncateOp>
 {
   using OpConversionPattern::OpConversionPattern;
@@ -1117,7 +1178,9 @@ void populateGoToCoreConversionPatterns(
             transforms::core::BrOpLowering,
             transforms::core::BuiltInCallOpLowering,
             transforms::core::CallOpLowering,
+            transforms::core::ComplexExtendOpLowering,
             transforms::core::ComplexOpLowering,
+            transforms::core::ComplexTruncateOpLowering,
             transforms::core::CmpCOpLowering,
             transforms::core::CmpFOpLowering,
             transforms::core::CmpIOpLowering,
