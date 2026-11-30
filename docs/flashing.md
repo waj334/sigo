@@ -16,6 +16,11 @@ sigoc flash --cpu=stm32h747xi --float=hardfp -g -O0 --stack-size=32768 .
 
 # Or using project defaults from target.yaml in the module root
 sigoc flash .
+
+# Or using an explicit custom target YAML (positional, -c / --config, or --target)
+sigoc flash configs/provision.yaml
+sigoc flash -c configs/provision.yaml ./cmd/app
+sigoc flash --target configs/provision.yaml
 ```
 
 When `-o` / `output:` is not set, `sigoc flash` builds into a temporary directory, programs the target, and cleans up automatically.
@@ -47,20 +52,21 @@ Configuration merges four layers from lowest to highest precedence:
    - **Foreign ELFs and raw `.bin` / `.hex` / `.uf2` files** do not have `.sigo.target`, so `sigoc flash` requires either `target.yaml` or explicit CLI flags (`--cpu` / `--device`, plus `--address` for raw `.bin` files when no target memory map is known).
 2. **Package-level `target_<cpu>.yaml` / `target_<tag>.yaml`**
    - Imported board/platform packages can provide build-tagged defaults matching SiGo's `linker_<cpu>.ld` / `target_<cpu>.ld` convention.
-3. **Module-root `target.yaml` (or `--config <file>`)**
-   - Project-level overrides at the Go module root (paired with `target.ld`).
+3. **Target YAML (`target.yaml`, positional `<file>.yaml`, `-c` / `--config`, or `--target`)**
+   - Project-level overrides at the Go module root (paired with `target.ld`) or an explicitly specified YAML file.
 4. **CLI flags** (`sigoc build` / `sigoc flash`)
    - Explicit command-line flags always take highest precedence.
 
 ---
 
-## Project Configuration (`target.yaml`)
+## Project Configuration (`target.yaml` or Custom YAML)
 
-Placing an optional `target.yaml` (or `target.yml`) at the module root provides defaults for both `sigoc build` and `sigoc flash`:
+Placing an optional `target.yaml` (or `target.yml`) at the module root provides defaults automatically, or you can maintain multiple configurations (for example, `configs/dev.yaml` and `configs/provision.yaml`) and pass any YAML file to `sigoc build` or `sigoc flash` positionally, via `-c` / `--config`, or via `--target`. Relative paths inside nested YAML files resolve relative to the YAML's directory first and fall back to the Go module root automatically:
 
 ```yaml
 # Optional build defaults (used by both 'sigoc build' and 'sigoc flash'
 # whenever the corresponding CLI flag is not explicitly passed)
+package: .                 # Optional default Go package when none is passed on CLI
 cpu: stm32h747xi
 float: hardfp
 debug: true
@@ -73,6 +79,7 @@ output: ./bin/firmware.elf
 
 # Device programming configuration
 flash:
+  image: ""                  # Optional prebuilt image path when flashing via YAML without compiling
   programmer: jlink          # auto | jlink | probe-rs | cubeprog | openocd | stlink | dfu | bossac | uf2 | qemu
   probe: ""                  # Optional probe serial, VID:PID, /dev/ttyACM*, or UF2 mount directory
   device: ""                 # Optional global device/chip override
@@ -228,12 +235,13 @@ All `FlashConfig` and `nonVolatile` fields are optional; standalone custom `plat
 
 ```text
 Usage:
-  sigoc flash [flags] [package | image.(elf|bin|hex|uf2)]
+  sigoc flash [flags] [target.yaml] [package | image.(elf|bin|hex|uf2)]
 
 Programming Flags:
       --address uint               load address when flashing a raw .bin file
       --chip-description string    probe-rs target description YAML file
-      --config string              path to target.yaml configuration file
+  -c, --config string              path to target YAML configuration file
+      --target string              path to target YAML configuration file (alias for --config)
       --device string              override target device/chip name for programmer
       --dry-run                    print planned programmer config and commands without executing
       --erase string               flash erase mode (sector, chip, none) (default "sector")

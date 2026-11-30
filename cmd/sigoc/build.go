@@ -31,13 +31,14 @@ type buildFlagValues struct {
 	keepWorkDir   bool
 	debugLowering bool
 	configPath    string
+	targetPath    string
 }
 
 var (
 	buildOpts buildFlagValues
 
 	buildCmd = &cobra.Command{
-		Use:   "build",
+		Use:   "build [flags] [target.yaml] [package...]",
 		Short: "Build a package or .go file",
 		Long:  "Build a package or .go file and output a flashable image for a target system",
 		Run: func(cmd *cobra.Command, args []string) {
@@ -47,13 +48,19 @@ var (
 				os.Exit(1)
 			}
 
-			cfg, err := loadOptionalTargetYAML(cmd, &buildOpts, args)
+			yamlPath, pkgArgs, err := extractYAMLArg(&buildOpts, args)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Configuration error: %v\n", err)
 				os.Exit(1)
 			}
 
-			builderOptions, err := resolveBuildOptions(cmd, &buildOpts, args, cfg, env)
+			cfg, err := loadOptionalTargetYAML(yamlPath, pkgArgs)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Configuration error: %v\n", err)
+				os.Exit(1)
+			}
+
+			builderOptions, err := resolveBuildOptions(cmd, &buildOpts, pkgArgs, cfg, env)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				_ = cmd.Help()
@@ -93,12 +100,69 @@ func bindBuildFlags(cmd *cobra.Command, opts *buildFlagValues) {
 	cmd.Flags().IntVar(&opts.coroStackSize, "coro-stack-size", 512, "default stack size of each coroutine (iter.Pull)")
 	cmd.Flags().BoolVar(&opts.keepWorkDir, "work", false, "do not delete the work directory upon build")
 	cmd.Flags().BoolVar(&opts.debugLowering, "debug-lowering", false, "output the IR before and after each lowering pass")
-	cmd.Flags().StringVar(&opts.configPath, "config", "", "path to target.yaml configuration file")
+	cmd.Flags().StringVarP(&opts.configPath, "config", "c", "", "path to target YAML configuration file")
+	cmd.Flags().StringVar(&opts.targetPath, "target", "", "path to target YAML configuration file (alias for --config)")
 }
 
-func loadOptionalTargetYAML(cmd *cobra.Command, opts *buildFlagValues, args []string) (*programmer.TargetConfigFile, error) {
-	if opts.configPath != "" {
-		return programmer.LoadTargetConfig(opts.configPath)
+func isYAMLFileArg(arg string) bool {
+	ext := strings.ToLower(filepath.Ext(arg))
+	return ext == ".yaml" || ext == ".yml"
+}
+
+func extractYAMLArg(opts *buildFlagValues, args []string) (string, []string, error) {
+	var explicit string
+	if opts.configPath != "" && opts.targetPath != "" {
+		if filepath.Clean(opts.configPath) != filepath.Clean(opts.targetPath) {
+			return "", nil, fmt.Errorf("conflicting YAML configuration flags: --config=%q and --target=%q", opts.configPath, opts.targetPath)
+		}
+		explicit = opts.configPath
+	} else if opts.configPath != "" {
+		explicit = opts.configPath
+	} else if opts.targetPath != "" {
+		explicit = opts.targetPath
+	}
+
+	remaining := make([]string, 0, len(args))
+	for _, arg := range args {
+		if isYAMLFileArg(arg) {
+			if explicit != "" && filepath.Clean(explicit) != filepath.Clean(arg) {
+				return "", nil, fmt.Errorf("multiple target YAML files specified: %q and %q", explicit, arg)
+			}
+			explicit = arg
+			continue
+		}
+		remaining = append(remaining, arg)
+	}
+	return explicit, remaining, nil
+}
+
+func resolveFallbackModuleRoot(baseDir string, args []string) string {
+	for _, arg := range args {
+		if modRoot, err := findModuleRoot(arg); err == nil {
+			return modRoot
+		}
+	}
+	if baseDir != "" {
+		if modRoot, err := findModuleRoot(baseDir); err == nil {
+			return modRoot
+		}
+	}
+	if cwd, err := os.Getwd(); err == nil && cwd != "" {
+		if modRoot, mErr := findModuleRoot(cwd); mErr == nil {
+			return modRoot
+		}
+	}
+	return ""
+}
+
+func loadOptionalTargetYAML(explicitYAML string, args []string) (*programmer.TargetConfigFile, error) {
+	if explicitYAML != "" {
+		cfg, err := programmer.LoadTargetConfig(explicitYAML)
+		if err != nil {
+			return nil, err
+		}
+		cfg.FallbackDir = resolveFallbackModuleRoot(cfg.BaseDir, args)
+		return cfg, nil
 	}
 
 	cwd, _ := os.Getwd()
@@ -131,7 +195,12 @@ func loadOptionalTargetYAML(cmd *cobra.Command, opts *buildFlagValues, args []st
 	if err != nil || cfgPath == "" {
 		return nil, err
 	}
-	return programmer.LoadTargetConfig(cfgPath)
+	cfg, err := programmer.LoadTargetConfig(cfgPath)
+	if err != nil {
+		return nil, err
+	}
+	cfg.FallbackDir = resolveFallbackModuleRoot(cfg.BaseDir, args)
+	return cfg, nil
 }
 
 func resolveBuildOptions(
@@ -164,7 +233,7 @@ func resolveBuildOptions(
 
 	output := opts.output
 	if !cmd.Flags().Changed("output") && cfg != nil && cfg.Output != "" {
-		output = cfg.ResolvePath(cfg.Output)
+		output = cfg.ResolveOutputPath(cfg.Output)
 	}
 
 	debugInfo := opts.debug
@@ -220,20 +289,25 @@ func resolveBuildOptions(
 		}
 	}
 
-	if len(args) == 0 {
+	effectiveArgs := args
+	if len(effectiveArgs) == 0 && cfg != nil && cfg.Package != "" {
+		effectiveArgs = []string{cfg.ResolvePackagePath(cfg.Package)}
+	}
+
+	if len(effectiveArgs) == 0 {
 		modRoot := cwd
+		rel := "."
 		if found, mErr := findModuleRoot(cwd); mErr == nil {
 			modRoot = found
-		}
-		rel, rErr := filepath.Rel(modRoot, cwd)
-		if rErr != nil || rel == "" {
-			rel = "."
-		} else if rel != "." && !strings.HasPrefix(rel, ".") {
-			rel = "./" + filepath.ToSlash(rel)
+			if rPath, rErr := filepath.Rel(modRoot, cwd); rErr == nil && rPath != "" && rPath != "." && !strings.HasPrefix(rPath, ".") {
+				rel = "./" + filepath.ToSlash(rPath)
+			}
+		} else if cfg != nil && cfg.FallbackDir != "" {
+			modRoot = cfg.FallbackDir
 		}
 		builderOptions.Packages[modRoot] = rel
 	} else {
-		for _, arg := range args {
+		for _, arg := range effectiveArgs {
 			modulePath, mErr := findModuleRoot(arg)
 			if mErr != nil {
 				return builder.BuildOptions{}, fmt.Errorf("Build error: %w", mErr)

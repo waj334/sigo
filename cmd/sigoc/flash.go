@@ -41,17 +41,23 @@ var (
 	flashOpts flashFlagValues
 
 	flashCmd = &cobra.Command{
-		Use:   "flash [flags] [package | image.(elf|bin|hex|uf2)]",
+		Use:   "flash [flags] [target.yaml] [package | image.(elf|bin|hex|uf2)]",
 		Short: "Build and program a target device, or program a prebuilt firmware image",
 		Long: `Program a target device (or launch an emulated target in QEMU).
 
-If the argument is an existing firmware image (.elf, .bin, .hex, .uf2) or --image
-is specified, sigoc programs that file directly without compiling. SiGo-built ELF
-images carry embedded .sigo.target metadata; raw binaries and external ELFs
-require --cpu / --device or a target.yaml file.
+A custom target YAML configuration file can be specified with -c / --config,
+--target, or directly as a positional .yaml / .yml argument. When omitted, sigoc
+automatically discovers target.yaml (or target.yml) in the package directory or
+Go module root.
 
-Otherwise, sigoc compiles the specified Go package (defaulting to ".") using the
-same flags as 'sigoc build' and immediately programs the resulting image.`,
+If an existing firmware image (.elf, .bin, .hex, .uf2) is passed positionally,
+via --image, or via 'flash.image' in the YAML file, sigoc programs that file
+directly without compiling. SiGo-built ELF images carry embedded .sigo.target
+metadata; raw binaries and external ELFs require --cpu / --device or a YAML file.
+
+Otherwise, sigoc compiles the specified Go package (defaulting to 'package' in
+the YAML file, or ".") using the same flags as 'sigoc build' and immediately
+programs the resulting image.`,
 		Run: func(cmd *cobra.Command, args []string) {
 			if err := runFlashCommand(cmd, args); err != nil {
 				fmt.Fprintf(os.Stderr, "Flash error: %v\n", err)
@@ -106,7 +112,12 @@ func runFlashCommand(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("toolchain environment: %w", err)
 	}
 
-	cfg, err := loadOptionalTargetYAML(cmd, &flashOpts.buildFlagValues, args)
+	yamlPath, remainingArgs, err := extractYAMLArg(&flashOpts.buildFlagValues, args)
+	if err != nil {
+		return err
+	}
+
+	cfg, err := loadOptionalTargetYAML(yamlPath, remainingArgs)
 	if err != nil {
 		return err
 	}
@@ -123,8 +134,11 @@ func runFlashCommand(cmd *cobra.Command, args []string) error {
 
 	// Determine whether we are flashing a prebuilt image or building first.
 	prebuiltImage := flashOpts.imagePath
-	if prebuiltImage == "" && len(args) == 1 && isPrebuiltImageArg(args[0]) {
-		prebuiltImage = args[0]
+	if prebuiltImage == "" && len(remainingArgs) == 1 && isPrebuiltImageArg(remainingArgs[0]) {
+		prebuiltImage = remainingArgs[0]
+	}
+	if prebuiltImage == "" && len(remainingArgs) == 0 && cfg != nil && cfg.Flash.Image != "" {
+		prebuiltImage = cfg.ResolvePath(cfg.Flash.Image)
 	}
 
 	var imagePath string
@@ -134,7 +148,7 @@ func runFlashCommand(cmd *cobra.Command, args []string) error {
 		}
 		imagePath = prebuiltImage
 	} else {
-		buildOptions, bErr := resolveBuildOptions(cmd, &flashOpts.buildFlagValues, args, cfg, env)
+		buildOptions, bErr := resolveBuildOptions(cmd, &flashOpts.buildFlagValues, remainingArgs, cfg, env)
 		if bErr != nil {
 			return bErr
 		}
@@ -176,7 +190,9 @@ func runFlashCommand(cmd *cobra.Command, args []string) error {
 	}
 	if effectiveCPU != "" && (targetMeta == nil || cmd.Flags().Changed("cpu") || !strings.EqualFold(targetMeta.CPU, effectiveCPU)) {
 		modDir := ""
-		if cfg != nil && cfg.BaseDir != "" {
+		if cfg != nil && cfg.FallbackDir != "" {
+			modDir = cfg.FallbackDir
+		} else if cfg != nil && cfg.BaseDir != "" {
 			if found, mErr := findModuleRoot(cfg.BaseDir); mErr == nil {
 				modDir = found
 			}

@@ -153,10 +153,10 @@ Full flag reference:
 
 ```
 Usage:
-  sigoc build [flags]
+  sigoc build [flags] [target.yaml] [package...]
 
 Flags:
-      --config string           path to target.yaml configuration file
+  -c, --config string           path to target YAML configuration file
       --coro-stack-size int     default stack size of each coroutine (iter.Pull) (default 512)
       --cpu string              target cpu
       --ctypenames              use C type names for primitives in debug information
@@ -170,6 +170,7 @@ Flags:
   -o, --output string           output file (default ".")
   -s, --stack-size int          stack size of each goroutine (default 4096)
   -t, --tags string             build tags
+      --target string           path to target YAML configuration file (alias for --config)
   -v, --verbose string          verbosity level
       --work                    do not delete the work directory upon build
 ```
@@ -181,6 +182,10 @@ Use `sigoc flash` to either compile and program a package in one step, or progra
 ```sh
 # Build and flash the current package (reads defaults and external .FLM loaders from target.yaml if present)
 ./bin/sigoc flash .
+
+# Build or flash using a specific YAML configuration (positional, -c / --config, or --target)
+./bin/sigoc flash configs/provision.yaml
+./bin/sigoc flash -c configs/provision.yaml ./bin/firmware.elf
 
 # Flash a prebuilt SiGo ELF directly
 ./bin/sigoc flash ./bin/firmware.elf

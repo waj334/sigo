@@ -2,10 +2,10 @@ package programmer
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -13,6 +13,7 @@ import (
 // TargetConfigFile represents the optional project/board target.yaml file.
 // It intentionally aligns with SiGo's target.ld / target_<cpu>.ld convention.
 type TargetConfigFile struct {
+	Package       string   `yaml:"package,omitempty"`
 	CPU           string   `yaml:"cpu,omitempty"`
 	Float         string   `yaml:"float,omitempty"`
 	Optimization  string   `yaml:"opt,omitempty"`
@@ -24,12 +25,15 @@ type TargetConfigFile struct {
 
 	Flash FlashYAMLConfig `yaml:"flash,omitempty"`
 
-	// BaseDir is populated on load so relative paths inside Flash resolve
-	// relative to the directory containing target.yaml.
-	BaseDir string `yaml:"-"`
+	// BaseDir is populated on load so relative paths inside TargetConfigFile resolve
+	// relative to the directory containing the YAML file (falling back to FallbackDir
+	// such as the Go module root when the YAML lives in a subdirectory like configs/).
+	BaseDir     string `yaml:"-"`
+	FallbackDir string `yaml:"-"`
 }
 
 type FlashYAMLConfig struct {
+	Image      string             `yaml:"image,omitempty"`
 	Programmer string             `yaml:"programmer,omitempty"`
 	Probe      string             `yaml:"probe,omitempty"`
 	Device     string             `yaml:"device,omitempty"`
@@ -91,12 +95,65 @@ type QEMUYAMLConfig struct {
 	ExtraArgs []string `yaml:"extraArgs,omitempty"`
 }
 
-// ResolvePath resolves relOrAbs relative to the directory containing target.yaml.
+// ResolvePath resolves relOrAbs relative to BaseDir first; if that path does not
+// exist and FallbackDir (e.g. module root) is set and contains relOrAbs, it
+// resolves relative to FallbackDir instead so configs in subdirectories (like
+// configs/provision.yaml) can still reference module-relative paths cleanly.
 func (c *TargetConfigFile) ResolvePath(relOrAbs string) string {
-	if relOrAbs == "" || filepath.IsAbs(relOrAbs) || c == nil || c.BaseDir == "" {
+	if relOrAbs == "" || filepath.IsAbs(relOrAbs) || c == nil {
 		return relOrAbs
 	}
-	return filepath.Join(c.BaseDir, filepath.FromSlash(relOrAbs))
+	fromSlash := filepath.FromSlash(relOrAbs)
+	if c.BaseDir != "" {
+		primary := filepath.Join(c.BaseDir, fromSlash)
+		if _, err := os.Stat(primary); err == nil || c.FallbackDir == "" || c.FallbackDir == c.BaseDir {
+			return primary
+		}
+		fallback := filepath.Join(c.FallbackDir, fromSlash)
+		if _, err := os.Stat(fallback); err == nil {
+			return fallback
+		}
+		return primary
+	}
+	if c.FallbackDir != "" {
+		return filepath.Join(c.FallbackDir, fromSlash)
+	}
+	return relOrAbs
+}
+
+// ResolveOutputPath resolves an output file path relative to FallbackDir (module root)
+// when available (unless relOrAbs explicitly uses parent "../" traversal from BaseDir),
+// or BaseDir otherwise.
+func (c *TargetConfigFile) ResolveOutputPath(relOrAbs string) string {
+	if relOrAbs == "" || filepath.IsAbs(relOrAbs) || c == nil {
+		return relOrAbs
+	}
+	fromSlash := filepath.FromSlash(relOrAbs)
+	toSlash := filepath.ToSlash(relOrAbs)
+	if c.FallbackDir != "" && toSlash != ".." && !strings.HasPrefix(toSlash, "../") {
+		return filepath.Join(c.FallbackDir, fromSlash)
+	}
+	if c.BaseDir != "" {
+		return filepath.Join(c.BaseDir, fromSlash)
+	}
+	return relOrAbs
+}
+
+// ResolvePackagePath resolves a Go package path specified via 'package:' in YAML.
+// When the YAML lives in a non-Go subdirectory (e.g. configs/provision.yaml) and
+// specifies 'package: .', it resolves to FallbackDir (the Go module root).
+func (c *TargetConfigFile) ResolvePackagePath(relOrAbs string) string {
+	if relOrAbs == "" || filepath.IsAbs(relOrAbs) || c == nil {
+		return relOrAbs
+	}
+	clean := filepath.Clean(filepath.FromSlash(relOrAbs))
+	if clean == "." && c.FallbackDir != "" && c.BaseDir != "" && c.BaseDir != c.FallbackDir {
+		matches, _ := filepath.Glob(filepath.Join(c.BaseDir, "*.go"))
+		if len(matches) == 0 {
+			return c.FallbackDir
+		}
+	}
+	return c.ResolvePath(relOrAbs)
 }
 
 // DiscoverTargetConfig looks for target.yaml or target.yml as a regular file in
@@ -125,14 +182,14 @@ func DiscoverTargetConfig(searchDirs ...string) (string, error) {
 	return "", nil
 }
 
-// LoadTargetConfig parses and validates a SiGo target.yaml file.
+// LoadTargetConfig parses and validates a SiGo target YAML configuration file.
 func LoadTargetConfig(path string) (*TargetConfigFile, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
 	if info.IsDir() {
-		return nil, fmt.Errorf("%s is a directory, expected a regular target.yaml file", path)
+		return nil, fmt.Errorf("%s is a directory, expected a regular target YAML file", path)
 	}
 
 	raw, err := os.ReadFile(path)
@@ -144,13 +201,13 @@ func LoadTargetConfig(path string) (*TargetConfigFile, error) {
 		return &TargetConfigFile{BaseDir: filepath.Dir(abs)}, nil
 	}
 
-	// Detect accidental probe-rs CMSIS-Pack target YAML passed to --config.
+	// Detect accidental probe-rs CMSIS-Pack target YAML passed to --config / --target.
 	var probeCheck struct {
 		Variants        any `yaml:"variants"`
 		FlashAlgorithms any `yaml:"flash_algorithms"`
 	}
 	if yaml.Unmarshal(raw, &probeCheck) == nil && (probeCheck.Variants != nil || probeCheck.FlashAlgorithms != nil) {
-		return nil, fmt.Errorf("%s appears to be a probe-rs chip description YAML; pass it via --chip-description or flash.probeRs.chipDescription in target.yaml", path)
+		return nil, fmt.Errorf("%s appears to be a probe-rs chip description YAML; pass it via --chip-description or flash.probeRs.chipDescription in your target YAML", path)
 	}
 
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
@@ -168,7 +225,7 @@ func LoadTargetConfig(path string) (*TargetConfigFile, error) {
 	cfg.BaseDir = filepath.Dir(abs)
 
 	if cfg.Float != "" && cfg.Float != "softfp" && cfg.Float != "hardfp" {
-		return nil, errors.New("target.yaml: float must be \"softfp\" or \"hardfp\"")
+		return nil, fmt.Errorf("%s: float must be \"softfp\" or \"hardfp\"", path)
 	}
 	return &cfg, nil
 }

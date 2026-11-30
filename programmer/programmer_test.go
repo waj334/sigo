@@ -389,3 +389,65 @@ func TestUF2EncodingAndTargetConfigCollisionGuard(t *testing.T) {
 		t.Fatalf("expected probe-rs YAML hint error, got: %v", loadErr)
 	}
 }
+
+func TestCustomYAMLSubdirectoryFallbackResolution(t *testing.T) {
+	modRoot := t.TempDir()
+	cfgDir := filepath.Join(modRoot, "configs")
+	loaderDir := filepath.Join(modRoot, "cmsis-loader")
+	cmdAppDir := filepath.Join(modRoot, "cmd", "app")
+	for _, d := range []string{cfgDir, loaderDir, cmdAppDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(modRoot, "go.mod"), []byte("module example.com/test\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modRoot, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cmdAppDir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	flmFile := filepath.Join(loaderDir, "at25sf128a_giga_r1.FLM")
+	buildSyntheticFLM(t, flmFile, "AT25SF128A", 0x90000000, 0x01000000, 0x1000)
+
+	yamlContent := `package: ./cmd/app
+cpu: stm32h747xi
+float: hardfp
+output: ./bin/custom.elf
+flash:
+  image: ./bin/prebuilt.elf
+  programmer: jlink
+  loaders:
+    - path: cmsis-loader/at25sf128a_giga_r1.FLM
+`
+	customYAML := filepath.Join(cfgDir, "provision.yaml")
+	if err := os.WriteFile(customYAML, []byte(yamlContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadTargetConfig(customYAML)
+	if err != nil {
+		t.Fatalf("LoadTargetConfig failed: %v", err)
+	}
+	cfg.FallbackDir = modRoot
+
+	if got := cfg.ResolvePath(cfg.Flash.Loaders[0].Path); got != flmFile {
+		t.Fatalf("expected FallbackDir loader path %q, got %q", flmFile, got)
+	}
+	wantOut := filepath.Join(modRoot, "bin", "custom.elf")
+	if got := cfg.ResolveOutputPath(cfg.Output); got != wantOut {
+		t.Fatalf("expected ResolveOutputPath %q, got %q", wantOut, got)
+	}
+	wantParentOut := filepath.Join(cfgDir, "..", "bin", "parent.elf")
+	if got := cfg.ResolveOutputPath("../bin/parent.elf"); got != filepath.Clean(wantParentOut) {
+		t.Fatalf("expected parent-relative ResolveOutputPath %q, got %q", filepath.Clean(wantParentOut), got)
+	}
+	if got := cfg.ResolvePackagePath(cfg.Package); got != cmdAppDir {
+		t.Fatalf("expected ResolvePackagePath %q, got %q", cmdAppDir, got)
+	}
+	if got := cfg.ResolvePackagePath("."); got != modRoot {
+		t.Fatalf("expected ResolvePackagePath('.') from non-Go configs/ dir to return %q, got %q", modRoot, got)
+	}
+}
