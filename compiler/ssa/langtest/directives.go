@@ -74,6 +74,7 @@ var TargetBuildTags = map[string]bool{
 	"go1.24":    true,
 	"go1.25":    true,
 	"go1.26":    true,
+	"go1.27":    true,
 }
 
 // Flags on a test's directive line are cmd/compile flags. Most only tune gc's

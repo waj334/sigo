@@ -40,8 +40,9 @@ make test-lang-run-update       # rewrite baseline-run.tsv + PARITY-run.md
 ```
 
 Options: `SUITE=ken,chan`, `FILTER=closure`, `JOBS=8`, `GO_TEST_DIR=...`,
-`LANG_ARGS="-lang-v"` (print every failure's diagnostic),
-`LANG_ARGS="-lang-strict-xpass"`.
+`FAIL_LOG=...` (defaults to `compiler/ssa/langtest/failures-<stage>.log`, written
+in real time as failures occur), `LANG_ARGS="-lang-v"` (print every failure's
+diagnostic), `LANG_ARGS="-lang-strict-xpass"`.
 
 ## Baselines
 

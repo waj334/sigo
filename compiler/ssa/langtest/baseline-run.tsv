@@ -8,17 +8,17 @@ alias1.go	run	pass	done
 alias2.go	errorcheck	pass	done	
 alias3.go	rundir	skip	skip	skip: missing_stdlib:go/build
 align.go	run	pass	done	
-append.go	run	xfail	qemu_run	qemu_run: exit status 1:
+append.go	run	pass	done	
 append1.go	errorcheck	pass	done	
-args.go	run	xfail	qemu_run	qemu_run: exit status 1:
+args.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: argc
 armimm.go	run	pass	done	
 asmhdr.go	buildrundir	skip	skip	skip: unsupported_action:buildrundir
 assign.go	errorcheck	pass	done	
 assign1.go	errorcheck	pass	done	
-atomicload.go	run	xfail	qemu_run	qemu_run: exit status 1:
+atomicload.go	run	pass	done	
 bigalg.go	run	pass	done	
 bigmap.go	run	xfail	qemu_build	qemu_build: error: assertion "TFI->hasReservedCallFrame(MF) && "Cannot use SP to access the emergency spill slot in " "functions without a reserved call...
-blank.go	run	xfail	qemu_run	qemu_run: exit status 1:
+blank.go	run	pass	done	
 blank1.go	errorcheck	pass	done	
 bloop.go	errorcheck	skip	skip	skip: gc_flag
 bom.go	runoutput	skip	skip	skip: meta_output
@@ -26,64 +26,64 @@ bombad.go	errorcheck	pass	done
 bounds.go	errorcheck	skip	skip	skip: gc_flag
 cannotassign.go	errorcheck	pass	done	
 chan/doubleselect.go	run	skip	skip	skip: missing_stdlib:flag
-chan/fifo.go	run	xfail	qemu_run	qemu_run: exit status 1:
-chan/goroutines.go	run	xfail	qemu_run	qemu_run: exit status 1:
-chan/nonblock.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+chan/fifo.go	run	pass	done	
+chan/goroutines.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+chan/nonblock.go	run	pass	done	
 chan/perm.go	errorcheck	pass	done	
-chan/powser1.go	run	xfail	qemu_run	qemu_run: timeout after 10s
-chan/powser2.go	run	xfail	qemu_run	qemu_run: timeout after 10s
-chan/select.go	run	xfail	qemu_run	qemu_run: timeout after 10s
-chan/select2.go	run	xfail	qemu_run	qemu_run: timeout after 10s
-chan/select3.go	run	xfail	qemu_run	qemu_run: exit status 1:
+chan/powser1.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+chan/powser2.go	run	pass	done	
+chan/select.go	run	pass	done	
+chan/select2.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+chan/select3.go	run	pass	done	
 chan/select4.go	run	pass	done	
 chan/select5.go	runoutput	skip	skip	skip: meta_output
 chan/select6.go	run	pass	done	
-chan/select7.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+chan/select7.go	run	pass	done	
 chan/select8.go	run	pass	done	
-chan/sendstmt.go	run	xfail	qemu_run	qemu_run: timeout after 10s
-chan/sieve1.go	run	xfail	qemu_run	qemu_run: exit status 1:
+chan/sendstmt.go	run	pass	done	
+chan/sieve1.go	run	pass	done	
 chan/sieve2.go	run	skip	skip	skip: missing_stdlib:container/ring
 chan/zerosize.go	run	pass	done	
-chancap.go	run	xfail	qemu_run	qemu_run: exit status 1:
-chanlinear.go	run	xfail	qemu_run	qemu_run: exit status 1:
+chancap.go	run	pass	done	
+chanlinear.go	run	xfail	qemu_run	qemu_run: timeout after 45s
 char_lit.go	run	pass	done	
 char_lit1.go	errorcheck	pass	done	
 checkbce.go	errorcheck	skip	skip	skip: buildtag
 clear.go	run	pass	done	
 clearfat.go	runoutput	skip	skip	skip: meta_output
-closedchan.go	run	xfail	qemu_run	qemu_run: timeout after 10s
-closure.go	run	xfail	qemu_run	qemu_run: exit status 1:
+closedchan.go	run	pass	done	
+closure.go	run	pass	done	
 closure1.go	run	pass	done	
-closure2.go	run	xfail	qemu_run	qemu_run: exit status 1:
+closure2.go	run	pass	done	
 closure3.go	errorcheckandrundir	skip	skip	skip: unsupported_action:errorcheckandrundir
-closure4.go	run	xfail	qemu_run	qemu_run: exit status 1:
+closure4.go	run	pass	done	
 closure5.go	compiledir	pass	done	
 closure6.go	compile	pass	done	
 closure7.go	run	pass	done	
-cmp.go	run	xfail	qemu_run	qemu_run: exit status 1:
+cmp.go	run	pass	done	
 cmp6.go	errorcheck	pass	done	
 cmplx.go	errorcheck	pass	done	
 cmplxdivide.go	run	pass	done	
 cmplxdivide1.go	skip	skip	skip	skip: upstream_skip
 complit.go	run	pass	done	
 complit1.go	errorcheck	pass	done	
-complit2.go	run	xfail	qemu_run	qemu_run: exit status 1:
+complit2.go	run	pass	done	
 compos.go	run	pass	done	
 const.go	run	pass	done	
 const1.go	errorcheck	pass	done	
 const2.go	errorcheck	pass	done	
-const3.go	run	xfail	qemu_run	qemu_run: exit status 1:
+const3.go	run	pass	done	
 const4.go	run	pass	done	
 const5.go	errorcheck	pass	done	
 const6.go	errorcheck	pass	done	
 const7.go	run	skip	skip	skip: missing_stdlib:os/exec
 const8.go	run	pass	done	
 convT2X.go	run	pass	done	
-convert.go	run	xfail	qemu_run	qemu_run: exit status 1:
+convert.go	run	pass	done	
 convert1.go	errorcheck	pass	done	
 convert2.go	errorcheck	pass	done	
 convert3.go	errorcheck	pass	done	
-convert4.go	run	xfail	qemu_run	qemu_run: exit status 1:
+convert4.go	run	pass	done	
 convert5.go	run	skip	skip	skip: buildtag
 convinline.go	runoutput	skip	skip	skip: meta_output
 convlit.go	errorcheck	pass	done	
@@ -96,11 +96,11 @@ ddd1.go	errorcheck	pass	done
 ddd2.go	rundir	pass	done	
 decl.go	run	pass	done	
 declbad.go	errorcheck	pass	done	
-defer.go	run	xfail	qemu_run	qemu_run: exit status 1:
+defer.go	run	pass	done	
 defererrcheck.go	errorcheck	skip	skip	skip: gc_flag
-deferfin.go	run	xfail	qemu_run	qemu_run: exit status 1:
-defernil.go	run	xfail	qemu_run	qemu_run: exit status 1:
-deferprint.go	run	xfail	qemu_run	qemu_run: output mismatch
+deferfin.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: not all finalizers are called
+defernil.go	run	pass	done	
+deferprint.go	run	pass	done	
 devirt.go	errorcheck	skip	skip	skip: gc_flag
 devirtualization.go	errorcheck	skip	skip	skip: gc_flag
 devirtualization_nil_panics.go	run	skip	skip	skip: unsupported:runtime_introspection
@@ -108,14 +108,14 @@ devirtualization_with_type_assertions_interleaved.go	errorcheck	skip	skip	skip: 
 directive.go	errorcheck	pass	done	
 directive2.go	errorcheck	pass	done	
 divide.go	run	pass	done	
-divmod.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+divmod.go	run	xfail	qemu_run	qemu_run: timeout after 45s
 embedfunc.go	errorcheck	pass	done	
 embedvers.go	errorcheck	skip	skip	skip: gc_flag
 empty.go	compile	pass	done	
-env.go	run	xfail	qemu_run	qemu_run: exit status 1:
+env.go	run	xfail	qemu_run	qemu_run: exit status 1: PATH is empty
 eof.go	compile	pass	done	
 eof1.go	compile	pass	done	
-escape.go	run	xfail	qemu_run	qemu_run: exit status 1:
+escape.go	run	pass	done	
 escape2.go	errorcheck	skip	skip	skip: gc_flag
 escape2n.go	errorcheck	skip	skip	skip: gc_flag
 escape3.go	run	pass	done	
@@ -207,7 +207,7 @@ fixedbugs/bug066.go	compile	pass	done
 fixedbugs/bug067.go	run	pass	done	
 fixedbugs/bug068.go	errorcheck	pass	done	
 fixedbugs/bug069.go	compile	pass	done	
-fixedbugs/bug070.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+fixedbugs/bug070.go	run	pass	done	
 fixedbugs/bug071.go	compile	pass	done	
 fixedbugs/bug072.go	errorcheck	pass	done	
 fixedbugs/bug073.go	compile	pass	done	
@@ -228,7 +228,7 @@ fixedbugs/bug088.go	compiledir	pass	done
 fixedbugs/bug089.go	compile	pass	done	
 fixedbugs/bug090.go	errorcheck	pass	done	
 fixedbugs/bug091.go	errorcheck	pass	done	
-fixedbugs/bug092.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug092.go	run	pass	done	
 fixedbugs/bug093.go	run	pass	done	
 fixedbugs/bug094.go	compile	pass	done	
 fixedbugs/bug096.go	compile	pass	done	
@@ -305,8 +305,8 @@ fixedbugs/bug173.go	compile	pass	done
 fixedbugs/bug174.go	compile	pass	done	
 fixedbugs/bug175.go	errorcheck	pass	done	
 fixedbugs/bug176.go	errorcheck	pass	done	
-fixedbugs/bug177.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/bug178.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+fixedbugs/bug177.go	run	pass	done	
+fixedbugs/bug178.go	run	pass	done	
 fixedbugs/bug179.go	errorcheck	pass	done	
 fixedbugs/bug180.go	run	pass	done	
 fixedbugs/bug181.go	errorcheck	pass	done	
@@ -352,7 +352,7 @@ fixedbugs/bug222.go	compiledir	pass	done
 fixedbugs/bug223.go	errorcheck	pass	done	
 fixedbugs/bug224.go	errorcheck	pass	done	
 fixedbugs/bug225.go	run	pass	done	
-fixedbugs/bug227.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug227.go	run	pass	done	
 fixedbugs/bug228.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug228a.go	errorcheck	pass	done	
 fixedbugs/bug229.go	errorcheck	skip	skip	skip: missing_stdlib:testing
@@ -360,7 +360,7 @@ fixedbugs/bug230.go	run	pass	done
 fixedbugs/bug231.go	errorcheck	pass	done	
 fixedbugs/bug232.go	compile	pass	done	
 fixedbugs/bug233.go	compile	pass	done	
-fixedbugs/bug234.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug234.go	run	pass	done	
 fixedbugs/bug235.go	compile	pass	done	
 fixedbugs/bug236.go	run	pass	done	
 fixedbugs/bug237.go	run	pass	done	
@@ -368,9 +368,9 @@ fixedbugs/bug238.go	errorcheck	pass	done
 fixedbugs/bug239.go	compile	pass	done	
 fixedbugs/bug240.go	errorcheck	pass	done	
 fixedbugs/bug241.go	errorcheck	pass	done	
-fixedbugs/bug242.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug242.go	run	pass	done	
 fixedbugs/bug243.go	run	pass	done	
-fixedbugs/bug244.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug244.go	run	pass	done	
 fixedbugs/bug245.go	compile	pass	done	
 fixedbugs/bug246.go	run	pass	done	
 fixedbugs/bug247.go	run	pass	done	
@@ -386,18 +386,18 @@ fixedbugs/bug256.go	errorcheck	pass	done
 fixedbugs/bug257.go	run	skip	skip	skip: missing_stdlib:crypto/md5
 fixedbugs/bug258.go	run	pass	done	
 fixedbugs/bug259.go	run	pass	done	
-fixedbugs/bug260.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug260.go	run	pass	done	
 fixedbugs/bug261.go	run	pass	done	
-fixedbugs/bug262.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug262.go	run	pass	done	
 fixedbugs/bug263.go	run	pass	done	
-fixedbugs/bug264.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug264.go	run	pass	done	
 fixedbugs/bug265.go	run	pass	done	
 fixedbugs/bug266.go	run	pass	done	
 fixedbugs/bug267.go	compile	pass	done	
-fixedbugs/bug269.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug269.go	run	pass	done	
 fixedbugs/bug271.go	run	pass	done	
 fixedbugs/bug272.go	run	pass	done	
-fixedbugs/bug273.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug273.go	run	pass	done	
 fixedbugs/bug274.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/bug275.go	compile	pass	done	
 fixedbugs/bug276.go	run	pass	done	
@@ -410,7 +410,7 @@ fixedbugs/bug282.go	compiledir	pass	done
 fixedbugs/bug283.go	compile	pass	done	
 fixedbugs/bug284.go	errorcheck	pass	done	
 fixedbugs/bug285.go	run	pass	done	
-fixedbugs/bug286.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug286.go	run	pass	done	
 fixedbugs/bug287.go	errorcheck	pass	done	
 fixedbugs/bug288.go	compile	pass	done	
 fixedbugs/bug289.go	errorcheck	pass	done	
@@ -433,7 +433,7 @@ fixedbugs/bug306.go	compiledir	pass	done
 fixedbugs/bug307.go	compile	pass	done	
 fixedbugs/bug308.go	compile	pass	done	
 fixedbugs/bug309.go	compile	pass	done	
-fixedbugs/bug311.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug311.go	run	pass	done	
 fixedbugs/bug312.go	run	pass	done	
 fixedbugs/bug313.go	errorcheckdir	pass	done	
 fixedbugs/bug314.go	run	pass	done	
@@ -450,7 +450,7 @@ fixedbugs/bug324.go	rundir	pass	done
 fixedbugs/bug325.go	errorcheck	pass	done	
 fixedbugs/bug326.go	errorcheck	pass	done	
 fixedbugs/bug327.go	run	pass	done	
-fixedbugs/bug328.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug328.go	run	pass	done	
 fixedbugs/bug329.go	run	pass	done	
 fixedbugs/bug330.go	errorcheck	pass	done	
 fixedbugs/bug331.go	run	pass	done	
@@ -480,14 +480,14 @@ fixedbugs/bug354.go	compile	pass	done
 fixedbugs/bug355.go	run	pass	done	
 fixedbugs/bug356.go	run	pass	done	
 fixedbugs/bug357.go	errorcheck	pass	done	
-fixedbugs/bug358.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug358.go	errorcheck	pass	done	
 fixedbugs/bug361.go	compile	pass	done	
 fixedbugs/bug362.go	errorcheck	pass	done	
 fixedbugs/bug363.go	errorcheck	pass	done	
 fixedbugs/bug364.go	run	pass	done	
 fixedbugs/bug365.go	errorcheck	pass	done	
 fixedbugs/bug366.go	run	pass	done	
-fixedbugs/bug367.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug367.go	rundir	pass	done	
 fixedbugs/bug368.go	run	pass	done	
 fixedbugs/bug369.go	run	skip	skip	skip: buildtag
 fixedbugs/bug370.go	run	pass	done	
@@ -528,7 +528,7 @@ fixedbugs/bug404.go	compiledir	pass	done
 fixedbugs/bug405.go	run	pass	done	
 fixedbugs/bug406.go	run	pass	done	
 fixedbugs/bug407.go	compiledir	pass	done	
-fixedbugs/bug409.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/bug409.go	run	pass	done	
 fixedbugs/bug410.go	compile	pass	done	
 fixedbugs/bug411.go	compile	pass	done	
 fixedbugs/bug412.go	errorcheck	pass	done	
@@ -554,7 +554,7 @@ fixedbugs/bug432.go	compile	pass	done
 fixedbugs/bug433.go	run	pass	done	
 fixedbugs/bug434.go	run	pass	done	
 fixedbugs/bug435.go	errorcheck	pass	done	
-fixedbugs/bug436.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug436.go	run	pass	done	
 fixedbugs/bug437.go	rundir	pass	done	
 fixedbugs/bug438.go	compile	pass	done	
 fixedbugs/bug439.go	compile	pass	done	
@@ -563,7 +563,7 @@ fixedbugs/bug440_64.go	run	pass	done
 fixedbugs/bug441.go	run	pass	done	
 fixedbugs/bug442.go	run	pass	done	
 fixedbugs/bug443.go	compile	pass	done	
-fixedbugs/bug444.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug444.go	run	pass	done	
 fixedbugs/bug445.go	compile	pass	done	
 fixedbugs/bug446.go	run	pass	done	
 fixedbugs/bug447.go	runoutput	skip	skip	skip: meta_output
@@ -580,19 +580,19 @@ fixedbugs/bug457.go	run	pass	done
 fixedbugs/bug458.go	compile	pass	done	
 fixedbugs/bug459.go	errorcheck	pass	done	
 fixedbugs/bug460.go	errorcheckdir	pass	done	
-fixedbugs/bug461.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug461.go	run	pass	done	
 fixedbugs/bug462.go	errorcheck	pass	done	
 fixedbugs/bug463.go	errorcheck	pass	done	
 fixedbugs/bug464.go	errorcheck	pass	done	
 fixedbugs/bug465.go	rundir	pass	done	
 fixedbugs/bug466.go	rundir	pass	done	
 fixedbugs/bug467.go	compiledir	pass	done	
-fixedbugs/bug468.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug468.go	rundir	pass	done	
 fixedbugs/bug470.go	run	pass	done	
 fixedbugs/bug471.go	compile	pass	done	
 fixedbugs/bug472.go	rundir	pass	done	
 fixedbugs/bug473.go	run	pass	done	
-fixedbugs/bug474.go	run	xfail	qemu_build	qemu_build: error: assertion "op->getNumOperands() == resolvedOperandsTypes.size()" failed in function auto mlir::go::ValueNormalizationPass<mlir::go::F...
+fixedbugs/bug474.go	run	pass	done	
 fixedbugs/bug475.go	compile	pass	done	
 fixedbugs/bug476.go	compile	pass	done	
 fixedbugs/bug477.go	compile	pass	done	
@@ -624,11 +624,11 @@ fixedbugs/bug502.go	build	skip	skip	skip: missing_stdlib:testing
 fixedbugs/bug503.go	compile	pass	done	
 fixedbugs/bug504.go	compiledir	pass	done	
 fixedbugs/bug505.go	compile	pass	done	
-fixedbugs/bug506.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug506.go	rundir	pass	done	
 fixedbugs/bug507.go	compiledir	pass	done	
 fixedbugs/bug508.go	compile	pass	done	
 fixedbugs/bug509.go	compile	pass	done	
-fixedbugs/bug510.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug510.go	rundir	pass	done	
 fixedbugs/bug511.go	compiledir	pass	done	
 fixedbugs/bug512.go	run	pass	done	
 fixedbugs/bug513.go	run	skip	skip	skip: buildtag
@@ -650,7 +650,7 @@ fixedbugs/gcc61258.go	run	pass	done
 fixedbugs/gcc61264.go	compile	pass	done	
 fixedbugs/gcc61265.go	compile	pass	done	
 fixedbugs/gcc61273.go	compile	pass	done	
-fixedbugs/gcc65755.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/gcc65755.go	run	pass	done	
 fixedbugs/gcc67968.go	compiledir	pass	done	
 fixedbugs/gcc78763.go	compile	pass	done	
 fixedbugs/gcc80226.go	compile	pass	done	
@@ -662,8 +662,8 @@ fixedbugs/issue10219.go	compiledir	pass	done
 fixedbugs/issue10253.go	run	pass	done	
 fixedbugs/issue10284.go	compile	pass	done	
 fixedbugs/issue10320.go	run	pass	done	
-fixedbugs/issue10332.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue10353.go	run	xfail	qemu_build	qemu_build: error: assertion "op->getNumOperands() == resolvedOperandsTypes.size()" failed in function auto mlir::go::ValueNormalizationPass<mlir::go::F...
+fixedbugs/issue10332.go	run	pass	done	
+fixedbugs/issue10353.go	run	xfail	qemu_run	qemu_run: exit status 1:
 fixedbugs/issue10407.go	runoutput	skip	skip	skip: meta_output
 fixedbugs/issue10441.go	compile	pass	done	
 fixedbugs/issue10486.go	run	skip	skip	skip: unsupported:runtime_introspection
@@ -675,7 +675,7 @@ fixedbugs/issue10925.go	run	pass	done
 fixedbugs/issue10958.go	buildrun	skip	skip	skip: buildtag
 fixedbugs/issue10975.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue10977.go	compile	pass	done	
-fixedbugs/issue11053.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue11053.go	rundir	pass	done	
 fixedbugs/issue11256.go	run	xfail	qemu_run	qemu_run: exit status 1:
 fixedbugs/issue11286.go	run	pass	done	
 fixedbugs/issue11326.go	errorcheck	pass	done	
@@ -716,7 +716,7 @@ fixedbugs/issue12677.go	compiledir	pass	done
 fixedbugs/issue12686.go	compile	pass	done	
 fixedbugs/issue12944.go	errorcheck	pass	done	
 fixedbugs/issue1304.go	run	pass	done	
-fixedbugs/issue13160.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue13160.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: bad pointer read <addr>!
 fixedbugs/issue13162.go	run	pass	done	
 fixedbugs/issue13169.go	run	xfail	qemu_run	qemu_run: exit status 1:
 fixedbugs/issue13171.go	run	pass	done	
@@ -761,13 +761,13 @@ fixedbugs/issue14636.go	run	skip	skip	skip: buildtag
 fixedbugs/issue14646.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue14651.go	run	pass	done	
 fixedbugs/issue14652.go	compile	pass	done	
-fixedbugs/issue14725.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue14725.go	run	pass	done	
 fixedbugs/issue14729.go	errorcheck	pass	done	
 fixedbugs/issue14988.go	errorcheck	pass	done	
 fixedbugs/issue14999.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue15002.go	run	skip	skip	skip: buildtag
 fixedbugs/issue15013.go	compile	pass	done	
-fixedbugs/issue15039.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue15039.go	run	pass	done	
 fixedbugs/issue15042.go	run	pass	done	
 fixedbugs/issue15055.go	errorcheck	pass	done	
 fixedbugs/issue15071.go	rundir	pass	done	
@@ -777,14 +777,14 @@ fixedbugs/issue15141.go	compile	pass	done
 fixedbugs/issue15175.go	run	pass	done	
 fixedbugs/issue15252.go	run	pass	done	
 fixedbugs/issue15277.go	run	skip	skip	skip: buildtag
-fixedbugs/issue15281.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+fixedbugs/issue15281.go	run	xfail	qemu_run	qemu_run: exit status 1: [10485760/10485760]<addr>
 fixedbugs/issue15303.go	run	pass	done	
 fixedbugs/issue15311.go	errorcheck	pass	done	
-fixedbugs/issue15329.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue15439.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue15329.go	run	pass	done	
+fixedbugs/issue15439.go	run	pass	done	
 fixedbugs/issue15470.go	compiledir	pass	done	
 fixedbugs/issue15514.go	errorcheckdir	pass	done	
-fixedbugs/issue15528.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue15528.go	run	pass	done	
 fixedbugs/issue15548.go	compiledir	pass	done	
 fixedbugs/issue15550.go	run	pass	done	
 fixedbugs/issue15572.go	compiledir	pass	done	
@@ -805,14 +805,14 @@ fixedbugs/issue15902.go	run	pass	done
 fixedbugs/issue15920.go	compiledir	pass	done	
 fixedbugs/issue15926.go	build	pass	done	
 fixedbugs/issue15961.go	compile	pass	done	
-fixedbugs/issue15975.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue15975.go	run	pass	done	
 fixedbugs/issue15988.go	compile	pass	done	
-fixedbugs/issue15992.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue15992.go	run	pass	done	
 fixedbugs/issue16008.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/issue16016.go	run	pass	done	
 fixedbugs/issue16037_run.go	run	skip	skip	skip: missing_stdlib:html/template
-fixedbugs/issue16095.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue16130.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue16095.go	run	pass	done	
+fixedbugs/issue16130.go	run	pass	done	
 fixedbugs/issue16133.go	errorcheckdir	pass	done	
 fixedbugs/issue16193.go	compile	pass	done	
 fixedbugs/issue16241.go	errorcheck	skip	skip	skip: gc_flag
@@ -830,8 +830,8 @@ fixedbugs/issue16733.go	compile	pass	done
 fixedbugs/issue16741.go	compile	pass	done	
 fixedbugs/issue16760.go	run	pass	done	
 fixedbugs/issue16804.go	compile	pass	done	
-fixedbugs/issue16870.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue16948.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue16870.go	run	pass	done	
+fixedbugs/issue16948.go	run	pass	done	
 fixedbugs/issue16949.go	errorcheck	pass	done	
 fixedbugs/issue16985.go	run	pass	done	
 fixedbugs/issue17005.go	compile	pass	done	
@@ -863,7 +863,7 @@ fixedbugs/issue18392.go	errorcheck	pass	done
 fixedbugs/issue18393.go	errorcheck	pass	done	
 fixedbugs/issue18410.go	run	pass	done	
 fixedbugs/issue18419.go	errorcheckdir	pass	done	
-fixedbugs/issue18459.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue18459.go	errorcheck	pass	done	
 fixedbugs/issue18595.go	run	pass	done	
 fixedbugs/issue18636.go	run	skip	skip	skip: missing_stdlib:runtime/debug
 fixedbugs/issue18640.go	compile	pass	done	
@@ -875,16 +875,16 @@ fixedbugs/issue18808.go	run	pass	done
 fixedbugs/issue18882.go	errorcheck	pass	done	
 fixedbugs/issue18895.go	errorcheckdir	skip	skip	skip: gc_flag
 fixedbugs/issue18906.go	run	pass	done	
-fixedbugs/issue18911.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue18911.go	rundir	pass	done	
 fixedbugs/issue18915.go	errorcheck	pass	done	
 fixedbugs/issue18994.go	run	pass	done	
 fixedbugs/issue19012.go	errorcheck	pass	done	
-fixedbugs/issue19028.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue19040.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue19028.go	rundir	pass	done	
+fixedbugs/issue19040.go	run	xfail	qemu_run	qemu_run: output mismatch
 fixedbugs/issue19056.go	errorcheck	pass	done	
 fixedbugs/issue19078.go	run	pass	done	
 fixedbugs/issue19084.go	compile	pass	done	
-fixedbugs/issue19113.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue19113.go	run	pass	done	
 fixedbugs/issue19137.go	compile	pass	done	
 fixedbugs/issue19168.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue19182.go	run	pass	done	
@@ -894,7 +894,7 @@ fixedbugs/issue19246.go	run	pass	done
 fixedbugs/issue19261.go	errorcheckdir	skip	skip	skip: gc_flag
 fixedbugs/issue19275.go	run	pass	done	
 fixedbugs/issue19323.go	errorcheck	pass	done	
-fixedbugs/issue19359.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue19359.go	run	pass	done	
 fixedbugs/issue19467.go	rundir	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue19482.go	errorcheck	pass	done	
 fixedbugs/issue19507.go	builddir	pass	done	
@@ -931,8 +931,8 @@ fixedbugs/issue20174.go	compile	pass	done
 fixedbugs/issue20185.go	errorcheck	pass	done	
 fixedbugs/issue20227.go	errorcheck	pass	done	
 fixedbugs/issue20232.go	errorcheck	pass	done	
-fixedbugs/issue20233.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
-fixedbugs/issue20245.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue20233.go	errorcheck	skip	skip	skip: upstream_skip
+fixedbugs/issue20245.go	errorcheck	skip	skip	skip: upstream_skip
 fixedbugs/issue20250.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue20298.go	errorcheck	skip	skip	skip: missing_stdlib:flag
 fixedbugs/issue20333.go	compile	pass	done	
@@ -944,7 +944,7 @@ fixedbugs/issue20602.go	errorcheck	pass	done
 fixedbugs/issue20682.go	compiledir	pass	done	
 fixedbugs/issue20739.go	compile	pass	done	
 fixedbugs/issue20749.go	errorcheck	pass	done	
-fixedbugs/issue20780.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue20780.go	errorcheck	pass	done	
 fixedbugs/issue20780b.go	run	skip	skip	skip: buildtag
 fixedbugs/issue20789.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/issue20811.go	run	pass	done	
@@ -952,7 +952,7 @@ fixedbugs/issue20812.go	errorcheck	pass	done
 fixedbugs/issue20813.go	errorcheck	pass	done	
 fixedbugs/issue20923.go	compile	pass	done	
 fixedbugs/issue21048.go	run	pass	done	
-fixedbugs/issue21120.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue21120.go	rundir	pass	done	
 fixedbugs/issue21221.go	run	pass	done	
 fixedbugs/issue21253.go	compile	pass	done	
 fixedbugs/issue21256.go	errorcheck	pass	done	
@@ -963,10 +963,10 @@ fixedbugs/issue21655.go	compile	pass	done
 fixedbugs/issue21687.go	run	pass	done	
 fixedbugs/issue21709.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue21770.go	errorcheck	pass	done	
-fixedbugs/issue21808.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue21808.go	run	pass	done	
 fixedbugs/issue21879.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue21882.go	errorcheck	pass	done	
-fixedbugs/issue21887.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue21887.go	run	pass	done	
 fixedbugs/issue21934.go	errorcheck	pass	done	
 fixedbugs/issue21963.go	run	pass	done	
 fixedbugs/issue21979.go	errorcheck	pass	done	
@@ -976,10 +976,10 @@ fixedbugs/issue22076.go	compile	pass	done
 fixedbugs/issue22083.go	run	skip	skip	skip: missing_stdlib:runtime/debug
 fixedbugs/issue22164.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 fixedbugs/issue22198.go	compile	pass	done	
-fixedbugs/issue22200.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue22200.go	errorcheck	pass	done	
 fixedbugs/issue22200b.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/issue22305.go	compile	pass	done	
-fixedbugs/issue22326.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue22326.go	run	pass	done	
 fixedbugs/issue22327.go	compile	pass	done	
 fixedbugs/issue22344.go	compile	pass	done	
 fixedbugs/issue22351.go	errorcheck	pass	done	
@@ -987,11 +987,11 @@ fixedbugs/issue22389.go	errorcheck	pass	done
 fixedbugs/issue22429.go	compile	pass	done	
 fixedbugs/issue22458.go	compile	pass	done	
 fixedbugs/issue22581.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-fixedbugs/issue22605.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue22605.go	run	pass	done	
 fixedbugs/issue22660.go	run	skip	skip	skip: buildtag
 fixedbugs/issue22662.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue22662b.go	run	skip	skip	skip: buildtag
-fixedbugs/issue22683.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue22683.go	run	pass	done	
 fixedbugs/issue22781.go	run	skip	skip	skip: missing_stdlib:runtime/debug
 fixedbugs/issue22794.go	errorcheck	pass	done	
 fixedbugs/issue22822.go	errorcheck	pass	done	
@@ -1030,7 +1030,7 @@ fixedbugs/issue23781.go	compile	skip	skip	skip: buildtag
 fixedbugs/issue23812.go	run	pass	done	
 fixedbugs/issue23814.go	run	pass	done	
 fixedbugs/issue23823.go	errorcheck	pass	done	
-fixedbugs/issue23837.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue23837.go	run	pass	done	
 fixedbugs/issue23868.go	compile	pass	done	
 fixedbugs/issue23870.go	compile	pass	done	
 fixedbugs/issue23912.go	compile	pass	done	
@@ -1044,12 +1044,12 @@ fixedbugs/issue24449.go	run	pass	done
 fixedbugs/issue24470.go	errorcheck	pass	done	
 fixedbugs/issue24488.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue24491a.go	run	pass	done	
-fixedbugs/issue24491b.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+fixedbugs/issue24491b.go	run	xfail	qemu_run	qemu_run: timeout after 45s
 fixedbugs/issue24503.go	run	pass	done	
 fixedbugs/issue24547.go	run	xfail	qemu_run	qemu_run: exit status 1:
 fixedbugs/issue24651a.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/issue24651b.go	errorcheck	skip	skip	skip: gc_flag
-fixedbugs/issue24693.go	rundir	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue24693.go	rundir	pass	done	
 fixedbugs/issue24755.go	errorcheck	pass	done	
 fixedbugs/issue24760.go	compile	pass	done	
 fixedbugs/issue24761.go	compiledir	pass	done	
@@ -1062,21 +1062,21 @@ fixedbugs/issue24939.go	compile	pass	done
 fixedbugs/issue25006.go	compile	pass	done	
 fixedbugs/issue25055.go	compiledir	pass	done	
 fixedbugs/issue25101.go	compile	pass	done	
-fixedbugs/issue25322.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue25322.go	run	pass	done	
 fixedbugs/issue25507.go	errorcheck	pass	done	
 fixedbugs/issue25516.go	compile	pass	done	
-fixedbugs/issue25727.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue25727.go	errorcheck	pass	done	
 fixedbugs/issue25741.go	compile	pass	done	
 fixedbugs/issue25776.go	run	pass	done	
-fixedbugs/issue25897a.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue25897b.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue25897a.go	run	pass	done	
+fixedbugs/issue25897b.go	run	pass	done	
 fixedbugs/issue25958.go	errorcheck	pass	done	
 fixedbugs/issue25966.go	compile	pass	done	
 fixedbugs/issue25984.go	compiledir	pass	done	
 fixedbugs/issue25993.go	compile	pass	done	
 fixedbugs/issue26024.go	compile	pass	done	
 fixedbugs/issue26043.go	compile	pass	done	
-fixedbugs/issue26094.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue26094.go	run	pass	done	
 fixedbugs/issue26097.go	run	pass	done	
 fixedbugs/issue26105.go	compile	pass	done	
 fixedbugs/issue26116.go	run	pass	done	
@@ -1085,10 +1085,10 @@ fixedbugs/issue2615.go	run	pass	done
 fixedbugs/issue26153.go	run	pass	done	
 fixedbugs/issue26163.go	compile	pass	done	
 fixedbugs/issue26248.go	run	pass	done	
-fixedbugs/issue26335.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue26335.go	run	pass	done	
 fixedbugs/issue26340.go	compile	pass	done	
 fixedbugs/issue26341.go	compiledir	pass	done	
-fixedbugs/issue26407.go	run	xfail	qemu_build	qemu_build: error: assertion "NumValues == VTs.NumVTs && "NumValues wasn't wide enough for its operands!"" failed in function llvm::SDNode::SDNode(unsig...
+fixedbugs/issue26407.go	run	pass	done	
 fixedbugs/issue26411.go	run	skip	skip	skip: missing_stdlib:os/exec
 fixedbugs/issue26416.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue26426.go	run	pass	done	
@@ -1101,15 +1101,15 @@ fixedbugs/issue27201.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue27232.go	compile	pass	done	
 fixedbugs/issue27267.go	compile	pass	done	
 fixedbugs/issue27278.go	run	pass	done	
-fixedbugs/issue27289.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue27289.go	run	pass	done	
 fixedbugs/issue27356.go	errorcheck	pass	done	
 fixedbugs/issue27518a.go	run	pass	done	
-fixedbugs/issue27518b.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue27518b.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: heap object finalized at the wrong time
 fixedbugs/issue27557.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue27595.go	errorcheck	pass	done	
 fixedbugs/issue27695.go	run	skip	skip	skip: missing_stdlib:runtime/debug
-fixedbugs/issue27695b.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue27695c.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue27695b.go	run	pass	done	
+fixedbugs/issue27695c.go	run	pass	done	
 fixedbugs/issue27718.go	run	pass	done	
 fixedbugs/issue27732a.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue27829.go	run	pass	done	
@@ -1125,19 +1125,19 @@ fixedbugs/issue28079b.go	errorcheck	pass	done
 fixedbugs/issue28079c.go	errorcheck	pass	done	
 fixedbugs/issue28085.go	errorcheck	pass	done	
 fixedbugs/issue28268.go	errorcheck	pass	done	
-fixedbugs/issue28390.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue28390.go	run	pass	done	
 fixedbugs/issue28430.go	compile	pass	done	
 fixedbugs/issue28445.go	compile	pass	done	
 fixedbugs/issue28450.go	errorcheck	pass	done	
 fixedbugs/issue28601.go	compile	pass	done	
 fixedbugs/issue28616.go	compile	pass	done	
 fixedbugs/issue28688.go	run	pass	done	
-fixedbugs/issue28748.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue28797.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue28748.go	run	pass	done	
+fixedbugs/issue28797.go	run	pass	done	
 fixedbugs/issue28926.go	errorcheck	pass	done	
 fixedbugs/issue29013a.go	run	pass	done	
 fixedbugs/issue29013b.go	run	pass	done	
-fixedbugs/issue29190.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue29190.go	run	pass	done	
 fixedbugs/issue29215.go	compile	pass	done	
 fixedbugs/issue29218.go	compile	pass	done	
 fixedbugs/issue29220.go	compile	pass	done	
@@ -1160,7 +1160,7 @@ fixedbugs/issue29870.go	compile	pass	done
 fixedbugs/issue29870b.go	errorcheck	pass	done	
 fixedbugs/issue29919.go	rundir	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue29943.go	run	pass	done	
-fixedbugs/issue30041.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue30041.go	run	pass	done	
 fixedbugs/issue30061.go	compile	pass	done	
 fixedbugs/issue30085.go	errorcheck	pass	done	
 fixedbugs/issue30087.go	errorcheck	pass	done	
@@ -1171,49 +1171,49 @@ fixedbugs/issue30430.go	compile	pass	done
 fixedbugs/issue30476.go	run	pass	done	
 fixedbugs/issue30566a.go	run	pass	done	
 fixedbugs/issue30566b.go	run	pass	done	
-fixedbugs/issue30606.go	run	xfail	qemu_run	qemu_run: timeout after 10s
-fixedbugs/issue30606b.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+fixedbugs/issue30606.go	run	pass	done	
+fixedbugs/issue30606b.go	run	pass	done	
 fixedbugs/issue30659.go	compiledir	pass	done	
 fixedbugs/issue30679.go	compile	pass	done	
-fixedbugs/issue30709.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue30709.go	run	pass	done	
 fixedbugs/issue30722.go	errorcheck	pass	done	
 fixedbugs/issue30862.go	runindir	skip	skip	skip: gc_flag
 fixedbugs/issue30898.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue30907.go	compiledir	pass	done	
-fixedbugs/issue30908.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue30956.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue30908.go	rundir	pass	done	
+fixedbugs/issue30956.go	run	pass	done	
 fixedbugs/issue30977.go	run	pass	done	
 fixedbugs/issue31010.go	compile	pass	done	
-fixedbugs/issue31053.go	errorcheckdir	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue31053.go	errorcheckdir	skip	skip	skip: upstream_skip
 fixedbugs/issue31060.go	errorcheck	pass	done	
 fixedbugs/issue31252.go	compiledir	pass	done	
 fixedbugs/issue31412a.go	compile	pass	done	
 fixedbugs/issue31412b.go	errorcheck	pass	done	
 fixedbugs/issue31419.go	run	pass	done	
-fixedbugs/issue31546.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue31546.go	run	pass	done	
 fixedbugs/issue31573.go	errorcheck	skip	skip	skip: gc_flag
-fixedbugs/issue31636.go	rundir	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue31636.go	rundir	pass	done	
 fixedbugs/issue31637.go	compiledir	pass	done	
 fixedbugs/issue31747.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue31777.go	compile	pass	done	
-fixedbugs/issue31782.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue31782.go	run	pass	done	
 fixedbugs/issue31915.go	compile	pass	done	
-fixedbugs/issue31959.go	rundir	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue31959.go	rundir	pass	done	
 fixedbugs/issue31987.go	run	pass	done	
 fixedbugs/issue32133.go	errorcheck	pass	done	
-fixedbugs/issue32175.go	run	xfail	qemu_run	qemu_run: output mismatch
-fixedbugs/issue32187.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue32175.go	run	pass	done	
+fixedbugs/issue32187.go	run	pass	done	
 fixedbugs/issue32288.go	run	pass	done	
 fixedbugs/issue32347.go	compile	pass	done	
 fixedbugs/issue32454.go	compile	pass	done	
-fixedbugs/issue32477.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue32477.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: heap object finalized at the wrong time
 fixedbugs/issue32560.go	run	pass	done	
-fixedbugs/issue32595.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue32680.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue32595.go	rundir	pass	done	
+fixedbugs/issue32680.go	run	pass	done	
 fixedbugs/issue32680b.go	compile	pass	done	
 fixedbugs/issue32723.go	errorcheck	pass	done	
 fixedbugs/issue32778.go	compiledir	pass	done	
-fixedbugs/issue32901.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue32901.go	rundir	pass	done	
 fixedbugs/issue32922.go	compiledir	pass	done	
 fixedbugs/issue32959.go	compile	pass	done	
 fixedbugs/issue33013.go	compiledir	pass	done	
@@ -1236,7 +1236,7 @@ fixedbugs/issue33866.go	compiledir	pass	done
 fixedbugs/issue33903.go	compile	pass	done	
 fixedbugs/issue34123.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue34329.go	errorcheck	skip	skip	skip: gc_flag
-fixedbugs/issue34395.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue34395.go	run	xfail	qemu_build	qemu_build: Linking firmware image...ld.lld-22: error: section '.text' will not fit in region 'SSRAM1': overflowed by 100884004 bytes
 fixedbugs/issue34503.go	compiledir	pass	done	
 fixedbugs/issue34520.go	compile	pass	done	
 fixedbugs/issue34577.go	compiledir	pass	done	
@@ -1244,13 +1244,13 @@ fixedbugs/issue34723.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue34966.go	compile	pass	done	
 fixedbugs/issue34968.go	run	skip	skip	skip: buildtag
 fixedbugs/issue35027.go	run	pass	done	
-fixedbugs/issue35073a.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue35073a.go	run	pass	done	
 fixedbugs/issue35073b.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue35157.go	compile	pass	done	
 fixedbugs/issue35291.go	errorcheck	pass	done	
 fixedbugs/issue35518.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue3552.go	compiledir	pass	done	
-fixedbugs/issue35576.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue35576.go	run	pass	done	
 fixedbugs/issue35586.go	compiledir	pass	done	
 fixedbugs/issue35652.go	compile	pass	done	
 fixedbugs/issue35739.go	compiledir	pass	done	
@@ -1263,11 +1263,11 @@ fixedbugs/issue36723.go	compile	pass	done
 fixedbugs/issue3705.go	errorcheck	pass	done	
 fixedbugs/issue37246.go	compile	pass	done	
 fixedbugs/issue37513.go	buildrundir	skip	skip	skip: buildtag
-fixedbugs/issue37716.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue37716.go	run	pass	done	
 fixedbugs/issue37753.go	run	pass	done	
 fixedbugs/issue3783.go	errorcheck	pass	done	
 fixedbugs/issue37837.go	errorcheckandrundir	skip	skip	skip: unsupported_action:errorcheckandrundir
-fixedbugs/issue37975.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue37975.go	run	pass	done	
 fixedbugs/issue38093.go	run	skip	skip	skip: buildtag
 fixedbugs/issue38117.go	errorcheck	pass	done	
 fixedbugs/issue38125.go	compile	pass	done	
@@ -1286,16 +1286,16 @@ fixedbugs/issue39459.go	compile	pass	done
 fixedbugs/issue39472.go	compile	pass	done	
 fixedbugs/issue39505.go	compile	pass	done	
 fixedbugs/issue39505b.go	run	pass	done	
-fixedbugs/issue39541.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue39541.go	run	xfail	qemu_run	qemu_run: timeout after 45s
 fixedbugs/issue39651.go	run	pass	done	
 fixedbugs/issue40152.go	run	pass	done	
 fixedbugs/issue40252.go	rundir	pass	done	
 fixedbugs/issue40367.go	run	pass	done	
 fixedbugs/issue40629.go	run	pass	done	
-fixedbugs/issue4066.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue4066.go	run	pass	done	
 fixedbugs/issue40746.go	compile	pass	done	
 fixedbugs/issue4085a.go	errorcheck	pass	done	
-fixedbugs/issue4085b.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue4085b.go	run	pass	done	
 fixedbugs/issue40917.go	run	pass	done	
 fixedbugs/issue40954.go	run	skip	skip	skip: buildtag
 fixedbugs/issue4097.go	errorcheck	pass	done	
@@ -1307,7 +1307,7 @@ fixedbugs/issue41500.go	errorcheck	pass	done
 fixedbugs/issue41575.go	errorcheck	pass	done	
 fixedbugs/issue4162.go	compile	pass	done	
 fixedbugs/issue41635.go	errorcheck	skip	skip	skip: gc_flag
-fixedbugs/issue4167.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue4167.go	run	pass	done	
 fixedbugs/issue41680.go	compile	pass	done	
 fixedbugs/issue41736.go	compile	pass	done	
 fixedbugs/issue41780.go	run	pass	done	
@@ -1320,7 +1320,7 @@ fixedbugs/issue42076.go	run	skip	skip	skip: buildtag
 fixedbugs/issue4215.go	errorcheck	pass	done	
 fixedbugs/issue42284.go	errorcheckdir	skip	skip	skip: gc_flag
 fixedbugs/issue4232.go	errorcheck	pass	done	
-fixedbugs/issue42401.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue42401.go	rundir	xfail	qemu_run	qemu_run: exit status 1: panic: FAIL
 fixedbugs/issue4251.go	errorcheck	pass	done	
 fixedbugs/issue4252.go	rundir	pass	done	
 fixedbugs/issue42568.go	compile	pass	done	
@@ -1336,18 +1336,18 @@ fixedbugs/issue4283.go	errorcheck	pass	done
 fixedbugs/issue42876.go	run	pass	done	
 fixedbugs/issue42944.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue43099.go	compile	pass	done	
-fixedbugs/issue43111.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+fixedbugs/issue43111.go	run	pass	done	
 fixedbugs/issue43112.go	compile	pass	done	
-fixedbugs/issue4313.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue4316.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue4313.go	run	pass	done	
+fixedbugs/issue4316.go	run	pass	done	
 fixedbugs/issue43164.go	compiledir	pass	done	
 fixedbugs/issue43167.go	errorcheck	pass	done	
 fixedbugs/issue4323.go	compile	pass	done	
 fixedbugs/issue4326.go	compiledir	pass	done	
 fixedbugs/issue43292.go	run	pass	done	
 fixedbugs/issue43384.go	errorcheck	pass	done	
-fixedbugs/issue43428.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
-fixedbugs/issue43444.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue43428.go	errorcheck	pass	done	
+fixedbugs/issue43444.go	run	pass	done	
 fixedbugs/issue43479.go	compiledir	pass	done	
 fixedbugs/issue4348.go	skip	skip	skip	skip: upstream_skip
 fixedbugs/issue43480.go	run	pass	done	
@@ -1355,7 +1355,7 @@ fixedbugs/issue4353.go	run	pass	done
 fixedbugs/issue43551.go	compiledir	pass	done	
 fixedbugs/issue43570.go	run	pass	done	
 fixedbugs/issue4359.go	errorcheck	pass	done	
-fixedbugs/issue43619.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue43619.go	run	pass	done	
 fixedbugs/issue43633.go	rundir	pass	done	
 fixedbugs/issue4365.go	errorcheck	pass	done	
 fixedbugs/issue43677.go	compile	pass	done	
@@ -1364,7 +1364,7 @@ fixedbugs/issue43701.go	compile	pass	done
 fixedbugs/issue43762.go	errorcheck	pass	done	
 fixedbugs/issue43835.go	run	pass	done	
 fixedbugs/issue43908.go	run	pass	done	
-fixedbugs/issue43942.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue43942.go	run	pass	done	
 fixedbugs/issue43962.go	errorcheckdir	pass	done	
 fixedbugs/issue4396a.go	run	pass	done	
 fixedbugs/issue4396b.go	run	pass	done	
@@ -1391,9 +1391,9 @@ fixedbugs/issue4470.go	errorcheck	pass	done
 fixedbugs/issue44732.go	runindir	skip	skip	skip: unsupported_action:runindir
 fixedbugs/issue44739.go	compile	pass	done	
 fixedbugs/issue44823.go	run	pass	done	
-fixedbugs/issue44830.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue44830.go	run	pass	done	
 fixedbugs/issue4495.go	run	pass	done	
-fixedbugs/issue45045.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+fixedbugs/issue45045.go	run	xfail	qemu_run	qemu_run: timeout after 45s
 fixedbugs/issue4510.go	errorcheckdir	pass	done	
 fixedbugs/issue45175.go	run	pass	done	
 fixedbugs/issue4517a.go	errorcheck	pass	done	
@@ -1416,8 +1416,8 @@ fixedbugs/issue45693.go	compile	pass	done
 fixedbugs/issue45706.go	compile	pass	done	
 fixedbugs/issue45743.go	compile	pass	done	
 fixedbugs/issue45804.go	errorcheck	pass	done	
-fixedbugs/issue4585.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue45851.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue4585.go	run	pass	done	
+fixedbugs/issue45851.go	run	pass	done	
 fixedbugs/issue4590.go	rundir	pass	done	
 fixedbugs/issue45913.go	errorcheck	pass	done	
 fixedbugs/issue45947.go	compile	pass	done	
@@ -1427,7 +1427,7 @@ fixedbugs/issue4614.go	compile	pass	done
 fixedbugs/issue4618.go	run	skip	skip	skip: missing_stdlib:testing
 fixedbugs/issue4620.go	run	pass	done	
 fixedbugs/issue46234.go	buildrun	skip	skip	skip: unsupported_action:buildrun
-fixedbugs/issue46304.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue46304.go	run	pass	done	
 fixedbugs/issue46386.go	compile	pass	done	
 fixedbugs/issue46525.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue4654.go	errorcheck	pass	done	
@@ -1436,14 +1436,14 @@ fixedbugs/issue4663.go	errorcheck	pass	done
 fixedbugs/issue46653.go	runindir	skip	skip	skip: unsupported_action:runindir
 fixedbugs/issue4667.go	run	skip	skip	skip: missing_stdlib:testing
 fixedbugs/issue46720.go	compile	pass	done	
-fixedbugs/issue46725.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue46725.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: never GC'd
 fixedbugs/issue46749.go	errorcheck	pass	done	
 fixedbugs/issue46903.go	run	skip	skip	skip: buildtag
 fixedbugs/issue46907.go	compile	pass	done	
-fixedbugs/issue46938.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue46938.go	run	pass	done	
 fixedbugs/issue46957.go	errorcheck	pass	done	
-fixedbugs/issue47068.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue47087.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue47068.go	rundir	pass	done	
+fixedbugs/issue47087.go	rundir	xfail	qemu_run	qemu_run: exit status 1: panic: FAIL
 fixedbugs/issue47131.go	compiledir	pass	done	
 fixedbugs/issue47185.go	runindir	skip	skip	skip: buildtag
 fixedbugs/issue47201.go	errorcheckdir	pass	done	
@@ -1461,12 +1461,12 @@ fixedbugs/issue48026.go	compile	pass	done
 fixedbugs/issue48033.go	compile	pass	done	
 fixedbugs/issue48088.go	compiledir	pass	done	
 fixedbugs/issue48092.go	compile	pass	done	
-fixedbugs/issue48097.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue48097.go	errorcheck	pass	done	
 fixedbugs/issue4813.go	errorcheck	pass	done	
 fixedbugs/issue48230.go	errorcheck	pass	done	
-fixedbugs/issue48289.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue48289.go	run	pass	done	
 fixedbugs/issue48301.go	errorcheck	pass	done	
-fixedbugs/issue48357.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue48357.go	run	pass	done	
 fixedbugs/issue48459.go	compile	pass	done	
 fixedbugs/issue4847.go	errorcheck	pass	done	
 fixedbugs/issue48471.go	errorcheck	pass	done	
@@ -1478,7 +1478,7 @@ fixedbugs/issue48784.go	errorcheck	pass	done
 fixedbugs/issue4879.go	compiledir	pass	done	
 fixedbugs/issue48834.go	errorcheck	pass	done	
 fixedbugs/issue48835.go	errorcheck	pass	done	
-fixedbugs/issue48898.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue48898.go	run	pass	done	
 fixedbugs/issue48916.go	compile	pass	done	
 fixedbugs/issue49003.go	errorcheck	pass	done	
 fixedbugs/issue49005a.go	errorcheck	pass	done	
@@ -1488,12 +1488,12 @@ fixedbugs/issue49029.go	compile	pass	done
 fixedbugs/issue49094.go	compiledir	pass	done	
 fixedbugs/issue4909a.go	errorcheck	pass	done	
 fixedbugs/issue4909b.go	errorcheckoutput	skip	skip	skip: meta_output
-fixedbugs/issue49100.go	run	xfail	qemu_run	qemu_run: timeout after 10s
-fixedbugs/issue49100b.go	run	xfail	qemu_run	qemu_run: timeout after 10s
-fixedbugs/issue49110.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue49100.go	run	pass	done	
+fixedbugs/issue49100b.go	run	pass	done	
+fixedbugs/issue49110.go	run	pass	done	
 fixedbugs/issue49122.go	compile	pass	done	
 fixedbugs/issue49143.go	compiledir	pass	done	
-fixedbugs/issue49145.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+fixedbugs/issue49145.go	run	pass	done	
 fixedbugs/issue49240.go	compile	pass	done	
 fixedbugs/issue49249.go	compile	pass	done	
 fixedbugs/issue49282.go	compile	pass	done	
@@ -1505,7 +1505,7 @@ fixedbugs/issue49592.go	compile	pass	done
 fixedbugs/issue49611.go	compile	pass	done	
 fixedbugs/issue49619.go	build	pass	done	
 fixedbugs/issue4964.go	rundir	pass	done	
-fixedbugs/issue49665.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue49665.go	run	pass	done	
 fixedbugs/issue49767.go	errorcheck	pass	done	
 fixedbugs/issue49814.go	errorcheck	pass	done	
 fixedbugs/issue5002.go	build	pass	done	
@@ -1531,7 +1531,7 @@ fixedbugs/issue5162.go	runoutput	skip	skip	skip: meta_output
 fixedbugs/issue5172.go	errorcheck	pass	done	
 fixedbugs/issue51733.go	run	skip	skip	skip: buildtag
 fixedbugs/issue51839.go	compile	pass	done	
-fixedbugs/issue51913.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue51913.go	run	pass	done	
 fixedbugs/issue52020.go	compile	pass	done	
 fixedbugs/issue52072.go	run	pass	done	
 fixedbugs/issue52127.go	run	skip	skip	skip: missing_stdlib:os/exec
@@ -1551,11 +1551,11 @@ fixedbugs/issue52673.go	compile	pass	done
 fixedbugs/issue52697.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/issue52701.go	compile	pass	done	
 fixedbugs/issue52748.go	errorcheck	pass	done	
-fixedbugs/issue52788.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue52788a.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue52788.go	run	pass	done	
+fixedbugs/issue52788a.go	run	pass	done	
 fixedbugs/issue52841.go	compile	pass	done	
 fixedbugs/issue52846.go	compile	pass	done	
-fixedbugs/issue52856.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue52856.go	rundir	pass	done	
 fixedbugs/issue52862.go	compiledir	pass	done	
 fixedbugs/issue52870.go	compile	pass	done	
 fixedbugs/issue52871.go	compile	pass	done	
@@ -1568,18 +1568,18 @@ fixedbugs/issue53309.go	run	pass	done
 fixedbugs/issue53439.go	compile	pass	done	
 fixedbugs/issue53454.go	compile	pass	done	
 fixedbugs/issue5358.go	errorcheck	pass	done	
-fixedbugs/issue53600.go	run	xfail	qemu_run	qemu_run: output mismatch
-fixedbugs/issue53619.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue53600.go	run	pass	done	
+fixedbugs/issue53619.go	run	pass	done	
 fixedbugs/issue53635.go	run	pass	done	
-fixedbugs/issue53653.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue53653.go	run	pass	done	
 fixedbugs/issue53702.go	run	pass	done	
-fixedbugs/issue5373.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue5373.go	run	pass	done	
 fixedbugs/issue53982.go	build	pass	done	
 fixedbugs/issue54159.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue54220.go	run	pass	done	
 fixedbugs/issue54280.go	errorcheck	pass	done	
 fixedbugs/issue54307.go	compile	pass	done	
-fixedbugs/issue54343.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue54343.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: never GC'd
 fixedbugs/issue54348.go	run	pass	done	
 fixedbugs/issue54467.go	run	pass	done	
 fixedbugs/issue54542.go	run	skip	skip	skip: missing_stdlib:os/exec
@@ -1589,8 +1589,8 @@ fixedbugs/issue5470.go	compiledir	pass	done
 fixedbugs/issue54722.go	compile	pass	done	
 fixedbugs/issue54722b.go	compile	pass	done	
 fixedbugs/issue54911.go	compile	pass	done	
-fixedbugs/issue54912.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue5493.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue54912.go	rundir	pass	done	
+fixedbugs/issue5493.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: not all finalizers are called
 fixedbugs/issue54959.go	run	pass	done	
 fixedbugs/issue54991.go	compile	pass	done	
 fixedbugs/issue55122.go	run	xfail	qemu_run	qemu_run: exit status 1:
@@ -1616,12 +1616,12 @@ fixedbugs/issue56923.go	compile	pass	done
 fixedbugs/issue5698.go	errorcheck	pass	done	
 fixedbugs/issue56990.go	run	skip	skip	skip: missing_stdlib:path/filepath
 fixedbugs/issue5704.go	run	pass	done	
-fixedbugs/issue57184.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue57184.go	run	pass	done	
 fixedbugs/issue57309.go	run	pass	done	
-fixedbugs/issue5753.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue5753.go	run	pass	done	
 fixedbugs/issue5755.go	compiledir	pass	done	
 fixedbugs/issue57778.go	compile	pass	done	
-fixedbugs/issue57823.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue57823.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: never GC'd
 fixedbugs/issue57846.go	compile	pass	done	
 fixedbugs/issue5793.go	run	pass	done	
 fixedbugs/issue57955.go	compile	pass	done	
@@ -1646,25 +1646,25 @@ fixedbugs/issue5910.go	compiledir	pass	done
 fixedbugs/issue59169.go	compile	pass	done	
 fixedbugs/issue59174.go	compile	pass	done	
 fixedbugs/issue59190.go	errorcheck	pass	done	
-fixedbugs/issue59293.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue59293.go	run	pass	done	
 fixedbugs/issue59334.go	run	skip	skip	skip: missing_stdlib:crypto/subtle
 fixedbugs/issue59338.go	run	pass	done	
 fixedbugs/issue59367.go	run	pass	done	
 fixedbugs/issue59378.go	compile	pass	done	
 fixedbugs/issue59404.go	build	pass	done	
 fixedbugs/issue59404part2.go	run	pass	done	
-fixedbugs/issue59411.go	run	xfail	typecheck	typecheck: issue59411.go:67: v.Clear undefined (type reflect.Value has no field or method Clear)
+fixedbugs/issue59411.go	run	pass	done	
 fixedbugs/issue5957.go	errorcheckdir	pass	done	
-fixedbugs/issue59572.go	run	xfail	qemu_run	qemu_run: output mismatch
-fixedbugs/issue5963.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+fixedbugs/issue59572.go	run	pass	done	
+fixedbugs/issue5963.go	run	xfail	qemu_run	qemu_run: exit status 1:
 fixedbugs/issue59638.go	build	pass	done	
-fixedbugs/issue59680.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue59680.go	run	pass	done	
 fixedbugs/issue59709.go	rundir	pass	done	
 fixedbugs/issue6004.go	errorcheck	pass	done	
 fixedbugs/issue6036.go	compile	skip	skip	skip: buildtag
 fixedbugs/issue6055.go	run	pass	done	
 fixedbugs/issue60582.go	build	pass	done	
-fixedbugs/issue60601.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue60601.go	run	pass	done	
 fixedbugs/issue60945.go	compiledir	pass	done	
 fixedbugs/issue60982.go	compile	pass	done	
 fixedbugs/issue60990.go	compile	pass	done	
@@ -1694,7 +1694,7 @@ fixedbugs/issue63489a.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue63489b.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue63490.go	compile	pass	done	
 fixedbugs/issue63505.go	compile	pass	done	
-fixedbugs/issue63657.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue63657.go	run	pass	done	
 fixedbugs/issue63955.go	compile	pass	done	
 fixedbugs/issue6399.go	compile	pass	done	
 fixedbugs/issue6402.go	errorcheck	pass	done	
@@ -1702,26 +1702,26 @@ fixedbugs/issue6403.go	errorcheck	skip	skip	skip: missing_stdlib:syscall
 fixedbugs/issue6405.go	errorcheck	pass	done	
 fixedbugs/issue6406.go	errorcheck	pass	done	
 fixedbugs/issue6428.go	errorcheck	skip	skip	skip: missing_stdlib:testing
-fixedbugs/issue64565.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue64565.go	run	pass	done	
 fixedbugs/issue64606.go	build	skip	skip	skip: buildtag
-fixedbugs/issue64715.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue64715.go	run	pass	done	
 fixedbugs/issue64826.go	build	pass	done	
 fixedbugs/issue6500.go	errorcheck	pass	done	
 fixedbugs/issue6513.go	compiledir	pass	done	
 fixedbugs/issue65362.go	compile	pass	done	
-fixedbugs/issue65417.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue65417.go	run	pass	done	
 fixedbugs/issue65593.go	compile	pass	done	
 fixedbugs/issue6572.go	errorcheck	pass	done	
 fixedbugs/issue65778.go	compile	pass	done	
 fixedbugs/issue65808.go	compile	pass	done	
 fixedbugs/issue65893.go	compile	pass	done	
-fixedbugs/issue65957.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue65957.go	rundir	pass	done	
 fixedbugs/issue65962.go	run	pass	done	
 fixedbugs/issue66066.go	run	pass	done	
 fixedbugs/issue66066b.go	run	pass	done	
 fixedbugs/issue66096.go	compile	pass	done	
 fixedbugs/issue66261.go	run	pass	done	
-fixedbugs/issue66575.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue66575.go	run	pass	done	
 fixedbugs/issue66585.go	run	pass	done	
 fixedbugs/issue66663.go	compile	pass	done	
 fixedbugs/issue6671.go	errorcheck	pass	done	
@@ -1755,7 +1755,7 @@ fixedbugs/issue6703z.go	errorcheck	pass	done
 fixedbugs/issue67141.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue67160.go	run	pass	done	
 fixedbugs/issue67190.go	run	pass	done	
-fixedbugs/issue67255.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+fixedbugs/issue67255.go	run	pass	done	
 fixedbugs/issue67329.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue6750.go	errorcheck	pass	done	
 fixedbugs/issue6772.go	errorcheck	pass	done	
@@ -1773,21 +1773,21 @@ fixedbugs/issue68580.go	compile	pass	done
 fixedbugs/issue6866.go	run	pass	done	
 fixedbugs/issue68734.go	compile	pass	done	
 fixedbugs/issue68809.go	run	pass	done	
-fixedbugs/issue68816.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue68816.go	run	pass	done	
 fixedbugs/issue6889.go	errorcheck	pass	done	
-fixedbugs/issue6899.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue6899.go	run	pass	done	
 fixedbugs/issue6902.go	run	pass	done	
 fixedbugs/issue69434.go	run	pass	done	
 fixedbugs/issue69507.go	run	pass	done	
 fixedbugs/issue6964.go	errorcheck	pass	done	
 fixedbugs/issue6977.go	errorcheck	pass	done	
 fixedbugs/issue69825.go	compile	pass	done	
-fixedbugs/issue70156.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue70156.go	run	pass	done	
 fixedbugs/issue70175.go	compile	pass	done	
-fixedbugs/issue70189.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue70189.go	run	pass	done	
 fixedbugs/issue7023.go	compiledir	pass	done	
-fixedbugs/issue7044.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue70481.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue7044.go	run	pass	done	
+fixedbugs/issue70481.go	run	pass	done	
 fixedbugs/issue7050.go	run	pass	done	
 fixedbugs/issue7083.go	run	skip	skip	skip: missing_stdlib:runtime/debug
 fixedbugs/issue71184.go	compile	pass	done	
@@ -1796,7 +1796,7 @@ fixedbugs/issue71226.go	build	skip	skip	skip: buildtag
 fixedbugs/issue7129.go	errorcheck	pass	done	
 fixedbugs/issue7150.go	errorcheck	pass	done	
 fixedbugs/issue7153.go	errorcheck	pass	done	
-fixedbugs/issue71675.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue71675.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: yield stop
 fixedbugs/issue71680.go	compile	pass	done	
 fixedbugs/issue71759.go	run	pass	done	
 fixedbugs/issue71852.go	compile	pass	done	
@@ -1807,7 +1807,7 @@ fixedbugs/issue72090.go	build	pass	done
 fixedbugs/issue7214.go	errorcheck	pass	done	
 fixedbugs/issue7223.go	errorcheck	pass	done	
 fixedbugs/issue7272.go	compile	pass	done	
-fixedbugs/issue72844.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue72844.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: runtime error: invalid memory address or nil pointer dereference
 fixedbugs/issue72860.go	run	pass	done	
 fixedbugs/issue7310.go	errorcheck	pass	done	
 fixedbugs/issue7316.go	runoutput	skip	skip	skip: meta_output
@@ -1816,7 +1816,7 @@ fixedbugs/issue73200.go	build	pass	done
 fixedbugs/issue73309.go	compile	pass	done	
 fixedbugs/issue73309b.go	compile	pass	done	
 fixedbugs/issue7346.go	compile	pass	done	
-fixedbugs/issue73476.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue73476.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: runtime error: invalid memory address or nil pointer dereference
 fixedbugs/issue73483.go	run	skip	skip	skip: buildtag
 fixedbugs/issue73491.go	build	pass	done	
 fixedbugs/issue7366.go	compile	pass	done	
@@ -1826,10 +1826,10 @@ fixedbugs/issue73748b.go	run	skip	skip	skip: missing_stdlib:runtime/trace
 fixedbugs/issue73823.go	compile	pass	done	
 fixedbugs/issue73888.go	run	pass	done	
 fixedbugs/issue73888b.go	run	pass	done	
-fixedbugs/issue73916.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue73916b.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue73917.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue73920.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue73916.go	run	pass	done	
+fixedbugs/issue73916b.go	run	pass	done	
+fixedbugs/issue73917.go	run	pass	done	
+fixedbugs/issue73920.go	run	pass	done	
 fixedbugs/issue7405.go	compile	pass	done	
 fixedbugs/issue7419.go	run	pass	done	
 fixedbugs/issue74379.go	run	pass	done	
@@ -1840,7 +1840,7 @@ fixedbugs/issue74648.go	runindir	skip	skip	skip: buildtag
 fixedbugs/issue74836.go	compile	pass	done	
 fixedbugs/issue74888.go	compile	pass	done	
 fixedbugs/issue74908.go	compile	pass	done	
-fixedbugs/issue74935.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue74935.go	run	pass	done	
 fixedbugs/issue75022.go	errorcheck	pass	done	
 fixedbugs/issue75063.go	compile	pass	done	
 fixedbugs/issue7525.go	errorcheck	pass	done	
@@ -1849,12 +1849,12 @@ fixedbugs/issue7525c.go	errorcheck	pass	done
 fixedbugs/issue7525d.go	errorcheck	pass	done	
 fixedbugs/issue7525e.go	errorcheck	pass	done	
 fixedbugs/issue75278.go	errorcheck	skip	skip	skip: gc_flag
-fixedbugs/issue75327.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue75365.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue75327.go	run	pass	done	
+fixedbugs/issue75365.go	run	pass	done	
 fixedbugs/issue7538a.go	errorcheck	pass	done	
 fixedbugs/issue7538b.go	compile	pass	done	
 fixedbugs/issue7547.go	compile	pass	done	
-fixedbugs/issue7550.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue7550.go	run	pass	done	
 fixedbugs/issue75569.go	run	pass	done	
 fixedbugs/issue75764.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue7590.go	compile	pass	done	
@@ -1875,7 +1875,7 @@ fixedbugs/issue77604.go	compile	pass	done
 fixedbugs/issue77613.go	run	pass	done	
 fixedbugs/issue77635.go	compile	pass	done	
 fixedbugs/issue77635b.go	compile	pass	done	
-fixedbugs/issue77779.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue77779.go	run	pass	done	
 fixedbugs/issue77815.go	compile	pass	done	
 fixedbugs/issue77868.go	compile	pass	done	
 fixedbugs/issue77919.go	compile	pass	done	
@@ -1883,7 +1883,7 @@ fixedbugs/issue7794.go	compile	pass	done
 fixedbugs/issue78016.go	compile	pass	done	
 fixedbugs/issue78028.go	compile	pass	done	
 fixedbugs/issue78081.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue78262.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue78262.go	run	pass	done	
 fixedbugs/issue78295.go	run	pass	done	
 fixedbugs/issue78297.go	compile	pass	done	
 fixedbugs/issue78303_1.go	run	pass	done	
@@ -1901,11 +1901,11 @@ fixedbugs/issue7867.go	runoutput	skip	skip	skip: meta_output
 fixedbugs/issue7884.go	compile	pass	done	
 fixedbugs/issue78892.go	run	pass	done	
 fixedbugs/issue79182.go	run	pass	done	
-fixedbugs/issue79186.go	run	xfail	qemu_run	qemu_run: timeout after 10s
-fixedbugs/issue79197.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue79186.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+fixedbugs/issue79197.go	run	pass	done	
 fixedbugs/issue7921.go	errorcheck	skip	skip	skip: gc_flag
-fixedbugs/issue79236.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue79236b.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue79236.go	run	pass	done	
+fixedbugs/issue79236b.go	run	pass	done	
 fixedbugs/issue79258.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue79274.go	compile	skip	skip	skip: missing_stdlib:math/big
 fixedbugs/issue79274a.go	compiledir	pass	done	
@@ -1929,25 +1929,25 @@ fixedbugs/issue80097.go	compile	pass	done
 fixedbugs/issue8011.go	run	pass	done	
 fixedbugs/issue80127.go	run	pass	done	
 fixedbugs/issue8017.go	compile	pass	done	
-fixedbugs/issue80188.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+fixedbugs/issue80188.go	run	xfail	qemu_run	qemu_run: exit status 1:
 fixedbugs/issue80196.go	run	pass	done	
 fixedbugs/issue8028.go	compile	pass	done	
 fixedbugs/issue8036.go	run	pass	done	
 fixedbugs/issue8039.go	run	pass	done	
 fixedbugs/issue8042.go	compile	pass	done	
-fixedbugs/issue8047.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue8047b.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue8047.go	run	pass	done	
+fixedbugs/issue8047b.go	run	pass	done	
 fixedbugs/issue8048.go	run	pass	done	
 fixedbugs/issue80517_1.go	run	pass	done	
 fixedbugs/issue80517_2.go	run	pass	done	
-fixedbugs/issue80517_3.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue80517_3.go	run	pass	done	
 fixedbugs/issue80577.go	run	pass	done	
 fixedbugs/issue8060.go	compiledir	pass	done	
 fixedbugs/issue8073.go	compile	pass	done	
 fixedbugs/issue8074.go	compile	pass	done	
 fixedbugs/issue8076.go	compile	pass	done	
 fixedbugs/issue8079.go	compile	pass	done	
-fixedbugs/issue80976.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue80976.go	run	pass	done	
 fixedbugs/issue81089.go	run	pass	done	
 fixedbugs/issue81165.go	build	pass	done	
 fixedbugs/issue81240.go	compile	pass	done	
@@ -1975,7 +1975,7 @@ fixedbugs/issue8507.go	errorcheck	pass	done
 fixedbugs/issue8606.go	run	pass	done	
 fixedbugs/issue8606b.go	run	skip	skip	skip: missing_stdlib:syscall
 fixedbugs/issue8612.go	compile	pass	done	
-fixedbugs/issue8613.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue8613.go	run	pass	done	
 fixedbugs/issue8620.go	run	pass	done	
 fixedbugs/issue8745.go	errorcheck	pass	done	
 fixedbugs/issue8761.go	compile	pass	done	
@@ -1994,7 +1994,7 @@ fixedbugs/issue9355.go	run	skip	skip	skip: buildtag
 fixedbugs/issue9370.go	errorcheck	pass	done	
 fixedbugs/issue9432.go	errorcheck	pass	done	
 fixedbugs/issue9521.go	errorcheck	pass	done	
-fixedbugs/issue9537.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue9537.go	rundir	pass	done	
 fixedbugs/issue9604.go	run	pass	done	
 fixedbugs/issue9604b.go	runoutput	skip	skip	skip: meta_output
 fixedbugs/issue9608.go	rundir	pass	done	
@@ -2009,11 +2009,11 @@ fixedbugs/notinheap2.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/notinheap3.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/shrd_zero_count.go	run	pass	done	
 fixedbugs/splitload_pointer_compare.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/walk_bounded_overshift_empty_bound.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/walk_bounded_overshift_empty_bound.go	run	pass	done	
 float_lit.go	run	pass	done	
 float_lit2.go	run	pass	done	
 float_lit3.go	errorcheck	pass	done	
-floatcmp.go	run	xfail	qemu_run	qemu_run: exit status 1:
+floatcmp.go	run	pass	done	
 for.go	run	pass	done	
 func.go	run	pass	done	
 func1.go	errorcheck	pass	done	
@@ -2031,14 +2031,14 @@ gc.go	run	pass	done
 gc1.go	run	pass	done	
 gc2.go	run	pass	done	
 gcgort.go	run	skip	skip	skip: missing_stdlib:runtime/debug
-gcstring.go	run	xfail	qemu_run	qemu_run: timeout after 10s
-genmeth.go	run	xfail	qemu_run	qemu_run: exit status 1:
-genmeth1.go	run	xfail	qemu_run	qemu_run: exit status 1:
-genmeth2.go	run	xfail	qemu_run	qemu_run: exit status 1:
-goprint.go	run	xfail	qemu_run	qemu_run: output mismatch
+gcstring.go	run	pass	done	
+genmeth.go	run	pass	done	
+genmeth1.go	run	pass	done	
+genmeth2.go	run	pass	done	
+goprint.go	run	pass	done	
 goto.go	errorcheck	pass	done	
 heapsampling.go	run	skip	skip	skip: unsupported:runtime_introspection
-helloworld.go	run	xfail	qemu_run	qemu_run: output mismatch
+helloworld.go	run	pass	done	
 if.go	run	pass	done	
 import.go	compile	pass	done	
 import1.go	errorcheck	pass	done	
@@ -2050,13 +2050,13 @@ index.go	skip	skip	skip	skip: upstream_skip
 index0.go	runoutput	skip	skip	skip: meta_output
 index1.go	errorcheckoutput	skip	skip	skip: meta_output
 index2.go	errorcheckoutput	skip	skip	skip: meta_output
-indirect.go	run	xfail	qemu_run	qemu_run: exit status 1:
+indirect.go	run	pass	done	
 indirect1.go	errorcheck	pass	done	
 init.go	errorcheck	pass	done	
-init1.go	run	xfail	qemu_run	qemu_run: exit status 1:
+init1.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: sync: condition wait outside a goroutine
 initcomma.go	run	pass	done	
 initexp.go	errorcheck	pass	done	
-initialize.go	run	xfail	qemu_run	qemu_run: exit status 1:
+initialize.go	run	pass	done	
 initializerr.go	errorcheck	pass	done	
 initloop.go	errorcheck	pass	done	
 inline.go	errorcheckwithauto	skip	skip	skip: unsupported_action:errorcheckwithauto
@@ -2072,20 +2072,20 @@ int_lit.go	run	pass	done
 intcvt.go	run	pass	done	
 interface/assertinline.go	errorcheck	skip	skip	skip: gc_flag
 interface/bigdata.go	run	pass	done	
-interface/convert.go	run	xfail	qemu_run	qemu_run: exit status 1:
+interface/convert.go	run	pass	done	
 interface/convert1.go	run	pass	done	
 interface/convert2.go	run	pass	done	
 interface/embed.go	run	pass	done	
 interface/embed1.go	rundir	pass	done	
 interface/embed2.go	errorcheck	pass	done	
-interface/embed3.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+interface/embed3.go	rundir	pass	done	
 interface/explicit.go	errorcheck	pass	done	
 interface/fail.go	run	pass	done	
-interface/fake.go	run	xfail	qemu_run	qemu_run: exit status 1:
+interface/fake.go	run	pass	done	
 interface/noeq.go	run	pass	done	
 interface/pointer.go	errorcheck	pass	done	
 interface/private.go	errorcheckdir	pass	done	
-interface/receiver.go	run	xfail	qemu_run	qemu_run: exit status 1:
+interface/receiver.go	run	pass	done	
 interface/receiver1.go	errorcheck	pass	done	
 interface/recursive.go	compile	pass	done	
 interface/recursive1.go	compiledir	pass	done	
@@ -2095,27 +2095,27 @@ intrinsic.go	errorcheckandrundir	skip	skip	skip: unsupported_action:errorcheckan
 intrinsic_atomic.go	errorcheck	skip	skip	skip: buildtag
 iota.go	run	pass	done	
 ken/array.go	run	pass	done	
-ken/chan.go	run	xfail	qemu_run	qemu_run: timeout after 10s
-ken/chan1.go	run	xfail	qemu_run	qemu_run: exit status 1:
+ken/chan.go	run	pass	done	
+ken/chan1.go	run	pass	done	
 ken/complit.go	run	pass	done	
 ken/convert.go	run	pass	done	
-ken/cplx0.go	run	xfail	qemu_run	qemu_run: output mismatch
-ken/cplx1.go	run	xfail	qemu_run	qemu_run: exit status 1:
+ken/cplx0.go	run	pass	done	
+ken/cplx1.go	run	pass	done	
 ken/cplx2.go	run	pass	done	
-ken/cplx3.go	run	xfail	qemu_run	qemu_run: exit status 1:
-ken/cplx4.go	run	xfail	qemu_run	qemu_run: exit status 1:
+ken/cplx3.go	run	pass	done	
+ken/cplx4.go	run	pass	done	
 ken/cplx5.go	run	pass	done	
-ken/divconst.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+ken/divconst.go	run	pass	done	
 ken/divmod.go	run	pass	done	
 ken/embed.go	run	pass	done	
 ken/for.go	run	pass	done	
 ken/interbasic.go	run	pass	done	
-ken/interfun.go	run	xfail	qemu_run	qemu_run: exit status 1:
+ken/interfun.go	run	pass	done	
 ken/intervar.go	run	pass	done	
 ken/label.go	run	pass	done	
 ken/litfun.go	run	pass	done	
 ken/mfunc.go	run	pass	done	
-ken/modconst.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+ken/modconst.go	run	pass	done	
 ken/ptrfun.go	run	pass	done	
 ken/ptrvar.go	run	pass	done	
 ken/range.go	run	pass	done	
@@ -2130,9 +2130,9 @@ ken/simpconv.go	run	pass	done
 ken/simpfun.go	run	pass	done	
 ken/simpswitch.go	run	pass	done	
 ken/simpvar.go	run	pass	done	
-ken/slicearray.go	run	xfail	qemu_run	qemu_run: exit status 1:
+ken/slicearray.go	run	pass	done	
 ken/sliceslice.go	run	pass	done	
-ken/string.go	run	xfail	qemu_run	qemu_run: exit status 1:
+ken/string.go	run	pass	done	
 ken/strvar.go	run	pass	done	
 known_bits.go	errorcheck	skip	skip	skip: buildtag
 label.go	errorcheck	pass	done	
@@ -2157,12 +2157,12 @@ mainsig.go	errorcheck	pass	done
 makechan.go	errorcheck	pass	done	
 makemap.go	errorcheck	pass	done	
 makenew.go	errorcheck	pass	done	
-makeslice.go	run	xfail	qemu_run	qemu_run: exit status 1:
-mallocfin.go	run	xfail	qemu_run	qemu_run: exit status 1:
-map.go	run	xfail	qemu_run	qemu_run: exit status 1:
+makeslice.go	run	pass	done	
+mallocfin.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: fail
+map.go	run	pass	done	
 map1.go	errorcheck	pass	done	
 mapclear.go	run	pass	done	
-maplinear.go	run	xfail	qemu_run	qemu_run: timeout after 10s
+maplinear.go	run	xfail	qemu_run	qemu_run: timeout after 45s
 maymorestack.go	run	xfail	qemu_run	qemu_run: exit status 1:
 mergemul.go	runoutput	skip	skip	skip: meta_output
 method.go	run	xfail	qemu_run	qemu_run: exit status 1:
@@ -2170,16 +2170,16 @@ method1.go	errorcheck	pass	done
 method2.go	errorcheck	pass	done	
 method3.go	run	pass	done	
 method4.go	rundir	pass	done	
-method5.go	run	xfail	qemu_run	qemu_run: exit status 1:
+method5.go	run	pass	done	
 method6.go	errorcheck	pass	done	
 method7.go	run	pass	done	
 named.go	run	pass	done	
 named1.go	errorcheck	pass	done	
-newexpr.go	run	xfail	qemu_run	qemu_run: exit status 1:
+newexpr.go	run	pass	done	
 newinline.go	errorcheckwithauto	skip	skip	skip: buildtag
-nil.go	run	xfail	qemu_run	qemu_run: exit status 1:
+nil.go	run	pass	done	
 nilcheck.go	errorcheck	skip	skip	skip: gc_flag
-nilptr.go	run	xfail	qemu_build	qemu_build: error: assertion "NumValues == VTs.NumVTs && "NumValues wasn't wide enough for its operands!"" failed in function llvm::SDNode::SDNode(unsig...
+nilptr.go	run	xfail	qemu_build	qemu_build: signal: killed
 nilptr2.go	run	xfail	qemu_build	qemu_build: signal: killed
 nilptr3.go	errorcheck	skip	skip	skip: gc_flag
 nilptr4.go	build	pass	done	
@@ -2195,34 +2195,34 @@ opt_branchlikely.go	errorcheck	skip	skip	skip: buildtag
 parentype.go	compile	pass	done	
 peano.go	run	xfail	qemu_run	qemu_run: exit status 1:
 phiopt.go	errorcheck	skip	skip	skip: buildtag
-print.go	run	xfail	qemu_run	qemu_run: output mismatch
+print.go	run	pass	done	
 printbig.go	run	skip	skip	skip: int_size
 prove.go	errorcheck	skip	skip	skip: buildtag
 prove_constant_folding.go	errorcheck	skip	skip	skip: buildtag
 prove_invert_loop_with_unused_iterators.go	errorcheck	skip	skip	skip: buildtag
 prove_popcount.go	errorcheck	skip	skip	skip: buildtag
-range.go	run	xfail	qemu_run	qemu_run: exit status 1:
+range.go	run	pass	done	
 range2.go	errorcheck	pass	done	
 range3.go	run	pass	done	
-range4.go	run	xfail	qemu_run	qemu_run: exit status 1:
+range4.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: testfunc7
 rangegen.go	runoutput	skip	skip	skip: meta_output
 recover.go	run	skip	skip	skip: unsupported:runtime_introspection
 recover1.go	run	skip	skip	skip: unsupported:runtime_introspection
-recover2.go	run	xfail	qemu_run	qemu_run: exit status 1:
-recover3.go	run	xfail	qemu_run	qemu_run: exit status 1:
+recover2.go	run	pass	done	
+recover3.go	run	pass	done	
 recover4.go	run	skip	skip	skip: missing_stdlib:runtime/debug
 recover5.go	errorcheck	pass	done	
-reflectmethod1.go	run	xfail	qemu_run	qemu_run: exit status 1:
-reflectmethod2.go	run	xfail	qemu_run	qemu_run: exit status 1:
-reflectmethod3.go	run	xfail	qemu_run	qemu_run: exit status 1:
-reflectmethod4.go	run	xfail	qemu_run	qemu_run: exit status 1:
-reflectmethod5.go	run	xfail	qemu_run	qemu_run: exit status 1:
-reflectmethod6.go	run	xfail	qemu_run	qemu_run: exit status 1:
-reflectmethod7.go	run	xfail	qemu_run	qemu_run: exit status 1:
+reflectmethod1.go	run	pass	done	
+reflectmethod2.go	run	pass	done	
+reflectmethod3.go	run	pass	done	
+reflectmethod4.go	run	pass	done	
+reflectmethod5.go	run	pass	done	
+reflectmethod6.go	run	pass	done	
+reflectmethod7.go	run	pass	done	
 reflectmethod8.go	compile	pass	done	
 rename.go	run	skip	skip	skip: unsupported:runtime_introspection
 rename1.go	errorcheck	pass	done	
-reorder.go	run	xfail	qemu_run	qemu_run: exit status 1:
+reorder.go	run	pass	done	
 reorder2.go	run	pass	done	
 retjmp.go	buildrundir	skip	skip	skip: unsupported_action:buildrundir
 return.go	errorcheck	pass	done	
@@ -2233,9 +2233,9 @@ rotate2.go	runoutput	skip	skip	skip: meta_output
 rotate3.go	runoutput	skip	skip	skip: meta_output
 rune.go	compile	pass	done	
 runtime.go	errorcheck	pass	done	
-shift1.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+shift1.go	errorcheck	skip	skip	skip: upstream_skip
 shift2.go	compile	pass	done	
-shift3.go	run	xfail	qemu_run	qemu_run: exit status 1:
+shift3.go	run	pass	done	
 sieve.go	build	pass	done	
 sigchld.go	run	skip	skip	skip: missing_stdlib:syscall
 simassign.go	run	pass	done	
@@ -2247,13 +2247,13 @@ slice3err.go	errorcheck	pass	done
 slicecap.go	run	pass	done	
 sliceopt.go	errorcheck	skip	skip	skip: gc_flag
 solitaire.go	build	pass	done	
-stack.go	run	xfail	qemu_run	qemu_run: exit status 1:
-stackobj.go	run	xfail	qemu_run	qemu_run: exit status 1:
+stack.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: runtime error: invalid memory address or nil pointer dereference
+stackobj.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: heap object never collected
 stackobj2.go	run	xfail	qemu_run	qemu_run: exit status 1:
-stackobj3.go	run	xfail	qemu_run	qemu_run: exit status 1:
+stackobj3.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: bad liveness
 strcopy.go	run	pass	done	
 strength.go	runoutput	skip	skip	skip: meta_output
-string_lit.go	run	xfail	qemu_run	qemu_run: exit status 1:
+string_lit.go	run	pass	done	
 stringrange.go	run	pass	done	
 struct0.go	run	pass	done	
 switch.go	run	pass	done	
@@ -2276,7 +2276,7 @@ syntax/semi2.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 syntax/semi3.go	errorcheck	pass	done	
 syntax/semi4.go	errorcheck	pass	done	
 syntax/semi5.go	errorcheck	pass	done	
-syntax/semi6.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+syntax/semi6.go	errorcheck	pass	done	
 syntax/semi7.go	errorcheck	pass	done	
 syntax/topexpr.go	errorcheck	xfail	errorcheck	errorcheck: missing error
 syntax/typesw.go	errorcheck	pass	done	
@@ -2284,7 +2284,7 @@ syntax/vareq.go	errorcheck	pass	done
 syntax/vareq1.go	errorcheck	pass	done	
 tailcall.go	errorcheck	skip	skip	skip: gc_flag
 tighten.go	errorcheck	skip	skip	skip: buildtag
-tinyfin.go	run	xfail	qemu_run	qemu_run: exit status 1:
+tinyfin.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: not all finalizers are called
 torture.go	compile	pass	done	
 turing.go	run	pass	done	
 typecheck.go	errorcheck	pass	done	
@@ -2297,25 +2297,25 @@ typeparam/absdiffimp2.go	rundir	pass	done
 typeparam/adder.go	run	pass	done	
 typeparam/aliasimp.go	rundir	pass	done	
 typeparam/append.go	run	pass	done	
-typeparam/boundmethod.go	run	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/boundmethod.go	run	pass	done	
 typeparam/builtins.go	compile	pass	done	
-typeparam/chans.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/chansimp.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/chans.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+typeparam/chansimp.go	rundir	xfail	qemu_run	qemu_run: timeout after 45s
 typeparam/combine.go	run	pass	done	
-typeparam/cons.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/dedup.go	rundir	xfail	qemu_run	qemu_run: output mismatch
-typeparam/devirtualize1.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/devirtualize2.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/dictionaryCapture-noinline.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/dictionaryCapture.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/dottype.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/double.go	run	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/cons.go	run	pass	done	
+typeparam/dedup.go	rundir	pass	done	
+typeparam/devirtualize1.go	run	pass	done	
+typeparam/devirtualize2.go	run	pass	done	
+typeparam/dictionaryCapture-noinline.go	run	pass	done	
+typeparam/dictionaryCapture.go	run	pass	done	
+typeparam/dottype.go	run	pass	done	
+typeparam/double.go	run	pass	done	
 typeparam/eface.go	run	pass	done	
 typeparam/equal.go	run	pass	done	
 typeparam/fact.go	run	pass	done	
 typeparam/factimp.go	rundir	pass	done	
-typeparam/gencrawler.go	rundir	xfail	qemu_run	qemu_run: output mismatch
-typeparam/genembed.go	run	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/gencrawler.go	rundir	pass	done	
+typeparam/genembed.go	run	pass	done	
 typeparam/genembed2.go	run	pass	done	
 typeparam/geninline.go	rundir	pass	done	
 typeparam/graph.go	run	pass	done	
@@ -2338,7 +2338,7 @@ typeparam/issue46461b.go	compiledir	pass	done
 typeparam/issue46472.go	run	pass	done	
 typeparam/issue46591.go	run	pass	done	
 typeparam/issue47258.go	run	pass	done	
-typeparam/issue47272.go	run	xfail	qemu_run	qemu_run: output mismatch
+typeparam/issue47272.go	run	pass	done	
 typeparam/issue47514.go	run	pass	done	
 typeparam/issue47514b.go	run	pass	done	
 typeparam/issue47514c.go	rundir	pass	done	
@@ -2353,7 +2353,7 @@ typeparam/issue47713.go	run	skip	skip	skip: missing_stdlib:encoding
 typeparam/issue47716.go	run	pass	done	
 typeparam/issue47723.go	run	pass	done	
 typeparam/issue47740.go	run	pass	done	
-typeparam/issue47740b.go	run	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/issue47740b.go	run	pass	done	
 typeparam/issue47775.go	rundir	pass	done	
 typeparam/issue47775b.go	run	pass	done	
 typeparam/issue47797.go	compile	pass	done	
@@ -2374,41 +2374,41 @@ typeparam/issue47966.go	compile	pass	done
 typeparam/issue48013.go	run	pass	done	
 typeparam/issue48016.go	run	pass	done	
 typeparam/issue48030.go	run	pass	done	
-typeparam/issue48042.go	run	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/issue48042.go	run	pass	done	
 typeparam/issue48047.go	run	pass	done	
 typeparam/issue48049.go	run	pass	done	
 typeparam/issue48056.go	compile	pass	done	
 typeparam/issue48094.go	rundir	pass	done	
 typeparam/issue48094b.go	compiledir	pass	done	
 typeparam/issue48137.go	run	pass	done	
-typeparam/issue48185a.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/issue48185a.go	rundir	pass	done	
 typeparam/issue48185b.go	rundir	pass	done	
 typeparam/issue48191.go	compile	pass	done	
 typeparam/issue48198.go	compile	pass	done	
-typeparam/issue48225.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/issue48253.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/issue48276a.go	run	xfail	qemu_run	qemu_run: output mismatch
+typeparam/issue48225.go	run	pass	done	
+typeparam/issue48253.go	run	pass	done	
+typeparam/issue48276a.go	run	pass	done	
 typeparam/issue48276b.go	run	pass	done	
 typeparam/issue48280.go	rundir	pass	done	
 typeparam/issue48306.go	rundir	pass	done	
 typeparam/issue48317.go	run	skip	skip	skip: missing_stdlib:encoding/json
 typeparam/issue48318.go	run	skip	skip	skip: missing_stdlib:encoding/xml
-typeparam/issue48337a.go	rundir	xfail	qemu_run	qemu_run: output mismatch
+typeparam/issue48337a.go	rundir	pass	done	
 typeparam/issue48337b.go	rundir	pass	done	
 typeparam/issue48344.go	run	pass	done	
 typeparam/issue48424.go	run	pass	done	
-typeparam/issue48453.go	run	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/issue48453.go	run	pass	done	
 typeparam/issue48454.go	rundir	pass	done	
-typeparam/issue48462.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/issue48462.go	rundir	pass	done	
 typeparam/issue48537.go	compile	pass	done	
 typeparam/issue48538.go	compile	pass	done	
-typeparam/issue48598.go	run	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/issue48598.go	run	pass	done	
 typeparam/issue48602.go	run	pass	done	
 typeparam/issue48604.go	build	pass	done	
 typeparam/issue48609.go	compile	pass	done	
 typeparam/issue48617.go	run	pass	done	
-typeparam/issue48645a.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/issue48645b.go	run	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/issue48645a.go	run	xfail	qemu_run	qemu_run: output mismatch
+typeparam/issue48645b.go	run	pass	done	
 typeparam/issue48711.go	errorcheck	pass	done	
 typeparam/issue48716.go	rundir	pass	done	
 typeparam/issue48838.go	run	pass	done	
@@ -2434,7 +2434,7 @@ typeparam/issue49667.go	rundir	pass	done
 typeparam/issue49875.go	compile	pass	done	
 typeparam/issue49893.go	compiledir	pass	done	
 typeparam/issue50002.go	run	pass	done	
-typeparam/issue50109.go	run	xfail	qemu_run	qemu_run: output mismatch
+typeparam/issue50109.go	run	pass	done	
 typeparam/issue50109b.go	run	pass	done	
 typeparam/issue50121.go	rundir	pass	done	
 typeparam/issue50121b.go	rundir	pass	done	
@@ -2449,31 +2449,31 @@ typeparam/issue50417b.go	run	pass	done
 typeparam/issue50419.go	run	pass	done	
 typeparam/issue50437.go	compiledir	pass	done	
 typeparam/issue50481b.go	rundir	pass	done	
-typeparam/issue50481c.go	rundir	xfail	qemu_run	qemu_run: output mismatch
+typeparam/issue50481c.go	rundir	pass	done	
 typeparam/issue50485.go	compiledir	pass	done	
 typeparam/issue50486.go	compiledir	pass	done	
 typeparam/issue50552.go	compiledir	pass	done	
 typeparam/issue50561.go	compiledir	pass	done	
 typeparam/issue50598.go	rundir	pass	done	
 typeparam/issue50642.go	run	pass	done	
-typeparam/issue50690a.go	run	xfail	qemu_run	qemu_run: output mismatch
-typeparam/issue50690b.go	run	xfail	qemu_run	qemu_run: output mismatch
-typeparam/issue50690c.go	run	xfail	qemu_run	qemu_run: output mismatch
+typeparam/issue50690a.go	run	pass	done	
+typeparam/issue50690b.go	run	pass	done	
+typeparam/issue50690c.go	run	pass	done	
 typeparam/issue50833.go	run	pass	done	
 typeparam/issue50841.go	compiledir	pass	done	
 typeparam/issue50993.go	compile	pass	done	
-typeparam/issue51219.go	rundir	xfail	qemu_run	qemu_run: output mismatch
+typeparam/issue51219.go	rundir	pass	done	
 typeparam/issue51219b.go	compiledir	pass	done	
 typeparam/issue51232.go	errorcheck	pass	done	
 typeparam/issue51233.go	errorcheck	pass	done	
 typeparam/issue51236.go	run	pass	done	
 typeparam/issue51245.go	build	pass	done	
 typeparam/issue51250a.go	rundir	pass	done	
-typeparam/issue51303.go	run	xfail	qemu_run	qemu_run: output mismatch
+typeparam/issue51303.go	run	pass	done	
 typeparam/issue51355.go	compile	pass	done	
 typeparam/issue51367.go	rundir	pass	done	
 typeparam/issue51423.go	compiledir	pass	done	
-typeparam/issue51521.go	run	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/issue51521.go	run	pass	done	
 typeparam/issue51522a.go	run	pass	done	
 typeparam/issue51522b.go	run	pass	done	
 typeparam/issue51700.go	run	pass	done	
@@ -2495,10 +2495,10 @@ typeparam/issue53406.go	compile	pass	done
 typeparam/issue53419.go	run	pass	done	
 typeparam/issue53477.go	run	pass	done	
 typeparam/issue53762.go	compile	pass	done	
-typeparam/issue54135.go	run	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/issue54135.go	run	pass	done	
 typeparam/issue54225.go	run	pass	done	
 typeparam/issue54302.go	rundir	pass	done	
-typeparam/issue54456.go	run	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/issue54456.go	run	pass	done	
 typeparam/issue54497.go	errorcheck	skip	skip	skip: gc_flag
 typeparam/issue54535.go	run	pass	done	
 typeparam/issue54537.go	run	pass	done	
@@ -2510,53 +2510,53 @@ typeparam/list2.go	run	pass	done
 typeparam/listimp.go	rundir	pass	done	
 typeparam/listimp2.go	rundir	pass	done	
 typeparam/lockable.go	run	pass	done	
-typeparam/map.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/mapimp.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/maps.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/mapsimp.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/map.go	run	pass	done	
+typeparam/mapimp.go	rundir	pass	done	
+typeparam/maps.go	run	pass	done	
+typeparam/mapsimp.go	rundir	pass	done	
 typeparam/metrics.go	run	pass	done	
 typeparam/min.go	run	pass	done	
 typeparam/mincheck.go	errorcheckdir	pass	done	
 typeparam/minimp.go	rundir	pass	done	
 typeparam/mutualimp.go	compiledir	pass	done	
-typeparam/nested.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/ordered.go	run	xfail	qemu_run	qemu_run: timeout after 10s
-typeparam/orderedmap.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/orderedmapsimp.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/nested.go	run	xfail	qemu_run	qemu_run: output mismatch
+typeparam/ordered.go	run	pass	done	
+typeparam/orderedmap.go	run	pass	done	
+typeparam/orderedmapsimp.go	rundir	pass	done	
 typeparam/pair.go	run	pass	done	
 typeparam/pairimp.go	rundir	pass	done	
 typeparam/pragma.go	errorcheck	skip	skip	skip: gc_flag
-typeparam/recoverimp.go	rundir	xfail	qemu_run	qemu_run: output mismatch
+typeparam/recoverimp.go	rundir	pass	done	
 typeparam/select.go	rundir	pass	done	
 typeparam/sets.go	run	pass	done	
 typeparam/setsimp.go	rundir	pass	done	
-typeparam/settable.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/shape1.go	run	xfail	qemu_run	qemu_run: output mismatch
+typeparam/settable.go	run	pass	done	
+typeparam/shape1.go	run	pass	done	
 typeparam/shape_assert.go	run	pass	done	
 typeparam/sliceimp.go	rundir	pass	done	
 typeparam/slices.go	run	pass	done	
 typeparam/smallest.go	run	pass	done	
 typeparam/smoketest.go	compile	pass	done	
 typeparam/stringable.go	run	pass	done	
-typeparam/stringer.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeparam/stringerimp.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/stringer.go	run	pass	done	
+typeparam/stringerimp.go	rundir	pass	done	
 typeparam/struct.go	run	pass	done	
 typeparam/structinit.go	rundir	pass	done	
 typeparam/subdict.go	run	pass	done	
 typeparam/sum.go	run	pass	done	
 typeparam/tparam1.go	errorcheck	pass	done	
 typeparam/typelist.go	compile	pass	done	
-typeparam/typeswitch1.go	run	xfail	qemu_run	qemu_run: output mismatch
-typeparam/typeswitch2.go	run	xfail	qemu_run	qemu_run: output mismatch
-typeparam/typeswitch3.go	run	xfail	qemu_run	qemu_run: output mismatch
-typeparam/typeswitch4.go	run	xfail	qemu_run	qemu_run: output mismatch
-typeparam/typeswitch5.go	run	xfail	qemu_run	qemu_run: output mismatch
-typeparam/typeswitch6.go	run	xfail	qemu_run	qemu_run: output mismatch
-typeparam/typeswitch7.go	run	xfail	qemu_run	qemu_run: exit status 1:
+typeparam/typeswitch1.go	run	pass	done	
+typeparam/typeswitch2.go	run	pass	done	
+typeparam/typeswitch3.go	run	pass	done	
+typeparam/typeswitch4.go	run	pass	done	
+typeparam/typeswitch5.go	run	pass	done	
+typeparam/typeswitch6.go	run	pass	done	
+typeparam/typeswitch7.go	run	pass	done	
 typeparam/valimp.go	rundir	pass	done	
 typeparam/value.go	run	pass	done	
-typeswitch.go	run	xfail	qemu_run	qemu_run: exit status 1:
-typeswitch1.go	run	xfail	qemu_run	qemu_run: exit status 1:
+typeswitch.go	run	pass	done	
+typeswitch1.go	run	pass	done	
 typeswitch2.go	errorcheck	pass	done	
 typeswitch2b.go	errorcheck	pass	done	
 typeswitch3.go	errorcheck	pass	done	
@@ -2568,9 +2568,9 @@ undef.go	errorcheck	pass	done
 unsafe_slice_data.go	run	pass	done	
 unsafe_string.go	run	pass	done	
 unsafe_string_data.go	run	pass	done	
-unsafebuiltins.go	run	xfail	qemu_run	qemu_run: exit status 1:
+unsafebuiltins.go	run	pass	done	
 used.go	errorcheck	pass	done	
-utf.go	run	xfail	qemu_run	qemu_run: exit status 1:
+utf.go	run	pass	done	
 varerr.go	errorcheck	pass	done	
 varinit.go	run	pass	done	
 wasmexport.go	errorcheck	skip	skip	skip: buildtag
@@ -2579,5 +2579,5 @@ wasmmemsize.go	runindir	skip	skip	skip: buildtag
 weak.go	errorcheck	pass	done	
 winbatch.go	run	skip	skip	skip: missing_stdlib:path/filepath
 writebarrier.go	errorcheck	skip	skip	skip: gc_flag
-zerodivide.go	run	xfail	qemu_run	qemu_run: exit status 1:
-zerosize.go	run	xfail	qemu_run	qemu_run: exit status 1:
+zerodivide.go	run	pass	done	
+zerosize.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: FAIL

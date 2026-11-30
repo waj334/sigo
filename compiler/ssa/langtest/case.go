@@ -19,11 +19,24 @@ func LoadCase(goTestDir, relPath string) (TestCase, error) {
 	return newCase(goTestDir, relPath, suite)
 }
 
+// upstreamTypes2Skips are tests excluded by Go's own cmd/internal/testdir
+// (types2Failures / types2Failures32Bit) because Go 1.18+ types2 intentionally
+// differs from the Go 1.17 errorcheck expectations in those files.
+var upstreamTypes2Skips = map[string]bool{
+	"shift1.go":               true,
+	"fixedbugs/issue20233.go": true,
+	"fixedbugs/issue20245.go": true,
+	"fixedbugs/issue31053.go": true,
+}
+
 func newCase(goTestDir, relPath, suite string) (TestCase, error) {
 	absPath := filepath.Join(goTestDir, filepath.FromSlash(relPath))
 	d, err := ParseDirectiveFile(absPath)
 	if err != nil {
 		return TestCase{}, fmt.Errorf("parse directive %s: %w", relPath, err)
+	}
+	if d.SkipReason == "" && upstreamTypes2Skips[relPath] {
+		d.SkipReason = "upstream_skip"
 	}
 	tc := TestCase{
 		RelPath:   relPath,

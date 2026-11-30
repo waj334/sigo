@@ -17,12 +17,13 @@ import (
 
 // QEMU target used to execute `// run` tests headlessly.
 const (
-	qemuMachine     = "mps2-an500"
-	qemuCPU         = "mps2an500"
-	qemuPlatformPkg = "pkg.si-go.dev/chip/arm/cortexm/platform/qemu/mps2an500"
-	qemuStackSize   = "16384" // Go tests assume growable stacks; some recurse deeply
+	qemuMachine       = "mps2-an500"
+	qemuCPU           = "mps2an500"
+	qemuPlatformPkg   = "pkg.si-go.dev/chip/arm/cortexm/platform/qemu/mps2an500"
+	qemuStackSize     = "16384"  // per-goroutine stack size (fits 1000s of concurrent goroutines in 16MB PSRAM)
+	qemuMainStackSize = 262144   // main goroutine stack size (handles deep recursion tests like grow(10000))
 
-	qemuBuildLimit = 10 * time.Minute
+	qemuBuildLimit = 3 * time.Minute
 )
 
 // QEMURunner builds runnable language tests with sigoc for the QEMU
@@ -33,12 +34,13 @@ const (
 // SIGO_CHIP_DIR (the pkg.si-go.dev/chip checkout; defaults to ../chip next to
 // SIGOROOT).
 type QEMURunner struct {
-	sigoc   string
-	qemu    string
-	chipDir string
-	workDir string
-	timeout time.Duration
-	env     []string
+	sigoc       string
+	stagedSigoc string
+	qemu        string
+	chipDir     string
+	workDir     string
+	timeout     time.Duration
+	env         []string
 }
 
 // NewQEMURunner locates sigoc, qemu-system-arm and the chip module. It returns
@@ -78,7 +80,22 @@ func NewQEMURunner(timeout time.Duration) (*QEMURunner, error) {
 		return nil, err
 	}
 
+	// Hardlink sigoc into build/ so rebuilding bin/sigoc mid-run cannot fail
+	// in-flight test builds with ENOENT or ETXTBSY.
+	var stagedSigoc string
+	stageCandidate := filepath.Join(sigoRoot, "build", fmt.Sprintf(".sigoc-langtest-%d", os.Getpid()))
+	_ = os.Remove(stageCandidate)
+	if err := os.MkdirAll(filepath.Dir(stageCandidate), 0o755); err == nil {
+		if err := os.Link(sigoc, stageCandidate); err == nil {
+			sigoc = stageCandidate
+			stagedSigoc = stageCandidate
+		}
+	}
+
 	env := os.Environ()
+	if os.Getenv("SIGOROOT") == "" {
+		env = append(env, "SIGOROOT="+sigoRoot)
+	}
 	if os.Getenv("LD") == "" {
 		if _, err := exec.LookPath("ld.lld"); err == nil {
 			env = append(env, "LD=ld.lld")
@@ -86,18 +103,25 @@ func NewQEMURunner(timeout time.Duration) (*QEMURunner, error) {
 	}
 
 	return &QEMURunner{
-		sigoc:   sigoc,
-		qemu:    qemu,
-		chipDir: chipDir,
-		workDir: workDir,
-		timeout: timeout,
-		env:     env,
+		sigoc:       sigoc,
+		stagedSigoc: stagedSigoc,
+		qemu:        qemu,
+		chipDir:     chipDir,
+		workDir:     workDir,
+		timeout:     timeout,
+		env:         env,
 	}, nil
 }
 
 // Close removes the runner's temporary build directories.
 func (q *QEMURunner) Close() {
-	if q != nil && q.workDir != "" {
+	if q == nil {
+		return
+	}
+	if q.stagedSigoc != "" {
+		_ = os.Remove(q.stagedSigoc)
+	}
+	if q.workDir != "" {
 		_ = os.RemoveAll(q.workDir)
 	}
 }
@@ -145,16 +169,16 @@ func (q *QEMURunner) Run(tc TestCase, compiled Result) Result {
 		"-machine", qemuMachine, "-nographic", "-monitor", "none", "-serial", "none",
 		"-semihosting-config", "enable=on,target=native",
 		"-kernel", elf)
-	var stdout, stderr bytes.Buffer
-	run.Stdout = &stdout
-	run.Stderr = &stderr
+	var output bytes.Buffer
+	run.Stdout = &output
+	run.Stderr = &output
 	err = run.Run()
-	got := strings.ReplaceAll(stdout.String(), "\r\n", "\n")
+	got := strings.ReplaceAll(output.String(), "\r\n", "\n")
 	if runCtx.Err() != nil {
 		return fail(StepQEMURun, fmt.Sprintf("timeout after %s\n--- output ---\n%s", q.timeout, tail(got)))
 	}
 	if err != nil {
-		return fail(StepQEMURun, fmt.Sprintf("%v: %s\n--- output ---\n%s%s", err, lastLine(got), tail(got), stderr.String()))
+		return fail(StepQEMURun, fmt.Sprintf("%v: %s\n--- output ---\n%s", err, lastLine(got), tail(got)))
 	}
 
 	want := ""
@@ -177,14 +201,14 @@ func (q *QEMURunner) Run(tc TestCase, compiled Result) Result {
 	return res
 }
 
-var relImportRe = regexp.MustCompile(`"\./([\w.-]+)"`)
+var relImportRe = regexp.MustCompile(`"(?:\.|test)/([\w.-]+)"`)
 
 // writeModule lays tc out as a Go module in dir: the main package at the root,
 // every other package of a <name>.dir test in its own subdirectory (with
 // "./pkg" imports rewritten to module paths), plus a file importing the QEMU
 // platform package.
 func (q *QEMURunner) writeModule(tc TestCase, dir string) error {
-	goMod := fmt.Sprintf("module langtest\n\ngo 1.26\n\nrequire pkg.si-go.dev/chip v0.0.0\n\nreplace pkg.si-go.dev/chip => %s\n", q.chipDir)
+	goMod := fmt.Sprintf("module zlangtest\n\ngo 1.27\n\nrequire pkg.si-go.dev/chip v0.0.0\n\nreplace pkg.si-go.dev/chip => %s\n", q.chipDir)
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644); err != nil {
 		return err
 	}
@@ -213,7 +237,14 @@ func (q *QEMURunner) writeModule(tc TestCase, dir string) error {
 		}
 	}
 
+	type fileEntry struct {
+		path string
+		pkg  string
+		stem string
+	}
+	var activeFiles []fileEntry
 	pkgDirs := map[string]string{}
+	importMap := map[string]string{}
 	for _, f := range files {
 		if d, err := ParseDirectiveFile(f); err == nil && d.SkipReason == "buildtag" {
 			continue
@@ -222,28 +253,55 @@ func (q *QEMURunner) writeModule(tc TestCase, dir string) error {
 		if err != nil {
 			return err
 		}
-		src, err := os.ReadFile(f)
+		stem := strings.TrimSuffix(filepath.Base(f), ".go")
+		if name != "main" {
+			relDir, ok := pkgDirs[name]
+			if !ok {
+				if name != stem {
+					relDir = filepath.ToSlash(filepath.Join(stem, name))
+				} else {
+					relDir = stem
+				}
+				pkgDirs[name] = relDir
+			}
+			importMap[stem] = "zlangtest/" + relDir
+			importMap[name] = "zlangtest/" + relDir
+		}
+		activeFiles = append(activeFiles, fileEntry{path: f, pkg: name, stem: stem})
+	}
+
+	for _, fe := range activeFiles {
+		src, err := os.ReadFile(fe.path)
 		if err != nil {
 			return err
 		}
-		src = relImportRe.ReplaceAll(src, []byte(`"langtest/$1"`))
-		// A non-main package is imported by its first file's name ("./a").
-		dst := dir
-		if name != "main" {
-			if _, ok := pkgDirs[name]; !ok {
-				pkgDirs[name] = strings.TrimSuffix(filepath.Base(f), ".go")
+		src = relImportRe.ReplaceAllFunc(src, func(match []byte) []byte {
+			sub := relImportRe.FindSubmatch(match)
+			if len(sub) == 2 {
+				if mapped, ok := importMap[string(sub[1])]; ok {
+					return []byte(`"` + mapped + `"`)
+				}
+				return []byte(`"zlangtest/` + string(sub[1]) + `"`)
 			}
-			dst = filepath.Join(dir, pkgDirs[name])
+			return match
+		})
+		dst := dir
+		if fe.pkg != "main" {
+			dst = filepath.Join(dir, filepath.FromSlash(pkgDirs[fe.pkg]))
 			if err := os.MkdirAll(dst, 0o755); err != nil {
 				return err
 			}
 		}
-		if err := os.WriteFile(filepath.Join(dst, filepath.Base(f)), src, 0o644); err != nil {
+		baseName := filepath.Base(fe.path)
+		if strings.HasSuffix(baseName, "_test.go") {
+			baseName = strings.TrimSuffix(baseName, "_test.go") + "_nontest.go"
+		}
+		if err := os.WriteFile(filepath.Join(dst, baseName), src, 0o644); err != nil {
 			return err
 		}
 	}
 
-	platform := fmt.Sprintf("package main\n\nimport _ %q\n", qemuPlatformPkg)
+	platform := fmt.Sprintf("package main\n\nimport (\n\t__sigo_rt \"runtime\"\n\t_ %q\n)\n\nfunc init() {\n\t__sigo_rt.MainStackSize = %d\n}\n", qemuPlatformPkg, qemuMainStackSize)
 	return os.WriteFile(filepath.Join(dir, "zz_sigo_qemu_platform.go"), []byte(platform), 0o644)
 }
 

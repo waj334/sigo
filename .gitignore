@@ -43,3 +43,4 @@
 /thirdparty/lwip-build/.idea/modules.xml
 /thirdparty/lwip-build/.idea/vcs.xml
 /compiler/ssa/_tests/bin/
+/compiler/ssa/langtest/failures-*.log

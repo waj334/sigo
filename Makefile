@@ -262,12 +262,14 @@ FILTER      ?=
 JOBS        ?= 0
 GO_TEST_DIR ?=
 LIST        ?=
+FAIL_LOG    ?=
 LANG_ARGS   ?=
 
 define run-lang
 	cd ./compiler/ssa && $(ABS_SSA_TEST_EXE) -test.run='^TestGoLanguageSuite$$' -test.timeout=0 -lang \
 		-lang-stage=$(1) -lang-suite=$(SUITE) -lang-filter=$(FILTER) -lang-jobs=$(JOBS) \
 		$(if $(LIST),-lang-list=$(abspath $(LIST))) \
+		$(if $(FAIL_LOG),-lang-fail-log=$(abspath $(FAIL_LOG))) \
 		$(if $(GO_TEST_DIR),-lang-dir=$(GO_TEST_DIR)) $(2) $(LANG_ARGS)
 endef
 

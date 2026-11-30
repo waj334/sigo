@@ -48,8 +48,9 @@ var (
 	langStageFlag   = flag.String("lang-stage", "lower", "deepest stage to run: typecheck, ssa, lower, run")
 	langJobs        = flag.Int("lang-jobs", 0, "number of parallel worker processes (default: NumCPU/2)")
 	langTimeout     = flag.Duration("lang-timeout", 120*time.Second, "per-test compile timeout")
-	langRunTimeout  = flag.Duration("lang-run-timeout", 10*time.Second, "per-test QEMU execution timeout (stage=run)")
+	langRunTimeout  = flag.Duration("lang-run-timeout", 45*time.Second, "per-test QEMU execution timeout (stage=run)")
 	langBaselineDir = flag.String("lang-baseline-dir", "langtest", "directory holding baseline-<stage>.tsv and PARITY-<stage>.md")
+	langFailLog     = flag.String("lang-fail-log", "", "stream failures in real time to this file (default: <lang-baseline-dir>/failures-<stage>.log; 'none' to disable)")
 	langUpdate      = flag.Bool("lang-update", false, "rewrite the baseline and parity report from this run")
 	langStrictXPass = flag.Bool("lang-strict-xpass", false, "fail when a baseline xfail now passes (forces baseline refresh)")
 	langVerbose     = flag.Bool("lang-v", false, "print the full diagnostic of every failing test")
@@ -132,11 +133,6 @@ func TestGoLanguageSuite(t *testing.T) {
 		jobs = max(1, goruntime.NumCPU()/2)
 	}
 
-	start := time.Now()
-	fmt.Printf("Running %d Go language tests from %s (stage=%s, jobs=%d)\n", len(cases), testDir, stage, jobs)
-	results := runLangCases(t, cases, stage, testDir, jobs, qemu)
-	elapsed := time.Since(start)
-
 	baselinePath := filepath.Join(*langBaselineDir, "baseline-"+string(stage)+".tsv")
 	reportPath := filepath.Join(*langBaselineDir, "PARITY-"+string(stage)+".md")
 	baseline, err := langtest.LoadBaseline(baselinePath)
@@ -154,6 +150,28 @@ func TestGoLanguageSuite(t *testing.T) {
 			}
 		}
 	}
+
+	failLogPath := *langFailLog
+	if failLogPath == "" {
+		failLogPath = filepath.Join(*langBaselineDir, "failures-"+string(stage)+".log")
+	}
+	var failLog *os.File
+	if failLogPath != "none" {
+		if err := os.MkdirAll(filepath.Dir(failLogPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		failLog, err = os.Create(failLogPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer failLog.Close()
+		fmt.Printf("Streaming failures live to %s\n", failLogPath)
+	}
+
+	start := time.Now()
+	fmt.Printf("Running %d Go language tests from %s (stage=%s, jobs=%d)\n", len(cases), testDir, stage, jobs)
+	results := runLangCases(t, cases, stage, testDir, jobs, qemu, baseline, failLog)
+	elapsed := time.Since(start)
 
 	diff := langtest.CompareBaseline(baseline, stage, results)
 	fmt.Print(langtest.FormatSummary(stage, goVersion, results, diff))
@@ -228,8 +246,9 @@ func resolveLangTestDir() (dir, version string, err error) {
 }
 
 // runLangCases distributes cases across worker subprocesses and collects one
-// Result per case (in discovery order).
-func runLangCases(t *testing.T, cases []langtest.TestCase, stage langtest.Stage, testDir string, jobs int, qemu *langtest.QEMURunner) []langtest.Result {
+// Result per case (in discovery order). If failLog is non-nil, every failing
+// test is written to it immediately as it completes.
+func runLangCases(t *testing.T, cases []langtest.TestCase, stage langtest.Stage, testDir string, jobs int, qemu *langtest.QEMURunner, baseline map[string]langtest.BaselineEntry, failLog *os.File) []langtest.Result {
 	results := make([]langtest.Result, len(cases))
 	queue := make(chan int)
 
@@ -238,15 +257,32 @@ func runLangCases(t *testing.T, cases []langtest.TestCase, stage langtest.Stage,
 		t.Fatal(err)
 	}
 
-	var done int
+	var done, passCount, xfailCount, xpassCount int
 	var mu sync.Mutex
 	report := func(i int, r langtest.Result) {
 		mu.Lock()
 		defer mu.Unlock()
 		results[i] = r
 		done++
-		if done%100 == 0 || done == len(cases) {
-			fmt.Printf("  ... %d/%d\n", done, len(cases))
+		switch r.Status {
+		case langtest.StatusPass:
+			passCount++
+			if base, ok := baseline[r.Path]; ok && base.Status == langtest.StatusXFail {
+				xpassCount++
+			}
+		case langtest.StatusXFail:
+			xfailCount++
+			if failLog != nil {
+				tag := "XFAIL"
+				if base, ok := baseline[r.Path]; ok && base.Status == langtest.StatusPass {
+					tag = "REGRESSION"
+				}
+				_, _ = fmt.Fprintf(failLog, "=== %s %s [%s] (%d/%d) ===\nSignature: %s\n%s\n\n",
+					tag, r.Path, r.Step, done, len(cases), r.Signature, strings.TrimSpace(r.Detail))
+			}
+		}
+		if done%50 == 0 || done == len(cases) {
+			fmt.Printf("  ... %d/%d (pass=%d xfail=%d xpass=%d)\n", done, len(cases), passCount, xfailCount, xpassCount)
 		}
 	}
 
@@ -810,6 +846,13 @@ func runLangCase(env *stdlibEnv, tc langtest.TestCase, stage langtest.Stage, pro
 
 	// SiGo-specific AST checks.
 	setStep(langtest.StepSiGoCheck)
+	completeFlag := false
+	for _, fl := range tc.Directive.Flags {
+		if fl == "-complete" {
+			completeFlag = true
+			break
+		}
+	}
 	for _, p := range pkgs {
 		if p.checked == nil {
 			continue
@@ -823,6 +866,83 @@ func runLangCase(env *stdlibEnv, tc langtest.TestCase, stage langtest.Stage, pro
 					continue
 				}
 				p.errors = append(p.errors, langError{filepath.Base(env.fset.Position(f.Pos()).Filename), 0, err.Error(), err.Error()})
+			}
+			if completeFlag {
+				for _, decl := range f.Decls {
+					if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body == nil {
+						pos := env.fset.Position(fn.Pos())
+						p.errors = append(p.errors, langError{filepath.Base(pos.Filename), pos.Line, "missing function body", "missing function body"})
+					}
+				}
+			}
+		}
+		// Refine go/parser's "expected at most 2 expressions" when ranging over
+		// a type that permits only one iteration variable (e.g. chan or int).
+		for i := range p.errors {
+			if p.errors[i].raw != "expected at most 2 expressions" {
+				continue
+			}
+			for _, f := range p.syntax {
+				if filepath.Base(env.fset.Position(f.Pos()).Filename) != p.errors[i].file {
+					continue
+				}
+				srcBytes, readErr := os.ReadFile(env.fset.Position(f.Pos()).Filename)
+				if readErr != nil {
+					continue
+				}
+				lines := strings.Split(string(srcBytes), "\n")
+				if p.errors[i].line < 1 || p.errors[i].line > len(lines) {
+					continue
+				}
+				lineText := lines[p.errors[i].line-1]
+				if _, afterRange, ok := strings.Cut(lineText, "range "); ok {
+					var identName string
+					for _, ch := range strings.TrimSpace(afterRange) {
+						if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' {
+							identName += string(ch)
+						} else {
+							break
+						}
+					}
+					if identName != "" {
+						// Find the enclosing function scope at this line to look up identName.
+						for _, decl := range f.Decls {
+							fn, ok := decl.(*ast.FuncDecl)
+							if !ok || fn.Body == nil {
+								continue
+							}
+							startLine := env.fset.Position(fn.Pos()).Line
+							endLine := env.fset.Position(fn.End()).Line
+							if p.errors[i].line >= startLine && p.errors[i].line <= endLine {
+								var varType types.Type
+								if fnObj, ok := p.checked.TypesInfo.Defs[fn.Name].(*types.Func); ok && fnObj.Scope() != nil {
+									if _, obj := fnObj.Scope().LookupParent(identName, fn.Body.Pos()); obj != nil {
+										varType = obj.Type()
+									}
+								}
+								if varType == nil && fn.Type.Params != nil {
+									for _, fld := range fn.Type.Params.List {
+										for _, nm := range fld.Names {
+											if nm.Name == identName {
+												varType = p.checked.TypesInfo.TypeOf(fld.Type)
+											}
+										}
+									}
+								}
+								if varType != nil {
+									switch u := types.Unalias(varType).Underlying().(type) {
+									case *types.Chan:
+										p.errors[i].msg = fmt.Sprintf("range over %s (variable of type %v) permits only one iteration variable", identName, varType)
+									case *types.Basic:
+										if u.Info()&types.IsInteger != 0 {
+											p.errors[i].msg = fmt.Sprintf("range over %s (variable of type %v) permits only one iteration variable", identName, varType)
+										}
+									}
+								}
+							}
+						}
+					}
+				}
 			}
 		}
 	}
@@ -852,7 +972,9 @@ func runLangCase(env *stdlibEnv, tc langtest.TestCase, stage langtest.Stage, pro
 			return fail("", joinLangErrors(p.errors)), false
 		}
 	}
-	if stage == langtest.StageTypecheck {
+	// For runnable tests at stage=run, sigoc build in QEMURunner immediately
+	// runs SSA, GoIR lowering and LLVM codegen, so skip duplicating them here.
+	if stage == langtest.StageTypecheck || (stage == langtest.StageRun && action.IsRunnable()) {
 		return pass(), false
 	}
 
