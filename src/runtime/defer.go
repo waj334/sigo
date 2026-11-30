@@ -78,7 +78,7 @@ func deferInit(isLongjmp int32, stack *deferStack) bool {
 		}
 
 		// Continue unwinding for Goexit.
-		if g.state == goroutineExiting {
+		if g.goexiting {
 			if g.deferStack != nil {
 				longjmp(&g.deferStack.jb, 1)
 			}

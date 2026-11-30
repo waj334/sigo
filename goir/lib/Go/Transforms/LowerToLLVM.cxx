@@ -1752,6 +1752,84 @@ struct ChanRecvOpLowering : ConvertOpToLLVMPattern<ChanRecvOp>
   }
 };
 
+struct LiteralOpLowering : ConvertOpToLLVMPattern<LiteralOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    LiteralOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    const auto loc = op.getLoc();
+    const auto origResultType = go::underlyingType(op.getType());
+    const auto resultType = this->getTypeConverter()->convertType(op.getType());
+    const auto foldedValue = op.getValue();
+
+    return mlir::TypeSwitch<mlir::Type, LogicalResult>(origResultType)
+      .Case(
+        [&](FloatType) -> LogicalResult
+        {
+          const auto value = mlir::dyn_cast<FloatAttr>(foldedValue);
+          if (!value)
+          {
+            return op->emitOpError("expected FloatAttr for float literal");
+          }
+          rewriter.replaceOpWithNewOp<mlir::LLVM::ConstantOp>(
+            op, resultType, rewriter.getFloatAttr(resultType, value.getValue()));
+          return success();
+        })
+      .Case<mlir::go::IntegerType, mlir::IntegerType>(
+        [&](auto) -> LogicalResult
+        {
+          const auto value = mlir::dyn_cast<IntegerAttr>(foldedValue);
+          if (!value)
+          {
+            return op->emitOpError("expected IntegerAttr for integer literal");
+          }
+          const auto intType = mlir::cast<mlir::IntegerType>(resultType);
+          const auto apval = value.getValue().zextOrTrunc(intType.getWidth());
+          rewriter.replaceOpWithNewOp<mlir::LLVM::ConstantOp>(
+            op, resultType, mlir::IntegerAttr::get(intType, apval));
+          return success();
+        })
+      .Case(
+        [&](BooleanType) -> LogicalResult
+        {
+          const auto value = mlir::dyn_cast<mlir::BoolAttr>(foldedValue);
+          if (!value)
+          {
+            return op->emitOpError("expected BoolAttr for boolean literal");
+          }
+          rewriter.replaceOpWithNewOp<mlir::LLVM::ConstantOp>(
+            op, resultType, rewriter.getIntegerAttr(resultType, value.getValue() ? 1 : 0));
+          return success();
+        })
+      .Case(
+        [&](ComplexType) -> LogicalResult
+        {
+          const auto value = mlir::dyn_cast<ComplexNumberAttr>(foldedValue);
+          if (!value)
+          {
+            return op->emitOpError("expected ComplexNumberAttr for complex literal");
+          }
+          const auto structType = mlir::cast<mlir::LLVM::LLVMStructType>(resultType);
+          const auto elemType = structType.getBody()[0];
+          Value agg = mlir::LLVM::UndefOp::create(rewriter, loc, resultType);
+          Value realV = mlir::LLVM::ConstantOp::create(
+            rewriter, loc, elemType, rewriter.getFloatAttr(elemType, value.getReal().getValue()));
+          Value imagV = mlir::LLVM::ConstantOp::create(
+            rewriter, loc, elemType, rewriter.getFloatAttr(elemType, value.getImag().getValue()));
+          agg = mlir::LLVM::InsertValueOp::create(rewriter, loc, agg, realV, ArrayRef<int64_t>{ 0 });
+          agg = mlir::LLVM::InsertValueOp::create(rewriter, loc, agg, imagV, ArrayRef<int64_t>{ 1 });
+          rewriter.replaceOp(op, agg);
+          return success();
+        })
+      .Default([&](mlir::Type type)
+               { return op->emitOpError("unhandled literal result type ") << type; });
+  }
+};
+
 struct ConstantOpLowering : ConvertOpToLLVMPattern<ConstantOp>
 {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -4262,6 +4340,7 @@ void populateGoToLLVMConversionPatterns(
       transforms::LLVM::InterfaceCallOpLowering,
       transforms::LLVM::IntToPtrOpLowering,
       transforms::LLVM::IntToStringOpLowering,
+      transforms::LLVM::LiteralOpLowering,
       transforms::LLVM::LoadOpLowering,
       transforms::LLVM::MakeInterfaceOpLowering,
       transforms::LLVM::MakeMapOpLowering,

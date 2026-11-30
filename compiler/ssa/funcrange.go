@@ -29,9 +29,9 @@ import (
 //	tests state; if equal to the sentinel, it loads the temps and emits
 //	the outer function's Return op, otherwise it falls through.
 //
-// Still TODO (later phases):
-//   - Labeled break/continue + nested-rangefunc return propagation (frame stack).
-//   - Yield-after-stop runtime panic.
+// Phase 3+: nested range-over-func frame stack, labeled break/continue,
+// outer-function goto sentinels, and per-frame `$rfstopped` yield-after-stop
+// runtime panic checks are all handled below.
 func cloneTypesInfo(src *types.Info) *types.Info {
 	if src == nil {
 		return nil

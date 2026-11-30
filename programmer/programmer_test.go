@@ -452,3 +452,56 @@ flash:
 		t.Fatalf("expected ResolvePackagePath('.') from non-Go configs/ dir to return %q, got %q", modRoot, got)
 	}
 }
+
+func TestAnalyzeSizeAndOverlappingRegions(t *testing.T) {
+	tmp := t.TempDir()
+	meta := &elfimg.TargetMetadata{
+		CPU:               "stm32h747xi",
+		CompilerVersion:   "v0.1.0-test",
+		Optimization:      "s",
+		DefaultTextRegion: "FLASH",
+		DefaultRAMRegion:  "SRAM_AXI",
+		Memories: []elfimg.MemoryRegion{
+			{Name: "FLASH1", Origin: 0x08000000, Size: 0x100000, NonVolatile: true},
+			{Name: "FLASH2", Origin: 0x08100000, Size: 0x100000, NonVolatile: true},
+			{Name: "FLASH", Origin: 0x08000000, Size: 0x200000, NonVolatile: true},
+			{Name: "SRAM_AXI", Origin: 0x24000000, Size: 0x80000, NonVolatile: false},
+		},
+	}
+	encoded, err := meta.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	elfPath := filepath.Join(tmp, "sized.elf")
+	buildSyntheticELF(t, elfPath, []elfimg.Segment{
+		{Addr: 0x08000000, Data: make([]byte, 4096)},
+		{Addr: 0x90000000, Data: make([]byte, 2048)},
+	}, elfimg.TargetMetadataSection, encoded)
+
+	extra := []elfimg.MemoryRegion{
+		{Name: "AT25SF128A", Origin: 0x90000000, Size: 0x01000000, NonVolatile: true},
+	}
+	report, err := elfimg.AnalyzeSize(elfPath, nil, extra)
+	if err != nil {
+		t.Fatalf("AnalyzeSize failed: %v", err)
+	}
+	if report.CompilerVersion != "v0.1.0-test" || report.Optimization != "s" {
+		t.Fatalf("unexpected compiler/opt metadata in SizeReport: %+v", report)
+	}
+	// FLASH1 and FLASH2 should be collapsed under aggregate FLASH (2 MB).
+	var sawFlash, sawQSPI bool
+	for _, r := range report.Regions {
+		if r.Name == "FLASH1" || r.Name == "FLASH2" {
+			t.Fatalf("expected sub-banks FLASH1/FLASH2 to be deduplicated under FLASH, got %+v", report.Regions)
+		}
+		if r.Name == "FLASH" && r.Size == 0x200000 {
+			sawFlash = true
+		}
+		if r.Name == "AT25SF128A" && r.Used == 2048 {
+			sawQSPI = true
+		}
+	}
+	if !sawFlash || !sawQSPI {
+		t.Fatalf("missing expected FLASH or AT25SF128A region in %+v", report.Regions)
+	}
+}

@@ -204,6 +204,9 @@ func FindSigoRoot() (string, error) {
 	}
 
 	if exe, err := os.Executable(); err == nil {
+		if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil {
+			exe = resolved
+		}
 		if root, ok := walkUpForSigoRoot(filepath.Dir(exe)); ok {
 			return root, nil
 		}

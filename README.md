@@ -62,8 +62,34 @@ GoIR and sigoc are rebuilt in the same mode (Debug or Release), but LLVM is shar
 ### 3. Verify
 
 ```sh
-./bin/sigoc --help
+./bin/sigoc version
+./bin/sigoc doctor
+./bin/sigoc targets
 ```
+
+## CLI Subcommands
+
+| Command | Description |
+| --- | --- |
+| `sigoc build` | Compile a Go package into an `.elf`, `.bin`, `.hex`, or `.uf2` firmware image |
+| `sigoc flash` | Compile and program a target device (or program a prebuilt image / run in QEMU) |
+| `sigoc test` | Compile and execute `*_test.go` unit tests in QEMU (`mps2an500`) or on hardware |
+| `sigoc size` | Report Flash, RAM, external memory, and section usage for an ELF or package |
+| `sigoc targets` | List supported target CPUs, cores, FPU modes, memory sizes, and packages |
+| `sigoc gdb` | Launch a GDB server and attach GDB with `gdb.py` runtime pretty-printers |
+| `sigoc env` | Print resolved SiGo environment and cross-toolchain paths |
+| `sigoc doctor` | Check host Go, cross-compiler, sysroots, target definitions, and flash probes |
+| `sigoc root` | Stage a merged `GOROOT` directory for IDE language-server support |
+| `sigoc clean` | Clean temporary SiGo build cache directories |
+| `sigoc version` | Print compiler version, commit revision, and host platform |
+
+## Documentation
+
+- **[Getting Started (`docs/quickstart.md`)](docs/quickstart.md)** — Zero-hardware QEMU quickstart, unit testing, and hardware project setup
+- **[Device Programming (`docs/flashing.md`)](docs/flashing.md)** — `sigoc flash`, `target.yaml`, CMSIS `.FLM` external QSPI loaders, and programmer backends
+- **[Language, Directives & Packages (`docs/language-and-directives.md`)](docs/language-and-directives.md)** — `//sigo:*` pragmas, inline `asm`, `volatile`, stack sizing, and supported standard library
+- **[Debugging Guide (`docs/debugging.md`)](docs/debugging.md)** — `sigoc gdb`, `gdb.py`, and SEGGER Ozone goroutine-aware debugging (`rtos.js`)
+- **[Language Feature Progress (`docs/progress.md`)](docs/progress.md)** — Supported Go language specification checklist
 
 ## Toolchain selection
 

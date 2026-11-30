@@ -87,7 +87,7 @@ func isIntrinsic(symbol string) bool {
 		"asm.In",
 		"asm.Out",
 		"asm.InOut",
-		"Asm.Clobber",
+		"asm.Clobber",
 		"asm.Inline",
 
 		"nonstandard.PointerOf":
@@ -155,8 +155,18 @@ func (b *Builder) emitIntrinsic(ctx context.Context, expr *ast.CallExpr) []mlir.
 		b.emitInlineAssembly(ctx, expr)
 		return nil
 	case "nonstandard.PointerOf":
-		obj := b.objectOf(ctx, expr.Args[0]).(*types.Func)
-		qualified := qualifiedFuncName(obj)
+		arg := ast.Unparen(expr.Args[0])
+		var fnObj *types.Func
+		switch a := arg.(type) {
+		case *ast.Ident:
+			fnObj, _ = b.objectOf(ctx, a).(*types.Func)
+		case *ast.SelectorExpr:
+			fnObj, _ = b.objectOf(ctx, a.Sel).(*types.Func)
+		}
+		if fnObj == nil {
+			panic("nonstandard.PointerOf requires a declared function")
+		}
+		qualified := qualifiedFuncName(fnObj)
 		b.queueJob(ctx, qualified)
 		symbolName := b.resolveSymbol(qualified)
 		value := b.addressOfSymbol(ctx, symbolName, b.ptr, location)
@@ -166,15 +176,23 @@ func (b *Builder) emitIntrinsic(ctx context.Context, expr *ast.CallExpr) []mlir.
 	}
 }
 
+func (b *Builder) resolveConstAsmString(ctx context.Context, expr ast.Expr) (string, bool) {
+	if lit, ok := ast.Unparen(expr).(*ast.BasicLit); ok && lit.Kind == token.STRING {
+		return cleanConstString(lit.Value), true
+	}
+	if info := currentInfo(ctx); info != nil {
+		if tv, ok := info.Types[expr]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
+			return constant.StringVal(tv.Value), true
+		}
+	}
+	return "", false
+}
+
 func (b *Builder) emitInlineAssembly(ctx context.Context, expr *ast.CallExpr) {
 	location := b.location(ctx, expr.Pos())
-	constAsmStr, ok := expr.Args[0].(*ast.BasicLit)
+	asmStr, ok := b.resolveConstAsmString(ctx, expr.Args[0])
 	if !ok {
-		panic("TODO: handle error")
-	}
-
-	if constAsmStr.Kind != token.STRING {
-		panic("TODO: handle invalid asm string type error")
+		panic("asm.Inline requires a constant string expression")
 	}
 
 	var operands []mlir.ValueLike
@@ -183,7 +201,7 @@ func (b *Builder) emitInlineAssembly(ctx context.Context, expr *ast.CallExpr) {
 
 	args := expr.Args[1:]
 	for _, arg := range args {
-		switch arg := arg.(type) {
+		switch arg := ast.Unparen(arg).(type) {
 		case *ast.CallExpr:
 			obj := b.objectOf(ctx, arg.Fun)
 			switch obj := obj.(type) {
@@ -197,7 +215,7 @@ func (b *Builder) emitInlineAssembly(ctx context.Context, expr *ast.CallExpr) {
 
 					// Process call arguments.
 					for _, argExpr := range arg.Args {
-						switch argExpr := argExpr.(type) {
+						switch argExpr := ast.Unparen(argExpr).(type) {
 						case *ast.SelectorExpr:
 							obj := b.objectOf(ctx, argExpr.Sel)
 							switch obj := obj.(type) {
@@ -211,8 +229,6 @@ func (b *Builder) emitInlineAssembly(ctx context.Context, expr *ast.CallExpr) {
 										switch argExpr.Sel.Name {
 										case "Reserve":
 											earlyClobber = true
-										default:
-											panic("unhandled")
 										}
 									}
 								}
@@ -223,17 +239,16 @@ func (b *Builder) emitInlineAssembly(ctx context.Context, expr *ast.CallExpr) {
 							obj := b.objectOf(ctx, argExpr.Fun)
 							switch qualifiedName(obj.Name(), obj.Pkg()) {
 							case "asm.Alias":
-								lit := argExpr.Args[0].(*ast.BasicLit)
-								operandName = strings.TrimSpace(cleanConstString(lit.Value))
+								if s, sOk := b.resolveConstAsmString(ctx, argExpr.Args[0]); sOk {
+									operandName = strings.TrimSpace(s)
+								}
 							case "asm.RegisterClass":
-								lit := argExpr.Args[0].(*ast.BasicLit)
-								class = strings.TrimSpace(cleanConstString(lit.Value))
-							default:
-								panic("unhandled")
+								if s, sOk := b.resolveConstAsmString(ctx, argExpr.Args[0]); sOk {
+									class = strings.TrimSpace(s)
+								}
 							}
 						case *ast.UnaryExpr:
-							ident := argExpr.X.(*ast.Ident)
-							if len(operandName) == 0 {
+							if ident, idOk := ast.Unparen(argExpr.X).(*ast.Ident); idOk && len(operandName) == 0 {
 								operandName = ident.Name
 							}
 							operandValue = b.emitExpr(ctx, argExpr)[0].AsValue()
@@ -243,7 +258,10 @@ func (b *Builder) emitInlineAssembly(ctx context.Context, expr *ast.CallExpr) {
 							}
 							operandValue = b.emitExpr(ctx, argExpr)[0].AsValue()
 						default:
-							panic("unhandled")
+							vals := b.emitExpr(ctx, argExpr)
+							if len(vals) > 0 {
+								operandValue = vals[0].AsValue()
+							}
 						}
 					}
 
@@ -265,26 +283,38 @@ func (b *Builder) emitInlineAssembly(ctx context.Context, expr *ast.CallExpr) {
 							goir.NewAsmConstraintAttr(b.ctx, class, goir.AsmConstraintDirectionOut, operandName, operandIndex, earlyClobber))
 					}
 				case "Clobber":
-					switch reg := arg.Args[0].(type) {
+					switch reg := ast.Unparen(arg.Args[0]).(type) {
 					case *ast.CallExpr:
-						lit := reg.Args[0].(*ast.BasicLit)
-						clobberRegisters = append(clobberRegisters,
-							mlir.NewStringAttr(b.ctx, cleanConstString(lit.Value)))
+						if s, sOk := b.resolveConstAsmString(ctx, reg.Args[0]); sOk {
+							clobberRegisters = append(clobberRegisters, mlir.NewStringAttr(b.ctx, s))
+						}
 					case *ast.SelectorExpr:
-						obj := b.objectOf(ctx, reg.Sel).(*types.Const)
-						clobberRegisters = append(clobberRegisters,
-							mlir.NewStringAttr(b.ctx, cleanConstString(constant.StringVal(obj.Val()))))
+						if cObj, cOk := b.objectOf(ctx, reg.Sel).(*types.Const); cOk {
+							clobberRegisters = append(clobberRegisters,
+								mlir.NewStringAttr(b.ctx, cleanConstString(constant.StringVal(cObj.Val()))))
+						}
+					case *ast.Ident:
+						if cObj, cOk := b.objectOf(ctx, reg).(*types.Const); cOk {
+							clobberRegisters = append(clobberRegisters,
+								mlir.NewStringAttr(b.ctx, cleanConstString(constant.StringVal(cObj.Val()))))
+						}
 					}
-				default:
-					panic("unhandled")
 				}
 			}
-		default:
-			panic("TODO: handle invalid operand type error")
+		case *ast.SelectorExpr:
+			// Direct asm.Register constant clobber (e.g. register.R0), allowed by compiler/check.
+			if cObj, cOk := b.objectOf(ctx, arg.Sel).(*types.Const); cOk {
+				clobberRegisters = append(clobberRegisters,
+					mlir.NewStringAttr(b.ctx, cleanConstString(constant.StringVal(cObj.Val()))))
+			}
+		case *ast.Ident:
+			if cObj, cOk := b.objectOf(ctx, arg).(*types.Const); cOk {
+				clobberRegisters = append(clobberRegisters,
+					mlir.NewStringAttr(b.ctx, cleanConstString(constant.StringVal(cObj.Val()))))
+			}
 		}
 	}
 
-	asmStr := cleanConstString(constAsmStr.Value)
 	asmStrAttr := mlir.NewStringAttr(b.ctx, asmStr)
 
 	// NOTE: Output operands must appear first then input operands.

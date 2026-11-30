@@ -30,6 +30,7 @@ type buildFlagValues struct {
 	coroStackSize int
 	keepWorkDir   bool
 	debugLowering bool
+	printSize     bool
 	configPath    string
 	targetPath    string
 }
@@ -100,6 +101,7 @@ func bindBuildFlags(cmd *cobra.Command, opts *buildFlagValues) {
 	cmd.Flags().IntVar(&opts.coroStackSize, "coro-stack-size", 512, "default stack size of each coroutine (iter.Pull)")
 	cmd.Flags().BoolVar(&opts.keepWorkDir, "work", false, "do not delete the work directory upon build")
 	cmd.Flags().BoolVar(&opts.debugLowering, "debug-lowering", false, "output the IR before and after each lowering pass")
+	cmd.Flags().BoolVar(&opts.printSize, "size", false, "print Flash and RAM memory usage summary after linking")
 	cmd.Flags().StringVarP(&opts.configPath, "config", "c", "", "path to target YAML configuration file")
 	cmd.Flags().StringVar(&opts.targetPath, "target", "", "path to target YAML configuration file (alias for --config)")
 }
@@ -271,6 +273,8 @@ func resolveBuildOptions(
 		KeepWorkDir:       opts.keepWorkDir,
 		Packages:          map[string]string{},
 		DebugLowering:     opts.debugLowering,
+		PrintSize:         opts.printSize,
+		ExtraRegions:      extraRegionsFromConfig(cfg, nil),
 	}
 
 	if cmd.Flags().Changed("tags") {

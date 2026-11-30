@@ -37,14 +37,17 @@ func BuildPackages(ctx context.Context, options BuildOptions) error {
 
 	// Build each package
 	for moduleRoot, pkgDir := range options.Packages {
-		info, err := os.Stat(pkgDir)
+		statPath := pkgDir
+		if !filepath.IsAbs(statPath) && moduleRoot != "" {
+			statPath = filepath.Join(moduleRoot, statPath)
+		}
+		info, err := os.Stat(statPath)
 		if err != nil {
 			return errors.Join(ErrParserError, err)
 		} else if info.IsDir() {
 			return Build(ctx, moduleRoot, pkgDir)
 		} else {
-			// TODO: Allow a mix of package directories and individual .go files?
-			panic("Not implemented")
+			return errors.Join(ErrParserError, fmt.Errorf("building individual .go files is not supported yet; pass package directory %q", filepath.Dir(statPath)))
 		}
 	}
 
@@ -112,6 +115,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 	}
 
 	// Now modify the GOROOT value in the environment
+	origGoRoot := options.Environment.Value("GOROOT")
 	options.Environment["GOROOT"] = goRootStaging
 
 	// Create a path mapping from the staged goroot to sigoroot
@@ -138,7 +142,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 
 	pkgs, err := packages.Load(importCfg, packageDir)
 	if err != nil {
-		return err
+		return rewriteStagedGoRootError(err, goRootStaging, options.Environment.Value("SIGOROOT"), origGoRoot)
 	}
 
 	if len(pkgs) == 0 {
@@ -353,8 +357,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 	fmt.Print("Parsing packages...")
 	phaseStart := time.Now()
 	if err := program.Parse(ctx); err != nil {
-		// TODO: Replace paths from the virtual GOROOT with the real paths in error strings.
-		return err
+		return rewriteStagedGoRootError(err, goRootStaging, sigoRoot, origGoRoot)
 	}
 	fmt.Printf("done (%.2fs)\n", time.Since(phaseStart).Seconds())
 
@@ -754,6 +757,14 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 	// Embed non-alloc .sigo.target metadata section into the ELF before conversion.
 	if err := embedTargetMetadata(toolchain.ObjCopy, buildOptions.BuildDir, elfOut, options.targetMeta); err != nil {
 		return errors.Join(ErrCompilerFailed, err)
+	}
+
+	if buildOptions.PrintSize {
+		if report, sErr := elfimg.AnalyzeSize(elfOut, options.targetMeta, buildOptions.ExtraRegions); sErr == nil {
+			report.Path = buildOptions.Output
+			fmt.Println()
+			report.PrintTable(os.Stdout, false)
+		}
 	}
 
 	// Convert the final binary image to the specified output binary type

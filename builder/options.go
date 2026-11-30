@@ -1,5 +1,7 @@
 package builder
 
+import "pkg.si-go.dev/sigo/programmer/elfimg"
+
 type BuildOptions struct {
 	Packages          map[string]string
 	Output            string
@@ -19,4 +21,6 @@ type BuildOptions struct {
 	CoroStackSize     int
 	KeepWorkDir       bool
 	DebugLowering     bool
+	PrintSize         bool
+	ExtraRegions      []elfimg.MemoryRegion
 }

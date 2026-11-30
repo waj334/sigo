@@ -1,0 +1,189 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"pkg.si-go.dev/sigo/builder"
+	"pkg.si-go.dev/sigo/programmer"
+	"pkg.si-go.dev/sigo/programmer/elfimg"
+	"pkg.si-go.dev/sigo/programmer/flm"
+)
+
+type sizeFlagValues struct {
+	buildFlagValues
+	showSections bool
+	jsonOut      bool
+	flashLoaders []string
+}
+
+var (
+	sizeOpts sizeFlagValues
+
+	sizeCmd = &cobra.Command{
+		Use:   "size [flags] [target.yaml] [image.elf | package]",
+		Short: "Inspect Flash, RAM, and section memory usage of an ELF image or package",
+		Long: `Analyze and report Flash, SRAM, external memory, and section usage.
+
+If an existing ELF image is passed, sigoc analyzes it directly using its embedded
+.sigo.target metadata (plus any external .FLM flash loaders in target.yaml).
+Otherwise, sigoc compiles the specified Go package into a temporary ELF and
+reports its memory footprint.`,
+		Run: func(cmd *cobra.Command, args []string) {
+			if err := runSizeCommand(cmd, args); err != nil {
+				fmt.Fprintf(os.Stderr, "Size error: %v\n", err)
+				os.Exit(1)
+			}
+		},
+	}
+)
+
+func init() {
+	bindBuildFlags(sizeCmd, &sizeOpts.buildFlagValues)
+	sizeCmd.Flags().BoolVar(&sizeOpts.showSections, "sections", false, "include per-section VMA/LMA breakdown")
+	sizeCmd.Flags().BoolVar(&sizeOpts.jsonOut, "json", false, "emit size report as JSON")
+	sizeCmd.Flags().StringArrayVar(&sizeOpts.flashLoaders, "flash-loader", nil, "CMSIS .FLM external flash loader path[@base[:size]] (repeatable)")
+}
+
+func extraRegionsFromConfig(cfg *programmer.TargetConfigFile, cliLoaders []string) []elfimg.MemoryRegion {
+	var regions []elfimg.MemoryRegion
+	addLoader := func(ldr flm.Loader) {
+		if ldr.Size == 0 {
+			return
+		}
+		name := strings.TrimSpace(ldr.Name)
+		if name == "" {
+			name = filepath.Base(ldr.Path)
+		}
+		regions = append(regions, elfimg.MemoryRegion{
+			Name:        name,
+			Origin:      ldr.BaseAddr,
+			Size:        ldr.Size,
+			NonVolatile: true,
+		})
+	}
+	if cfg != nil {
+		for _, lcfg := range cfg.Flash.Loaders {
+			ldr, err := flm.ParseFile(cfg.ResolvePath(lcfg.Path))
+			if err != nil {
+				continue
+			}
+			if lcfg.Name != "" {
+				ldr.Name = lcfg.Name
+			}
+			if lcfg.Base != nil {
+				ldr.BaseAddr = *lcfg.Base
+			}
+			if lcfg.Size != nil {
+				ldr.Size = *lcfg.Size
+			}
+			addLoader(ldr)
+		}
+	}
+	for _, spec := range cliLoaders {
+		if ldr, err := flm.ParseSpec(spec); err == nil {
+			addLoader(ldr)
+		}
+	}
+	return regions
+}
+
+func isELFFileArg(arg string) bool {
+	info, err := os.Stat(arg)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	f, dErr := elfimg.DetectFormat(arg)
+	return dErr == nil && f == elfimg.FormatELF
+}
+
+func runSizeCommand(cmd *cobra.Command, args []string) error {
+	ctx := context.Background()
+
+	yamlPath, remainingArgs, err := extractYAMLArg(&sizeOpts.buildFlagValues, args)
+	if err != nil {
+		return err
+	}
+	cfg, err := loadOptionalTargetYAML(yamlPath, remainingArgs)
+	if err != nil {
+		return err
+	}
+
+	var elfPath string
+	var displayPath string
+	if len(remainingArgs) == 1 && isELFFileArg(remainingArgs[0]) {
+		elfPath = remainingArgs[0]
+		displayPath = elfPath
+	} else {
+		env, envErr := builder.Environment()
+		if envErr != nil {
+			return envErr
+		}
+		workDir, wErr := os.MkdirTemp("", "sigo-size-*")
+		if wErr != nil {
+			return wErr
+		}
+		if !sizeOpts.keepWorkDir {
+			defer os.RemoveAll(workDir)
+		}
+		buildOptions, bErr := resolveBuildOptions(cmd, &sizeOpts.buildFlagValues, remainingArgs, cfg, env)
+		if bErr != nil {
+			return bErr
+		}
+		buildOptions.PrintSize = false
+		elfPath = filepath.Join(workDir, "firmware.elf")
+		buildOptions.Output = elfPath
+		if err := builder.BuildPackages(ctx, buildOptions); err != nil {
+			return err
+		}
+		displayPath = "package"
+		if len(remainingArgs) > 0 {
+			displayPath = remainingArgs[0]
+		}
+	}
+
+	meta, err := elfimg.ReadTargetMetadata(elfPath)
+	if err != nil {
+		return err
+	}
+	effectiveCPU := sizeOpts.cpu
+	if !cmd.Flags().Changed("cpu") && effectiveCPU == "" && cfg != nil && cfg.CPU != "" {
+		effectiveCPU = cfg.CPU
+	}
+	if meta == nil && effectiveCPU != "" {
+		if env, envErr := builder.Environment(); envErr == nil {
+			modDir := ""
+			if cfg != nil && cfg.FallbackDir != "" {
+				modDir = cfg.FallbackDir
+			}
+			floatMode := sizeOpts.float
+			if !cmd.Flags().Changed("float") && cfg != nil && cfg.Float != "" {
+				floatMode = cfg.Float
+			}
+			if resolved, rErr := builder.ResolveTargetMetadata(ctx, modDir, ".", effectiveCPU, floatMode, nil, env); rErr == nil {
+				meta = resolved
+			}
+		}
+	}
+
+	extra := extraRegionsFromConfig(cfg, sizeOpts.flashLoaders)
+	report, err := elfimg.AnalyzeSize(elfPath, meta, extra)
+	if err != nil {
+		return err
+	}
+	report.Path = displayPath
+
+	if sizeOpts.jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(report)
+	}
+	report.PrintTable(os.Stdout, sizeOpts.showSections)
+	return nil
+}

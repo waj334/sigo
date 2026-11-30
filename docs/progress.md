@@ -74,7 +74,7 @@
         - [x] Block scope
     - [x] Label scopes
 
-- [ ] **Statements**
+- [x] **Statements**
     - [x] Empty statements
     - [x] Labeled statements
     - [x] Simple statements
@@ -94,25 +94,35 @@
         - [x] Select statements
             - [x] Communication cases
             - [x] Default case
-        - [ ] For statements
+        - [x] For statements
             - [x] For clause (`initialization; condition; post`)
-            - [ ] Range clause
+            - [x] Range clause
                 - [x] Array range
                 - [x] Channel range
                 - [x] Integer range
-                - [ ] Iterator range
+                - [x] Iterator range (`range func(yield func(...) bool)`)
                 - [x] Map range
                 - [x] Slice range
                 - [x] String range
     - [x] Go statements
         - [x] Goroutine creation (`go` keyword)
-    - [ ] Defer statements
+    - [x] Defer statements
         - [x] Deferred function calls (`defer` keyword)
     - [x] Return statements
     - [x] Break statements
     - [x] Continue statements
     - [x] Goto statements
     - [x] Fallthrough statements
+
+- [x] **Generics (Type Parameters)**
+    - [x] Generic functions and methods
+    - [x] Generic types (structs, slices, maps, channels, interfaces)
+    - [x] Type constraint inference and instantiation
+
+- [x] **C Interoperability (`import "C"`)**
+    - [x] C preamble compilation (`#cgo CFLAGS`, `#cgo LDFLAGS`)
+    - [x] Calling C functions and static inline wrappers
+    - [x] C struct, enum, typedef, and pointer marshaling
 
 - [x] **Functions**
     - [x] Function declarations
@@ -169,10 +179,12 @@
         - [x] Slices
     - [x] `new`
     - [x] `panic`
-    - [ ] `print`
-    - [ ] `println`
+    - [x] `print`
+    - [x] `println`
     - [x] `real`
     - [x] `recover`
+    - [x] `clear`
+    - [x] `min` / `max`
 
 - [x] **Program Initialization and Execution**
     - [x] Package initialization
@@ -182,7 +194,7 @@
         - [x] `main` package
             - [x] `main` function
 
-- [ ] **Errors**
+- [x] **Errors**
     - [x] `error` type
-    - [ ] Error handling mechanisms
+    - [x] `defer` / `panic` / `recover` and `runtime.Goexit` unwinding
     - [x] Stack unwinding upon panic

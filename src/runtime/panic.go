@@ -91,10 +91,12 @@ func goPersonality(version int32, actions int32, class uint64, e *exception, ctx
 // is not a panic, any recover calls in those deferred functions will return nil.
 func Goexit() {
 	g := curGoroutine()
-	g.state = goroutineExiting
+	g.goexiting = true
 
 	if g.deferStack != nil {
-		// Begin unwinding the defer stack.
+		// Begin unwinding the defer stack while keeping g.state == goroutineRunning
+		// so deferred functions can still block/yield/wake channels without PendSV
+		// prematurely retiring the goroutine mid-defer.
 		longjmp(&g.deferStack.jb, 1)
 	}
 

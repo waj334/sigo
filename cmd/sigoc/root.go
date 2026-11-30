@@ -49,31 +49,42 @@ var (
 		Short: "Create a root runtime directory",
 		Long:  "Create a directory containing the SiGo runtime. This is for language support in IDEs.",
 		Run: func(cmd *cobra.Command, args []string) {
+			env, err := builder.Environment()
+			if err != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "Toolchain error: %v\n", err)
+				os.Exit(1)
+			}
+			if sigoRoot == "" {
+				sigoRoot = env.Value("SIGOROOT")
+			}
+			if goRoot == "" {
+				goRoot = env.Value("GOROOT")
+			}
+			if rootDir == "" {
+				rootDir = filepath.Join(sigoRoot, "root")
+			}
+			env["SIGOROOT"] = sigoRoot
+			env["GOROOT"] = goRoot
+
 			println("SIGOROOT: ", sigoRoot)
 			println("GOROOT: ", goRoot)
 
 			// Remove the root
-			err := os.RemoveAll(filepath.ToSlash(rootDir))
+			err = os.RemoveAll(filepath.ToSlash(rootDir))
 			if err != nil {
 				_, _ = fmt.Fprintf(os.Stderr, "Error removing root directory: %v", err)
-				return
-			}
-
-			env, err := builder.Environment()
-			if err != nil {
-				_, _ = fmt.Fprintf(os.Stderr, "Toolchain error: %v", err)
-				return
+				os.Exit(1)
 			}
 
 			// Create the root directory.
 			if err := os.MkdirAll(rootDir, os.ModePerm); err != nil {
 				_, _ = fmt.Fprintf(os.Stderr, "error: %v", err)
-				return
+				os.Exit(1)
 			}
 
 			if err := builder.StageGoRoot(rootDir, env); err != nil {
 				_, _ = fmt.Fprintf(os.Stderr, "Error while staging: %v", err)
-				return
+				os.Exit(1)
 			}
 
 			// Finally, copy the go.env file from the runtime.
@@ -82,17 +93,16 @@ var (
 			err = copyFile(srcGoEnvFile, destGoEnvFile)
 			if err != nil {
 				_, _ = fmt.Fprintf(os.Stderr, "Error while copying go.env: %v", err)
-				return
+				os.Exit(1)
 			}
 		},
 	}
 )
 
 func init() {
-	env, _ := builder.Environment()
-	rootCmd.Flags().StringVarP(&sigoRoot, "sigoRoot", "s", env["SIGOROOT"], "SiGo root directory to merge. Default: $SIGOROOT")
-	rootCmd.Flags().StringVarP(&goRoot, "goRoot", "g", env["GOROOT"], "Go root directory to merge. Default: $GOROOT")
-	rootCmd.Flags().StringVarP(&rootDir, "dir", "o", env["SIGOROOT"]+"/root", "Resulting directory. Default: $SIGOROOT/root")
+	rootCmd.Flags().StringVarP(&sigoRoot, "sigoRoot", "s", "", "SiGo root directory to merge (default: $SIGOROOT)")
+	rootCmd.Flags().StringVarP(&goRoot, "goRoot", "g", "", "Go root directory to merge (default: $GOROOT)")
+	rootCmd.Flags().StringVarP(&rootDir, "dir", "o", "", "Resulting directory (default: $SIGOROOT/root)")
 }
 
 func createDirsForConflicts(srcDir1 string, srcDir2 string, targetDir string, inclusionDirList1 map[string]bool, inclusionDirList2 map[string]bool) {

@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
+	"pkg.si-go.dev/sigo/internal/version"
 	"pkg.si-go.dev/sigo/llvm/tablegen"
 	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
@@ -59,13 +60,14 @@ func normalizeOptimizationLevel(level string) string {
 
 func extractTargetMetadata(series, variant, arch *tablegen.Record, cpuName, floatMode string) *elfimg.TargetMetadata {
 	meta := &elfimg.TargetMetadata{
-		Version: elfimg.TargetMetadataVersion,
-		CPU:     strings.ToLower(cpuName),
-		Series:  series.GetValueAsString("name"),
-		Arch:    arch.GetValueAsString("arch"),
-		CPUType: arch.GetValueAsString("name"),
-		Triple:  arch.GetValueAsString("triple"),
-		Float:   floatMode,
+		Version:         elfimg.TargetMetadataVersion,
+		CompilerVersion: version.Short(),
+		CPU:             strings.ToLower(cpuName),
+		Series:          series.GetValueAsString("name"),
+		Arch:            arch.GetValueAsString("arch"),
+		CPUType:         arch.GetValueAsString("name"),
+		Triple:          arch.GetValueAsString("triple"),
+		Float:           floatMode,
 	}
 
 	if variant.HasValue("defaultTextRegion") {
@@ -205,31 +207,23 @@ func ResolveTargetMetadata(ctx context.Context, moduleDir, packageDir, cpuName, 
 		}
 	}
 
-	// 2. Fallback: scan $SIGO_CHIP_DIR or ../chip next to $SIGOROOT for standalone prebuilt images.
-	chipDir := os.Getenv("SIGO_CHIP_DIR")
-	if chipDir == "" {
-		if sigoRoot := env.Value("SIGOROOT"); sigoRoot != "" {
-			chipDir = filepath.Join(filepath.Dir(sigoRoot), "chip")
-		}
-	}
-	if chipDir != "" {
-		if info, err := os.Stat(chipDir); err == nil && info.IsDir() {
-			var found *elfimg.TargetMetadata
-			_ = filepath.WalkDir(chipDir, func(path string, d fs.DirEntry, walkErr error) error {
-				if walkErr != nil || found != nil {
-					return walkErr
-				}
-				if !d.IsDir() && d.Name() == "platform.td" {
-					if meta, ok := parsePlatformTDForCPU(path, []string{chipDir, filepath.Dir(path)}, cpu, floatMode); ok {
-						found = meta
-						return fs.SkipAll
-					}
-				}
-				return nil
-			})
-			if found != nil {
-				return found, nil
+	// 2. Fallback: scan $SIGO_CHIP_DIR, ../chip, or $GOMODCACHE/pkg.si-go.dev/chip@* for standalone prebuilt images.
+	for _, chipDir := range locateChipRoots(moduleDir, env) {
+		var found *elfimg.TargetMetadata
+		_ = filepath.WalkDir(chipDir, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil || found != nil {
+				return walkErr
 			}
+			if !d.IsDir() && d.Name() == "platform.td" {
+				if meta, ok := parsePlatformTDForCPU(path, []string{chipDir, filepath.Dir(path)}, cpu, floatMode); ok {
+					found = meta
+					return fs.SkipAll
+				}
+			}
+			return nil
+		})
+		if found != nil {
+			return found, nil
 		}
 	}
 

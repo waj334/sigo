@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"regexp"
@@ -22,6 +23,23 @@ func CheckAST(fset *token.FileSet, pkg *types.Package, file *ast.File, info *typ
 	if len(sizes) > 0 && sizes[0] != nil {
 		finalError = errors.Join(finalError, joinErrors(CheckSizes(fset, file, info, sizes[0])))
 	}
+	// Track constraint calls embedded directly as arguments to asm.Inline / asm.InlineWithResult.
+	allowedConstraintCalls := map[*ast.CallExpr]bool{}
+	ast.Inspect(file, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if isAsmInlineCall(call, info) {
+			for _, arg := range call.Args[1:] {
+				if sub, ok := arg.(*ast.CallExpr); ok {
+					allowedConstraintCalls[sub] = true
+				}
+			}
+		}
+		return true
+	})
+
 	ast.Inspect(file, func(node ast.Node) bool {
 		var checkErr error
 		switch node := node.(type) {
@@ -52,6 +70,16 @@ func CheckAST(fset *token.FileSet, pkg *types.Package, file *ast.File, info *typ
 					switch obj.FullName() {
 					case "asm.Inline":
 						checkErr = checkInlineWithResultCall(node, fset, info)
+					case "asm.In", "asm.Out", "asm.InOut", "asm.Clobber":
+						if !allowedConstraintCalls[node] {
+							checkErr = types.Error{
+								Fset: fset,
+								Pos:  node.Pos(),
+								Msg:  fmt.Sprintf("%s can only be used as an argument to asm.Inline", obj.FullName()),
+							}
+						}
+					case "nonstandard.PointerOf":
+						checkErr = checkPointerOfCall(node, fset, info)
 					}
 				}
 			}
@@ -68,26 +96,69 @@ func CheckAST(fset *token.FileSet, pkg *types.Package, file *ast.File, info *typ
 	return finalError
 }
 
-func checkInlineWithResultCall(expr *ast.CallExpr, fset *token.FileSet, info *types.Info) error {
-	var numInputs, numOutputs int
-	var asmStr string
-	numConstraints := len(expr.Args) - 1
+func isAsmInlineCall(expr *ast.CallExpr, info *types.Info) bool {
+	switch Fun := expr.Fun.(type) {
+	case *ast.IndexExpr:
+		if X, ok := Fun.X.(*ast.SelectorExpr); ok {
+			if fn, ok := info.ObjectOf(X.Sel).(*types.Func); ok {
+				return fn.FullName() == "asm.InlineWithResult"
+			}
+		}
+	case *ast.SelectorExpr:
+		if fn, ok := info.ObjectOf(Fun.Sel).(*types.Func); ok {
+			return fn.FullName() == "asm.Inline"
+		}
+	}
+	return false
+}
 
-	// Validate the inline assembly string.
-	if lit, ok := expr.Args[0].(*ast.BasicLit); !ok {
+func checkPointerOfCall(expr *ast.CallExpr, fset *token.FileSet, info *types.Info) error {
+	if len(expr.Args) != 1 {
+		return nil
+	}
+	arg := ast.Unparen(expr.Args[0])
+	var obj types.Object
+	switch a := arg.(type) {
+	case *ast.Ident:
+		obj = info.ObjectOf(a)
+	case *ast.SelectorExpr:
+		obj = info.ObjectOf(a.Sel)
+	}
+	if _, ok := obj.(*types.Func); !ok {
 		return types.Error{
 			Fset: fset,
 			Pos:  expr.Args[0].Pos(),
-			Msg:  "assembly string must be a string literal",
+			Msg:  "argument to nonstandard.PointerOf must be a declared function",
 		}
-	} else {
+	}
+	return nil
+}
+
+func checkInlineWithResultCall(expr *ast.CallExpr, fset *token.FileSet, info *types.Info) error {
+	var numInputs, numOutputs int
+	var asmStr string
+	if len(expr.Args) == 0 {
+		return nil
+	}
+	numConstraints := len(expr.Args) - 1
+
+	// Validate the inline assembly string (literal or compile-time string constant).
+	if lit, ok := expr.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
 		asmStr = cleanStr(lit.Value)
-		if len(asmStr) == 0 {
-			return types.Error{
-				Fset: fset,
-				Pos:  expr.Args[0].Pos(),
-				Msg:  "assembly string cannot be empty",
-			}
+	} else if tv, ok := info.Types[expr.Args[0]]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
+		asmStr = constant.StringVal(tv.Value)
+	} else {
+		return types.Error{
+			Fset: fset,
+			Pos:  expr.Args[0].Pos(),
+			Msg:  "assembly string must be a string constant",
+		}
+	}
+	if len(asmStr) == 0 {
+		return types.Error{
+			Fset: fset,
+			Pos:  expr.Args[0].Pos(),
+			Msg:  "assembly string cannot be empty",
 		}
 	}
 

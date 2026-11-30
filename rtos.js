@@ -21,6 +21,8 @@ function status(value) {
             return "Recovered";
         case 5:
             return "Parked";
+        case 6:
+            return "Exiting";
         default:
             return "unknown";
     }

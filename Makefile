@@ -198,14 +198,21 @@ clean: clean-sigo clean-tests clean-sysroots clean-goir clean-llvm
 # ----------------------------------------------------------------------------
 # sigoc
 # ----------------------------------------------------------------------------
+SIGO_VERSION    ?= $(shell git -C "$(ROOT_DIR)" describe --tags --dirty 2>/dev/null || echo dev)
+SIGO_COMMIT     ?= $(shell git -C "$(ROOT_DIR)" rev-parse --short=12 HEAD 2>/dev/null || true)
+SIGO_BUILD_DATE ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || true)
+SIGO_VERSION_LDFLAGS := -X pkg.si-go.dev/sigo/internal/version.Version=$(SIGO_VERSION) \
+	-X pkg.si-go.dev/sigo/internal/version.Commit=$(SIGO_COMMIT) \
+	-X pkg.si-go.dev/sigo/internal/version.BuildDate=$(SIGO_BUILD_DATE)
+
 $(SIGO_EXE): install-goir sysroots $(GO_SRCS) $(_GOIR_LIBS)
 	rm -f $(SIGO_EXE)
 ifeq ($(SIGO_BUILD_RELEASE),1)
 	CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" \
-		go build -o $(SIGO_EXE) -ldflags="-linkmode external" $(ROOT_DIR)/cmd/sigoc
+		go build -o $(SIGO_EXE) -ldflags="-linkmode external $(SIGO_VERSION_LDFLAGS)" $(ROOT_DIR)/cmd/sigoc
 else
 	CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" \
-		go build -o $(SIGO_EXE) -gcflags "all=-N -l" -ldflags="-linkmode external" $(ROOT_DIR)/cmd/sigoc
+		go build -o $(SIGO_EXE) -gcflags "all=-N -l" -ldflags="-linkmode external $(SIGO_VERSION_LDFLAGS)" $(ROOT_DIR)/cmd/sigoc
 endif
 
 sigo: $(SIGO_EXE)

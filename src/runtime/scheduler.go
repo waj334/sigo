@@ -24,12 +24,13 @@ type _func struct {
 }
 
 type goroutine struct {
-	stackTop   unsafe.Pointer
-	__func     _func
-	stack      unsafe.Pointer
-	next       *goroutine
-	prev       *goroutine
-	state      goroutineState
+	stackTop    unsafe.Pointer
+	__func      _func
+	stack       unsafe.Pointer
+	next        *goroutine
+	prev        *goroutine
+	state       goroutineState
+	goexiting   bool
 	deferStack  *deferStack
 	deferCallPC uintptr
 	panicValue  any

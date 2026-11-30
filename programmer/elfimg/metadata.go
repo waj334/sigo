@@ -100,6 +100,7 @@ func (f FlashSpec) Merge(override FlashSpec) FlashSpec {
 // TargetMetadata is serialized into the .sigo.target ELF section during build.
 type TargetMetadata struct {
 	Version            int            `json:"version"`
+	CompilerVersion    string         `json:"compilerVersion,omitempty"`
 	CPU                string         `json:"cpu"`
 	Series             string         `json:"series,omitempty"`
 	Arch               string         `json:"arch,omitempty"`

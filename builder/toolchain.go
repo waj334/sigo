@@ -3,6 +3,7 @@ package builder
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -12,6 +13,11 @@ type Toolchain struct {
 	CC      string
 	LD      string
 	ObjCopy string
+}
+
+// FindToolchain resolves the cross C compiler, linker, and objcopy binaries.
+func FindToolchain(env Env) (Toolchain, error) {
+	return findToolchain(env)
 }
 
 func findToolchain(env Env) (Toolchain, error) {
@@ -87,6 +93,10 @@ func findVersionedExecutable(cmd string, sep string) (string, error) {
 
 	if len(exe) != 0 {
 		return exe, nil
+	}
+
+	if plain, err := exec.LookPath(cmd); err == nil {
+		return plain, nil
 	}
 
 	return "", fmt.Errorf("could not find executable for %s", cmd)
