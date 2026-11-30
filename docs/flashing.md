@@ -1,0 +1,266 @@
+# Device Programming (`sigoc flash`)
+
+`sigoc flash` programs target hardware (or runs emulated targets in QEMU) either by building a Go package from source and immediately flashing it, or by flashing a prebuilt `.elf`, `.bin`, `.hex`, or `.uf2` image directly.
+
+---
+
+## Quick Start
+
+### Build and Flash a Package
+
+`sigoc flash` accepts all `sigoc build` flags:
+
+```sh
+# Explicit CLI flags
+sigoc flash --cpu=stm32h747xi --float=hardfp -g -O0 --stack-size=32768 .
+
+# Or using project defaults from target.yaml in the module root
+sigoc flash .
+```
+
+When `-o` / `output:` is not set, `sigoc flash` builds into a temporary directory, programs the target, and cleans up automatically.
+
+### Flash a Prebuilt Image
+
+Pass an existing `.elf`, `.bin`, `.hex`, or `.uf2` file (or `--image <path>`) to skip compilation:
+
+```sh
+# SiGo-built ELF (reads embedded .sigo.target metadata automatically)
+sigoc flash ./bin/firmware.elf
+
+# Prebuilt raw binary (requires target metadata or explicit --address + --device)
+sigoc flash ./bin/firmware.bin --cpu=stm32h747xi
+
+# Inspect staged configuration files and exact tool commands without touching hardware
+sigoc flash ./bin/firmware.elf --dry-run
+```
+
+---
+
+## How Target Metadata Is Resolved
+
+Configuration merges four layers from lowest to highest precedence:
+
+1. **Embedded `.sigo.target` ELF section / TableGen (`platform.td`)**
+   - Every ELF linked by `sigoc` embeds a non-allocatable `.sigo.target` JSON section (`sh_flags = 0`, **0 bytes** in target flash/RAM) containing the resolved CPU, architecture, memory map (`nonVolatile` flash regions vs. volatile RAM), and `FlashConfig` programmer defaults from `chip` TableGen.
+   - Because SiGo-built ELFs carry `.sigo.target`, `sigoc flash firmware.elf` works even outside a Go module without passing `--cpu`.
+   - **Foreign ELFs and raw `.bin` / `.hex` / `.uf2` files** do not have `.sigo.target`, so `sigoc flash` requires either `target.yaml` or explicit CLI flags (`--cpu` / `--device`, plus `--address` for raw `.bin` files when no target memory map is known).
+2. **Package-level `target_<cpu>.yaml` / `target_<tag>.yaml`**
+   - Imported board/platform packages can provide build-tagged defaults matching SiGo's `linker_<cpu>.ld` / `target_<cpu>.ld` convention.
+3. **Module-root `target.yaml` (or `--config <file>`)**
+   - Project-level overrides at the Go module root (paired with `target.ld`).
+4. **CLI flags** (`sigoc build` / `sigoc flash`)
+   - Explicit command-line flags always take highest precedence.
+
+---
+
+## Project Configuration (`target.yaml`)
+
+Placing an optional `target.yaml` (or `target.yml`) at the module root provides defaults for both `sigoc build` and `sigoc flash`:
+
+```yaml
+# Optional build defaults (used by both 'sigoc build' and 'sigoc flash'
+# whenever the corresponding CLI flag is not explicitly passed)
+cpu: stm32h747xi
+float: hardfp
+debug: true
+opt: "0"
+stackSize: 32768
+coroStackSize: 512
+tags:
+  - enable_tls
+output: ./bin/firmware.elf
+
+# Device programming configuration
+flash:
+  programmer: jlink          # auto | jlink | probe-rs | cubeprog | openocd | stlink | dfu | bossac | uf2 | qemu
+  probe: ""                  # Optional probe serial, VID:PID, /dev/ttyACM*, or UF2 mount directory
+  device: ""                 # Optional global device/chip override
+  interface: swd             # swd | jtag
+  speed: 4000                # Interface clock in kHz
+  erase: sector              # sector (default) | chip | none
+  verify: true               # Verify flash after programming (default true)
+  reset: true                # Reset and start target after programming (default true)
+  skipRegion: []             # Optional sections/regions/addresses to skip (e.g. [".qspi_flash"])
+
+  # External / custom CMSIS .FLM flash algorithms (relative to target.yaml)
+  loaders:
+    - path: cmsis-loader/at25sf128a_giga_r1.FLM
+      alwaysPresent: true    # Base address & size are read automatically from DevDscr
+      # name: Custom Name    # Optional override of FlashDevice.name
+      # base: 0x90000000     # Optional override of FlashDevice.addr
+      # size: 0x01000000     # Optional override of FlashDevice.size
+
+  jlink:
+    device: STM32H747XI_M7
+    script: qspi.jlinkscript # Optional J-Link script file
+
+  probeRs:
+    chip: STM32H747XI
+    chipDescription: target/arduino_giga_r1.yaml
+
+  openocd:
+    interface: interface/cmsis-dap.cfg
+    target: target/stm32h7x_dual_bank.cfg
+    extraArgs: []
+
+  dfu:
+    vidPid: "2341:0366"
+    altSettings:             # Map flash bank base address -> USB DFU altsetting
+      0x08000000: 0
+      0x90000000: 1
+
+  uf2:
+    familyID: 0x00000000     # UF2 family ID (also used by 'sigoc build -o firmware.uf2')
+
+  qemu:
+    machine: mps2-an500
+    cpu: cortex-m7
+    extraArgs: []
+```
+
+> **Note on `target/` directories and `probe-rs` YAMLs**: `target.yaml` discovery only matches regular files, so it coexists cleanly with a `target/` directory containing `probe-rs` CMSIS-Pack target descriptions (such as `target/arduino_giga_r1.yaml`). Passing a `probe-rs` chip YAML to `--config` by mistake produces an explicit error directing you to `--chip-description` or `flash.probeRs.chipDescription`.
+
+---
+
+## Supported Programmer Backends
+
+When `--programmer=auto` (the default), SiGo uses `Target.Flash.DefaultProgrammer` if set (for example, `qemu` on `mps2an500`), or selects the first installed host tool matching the target's metadata in priority order: `jlink`, `probe-rs`, `cubeprog`, `openocd`, `stlink`, `dfu`, `bossac`, `uf2`.
+
+| Backend (`-p`) | Host Tool | Env Override | Supported Formats | External `.FLM` Support |
+| --- | --- | --- | --- | --- |
+| `jlink` | `JLinkExe` / `JLink.exe` | `$JLINK` | `.elf`, `.hex`, `.bin` | Automatic (`JLinkDevices.xml` staged) |
+| `probe-rs` | `probe-rs` | `$PROBE_RS` | `.elf`, `.hex`, `.bin`, `.uf2` | Automatic (target YAML or `.FLM` synthesis) |
+| `cubeprog` | `STM32_Programmer_CLI` | `$STM32_PROGRAMMER_CLI` | `.elf`, `.hex`, `.bin` | Automatic (stages `.stldr` via `-el`) |
+| `openocd` | `openocd` | `$OPENOCD` | `.elf`, `.hex`, `.bin` | Automatic (`cmsis_flash` bank registration) |
+| `stlink` | `st-flash` | `$ST_FLASH` | `.elf`, `.hex`, `.bin` | Internal STM32 flash only |
+| `dfu` | `dfu-util` | `$DFU_UTIL` | `.elf`, `.bin` | Multi-bank via `dfu.altSettings` |
+| `bossac` | `bossac` | `$BOSSAC` | `.elf`, `.bin` | Internal SAMD/SAMx5x flash |
+| `uf2` | Built-in (no external tool) | — | `.elf`, `.bin`, `.uf2` | Encodes UF2 & copies to `INFO_UF2.TXT` volume |
+| `qemu` | `qemu-system-<arch>` | `$QEMU_SYSTEM_ARM`, etc. | `.elf`, `.bin` | Emulated execution with semihosting |
+
+### Backend Examples
+
+```sh
+# SEGGER J-Link targeting a specific probe serial number
+sigoc flash . -p jlink --probe 602001721
+
+# probe-rs with verification and reset
+sigoc flash . -p probe-rs --speed 4000
+
+# USB DFU bootloader (writes internal 0x08000000 to alt 0 and QSPI 0x90000000 to alt 1, then leaves DFU)
+sigoc flash ./bin/firmware.elf -p dfu
+
+# Generate a standalone UF2 image during build, or flash directly to a mounted UF2 bootloader drive
+sigoc build --cpu=atsamd21g18a -o firmware.uf2 .
+sigoc flash firmware.uf2 -p uf2 --probe /media/$USER/ARDUINO
+
+# Run an mps2-an500 image headlessly in QEMU
+sigoc flash --cpu=mps2an500 --float=hardfp .
+```
+
+---
+
+## External Flash, QSPI & Multi-Bank Images
+
+Firmware images that place read-only assets in external memory (for example, `//sigo:section .qspi_flash` mapped to `0x90000000` in `target.ld`) produce ELF files with disjoint `PT_LOAD` segments across internal flash (`0x08000000`) and external flash (`0x90000000`).
+
+### Zero-Install CMSIS `.FLM` Loaders
+
+SiGo parses standard CMSIS v1.01 `.FLM` ELF files in pure Go (`programmer/flm`), reading the `FlashDevice` struct in section `DevDscr` along with `PrgCode`/`PrgData` and entry symbols (`Init`, `UnInit`, `EraseSector`, `EraseChip`, `ProgramPage`, `Verify`, `BlankCheck`).
+
+From a single `.FLM` entry in `target.yaml` (or `--flash-loader path/to/loader.FLM[@base[:size]]`):
+
+- **J-Link**: Stages a temporary directory containing a generated `JLinkDevices.xml` (`<ChipInfo>` + `<FlashBankInfo LoaderType="FLASH_ALGO_TYPE_CMSIS">`) and the `.FLM` file, setting `exec JLinkDevicesXMLPath=<staged_dir>/` before selecting the device. No manual copying into `~/.config/SEGGER/JLinkDevices/` is required.
+- **OpenOCD**: Registers `flash bank <name> cmsis_flash <base> <size> 1 1 $_TARGETNAME <loader.FLM>` automatically before `program`.
+- **STM32CubeProgrammer**: Stages `<name>.stldr` and passes `-el <staged.stldr>`.
+- **probe-rs**: Uses `flash.probeRs.chipDescription` if configured, or synthesizes a temporary `probe-rs` target YAML directly from the `.FLM` binary and chip memory map.
+
+### Disjoint Segment Extraction & Safety Checks
+
+Before invoking any programmer, SiGo inspects all `PT_LOAD` segments in the ELF (`programmer/elfimg`):
+
+1. **Unmapped external segment guard**: If an ELF contains loadable data outside internal `nonVolatile` flash (such as `.qspi_flash` at `0x90000000`) and no external loader or DFU altsetting covers that range, `sigoc flash` stops immediately with a clear error instead of silently dropping data or failing mid-flash.
+2. **Volatile RAM filtering & bank coalescing**: Volatile RAM segments (`.bss`, `.axi_sram`, `.heap`, `.stack`) are skipped, and adjacent segments within the same flash bank (such as `.text` + `.data` LMA) are coalesced with `0xFF` padding so binary tools (`dfu-util`, `st-flash`, `bossac`, `uf2`) never erase a shared sector twice or generate multi-gigabyte sparse `.bin` files across `0x08000000..0x90000000`.
+
+### Fast Code-Only Iteration (`--skip-region`)
+
+External SPI/QSPI NOR flash erases and programs much slower than internal MCU flash. When iterating on application code without changing embedded `.qspi_flash` assets, skip re-flashing the external region:
+
+```sh
+# Skip by section name, region name, or hex base address
+sigoc flash . --skip-region=.qspi_flash
+sigoc flash ./bin/firmware.elf --skip-region=0x90000000
+```
+
+For ELF-based programmers, SiGo stages a filtered ELF with `llvm-objcopy --remove-section`; for segment-based programmers, matching segments are omitted from the plan.
+
+---
+
+## Defining Programmer Metadata in TableGen (`platform.td`)
+
+Chip and custom board definitions in `chip` (or project-local `platform.td` files) configure memory volatility and programmer defaults using `FlashMemoryRange` and `FlashConfig` from `base.td`:
+
+```tablegen
+// Mark flash banks as non-volatile so ELF segment extraction distinguishes them from SRAM
+def FLASH2M_I : FlashMemoryRange<"FLASH", 0x08000000, MB<2>, true, ReadWrite, "Flash bank [1:2] (2MB)">;
+def SRAM_AXI  : MemoryRange<"SRAM_AXI", 0x24000000, KB<512>, true, ReadWrite, "SRAM mapped on AXI bus">;
+
+// Define probe and programmer defaults for a variant or series
+class STM32H7x7CM7Flash<string Name> : FlashConfig<
+    /* DefaultProgrammer */ "",
+    /* DebugInterface    */ "swd",
+    /* DefaultSpeedKHz   */ 4000,
+    /* JLinkDevice       */ !strconcat(Name, "_M7"),
+    /* JLinkCore         */ "JLINK_CORE_CORTEX_M7",
+    /* JLinkVendor       */ "ST",
+    /* ProbeRsChip       */ Name,
+    /* OpenOCDInterface  */ "",
+    /* OpenOCDTarget     */ "target/stm32h7x_dual_bank.cfg",
+    /* DFUVidPid         */ "0483:df11">;
+```
+
+All `FlashConfig` and `nonVolatile` fields are optional; standalone custom `platform.td` files that omit them remain supported.
+
+---
+
+## CLI Reference
+
+```text
+Usage:
+  sigoc flash [flags] [package | image.(elf|bin|hex|uf2)]
+
+Programming Flags:
+      --address uint               load address when flashing a raw .bin file
+      --chip-description string    probe-rs target description YAML file
+      --config string              path to target.yaml configuration file
+      --device string              override target device/chip name for programmer
+      --dry-run                    print planned programmer config and commands without executing
+      --erase string               flash erase mode (sector, chip, none) (default "sector")
+      --flash-loader stringArray   CMSIS .FLM external flash loader path[@base[:size]] (repeatable)
+      --image string               prebuilt firmware image (.elf, .bin, .hex, .uf2) to flash without building
+      --interface string           debug interface (swd, jtag)
+      --jlink-script string        J-Link script file (.jlinkscript)
+      --probe string               probe selector (serial number, VID:PID, serial port, or UF2 mount path)
+  -p, --programmer string          programmer backend (jlink, probe-rs, cubeprog, openocd, stlink, dfu, bossac, uf2, qemu) (default "auto")
+      --reset                      reset and run target after programming (default true)
+      --skip-region stringArray    skip ELF section, region, or base address (e.g. .qspi_flash or 0x90000000)
+      --speed int                  interface clock speed in kHz
+      --verify                     verify flash contents after programming (default true)
+
+Build Flags (when compiling a package):
+      --coro-stack-size int        default stack size of each coroutine (iter.Pull) (default 512)
+      --cpu string                 target cpu
+      --ctypenames                 use C type names for primitives in debug information
+  -g, --debug                      generate debug information
+      --debug-lowering             output the IR before and after each lowering pass
+      --dump-ir                    dump the IR
+      --float string               floating-point mode (softfp, hardfp) (default "softfp")
+  -j, --jobs int                   number of concurrent builds (default NumCPU)
+  -O, --opt string                 optimization level (default "0")
+  -o, --output string              output file (default ".")
+  -s, --stack-size int             stack size of each goroutine (default 4096)
+  -t, --tags string                build tags
+  -v, --verbose string             verbosity level
+      --work                       do not delete the work directory upon build
+```

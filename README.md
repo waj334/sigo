@@ -139,13 +139,15 @@ reconfigure         Force re-configure (useful after toolchain changes)
 
 ## Compiling a firmware image
 
-A firmware image is built with the `build` subcommand. A target CPU must be specified via `--cpu`:
+A firmware image is built with the `build` subcommand. Specify a target CPU via `--cpu` (or configure defaults in a module-root `target.yaml`):
 
 ```sh
-./bin/sigoc build -j8 --cpu atsame51g19a -O0 -g \
-    -o /path/to/output/firmware.elf \
-    ./examples/arm/samx51/blinky
+./bin/sigoc build -j8 --cpu stm32h747xi --float hardfp -O0 -g \
+    -o ./bin/firmware.elf \
+    .
 ```
+
+Output format is selected by file extension (`.elf` by default, `.bin`, `.hex`, or `.uf2`). Every SiGo-built ELF also embeds a non-alloc `.sigo.target` metadata section so `sigoc flash` can identify the target and memory map automatically.
 
 Full flag reference:
 
@@ -154,20 +156,42 @@ Usage:
   sigoc build [flags]
 
 Flags:
-      --cpu string       target cpu
-      --ctypenames       use C type names for primitives in debug information
-  -g, --debug            generate debug information
-      --dump-ir          dump the IR
-      --float string     floating-point mode (softfp, hardfp) (default "softfp")
-  -h, --help             help for build
-  -j, --jobs int         number of concurrent builds (default NCPU)
-  -O, --opt string       optimization level (default "0")
-  -o, --output string    output file (default ".")
-  -s, --stack-size int   stack size of each goroutine (default 2048)
-  -t, --tags string      build tags
-  -v, --verbose string   verbosity level
-      --work             do not delete the work directory upon build
+      --config string           path to target.yaml configuration file
+      --coro-stack-size int     default stack size of each coroutine (iter.Pull) (default 512)
+      --cpu string              target cpu
+      --ctypenames              use C type names for primitives in debug information
+  -g, --debug                   generate debug information
+      --debug-lowering          output the IR before and after each lowering pass
+      --dump-ir                 dump the IR
+      --float string            floating-point mode (softfp, hardfp) (default "softfp")
+  -h, --help                    help for build
+  -j, --jobs int                number of concurrent builds (default NCPU)
+  -O, --opt string              optimization level (default "0")
+  -o, --output string           output file (default ".")
+  -s, --stack-size int          stack size of each goroutine (default 4096)
+  -t, --tags string             build tags
+  -v, --verbose string          verbosity level
+      --work                    do not delete the work directory upon build
 ```
+
+## Programming a device
+
+Use `sigoc flash` to either compile and program a package in one step, or program a prebuilt `.elf`, `.bin`, `.hex`, or `.uf2` image:
+
+```sh
+# Build and flash the current package (reads defaults and external .FLM loaders from target.yaml if present)
+./bin/sigoc flash .
+
+# Flash a prebuilt SiGo ELF directly
+./bin/sigoc flash ./bin/firmware.elf
+
+# Select a specific programmer backend or inspect the generated commands without touching hardware
+./bin/sigoc flash ./bin/firmware.elf -p probe-rs --dry-run
+```
+
+Supported backends include **J-Link** (`jlink`), **probe-rs** (`probe-rs`), **STM32CubeProgrammer** (`cubeprog`), **OpenOCD** (`openocd`), **stlink** (`stlink`), **USB DFU** (`dfu`), **BOSSA** (`bossac`), **UF2 mass-storage** (`uf2`), and **QEMU** (`qemu`), with automatic CMSIS `.FLM` external flash loader staging (e.g. QSPI NOR flash).
+
+See [docs/flashing.md](docs/flashing.md) for the full `target.yaml` schema, external flash/QSPI configuration, TableGen `FlashConfig` reference, and backend options.
 
 ## Troubleshooting
 
