@@ -269,7 +269,11 @@ func (t Time) GoString() string {
 }
 
 func (t Time) GobEncode() ([]byte, error) {
-	return nil, nil
+	return t.MarshalBinary()
+}
+
+func (t *Time) GobDecode(data []byte) error {
+	return t.UnmarshalBinary(data)
 }
 
 func (t Time) Hour() int {

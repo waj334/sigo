@@ -243,7 +243,7 @@ def AddressOfOp : Go_Op<"addressOf", [Pure, NoMemoryEffect]> {
 //===----------------------------------------------------------------------===//
 
 def NilPointerCheckOp : Go_Op<"nilPtrCheck"> {
-    let arguments = (ins Go_Pointer:$addr);
+    let arguments = (ins AnyTypeOrNamedOf<[PointerType, InterfaceType]>:$addr);
     let assemblyFormat = "$addr attr-dict `:` functional-type(operands, results)";
 }
 

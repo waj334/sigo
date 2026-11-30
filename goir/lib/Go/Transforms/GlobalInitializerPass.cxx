@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <mlir/Dialect/Arith/IR/Arith.h>
 #include <mlir/Dialect/Func/IR/FuncOps.h>
 #include <mlir/Dialect/LLVMIR/LLVMDialect.h>
@@ -7,8 +8,6 @@
 #include "Go/IR/GoOps.h"
 #include "Go/Transforms/Passes.h"
 #include "Go/Transforms/Util.h"
-
-constexpr int32_t packageInitBasePriority = 1000000000;
 
 namespace mlir::go
 {
@@ -34,8 +33,13 @@ struct GlobalInitializerPass : impl::GlobalInitializerPassBase<GlobalInitializer
     OpBuilder builder(context);
     builder.setInsertionPointToStart(module.getBody());
 
-    SmallVector<int32_t> priorities;
-    SmallVector<Attribute> symbols;
+    struct InitEntry
+    {
+      int32_t priority;
+      size_t seq;
+      std::string symbol;
+    };
+    SmallVector<InitEntry> entries;
 
     // Walk all global operations in the module.
     module->walk(
@@ -67,19 +71,18 @@ struct GlobalInitializerPass : impl::GlobalInitializerPassBase<GlobalInitializer
 
         // Create a constructor function from this global.
         auto ctorFn = mlir::go::FuncOp::create(builder, globalOp.getLoc(), ctorSymbol.c_str(), fnT);
-        int priority = 0;
+        int32_t priority = 0;
         if (auto priorityAttr = globalOp->getAttrOfType<IntegerAttr>("go.ctor.priority"))
         {
-          priority = priorityAttr.getInt();
+          priority = static_cast<int32_t>(priorityAttr.getInt());
           ctorFn->setAttr("go.ctor.priority", priorityAttr);
         }
 
         // Guarantee that initializers do not have any write-barriers inserted.
         ctorFn->setAttr("nowritebarrier", mlir::UnitAttr::get(context));
 
-        // Insert into the ctors map.
-        priorities.push_back(priority);
-        symbols.push_back(FlatSymbolRefAttr::get(builder.getStringAttr(ctorSymbol)));
+        // Insert into the ordered initializer list.
+        entries.push_back(InitEntry{ priority, entries.size(), ctorSymbol });
 
         // Copy blocks from the global over to the new function.
         IRMapping mapping;
@@ -131,22 +134,67 @@ struct GlobalInitializerPass : impl::GlobalInitializerPassBase<GlobalInitializer
         globalOp.erase();
       });
 
-    // Add all package initializers to the global ctors.
+    // Add all package initializers to the unified ordered initializer list.
     module.walk(
       [&](mlir::go::FuncOp funcOp)
       {
         if (funcOp->hasAttr("package_initializer"))
         {
-          const auto priority = funcOp->getAttrOfType<IntegerAttr>("priority");
-          symbols.push_back(FlatSymbolRefAttr::get(context, funcOp.getSymName()));
-          priorities.push_back(packageInitBasePriority + priority.getInt());
+          int32_t priority = 0;
+          if (const auto priorityAttr = funcOp->getAttrOfType<IntegerAttr>("priority"))
+          {
+            priority = static_cast<int32_t>(priorityAttr.getInt());
+          }
+          entries.push_back(InitEntry{ priority, entries.size(), funcOp.getSymName().str() });
         }
       });
 
-    // Create the LLVM ctors operation.
+    if (entries.empty())
+    {
+      GlobalCtorsOp::create(
+        builder,
+        builder.getUnknownLoc(),
+        builder.getArrayAttr({}),
+        builder.getI32ArrayAttr({}));
+      return;
+    }
+
+    // Sort strictly by (priority, seq) so every package's global var
+    // initializers and func init() functions run in exact Go spec order
+    // without exceeding ELF 16-bit .init_array priority limits.
+    std::stable_sort(
+      entries.begin(),
+      entries.end(),
+      [](const InitEntry& a, const InitEntry& b)
+      {
+        if (a.priority != b.priority)
+        {
+          return a.priority < b.priority;
+        }
+        return a.seq < b.seq;
+      });
+
+    auto loc = builder.getUnknownLoc();
+    auto fnT = mlir::go::FunctionType::get(context, {}, {});
+    auto masterFn = mlir::go::FuncOp::create(builder, loc, "__go_pkg_init", fnT);
+    auto* entryBlock = masterFn.addEntryBlock();
+    {
+      OpBuilder::InsertionGuard guard(builder);
+      builder.setInsertionPointToStart(entryBlock);
+      for (const auto& entry : entries)
+      {
+        mlir::go::CallOp::create(builder, loc, TypeRange{}, entry.symbol, ValueRange{});
+      }
+      mlir::go::ReturnOp::create(builder, loc);
+    }
+
+    SmallVector<Attribute> symbols = { FlatSymbolRefAttr::get(context, "__go_pkg_init") };
+    SmallVector<int32_t> priorities = { 65535 };
+
+    // Register the single master initializer in LLVM global_ctors.
     GlobalCtorsOp::create(
       builder,
-      builder.getUnknownLoc(),
+      loc,
       builder.getArrayAttr(symbols),
       builder.getI32ArrayAttr(priorities));
   }

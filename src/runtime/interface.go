@@ -47,12 +47,15 @@ func interfaceCompare(X _interface, Y _interface) bool {
 
 func interfaceCompareTo(X _interface, otherType *_type, otherValue unsafe.Pointer) bool {
 	// Nil comparison
-	if X.valueT == otherType && X.value == nil && otherValue == nil {
+	if X.valueT == nil && otherType == nil {
 		return true
+	}
+	if X.valueT == nil || otherType == nil {
+		return false
 	}
 
 	// Interfaces are equal if their types are the same and their values are the same
-	if X.valueT == otherType {
+	if runtimeTypesEqual(X.valueT, otherType) {
 		switch X.valueT.kind {
 		case Bool:
 			return *(*bool)(X.value) == *(*bool)(otherValue)
@@ -104,8 +107,8 @@ func interfaceCompareTo(X _interface, otherType *_type, otherValue unsafe.Pointe
 			elemSize := ad.elementType.size
 			for i := uintptr(0); i < uintptr(ad.length); i++ {
 				off := i * elemSize
-				if !fieldEqual(ad.elementType,
-					unsafe.Add(X.value, off), unsafe.Add(otherValue, off)) {
+				if !fieldEqualRoot(ad.elementType,
+					unsafe.Add(X.value, off), unsafe.Add(otherValue, off), X.valueT) {
 					return false
 				}
 			}
@@ -114,14 +117,17 @@ func interfaceCompareTo(X _interface, otherType *_type, otherValue unsafe.Pointe
 			sd := structTypeData(X.valueT)
 			for i := range sd.fields {
 				f := &sd.fields[i]
-				if !fieldEqual(f.dataType,
-					unsafe.Add(X.value, f.offset), unsafe.Add(otherValue, f.offset)) {
+				if f.name == "_" {
+					continue
+				}
+				if !fieldEqualRoot(f.dataType,
+					unsafe.Add(X.value, f.offset), unsafe.Add(otherValue, f.offset), X.valueT) {
 					return false
 				}
 			}
 			return true
 		case Map, Slice, kindFunc:
-			panic("runtime error: comparing uncomparable type")
+			panic(errorString("comparing uncomparable type " + runtimeTypeName(X.valueT)))
 		}
 	}
 	return false
@@ -133,6 +139,10 @@ func interfaceCompareTo(X _interface, otherType *_type, otherValue unsafe.Pointe
 // sit inside an enclosing array or struct rather than the interface's value
 // slot.
 func fieldEqual(T *_type, a, b unsafe.Pointer) bool {
+	return fieldEqualRoot(T, a, b, T)
+}
+
+func fieldEqualRoot(T *_type, a, b unsafe.Pointer, rootT *_type) bool {
 	switch T.kind {
 	case Bool:
 		return *(*bool)(a) == *(*bool)(b)
@@ -181,8 +191,8 @@ func fieldEqual(T *_type, a, b unsafe.Pointer) bool {
 		elemSize := ad.elementType.size
 		for i := uintptr(0); i < uintptr(ad.length); i++ {
 			off := i * elemSize
-			if !fieldEqual(ad.elementType,
-				unsafe.Add(a, off), unsafe.Add(b, off)) {
+			if !fieldEqualRoot(ad.elementType,
+				unsafe.Add(a, off), unsafe.Add(b, off), rootT) {
 				return false
 			}
 		}
@@ -191,14 +201,17 @@ func fieldEqual(T *_type, a, b unsafe.Pointer) bool {
 		sd := structTypeData(T)
 		for i := range sd.fields {
 			f := &sd.fields[i]
-			if !fieldEqual(f.dataType,
-				unsafe.Add(a, f.offset), unsafe.Add(b, f.offset)) {
+			if f.name == "_" {
+				continue
+			}
+			if !fieldEqualRoot(f.dataType,
+				unsafe.Add(a, f.offset), unsafe.Add(b, f.offset), rootT) {
 				return false
 			}
 		}
 		return true
 	case Map, Slice, kindFunc:
-		panic("runtime error: comparing uncomparable type")
+		panic(errorString("comparing uncomparable type " + runtimeTypeName(rootT)))
 	}
 	return false
 }
@@ -219,8 +232,12 @@ func structTypeData(T *_type) *_structTypeData {
 
 func interfaceLookUp(i _interface, id uint32) (receiver, result unsafe.Pointer) {
 	T := i.valueT
+	if T == nil {
+		panicmem()
+	}
 
-	if T.kind == Pointer {
+	isPtr := T.kind == Pointer
+	if isPtr {
 		T = (*_type)(T.data)
 	}
 
@@ -228,13 +245,9 @@ func interfaceLookUp(i _interface, id uint32) (receiver, result unsafe.Pointer) 
 
 	for _, method := range elementType.methods {
 		if method.id == id {
-			// The receiver is passed as a pointer to the receiver value
-			// (the call loads it for a value method):
-			//   - the interface holds *T: the value slot is the pointer
-			//     itself, which points at the T a value method needs, and
-			//     is the receiver a pointer method needs;
-			//   - the interface holds T: the value slot points at the boxed
-			//     T, which serves both value and pointer methods.
+			if isPtr && i.value == nil && method.signature != nil && method.signature.receiverType != nil && method.signature.receiverType.kind != Pointer {
+				panicmem()
+			}
 			receiver = i.value
 
 			return receiver, method.funcPtr
@@ -277,8 +290,27 @@ func interfaceMethods(T *_type) []*_interfaceMethodData {
 	return *(*[]*_interfaceMethodData)(T.data)
 }
 
+func shortMethodName(s string) string {
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i] == '.' {
+			return s[i+1:]
+		}
+	}
+	return s
+}
+
 func interfaceIsAssignable(src *_type, dest *_type) error {
-	// Fast path: empty interface (`any`) accepts anything.
+	// A nil interface value never satisfies any type assertion, not even `any`.
+	if src == nil {
+		return &TypeAssertError{
+			interfaceType: nil,
+			concrete:      nil,
+			asserted:      dest,
+			missingMethod: "",
+		}
+	}
+
+	// Fast path: empty interface (`any`) accepts any non-nil dynamic type.
 	if dest.kind == Interface {
 		if len(interfaceMethods(dest)) == 0 {
 			return nil
@@ -292,36 +324,10 @@ func interfaceIsAssignable(src *_type, dest *_type) error {
 		srcForName = (*_type)(src.data)
 	}
 
-	if len(srcForName.name) > 0 && srcForName.kind != Interface && dest.kind == Interface {
-		// Concrete named source against an interface destination: the
-		// destination interface's methods must all be defined on the
-		// source named type.
-		srcMethods := ((*_namedTypeData)(srcForName.data)).methods
-		destMethods := interfaceMethods(dest)
-		for i := range destMethods {
-			found := false
-			for j := range srcMethods {
-				if destMethods[i].id == srcMethods[j].id {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return &TypeAssertError{
-					interfaceType: nil,
-					concrete:      src,
-					asserted:      dest,
-					missingMethod: "",
-				}
-			}
-		}
-	} else if (src.kind == Interface || (src.kind == Pointer && srcForName.kind == Interface)) && dest.kind == Interface {
+	if src.kind == Interface && dest.kind == Interface {
 		// Interface→interface assertion: every destination method must
 		// be present in the source interface's method set.
 		srcMethods := interfaceMethods(src)
-		if src.kind == Pointer {
-			srcMethods = interfaceMethods(srcForName)
-		}
 		destMethods := interfaceMethods(dest)
 		for i := range destMethods {
 			found := false
@@ -336,11 +342,38 @@ func interfaceIsAssignable(src *_type, dest *_type) error {
 					interfaceType: src,
 					concrete:      nil,
 					asserted:      dest,
-					missingMethod: "",
+					missingMethod: shortMethodName(destMethods[i].name),
 				}
 			}
 		}
-	} else if src != dest {
+	} else if dest.kind == Interface {
+		// Concrete source (named or unnamed) against a non-empty interface destination.
+		var srcMethods []*_funcData
+		if !(src.kind == Pointer && srcForName.kind == Interface) && len(srcForName.name) > 0 && srcForName.kind != Interface && srcForName.data != nil {
+			srcMethods = ((*_namedTypeData)(srcForName.data)).methods
+		}
+		destMethods := interfaceMethods(dest)
+		for i := range destMethods {
+			found := false
+			for j := range srcMethods {
+				if src.kind != Pointer && srcMethods[j].signature != nil && srcMethods[j].signature.receiverType != nil && srcMethods[j].signature.receiverType.kind == Pointer {
+					continue
+				}
+				if destMethods[i].id == srcMethods[j].id {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return &TypeAssertError{
+					interfaceType: nil,
+					concrete:      src,
+					asserted:      dest,
+					missingMethod: shortMethodName(destMethods[i].name),
+				}
+			}
+		}
+	} else if !runtimeTypesEqual(src, dest) {
 		return &TypeAssertError{
 			interfaceType: nil,
 			concrete:      src,
@@ -349,4 +382,100 @@ func interfaceIsAssignable(src *_type, dest *_type) error {
 		}
 	}
 	return nil
+}
+
+func runtimeTypesEqual(a, b *_type) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if (a.name == "runtime._func" && b.kind == kindFunc && len(b.name) == 0) ||
+		(b.name == "runtime._func" && a.kind == kindFunc && len(a.name) == 0) {
+		return true
+	}
+	if len(a.name) > 0 || len(b.name) > 0 {
+		return len(a.name) > 0 && a.name == b.name && a.kind == b.kind
+	}
+	if a.kind != b.kind {
+		return false
+	}
+	switch a.kind {
+	case Bool, Int, Int8, Int16, Int32, Int64,
+		Uint, Uint8, Uint16, Uint32, Uint64, Uintptr,
+		Float32, Float64, Complex64, Complex128, String, UnsafePointer:
+		return true
+	case Pointer, Slice:
+		return runtimeTypesEqual((*_type)(a.data), (*_type)(b.data))
+	case Array:
+		aa := (*_arrayTypeData)(a.data)
+		ba := (*_arrayTypeData)(b.data)
+		return aa.length == ba.length && runtimeTypesEqual(aa.elementType, ba.elementType)
+	case Map:
+		am := (*_mapTypeData)(a.data)
+		bm := (*_mapTypeData)(b.data)
+		return runtimeTypesEqual(am.keyType, bm.keyType) && runtimeTypesEqual(am.elementType, bm.elementType)
+	case Chan:
+		ac := (*_channelTypeData)(a.data)
+		bc := (*_channelTypeData)(b.data)
+		return ac.direction == bc.direction && runtimeTypesEqual(ac.elementType, bc.elementType)
+	case kindFunc:
+		as := (*_signatureTypeData)(a.data)
+		bs := (*_signatureTypeData)(b.data)
+		if as == nil || bs == nil {
+			return as == bs
+		}
+		if len(as.parameterTypes) != len(bs.parameterTypes) || len(as.returnTypes) != len(bs.returnTypes) {
+			return false
+		}
+		for i := range as.parameterTypes {
+			if !runtimeTypesEqual(as.parameterTypes[i], bs.parameterTypes[i]) {
+				return false
+			}
+		}
+		for i := range as.returnTypes {
+			if !runtimeTypesEqual(as.returnTypes[i], bs.returnTypes[i]) {
+				return false
+			}
+		}
+		return true
+	case Struct:
+		as := (*_structTypeData)(a.data)
+		bs := (*_structTypeData)(b.data)
+		if as == nil || bs == nil {
+			return as == bs
+		}
+		if len(as.fields) != len(bs.fields) {
+			return false
+		}
+		for i := range as.fields {
+			af := as.fields[i]
+			bf := bs.fields[i]
+			if af.name != bf.name || af.tag != bf.tag || !runtimeTypesEqual(af.dataType, bf.dataType) {
+				return false
+			}
+		}
+		return true
+	case Interface:
+		am := interfaceMethods(a)
+		bm := interfaceMethods(b)
+		if len(am) != len(bm) {
+			return false
+		}
+		for i := range am {
+			found := false
+			for j := range bm {
+				if am[i].id == bm[j].id {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }

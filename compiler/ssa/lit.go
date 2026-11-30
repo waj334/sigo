@@ -287,9 +287,11 @@ func (b *Builder) emitStructLiteral(ctx context.Context, expr *ast.CompositeLit,
 			// Get the struct field information by index.
 			field := structType.Field(i)
 			elementValue := b.emitLiteralElement(ctx, e, field.Type())
-			insertOp := goir.NewInsertOperation(b.ctx, uint64(i), elementValue, value, structT, elementLoc)
-			appendOperation(ctx, insertOp)
-			value = resultOf(insertOp).AsValue()
+			if field.Name() != "_" {
+				insertOp := goir.NewInsertOperation(b.ctx, uint64(i), elementValue, value, structT, elementLoc)
+				appendOperation(ctx, insertOp)
+				value = resultOf(insertOp).AsValue()
+			}
 		}
 	}
 
@@ -392,10 +394,15 @@ func (b *Builder) emitFuncLiteral(ctx context.Context, expr *ast.FuncLit, setup 
 	signature := types.NewSignatureType(nil, recvTypeParams, typeParams, types.NewTuple(params...), types.NewTuple(results...), originalSignature.Variadic())
 	T := b.GetType(ctx, signature).(goir.FunctionType)
 
+	anonSym := fmt.Sprintf("anon_func_%s", b.locationHashString(expr.Pos()))
+	if enclosingData != nil && len(enclosingData.typeMap) > 0 {
+		anonSym = fmt.Sprintf("%s$%s", enclosingData.linkname, anonSym)
+	}
+
 	// Create the function data for the anonymous function.
 	anonData := &funcData{
-		symbol:    fmt.Sprintf("anon_func_%s", b.locationHashString(expr.Pos())),
-		linkname:  fmt.Sprintf("anon_func_%s", b.locationHashString(expr.Pos())),
+		symbol:    anonSym,
+		linkname:  anonSym,
 		funcType:  expr.Type,
 		mlirType:  T,
 		signature: signature,

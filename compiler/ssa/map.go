@@ -11,6 +11,7 @@ import (
 )
 
 func (b *Builder) emitMapRange(ctx context.Context, stmt *ast.RangeStmt) {
+	stmtLabel, ctx := consumePendingStmtLabel(ctx)
 	location := b.location(ctx, stmt.Pos())
 	endLocation := b.location(ctx, stmt.End())
 	tokLocation := b.location(ctx, stmt.TokPos)
@@ -18,11 +19,6 @@ func (b *Builder) emitMapRange(ctx context.Context, stmt *ast.RangeStmt) {
 	mapType := b.rangeOperandType(ctx, stmt).(*types.Map)
 	keyT := b.GetStoredType(ctx, mapType.Key())
 	elementT := b.GetStoredType(ctx, mapType.Elem())
-
-	// NOTE: The element variable can be omitted from the range statement. There is no need to even consider the element
-	//       value if no identifier to hold it is specified.
-	keyVar := b.valueOf(ctx, stmt.Key)
-	elementVar := b.valueOf(ctx, stmt.Value)
 
 	// Create the exit block where execution will continue following the range statement.
 	exitBlock := mlir.NewBlock(nil, nil)
@@ -60,37 +56,45 @@ func (b *Builder) emitMapRange(ctx context.Context, stmt *ast.RangeStmt) {
 
 		// Set the predecessor block to the post loop iteration block where any continue statement will branch to.
 		ctx = newContextWithPredecessorBlock(ctx, rangeBlock, nil)
+		ctx = newContextWithLabeledTarget(ctx, stmtLabel, blockWithArgs{exitBlock, nil}, blockWithArgs{rangeBlock, nil})
 
-		if stmt.Tok == token.DEFINE {
-			ident := stmt.Key.(*ast.Ident)
-			if identIsValid(ident) {
-				// A copy should be emitted into this block. Heap escape analysis should handle converting the stack
-				// allocation to a heap allocation in the event that the loop variable escapes the current scope.
-				copyAddr := b.emitNamedAlloca(ctx, ident.Name, keyT, mapType.Key(), b.location(ctx, stmt.Key.Pos()))
-				keyVar = b.NewTempValue(copyAddr)
-				b.setAddr(ctx, ident, keyVar)
+		if stmt.Tok == token.ASSIGN {
+			b.emitRangeAssign(ctx, stmt, keyValue, mapType.Key(), true, func() mlir.ValueLike {
+				return elementValue
+			}, mapType.Elem())
+		} else {
+			var keyVar, elementVar Value
+			if stmt.Tok == token.DEFINE && stmt.Key != nil {
+				ident := stmt.Key.(*ast.Ident)
+				if identIsValid(ident) {
+					// A copy should be emitted into this block. Heap escape analysis should handle converting the stack
+					// allocation to a heap allocation in the event that the loop variable escapes the current scope.
+					copyAddr := b.emitNamedAlloca(ctx, ident.Name, keyT, mapType.Key(), b.location(ctx, stmt.Key.Pos()))
+					keyVar = b.NewTempValue(copyAddr)
+					b.setAddr(ctx, ident, keyVar)
+				}
 			}
-		}
 
-		if stmt.Tok == token.DEFINE && stmt.Value != nil {
-			ident := stmt.Value.(*ast.Ident)
-			if identIsValid(ident) {
-				// A copy should be emitted into this block. Heap escape analysis should handle converting the stack
-				// allocation to a heap allocation in the event that the loop variable escapes the current scope.
-				copyAddr := b.emitNamedAlloca(ctx, ident.Name, elementT, mapType.Elem(), b.location(ctx, stmt.Value.Pos()))
-				elementVar = b.NewTempValue(copyAddr)
-				b.setAddr(ctx, ident, elementVar)
+			if stmt.Tok == token.DEFINE && stmt.Value != nil {
+				ident := stmt.Value.(*ast.Ident)
+				if identIsValid(ident) {
+					// A copy should be emitted into this block. Heap escape analysis should handle converting the stack
+					// allocation to a heap allocation in the event that the loop variable escapes the current scope.
+					copyAddr := b.emitNamedAlloca(ctx, ident.Name, elementT, mapType.Elem(), b.location(ctx, stmt.Value.Pos()))
+					elementVar = b.NewTempValue(copyAddr)
+					b.setAddr(ctx, ident, elementVar)
+				}
 			}
-		}
 
-		// Store the loop variable values before executing the loop body.
-		if keyVar != nil {
-			keyVar.Store(ctx, keyValue, tokLocation)
-		}
+			// Store the loop variable values before executing the loop body.
+			if keyVar != nil {
+				keyVar.Store(ctx, keyValue, tokLocation)
+			}
 
-		if elementVar != nil {
-			// Store it at the element variable address.
-			elementVar.Store(ctx, elementValue, tokLocation)
+			if elementVar != nil {
+				// Store it at the element variable address.
+				elementVar.Store(ctx, elementValue, tokLocation)
+			}
 		}
 
 		// Emit the loop body

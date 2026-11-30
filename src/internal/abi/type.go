@@ -49,6 +49,46 @@ type Type struct {
 
 func (t *Type) Kind() Kind    { return t.Kind_ }
 func (t *Type) Size() uintptr { return t.Size_ }
+func (t *Type) Name() string  { return t.Name_ }
+
+// _namedTypeData mirrors runtime._namedTypeData.
+type _namedTypeData struct {
+	underlyingType *Type
+	methods        []unsafe.Pointer
+}
+
+// Underlying returns the underlying unnamed *Type if t is a named type,
+// or t itself if unnamed.
+func (t *Type) Underlying() *Type {
+	if len(t.Name_) > 0 && t.Data != nil {
+		return (*_namedTypeData)(t.Data).underlyingType
+	}
+	return t
+}
+
+// Elem returns the element type for Pointer, Slice, Array, Chan, or Map types.
+func (t *Type) Elem() *Type {
+	u := t.Underlying()
+	if u == nil || u.Data == nil {
+		return nil
+	}
+	switch u.Kind_ {
+	case Pointer, Slice:
+		return (*Type)(u.Data)
+	case Array:
+		return (*_arrayTypeData)(u.Data).elementType
+	case Map:
+		return (*_mapTypeData)(u.Data).elementType
+	case Chan:
+		return (*_chanTypeData)(u.Data).elementType
+	}
+	return nil
+}
+
+type _chanTypeData struct {
+	elementType *Type
+	direction   uint8
+}
 
 // FieldAlign returns the alignment in bytes for a value of this type
 // when used as a struct field.
@@ -91,7 +131,7 @@ func TypeFor[T any]() *Type {
 
 // _arrayTypeData mirrors runtime._arrayTypeData.
 type _arrayTypeData struct {
-	length      uint16
+	length      uintptr
 	elementType *Type
 }
 
@@ -103,7 +143,8 @@ type ArrayType struct {
 
 // ArrayType returns the array-specific type information.
 func (t *Type) ArrayType() *ArrayType {
-	d := (*_arrayTypeData)(t.Data)
+	u := t.Underlying()
+	d := (*_arrayTypeData)(u.Data)
 	return &ArrayType{
 		Elem: d.elementType,
 		Len:  uintptr(d.length),
@@ -117,6 +158,7 @@ type _structFieldData struct {
 	dataType *Type
 	tag      string
 	offset   uintptr
+	name     string
 }
 
 // _structTypeData mirrors runtime._structTypeData.
@@ -126,8 +168,11 @@ type _structTypeData struct {
 
 // StructField describes a single struct field.
 type StructField struct {
-	Typ    *Type
-	Offset uintptr
+	Name     string
+	Tag      string
+	Typ      *Type
+	Offset   uintptr
+	Embedded bool
 }
 
 // StructType holds struct type metadata.
@@ -137,15 +182,202 @@ type StructType struct {
 
 // StructType returns the struct-specific type information.
 func (t *Type) StructType() *StructType {
-	d := (*_structTypeData)(t.Data)
+	u := t.Underlying()
+	if u.Data == nil {
+		return &StructType{}
+	}
+	d := (*_structTypeData)(u.Data)
 	fields := make([]StructField, len(d.fields))
 	for i := range d.fields {
+		tag := d.fields[i].tag
+		embedded := false
+		if len(tag) > 0 && (tag[0] == 0 || tag[0] == 1) {
+			embedded = true
+			tag = tag[1:]
+		}
+		if len(tag) > 0 && tag[0] == 2 {
+			end := 1
+			for end < len(tag) && tag[end] != 2 {
+				end++
+			}
+			if end < len(tag) {
+				tag = tag[end+1:]
+			}
+		}
 		fields[i] = StructField{
-			Typ:    d.fields[i].dataType,
-			Offset: d.fields[i].offset,
+			Name:     d.fields[i].name,
+			Tag:      tag,
+			Typ:      d.fields[i].dataType,
+			Offset:   d.fields[i].offset,
+			Embedded: embedded,
 		}
 	}
 	return &StructType{Fields: fields}
+}
+
+// ---------- Chan ----------
+
+// ChanType holds channel type metadata.
+type ChanType struct {
+	Elem *Type
+	Dir  uint8
+}
+
+// ChanType returns the channel-specific type information.
+func (t *Type) ChanType() *ChanType {
+	u := t.Underlying()
+	if u == nil || u.Data == nil {
+		return &ChanType{}
+	}
+	d := (*_chanTypeData)(u.Data)
+	return &ChanType{
+		Elem: d.elementType,
+		Dir:  d.direction,
+	}
+}
+
+// ---------- Func & Interface ----------
+
+type _signatureTypeData struct {
+	receiverType   *Type
+	parameterTypes []*Type
+	returnTypes    []*Type
+}
+
+// FuncType holds function signature metadata.
+type FuncType struct {
+	Recv *Type
+	In   []*Type
+	Out  []*Type
+}
+
+// FuncType returns the function-specific type information.
+func (t *Type) FuncType() *FuncType {
+	u := t.Underlying()
+	if u == nil || u.Data == nil {
+		return &FuncType{}
+	}
+	d := (*_signatureTypeData)(u.Data)
+	return &FuncType{
+		Recv: d.receiverType,
+		In:   d.parameterTypes,
+		Out:  d.returnTypes,
+	}
+}
+
+type _funcData struct {
+	id        uint32
+	funcPtr   unsafe.Pointer
+	signature *_signatureTypeData
+	name      string
+}
+
+type _namedTypeDataFull struct {
+	underlyingType *Type
+	methods        []*_funcData
+}
+
+// Method describes a concrete method on a named type.
+type Method struct {
+	ID       uint32
+	Name     string
+	PkgPath  string
+	Exported bool
+	FuncPtr  unsafe.Pointer
+	Sig      FuncType
+}
+
+func splitMethodId(raw string) (name, pkgPath string, exported bool) {
+	if len(raw) == 0 {
+		return "", "", false
+	}
+	for i := len(raw) - 1; i >= 0; i-- {
+		if raw[i] == '.' {
+			return raw[i+1:], raw[:i], false
+		}
+	}
+	return raw, "", true
+}
+
+// Methods returns the concrete methods attached to a named type (or pointer to named type).
+func (t *Type) Methods() []Method {
+	base := t
+	if base.Kind_ == Pointer && base.Data != nil {
+		base = (*Type)(base.Data)
+	}
+	if len(base.Name_) == 0 || base.Data == nil {
+		return nil
+	}
+	nd := (*_namedTypeDataFull)(base.Data)
+	out := make([]Method, len(nd.methods))
+	for i, m := range nd.methods {
+		var sig FuncType
+		if m.signature != nil {
+			sig = FuncType{
+				Recv: m.signature.receiverType,
+				In:   m.signature.parameterTypes,
+				Out:  m.signature.returnTypes,
+			}
+		}
+		name, pkgPath, exported := splitMethodId(m.name)
+		out[i] = Method{
+			ID:       m.id,
+			Name:     name,
+			PkgPath:  pkgPath,
+			Exported: exported,
+			FuncPtr:  m.funcPtr,
+			Sig:      sig,
+		}
+	}
+	return out
+}
+
+type _interfaceMethodData struct {
+	id        uint32
+	signature *_signatureTypeData
+	name      string
+}
+
+type _interfaceData struct {
+	methods []*_interfaceMethodData
+}
+
+// InterfaceMethod describes a method in an interface type.
+type InterfaceMethod struct {
+	ID       uint32
+	Name     string
+	PkgPath  string
+	Exported bool
+	Sig      FuncType
+}
+
+// InterfaceMethods returns the method set of an interface type.
+func (t *Type) InterfaceMethods() []InterfaceMethod {
+	u := t.Underlying()
+	if u == nil || u.Data == nil {
+		return nil
+	}
+	d := (*_interfaceData)(u.Data)
+	out := make([]InterfaceMethod, len(d.methods))
+	for i, m := range d.methods {
+		var sig FuncType
+		if m.signature != nil {
+			sig = FuncType{
+				Recv: m.signature.receiverType,
+				In:   m.signature.parameterTypes,
+				Out:  m.signature.returnTypes,
+			}
+		}
+		name, pkgPath, exported := splitMethodId(m.name)
+		out[i] = InterfaceMethod{
+			ID:       m.id,
+			Name:     name,
+			PkgPath:  pkgPath,
+			Exported: exported,
+			Sig:      sig,
+		}
+	}
+	return out
 }
 
 // ---------- Map ----------
@@ -165,7 +397,8 @@ type MapType struct {
 
 // MapType returns the map-specific type information.
 func (t *Type) MapType() *MapType {
-	d := (*_mapTypeData)(t.Data)
+	u := t.Underlying()
+	d := (*_mapTypeData)(u.Data)
 	return &MapType{
 		Key:    d.keyType,
 		Elem:   d.elementType,

@@ -12,6 +12,7 @@ import (
 )
 
 func (b *Builder) emitSelectStatement(ctx context.Context, stmt *ast.SelectStmt) {
+	stmtLabel, ctx := consumePendingStmtLabel(ctx)
 	bodyBlocks := make([]mlir.Block, 0, len(stmt.Body.List))
 	chans := make([]mlir.ValueLike, 0, len(stmt.Body.List))
 	isSend := make([]bool, 0, len(stmt.Body.List))
@@ -22,69 +23,127 @@ func (b *Builder) emitSelectStatement(ctx context.Context, stmt *ast.SelectStmt)
 	// Create the successor block for this statement.
 	successor := mlir.NewBlock(nil, nil)
 
-	// Create the clause blocks.
-	for _, clause := range stmt.Body.List {
-		clause := clause.(*ast.CommClause)
-		var block mlir.Block
+	type preparedClause struct {
+		clause   *ast.CommClause
+		block    mlir.Block
+		chanType *types.Chan
+		chVal    mlir.Value
+		sendVal  mlir.ValueLike
+		recvExpr *ast.UnaryExpr
+	}
+	prepared := make([]preparedClause, 0, len(stmt.Body.List))
+
+	// Evaluate all channel expressions and send RHS expressions in source order
+	// before entering the select operation, as required by the Go spec.
+	for _, c := range stmt.Body.List {
+		clause := c.(*ast.CommClause)
 		if clause.Comm == nil {
 			hasDefault = true
 			defaultBlock = mlir.NewBlock(nil, nil)
-			block = defaultBlock
-		} else {
-			// Extract the specific channel involved in the case clause.
-			var value mlir.ValueLike
-			var chanExpr ast.Expr
-			send := false
-			switch stmt := clause.Comm.(type) {
-			case *ast.AssignStmt:
-				// x := <-ch, or x := (<-ch).
-				chanExpr = ast.Unparen(stmt.Rhs[0]).(*ast.UnaryExpr).X
-				value = b.emitExpr(ctx, chanExpr)[0]
-			case *ast.ExprStmt:
-				chanExpr = ast.Unparen(stmt.X).(*ast.UnaryExpr).X
-				value = b.emitExpr(ctx, chanExpr)[0]
-			case *ast.SendStmt:
-				chanExpr = stmt.Chan
-				value = b.emitExpr(ctx, chanExpr)[0]
-				send = true
-			}
-
-			// All channel directions are identical at runtime. If the channel
-			// is directional, bitcast it to the bidirectional (SendRecv) type
-			// so the variadic channel array has a uniform element type.
-			// The same applies to named channel types.
-			_, isNamed := types.Unalias(b.typeOf(ctx, chanExpr)).(*types.Named)
-			if chanT, ok := b.typeOf(ctx, chanExpr).Underlying().(*types.Chan); ok && (chanT.Dir() != types.SendRecv || isNamed) {
-				sendRecvT := b.GetType(ctx, types.NewChan(types.SendRecv, chanT.Elem()))
-				value = b.bitcastTo(ctx, value, sendRecvT, b.location(ctx, chanExpr.Pos()))
-			}
-
-			chans = append(chans, value)
-			isSend = append(isSend, send)
-			block = mlir.NewBlock(nil, nil)
-			bodyBlocks = append(bodyBlocks, block)
+			prepared = append(prepared, preparedClause{
+				clause: clause,
+				block:  defaultBlock,
+			})
+			continue
 		}
 
-		// Create the body block
-		buildBlock(ctx, block, func() {
+		var chanExpr ast.Expr
+		var sendVal mlir.ValueLike
+		var recvExpr *ast.UnaryExpr
+		send := false
+
+		switch comm := clause.Comm.(type) {
+		case *ast.AssignStmt:
+			// x := <-ch, x, ok := <-ch, or x = (<-ch).
+			recvExpr = ast.Unparen(comm.Rhs[0]).(*ast.UnaryExpr)
+			chanExpr = recvExpr.X
+		case *ast.ExprStmt:
+			recvExpr = ast.Unparen(comm.X).(*ast.UnaryExpr)
+			chanExpr = recvExpr.X
+		case *ast.SendStmt:
+			chanExpr = comm.Chan
+			send = true
+		}
+
+		chanLoc := b.location(ctx, chanExpr.Pos())
+		chanType := b.chanTypeOf(ctx, chanExpr)
+		chVal := b.emitChanValue(ctx, chanExpr, chanType, chanLoc)
+
+		if send {
+			sendStmt := clause.Comm.(*ast.SendStmt)
+			valLoc := b.location(ctx, sendStmt.Value.Pos())
+			v := b.emitExpr(ctx, sendStmt.Value)[0]
+			sendVal = b.emitAssignableValue(ctx, chanType.Elem(), b.typeOf(ctx, sendStmt.Value), v, valLoc)
+		}
+
+		// All channel directions are identical at runtime. If the channel
+		// is directional, bitcast it to the bidirectional (SendRecv) type
+		// so the variadic channel array has a uniform element type.
+		selectChanVal := mlir.ValueLike(chVal)
+		if chanType.Dir() != types.SendRecv {
+			sendRecvT := b.GetType(ctx, types.NewChan(types.SendRecv, chanType.Elem()))
+			selectChanVal = b.bitcastTo(ctx, chVal, sendRecvT, chanLoc)
+		}
+
+		chans = append(chans, selectChanVal)
+		isSend = append(isSend, send)
+		block := mlir.NewBlock(nil, nil)
+		bodyBlocks = append(bodyBlocks, block)
+		prepared = append(prepared, preparedClause{
+			clause:   clause,
+			block:    block,
+			chanType: chanType,
+			chVal:    chVal,
+			sendVal:  sendVal,
+			recvExpr: recvExpr,
+		})
+	}
+
+	// Build each clause body block using the pre-evaluated channel/send values.
+	for _, pc := range prepared {
+		buildBlock(ctx, pc.block, func() {
 			// Break statements should branch to this statement's immediate successor.
 			ctx = newContextWithSuccessorBlock(ctx, successor, nil)
+			ctx = newContextWithLabeledTarget(ctx, stmtLabel, blockWithArgs{successor, nil}, blockWithArgs{})
 
-			if clause.Comm != nil {
-				// Emit the clause statement.
-				b.emitStmt(ctx, clause.Comm)
+			if pc.clause.Comm != nil {
+				switch comm := pc.clause.Comm.(type) {
+				case *ast.SendStmt:
+					op := goir.NewChanSendOp(b.ctx, pc.chVal, pc.sendVal, b.location(ctx, comm.Pos()))
+					appendOperation(ctx, op)
+				case *ast.ExprStmt:
+					elemT := b.GetStoredType(ctx, pc.chanType.Elem())
+					op := goir.NewChanRecvOp(b.ctx, b.types(elemT), pc.chVal, b.location(ctx, pc.recvExpr.Pos()))
+					appendOperation(ctx, op)
+				case *ast.AssignStmt:
+					elemT := b.GetStoredType(ctx, pc.chanType.Elem())
+					var resultT []mlir.TypeLike
+					var rhsTypes []types.Type
+					if tupleT, ok := b.typeOf(ctx, comm.Rhs[0]).(*types.Tuple); ok {
+						resultT = b.types(elemT, b.i1)
+						for i := 0; i < tupleT.Len(); i++ {
+							rhsTypes = append(rhsTypes, tupleT.At(i).Type())
+						}
+					} else {
+						resultT = b.types(elemT)
+						rhsTypes = []types.Type{b.typeOf(ctx, comm.Rhs[0])}
+					}
+					op := goir.NewChanRecvOp(b.ctx, resultT, pc.chVal, b.location(ctx, pc.recvExpr.Pos()))
+					appendOperation(ctx, op)
+					b.emitAssignValues(ctx, comm, resultsOf(op), rhsTypes)
+				}
 			}
 
 			// Emit the body block statements.
-			b.emitStatements(ctx, clause.Body)
+			b.emitStatements(ctx, pc.clause.Body)
 
 			if !blockHasTerminator(currentBlock(ctx)) {
 				// Branch to the successor block.
-				brOp := goir.NewBranchOperation(b.ctx, successor, nil, b.location(ctx, clause.End()))
+				brOp := goir.NewBranchOperation(b.ctx, successor, nil, b.location(ctx, pc.clause.End()))
 				appendOperation(ctx, brOp)
 			}
 		})
-		appendBlock(ctx, block)
+		appendBlock(ctx, pc.block)
 	}
 
 	sendArr := mlir.NewDenseBoolArrayAttr(b.ctx, isSend)
@@ -152,6 +211,7 @@ func (b *Builder) emitSendStatement(ctx context.Context, stmt *ast.SendStmt) {
 }
 
 func (b *Builder) emitChanRange(ctx context.Context, stmt *ast.RangeStmt) {
+	stmtLabel, ctx := consumePendingStmtLabel(ctx)
 	location := b.location(ctx, stmt.Pos())
 	endLocation := b.location(ctx, stmt.End())
 	tokLocation := b.location(ctx, stmt.TokPos)
@@ -171,10 +231,6 @@ func (b *Builder) emitChanRange(ctx context.Context, stmt *ast.RangeStmt) {
 
 	// Evaluate the chan value that will be iterated over.
 	X := b.emitExpr(ctx, stmt.X)[0]
-
-	// A channel range has at most one iteration variable, in the key
-	// position: for v := range ch.
-	elementVar := b.valueOf(ctx, stmt.Key)
 
 	// Branch to the condition block from the current block.
 	brOp := goir.NewBranchOperation(b.ctx, rangeBlock, nil, location)
@@ -196,21 +252,20 @@ func (b *Builder) emitChanRange(ctx context.Context, stmt *ast.RangeStmt) {
 
 		// Any continue statement should branch to the condition block.
 		ctx = newContextWithPredecessorBlock(ctx, rangeBlock, nil)
+		ctx = newContextWithLabeledTarget(ctx, stmtLabel, blockWithArgs{exitBlock, nil}, blockWithArgs{rangeBlock, nil})
 
-		if stmt.Tok == token.DEFINE && stmt.Key != nil {
+		if stmt.Tok == token.ASSIGN {
+			b.emitRangeAssign(ctx, stmt, value, chanType.Elem(), false, nil, nil)
+		} else if stmt.Tok == token.DEFINE && stmt.Key != nil {
 			ident := stmt.Key.(*ast.Ident)
 			if identIsValid(ident) {
 				// A copy should be emitted into this block. Heap escape analysis should handle converting the stack
 				// allocation to a heap allocation in the event that the loop variable escapes the current scope.
 				copyAddr := b.emitNamedAlloca(ctx, ident.Name, elementT, chanType.Elem(), b.location(ctx, stmt.Key.Pos()))
-				elementVar = b.NewTempValue(copyAddr)
+				elementVar := b.NewTempValue(copyAddr)
 				b.setAddr(ctx, ident, elementVar)
+				elementVar.Store(ctx, value, tokLocation)
 			}
-		}
-
-		if elementVar != nil {
-			// Store it at the element variable address.
-			elementVar.Store(ctx, value, tokLocation)
 		}
 
 		// Emit the loop body.

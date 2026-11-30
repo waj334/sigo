@@ -320,14 +320,28 @@ mlir::OpFoldResult DivCOp::fold(FoldAdaptor adaptor)
     return {};
   }
   const auto& [lhs, rhs] = *result;
+  const auto a = lhs.getReal().getValue();
+  const auto b = lhs.getImag().getValue();
+  const auto c = rhs.getReal().getValue();
+  const auto d = rhs.getImag().getValue();
+  if (!a.isFinite() || !b.isFinite() || !c.isFinite() || !d.isFinite() ||
+      (c.isZero() && d.isZero()))
+  {
+    return {};
+  }
   const auto fT = lhs.getReal().getType();
   // (a+bi)/(c+di) = ((ac+bd) + (bc-ad)i) / (c^2+d^2)
-  const auto denom = rhs.getReal().getValue() * rhs.getReal().getValue()
-                   + rhs.getImag().getValue() * rhs.getImag().getValue();
-  const auto real = (lhs.getReal().getValue() * rhs.getReal().getValue()
-                   + lhs.getImag().getValue() * rhs.getImag().getValue()) / denom;
-  const auto imag = (lhs.getImag().getValue() * rhs.getReal().getValue()
-                   - lhs.getReal().getValue() * rhs.getImag().getValue()) / denom;
+  const auto denom = c * c + d * d;
+  if (!denom.isFiniteNonZero())
+  {
+    return {};
+  }
+  const auto real = (a * c + b * d) / denom;
+  const auto imag = (b * c - a * d) / denom;
+  if (!real.isFinite() || !imag.isFinite())
+  {
+    return {};
+  }
   return ComplexNumberAttr::get(
     this->getContext(), FloatAttr::get(fT, real), FloatAttr::get(fT, imag));
 }

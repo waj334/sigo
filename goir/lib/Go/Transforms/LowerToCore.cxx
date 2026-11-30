@@ -266,20 +266,28 @@ struct CmpCOpLowering : public OpConversionPattern<CmpCOp>
     auto pred = mlir::arith::CmpFPredicate::OEQ;
     if (op.getPredicate() == CmpFPredicate::ne)
     {
-      pred = mlir::arith::CmpFPredicate::ONE;
+      pred = mlir::arith::CmpFPredicate::UNE;
     }
 
     // SPEC: Complex types are comparable. Two complex values u and v are equal if both real(u) ==
-    // real(v) and
-    //       imag(u) == imag(v).
+    // real(v) and imag(u) == imag(v). They are unequal if real(u) != real(v) or imag(u) != imag(v).
     auto cmpRealOp = mlir::arith::CmpFOp::create(
       rewriter, loc, pred, realLhsOp.getResult(), realRhsOp.getResult());
     auto cmpImagOp = mlir::arith::CmpFOp::create(
       rewriter, loc, pred, imagLhsOp.getResult(), imagRhsOp.getResult());
-    auto andOp =
-      mlir::arith::AndIOp::create(rewriter, loc, cmpRealOp.getResult(), cmpImagOp.getResult());
+    mlir::Value combined;
+    if (op.getPredicate() == CmpFPredicate::ne)
+    {
+      combined =
+        mlir::arith::OrIOp::create(rewriter, loc, cmpRealOp.getResult(), cmpImagOp.getResult());
+    }
+    else
+    {
+      combined =
+        mlir::arith::AndIOp::create(rewriter, loc, cmpRealOp.getResult(), cmpImagOp.getResult());
+    }
 
-    rewriter.replaceOp(op, andOp);
+    rewriter.replaceOp(op, combined);
     return success();
   }
 };
@@ -310,7 +318,7 @@ struct CmpFOpLowering : public OpConversionPattern<CmpFOp>
         pred = mlir::arith::CmpFPredicate::OLE;
         break;
       case CmpFPredicate::ne:
-        pred = mlir::arith::CmpFPredicate::ONE;
+        pred = mlir::arith::CmpFPredicate::UNE;
         break;
     }
     rewriter.replaceOpWithNewOp<mlir::arith::CmpFOp>(op, pred, adaptor.getLhs(), adaptor.getRhs());
@@ -385,18 +393,6 @@ struct CondBrOpLowering : public OpConversionPattern<CondBranchOp>
   }
 };
 
-struct DivCOpLowering : public OpConversionPattern<DivCOp>
-{
-  using OpConversionPattern::OpConversionPattern;
-
-  mlir::LogicalResult
-  matchAndRewrite(DivCOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
-  {
-    rewriter.replaceOpWithNewOp<mlir::complex::DivOp>(op, adaptor.getLhs(), adaptor.getRhs());
-    return success();
-  }
-};
-
 struct DivFOpLowering : public OpConversionPattern<DivFOp>
 {
   using OpConversionPattern::OpConversionPattern;
@@ -405,30 +401,6 @@ struct DivFOpLowering : public OpConversionPattern<DivFOp>
   matchAndRewrite(DivFOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
   {
     rewriter.replaceOpWithNewOp<mlir::arith::DivFOp>(op, adaptor.getLhs(), adaptor.getRhs());
-    return success();
-  }
-};
-
-struct DivSIOpLowering : public OpConversionPattern<DivSIOp>
-{
-  using OpConversionPattern::OpConversionPattern;
-
-  mlir::LogicalResult
-  matchAndRewrite(DivSIOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
-  {
-    rewriter.replaceOpWithNewOp<mlir::arith::DivSIOp>(op, adaptor.getLhs(), adaptor.getRhs());
-    return success();
-  }
-};
-
-struct DivUIOpLowering : public OpConversionPattern<DivUIOp>
-{
-  using OpConversionPattern::OpConversionPattern;
-
-  mlir::LogicalResult
-  matchAndRewrite(DivUIOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
-  {
-    rewriter.replaceOpWithNewOp<mlir::arith::DivUIOp>(op, adaptor.getLhs(), adaptor.getRhs());
     return success();
   }
 };
@@ -551,30 +523,6 @@ struct RemFOpLowering : public OpConversionPattern<RemFOp>
   }
 };
 
-struct RemSIOpLowering : public OpConversionPattern<RemSIOp>
-{
-  using OpConversionPattern::OpConversionPattern;
-
-  mlir::LogicalResult
-  matchAndRewrite(RemSIOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
-  {
-    rewriter.replaceOpWithNewOp<mlir::arith::RemSIOp>(op, adaptor.getLhs(), adaptor.getRhs());
-    return success();
-  }
-};
-
-struct RemUIOpLowering : public OpConversionPattern<RemUIOp>
-{
-  using OpConversionPattern::OpConversionPattern;
-
-  mlir::LogicalResult
-  matchAndRewrite(RemUIOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
-  {
-    rewriter.replaceOpWithNewOp<mlir::arith::RemUIOp>(op, adaptor.getLhs(), adaptor.getRhs());
-    return success();
-  }
-};
-
 struct ReturnOpLowering : public OpConversionPattern<ReturnOp>
 {
   using OpConversionPattern::OpConversionPattern;
@@ -588,64 +536,6 @@ struct ReturnOpLowering : public OpConversionPattern<ReturnOp>
       return rewriter.notifyMatchFailure(op, "failed to convert return types");
     }
     rewriter.replaceOpWithNewOp<mlir::func::ReturnOp>(op, resultTypes, adaptor.getOperands());
-    return success();
-  }
-};
-
-// coerceShiftAmount ensures the shift amount (rhs) has the same integer type
-// as the value being shifted (lhs/result). Go allows different types for the
-// shift value and shift amount, but arith shift ops require matching types.
-static Value
-coerceShiftAmount(ConversionPatternRewriter& rewriter, Location loc, Value rhs, Type resultType)
-{
-  if (rhs.getType() == resultType)
-    return rhs;
-
-  const auto rhsWidth = mlir::cast<mlir::IntegerType>(rhs.getType()).getWidth();
-  const auto resultWidth = mlir::cast<mlir::IntegerType>(resultType).getWidth();
-  if (rhsWidth < resultWidth)
-    return arith::ExtUIOp::create(rewriter, loc, resultType, rhs);
-  return arith::TruncIOp::create(rewriter, loc, resultType, rhs);
-}
-
-struct ShlOpLowering : OpConversionPattern<ShlOp>
-{
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult matchAndRewrite(ShlOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter)
-    const override
-  {
-    const Type resultType = typeConverter->convertType(op.getType());
-    Value rhs = coerceShiftAmount(rewriter, op.getLoc(), adaptor.getRhs(), resultType);
-    rewriter.replaceOpWithNewOp<arith::ShLIOp>(op, resultType, adaptor.getLhs(), rhs);
-    return success();
-  }
-};
-
-struct ShrSIOpLowering : OpConversionPattern<ShrSIOp>
-{
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult matchAndRewrite(ShrSIOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter)
-    const override
-  {
-    const Type resultType = typeConverter->convertType(op.getType());
-    Value rhs = coerceShiftAmount(rewriter, op.getLoc(), adaptor.getRhs(), resultType);
-    rewriter.replaceOpWithNewOp<arith::ShRSIOp>(op, resultType, adaptor.getLhs(), rhs);
-    return success();
-  }
-};
-
-struct ShrUIOpLowering : OpConversionPattern<ShrUIOp>
-{
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult matchAndRewrite(ShrUIOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter)
-    const override
-  {
-    const Type resultType = typeConverter->convertType(op.getType());
-    Value rhs = coerceShiftAmount(rewriter, op.getLoc(), adaptor.getRhs(), resultType);
-    rewriter.replaceOpWithNewOp<mlir::arith::ShRUIOp>(op, resultType, adaptor.getLhs(), rhs);
     return success();
   }
 };
@@ -798,9 +688,13 @@ struct FuncOpLowering : public OpConversionPattern<mlir::go::FuncOp>
       attrs.push_back(attr);
     }
 
-    // Store the Go function type as a type attribute for generating metadata later.
-    attrs.emplace_back(
-      rewriter.getStringAttr("originalType"), mlir::TypeAttr::get(op.getFunctionType()));
+    // Store the Go function type as a type attribute for generating metadata later,
+    // unless the frontend already attached a more specific originalType.
+    if (!op->hasAttr("originalType"))
+    {
+      attrs.emplace_back(
+        rewriter.getStringAttr("originalType"), mlir::TypeAttr::get(op.getFunctionType()));
+    }
 
     const auto fnT =
       mlir::cast<mlir::FunctionType>(this->typeConverter->convertType(adaptor.getFunctionType()));
@@ -1193,10 +1087,7 @@ void populateGoToCoreConversionPatterns(
             transforms::core::ComplementOpLowering,
             transforms::core::CondBrOpLowering,
             transforms::core::ConstantOpLowering,
-            transforms::core::DivCOpLowering,
             transforms::core::DivFOpLowering,
-            transforms::core::DivSIOpLowering,
-            transforms::core::DivUIOpLowering,
             transforms::core::FloatExtendOpLowering,
             transforms::core::FloatToSignedIntOpLowering,
             transforms::core::FloatToUnsignedIntOpLowering,
@@ -1216,12 +1107,7 @@ void populateGoToCoreConversionPatterns(
             transforms::core::OrOpLowering,
             transforms::core::RealOpLowering,
             transforms::core::RemFOpLowering,
-            transforms::core::RemSIOpLowering,
-            transforms::core::RemUIOpLowering,
             transforms::core::ReturnOpLowering,
-            transforms::core::ShlOpLowering,
-            transforms::core::ShrSIOpLowering,
-            transforms::core::ShrUIOpLowering,
             transforms::core::SignedExtendOpLowering,
             transforms::core::SignedIntToFloatOpLowering,
             transforms::core::SubCOpLowering,

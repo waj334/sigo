@@ -414,4 +414,28 @@ def SliceToStringOp : Go_Op<"slicetostr"> {
     }];
 }
 
+//===----------------------------------------------------------------------===//
+// IntToStringOp
+//===----------------------------------------------------------------------===//
+
+def IntToStringOp : Go_Op<"inttostr"> {
+    let arguments = (ins Go_Integer:$value);
+    let results = (outs Go_String:$result);
+    let assemblyFormat = [{
+        `(` $value `:` type($value) `)` attr-dict `:` type($result)
+    }];
+}
+
+//===----------------------------------------------------------------------===//
+// SliceToArrayOp
+//===----------------------------------------------------------------------===//
+
+def SliceToArrayOp : Go_Op<"slicetoarr"> {
+    let arguments = (ins Go_Slice:$value);
+    let results = (outs AnyTypeOf<[Go_Array, Go_Pointer]>:$result);
+    let assemblyFormat = [{
+        `(` $value `:` type($value) `)` attr-dict `:` type($result)
+    }];
+}
+
 #endif // GO_OPERATIONS_CASTING_TD

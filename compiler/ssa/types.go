@@ -259,7 +259,7 @@ func (b *Builder) createInterfaceType(ctx context.Context, T *types.Interface) g
 		for i := 0; i < T.NumMethods(); i++ {
 			method := T.Method(i)
 			MT := b.createSignatureType(ctx, method.Type().(*types.Signature))
-			methodNames = append(methodNames, method.Name())
+			methodNames = append(methodNames, method.Id())
 			methods = append(methods, MT)
 		}
 
@@ -273,7 +273,7 @@ func (b *Builder) createInterfaceType(ctx context.Context, T *types.Interface) g
 		for i := 0; i < T.NumMethods(); i++ {
 			method := T.Method(i)
 			MT := b.createSignatureType(ctx, method.Type().(*types.Signature))
-			methodNames = append(methodNames, method.Name())
+			methodNames = append(methodNames, method.Id())
 			methods = append(methods, MT)
 		}
 
@@ -292,8 +292,14 @@ func (b *Builder) namedTypeIdentifier(ctx context.Context, T *types.Named) strin
 }
 
 func (b *Builder) namedTypeIdentifierImpl(ctx context.Context, T *types.Named, visited map[types.Type]bool) string {
-	identifier := qualifiedName(T.Obj().Name(), T.Obj().Pkg())
-	if T.Obj().Pkg() != nil && T.Obj().Parent() != T.Obj().Pkg().Scope() {
+	pkg := T.Obj().Pkg()
+	var identifier string
+	if pkg != nil && pkg.Name() == "main" {
+		identifier = "main." + T.Obj().Name()
+	} else {
+		identifier = qualifiedName(T.Obj().Name(), pkg)
+	}
+	if pkg != nil && T.Obj().Parent() != pkg.Scope() {
 		identifier = fmt.Sprintf("%s$local_%d", identifier, T.Obj().Pos())
 	}
 	if T.TypeArgs().Len() == 0 {
@@ -362,7 +368,7 @@ func (b *Builder) createNamedType(ctx context.Context, T *types.Named) goir.Name
 				// Directly declared — already in the entries above.
 				continue
 			}
-			trampSym := promotedTrampolineSymbol(T, sel.Obj().Name())
+			trampSym := b.promotedTrampolineSymbol(ctx, T, sel.Obj().Name())
 			entries = append(entries,
 				mlir.NewFlatSymbolRefAttr(b.ctx, trampSym))
 		}
@@ -736,9 +742,21 @@ func (b *Builder) createStructType(ctx context.Context, T *types.Struct) goir.St
 	var fieldTags []mlir.StringAttr
 	var fieldTypes []mlir.TypeLike
 	for i := 0; i < T.NumFields(); i++ {
-		fieldNames = append(fieldNames, mlir.NewStringAttr(b.ctx, T.Field(i).Name()))
-		fieldTypes = append(fieldTypes, b.getStoredTypeImpl(ctx, T.Field(i).Type()))
-		fieldTags = append(fieldTags, mlir.NewStringAttr(b.ctx, T.Tag(i)))
+		f := T.Field(i)
+		fieldNames = append(fieldNames, mlir.NewStringAttr(b.ctx, f.Name()))
+		fieldTypes = append(fieldTypes, b.getStoredTypeImpl(ctx, f.Type()))
+		tag := T.Tag(i)
+		if !f.Exported() && f.Name() != "_" && f.Pkg() != nil {
+			pkgKey := f.Pkg().Path()
+			if f.Pkg().Name() == "main" {
+				pkgKey = "main"
+			}
+			tag = "\x02" + pkgKey + "\x02" + tag
+		}
+		if f.Embedded() {
+			tag = "\x01" + tag
+		}
+		fieldTags = append(fieldTags, mlir.NewStringAttr(b.ctx, tag))
 	}
 
 	if len(identifier) > 0 {

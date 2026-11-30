@@ -1,6 +1,7 @@
 package ssa
 
 import (
+	"context"
 	"fmt"
 	"go/types"
 	"hash/fnv"
@@ -54,13 +55,20 @@ func (b *Builder) resolveSymbol(symbol string) string {
 // Both createNamedType (when populating the named type's method list) and
 // createPromotedMethodTrampoline (when emitting the trampoline body) must
 // use this same name.
-func promotedTrampolineSymbol(outerNamed *types.Named, methodName string) string {
+func (b *Builder) promotedTrampolineSymbol(ctx context.Context, outerNamed *types.Named, methodName string) string {
 	sym := fmt.Sprintf("%s_promoted_%s",
 		qualifiedName(outerNamed.Obj().Name(), outerNamed.Obj().Pkg()), methodName)
 	if outerNamed.TypeArgs().Len() > 0 {
 		h := fnv.New64a()
+		typeMap := currentTypeMap(ctx)
+		visited := make(map[types.Type]bool)
 		for i := 0; i < outerNamed.TypeArgs().Len(); i++ {
-			io.WriteString(h, outerNamed.TypeArgs().At(i).String())
+			arg := outerNamed.TypeArgs().At(i)
+			if typeMap != nil && containsTypeParam(arg) {
+				arg = resolveTypeInTypeMap(arg, typeMap)
+			}
+			arg = resolveType(ctx, arg)
+			io.WriteString(h, b.canonicalTypeKeyImpl(ctx, arg, visited))
 			h.Write([]byte{0})
 		}
 		sym += fmt.Sprintf("_%016x", h.Sum64())

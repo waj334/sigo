@@ -2,7 +2,6 @@ package ssa
 
 import (
 	"context"
-
 	"go/types"
 
 	"pkg.si-go.dev/go-mlir/mlir"
@@ -94,16 +93,10 @@ func (b *Builder) emitTypeConversion(ctx context.Context, X mlir.ValueLike, src 
 				// TODO: Need operation for this.
 				panic("unimplemented")
 			case typeHasFlags(dest, types.IsString): // Rune conversion
-				// Allocate memory to hold the rune.
-				allocOp := goir.NewAllocaOperation(b.ctx, b.ptr, srcType, 1, true, location)
-				appendOperation(ctx, allocOp)
-				b.emitStore(ctx, X, resultOf(allocOp), location)
-
-				// Create and return a string value.
-				value := b.emitStringValue(ctx, resultOf(allocOp), b.emitConstInt(ctx, 1, b.si, location), location)
-
-				// Reinterpret as !go.string type.
-				result = b.bitcastTo(ctx, value, destType, location)
+				xVal := b.bitcastTo(ctx, X, srcType, location)
+				op := goir.NewIntToStringOperation(b.ctx, xVal, destType, location)
+				appendOperation(ctx, op)
+				result = resultOf(op).AsValue()
 			case isUnsafePointer(dest):
 				op := goir.NewIntToPtrOperation(b.ctx, X, destType, location)
 				appendOperation(ctx, op)
@@ -183,7 +176,10 @@ func (b *Builder) emitTypeConversion(ctx context.Context, X mlir.ValueLike, src 
 				appendOperation(ctx, op)
 				result = resultOf(op).AsValue()
 			case typeIs[*types.Pointer](dest), typeIs[*types.Array](dest):
-				result = b.emitSliceToArray(ctx, X, srcType, dest, location)
+				xVal := b.bitcastTo(ctx, X, srcType, location)
+				op := goir.NewSliceToArrayOperation(b.ctx, xVal, destType, location)
+				appendOperation(ctx, op)
+				result = resultOf(op).AsValue()
 			default:
 				panic("unhandled")
 			}
@@ -210,33 +206,6 @@ func (b *Builder) emitTypeConversion(ctx context.Context, X mlir.ValueLike, src 
 	}
 
 	return result
-}
-
-// emitSliceToArray converts slice X to an array pointer (*[N]T) or an array
-// ([N]T). Like Go, it panics if len(X) < N; the array pointer aliases the
-// slice's backing array, and a nil slice converts to a nil pointer when N is
-// 0.
-func (b *Builder) emitSliceToArray(ctx context.Context, X mlir.ValueLike, sliceType mlir.TypeLike, dest types.Type, location mlir.LocationLike) mlir.Value {
-	var arrayType *types.Array
-	ptrDest, isPtr := baseType(dest).(*types.Pointer)
-	if isPtr {
-		arrayType = baseType(ptrDest.Elem()).(*types.Array)
-	} else {
-		arrayType = baseType(dest).(*types.Array)
-	}
-
-	// X[:N] performs the length check.
-	n := b.emitConstInt(ctx, arrayType.Len(), b.si, location)
-	sliceOp := goir.NewSliceOperation(b.ctx, X, nil, n, nil, sliceType, location)
-	appendOperation(ctx, sliceOp)
-
-	dataOp := goir.NewBuiltInCallOperation(b.ctx, "unsafe.SliceData", b.types(b.ptr), b.values(resultOf(sliceOp)), location)
-	appendOperation(ctx, dataOp)
-	arrayPtr := b.bitcastTo(ctx, resultOf(dataOp), b.GetStoredType(ctx, types.NewPointer(arrayType)), location)
-	if isPtr {
-		return b.bitcastTo(ctx, arrayPtr, b.GetStoredType(ctx, baseType(dest)), location)
-	}
-	return b.emitLoad(ctx, arrayPtr, b.GetStoredType(ctx, arrayType), location)
 }
 
 // sameRepresentation reports whether values of types a and b have the same

@@ -128,7 +128,7 @@ var (
 				} else {
 					fmt.Fprintf(os.Stderr, "Compiler error: %v\n", err)
 				}
-				return
+				os.Exit(1)
 			}
 		},
 	}

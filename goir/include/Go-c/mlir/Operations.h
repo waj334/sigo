@@ -590,6 +590,18 @@ extern "C"
     const MlirType type,
     const MlirLocation location);
 
+  MlirOperation mlirGoCreateIntToStringOperation(
+    const MlirContext context,
+    const MlirValue value,
+    const MlirType type,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateSliceToArrayOperation(
+    const MlirContext context,
+    const MlirValue value,
+    const MlirType type,
+    const MlirLocation location);
+
   //===----------------------------------------------------------------------===//
   // Function Operations
   //===----------------------------------------------------------------------===//

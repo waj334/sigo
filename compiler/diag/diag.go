@@ -223,8 +223,8 @@ func init() {
 		if c.prevTok() == token.CHAN {
 			return "syntax error: missing channel element type", true
 		}
-		if c.tok() == "newline" && c.clause() == "type" {
-			return "syntax error: unexpected newline in type declaration", true
+		if (c.tok() == "newline" || c.tok() == "EOF") && c.clause() == "type" {
+			return "syntax error: unexpected " + c.tok() + " in type declaration", true
 		}
 		return "syntax error: unexpected " + c.tok() + ", expected type", true
 	})
@@ -260,6 +260,12 @@ func init() {
 			return "goto " + m[1] + " jumps over declaration of " + name + " at " + line, true
 		}
 		return "goto " + m[1] + " jumps over declaration", true
+	})
+	add(`^(.*), but does have unexported (?:method|field) \S+\)$`, func(c *context, m []string) (string, bool) {
+		return m[1] + ")", true
+	})
+	add(`^(.*), but does have unexported \S+$`, func(c *context, m []string) (string, bool) {
+		return m[1], true
 	})
 	add(`^(.*), but does have method (\S+)\)$`, func(c *context, m []string) (string, bool) {
 		// gc names the method without "method" (but keeps "field").
@@ -377,7 +383,7 @@ func (c *context) tok() string {
 		if t.lit == ";" {
 			return "semicolon"
 		}
-		if t.lit == "\n" {
+		if t.lit == "\n" && t.off < len(c.src) {
 			return "newline"
 		}
 		return "EOF"

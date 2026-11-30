@@ -11,7 +11,6 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
-	"hash/fnv"
 	"io/fs"
 	"os"
 	"path"
@@ -23,8 +22,6 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/packages"
-	"gonum.org/v1/gonum/graph/multi"
-	"gonum.org/v1/gonum/graph/topo"
 	"pkg.si-go.dev/sigo/compiler/ssa/internal/asset"
 
 	"pkg.si-go.dev/sigo/compiler/check"
@@ -117,7 +114,6 @@ type Program struct {
 	// and function literals live here.
 	NodeStackSize map[ast.Node]uint64
 
-	packageNodes    map[*packages.Package]*packageNode
 	defaultImporter types.Importer
 }
 
@@ -130,15 +126,6 @@ func (p *Program) Import(path string) (*types.Package, error) {
 
 func (p *Program) ImportFrom(path, dir string, mode types.ImportMode) (*types.Package, error) {
 	return p.Import(path)
-}
-
-type packageNode struct {
-	pkg *packages.Package
-	id  int64
-}
-
-func (p *packageNode) ID() int64 {
-	return p.id
 }
 
 func NewProgram(config *ProgramConfig) *Program {
@@ -154,23 +141,7 @@ func NewProgram(config *ProgramConfig) *Program {
 		Symbols:         NewSymbolInfoStore(),
 		Config:          config,
 		NodeStackSize:   map[ast.Node]uint64{},
-		packageNodes:    map[*packages.Package]*packageNode{},
 		defaultImporter: importer.Default(),
-	}
-}
-
-func (p *Program) makeNode(pkg *packages.Package) *packageNode {
-	// Look up an existing node for this package.
-	if node, ok := p.packageNodes[pkg]; ok {
-		return node
-	}
-
-	// Make a new node for this package.
-	hasher := fnv.New64()
-	hasher.Write([]byte(pkg.PkgPath))
-	return &packageNode{
-		pkg: pkg,
-		id:  int64(hasher.Sum64()),
 	}
 }
 
@@ -306,40 +277,88 @@ done:
 }
 
 func (p *Program) computePackageOrder() error {
-	// Create a directed graph that will be used to sort the packaged topologically in order of dependency.
-	graph := multi.NewDirectedGraph()
-	runtimePackageNode := p.makeNode(p.Packages["runtime"])
-	for _, pkg := range p.Packages {
-		// Add graph edges.
-		pkgNode := p.makeNode(pkg)
+	// Follow Go's deterministic package initialization order: traverse imports
+	// in lexicographic order of import path and emit packages in post-order,
+	// with runtime always initialized first.
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	state := make(map[string]int, len(p.Packages))
+	order := make([]*packages.Package, 0, len(p.Packages))
 
-		// Exclude the runtime package.
-		// TODO: This might be problematic if any package runtime is dependent on has package initializers.
+	var visit func(pkg *packages.Package) error
+	visit = func(pkg *packages.Package) error {
+		if pkg == nil {
+			return nil
+		}
+		switch state[pkg.PkgPath] {
+		case visited:
+			return nil
+		case visiting:
+			return fmt.Errorf("import cycle involving package %q", pkg.PkgPath)
+		}
+		state[pkg.PkgPath] = visiting
+
 		if pkg.PkgPath != "runtime" {
-			// All other packages implicitly depend on the runtime package.
-			graph.SetLine(graph.NewLine(runtimePackageNode, pkgNode))
-
-			// Add edges to imported packages.
+			importPaths := make([]string, 0, len(pkg.Imports))
 			for _, imported := range pkg.Imports {
 				if imported.PkgPath == "C" {
 					continue
 				}
-				importedPkgNode := p.makeNode(imported)
-				graph.SetLine(graph.NewLine(importedPkgNode, pkgNode))
+				importPaths = append(importPaths, imported.PkgPath)
 			}
+			slices.Sort(importPaths)
+			for _, impPath := range importPaths {
+				if impPkg := p.Packages[impPath]; impPkg != nil {
+					if err := visit(impPkg); err != nil {
+						return err
+					}
+				}
+			}
+		}
+
+		state[pkg.PkgPath] = visited
+		order = append(order, pkg)
+		return nil
+	}
+
+	if rtPkg := p.Packages["runtime"]; rtPkg != nil {
+		if err := visit(rtPkg); err != nil {
+			return err
 		}
 	}
 
-	sorted, sortErr := topo.Sort(graph)
-	if sortErr != nil {
-		return sortErr
+	// Visit main packages first, then any remaining packages, each sorted
+	// lexicographically by package path.
+	mainPaths := make([]string, 0, 1)
+	otherPaths := make([]string, 0, len(p.Packages))
+	for pkgPath, pkg := range p.Packages {
+		if pkgPath == "runtime" {
+			continue
+		}
+		if pkg.Name == "main" {
+			mainPaths = append(mainPaths, pkgPath)
+		} else {
+			otherPaths = append(otherPaths, pkgPath)
+		}
+	}
+	slices.Sort(mainPaths)
+	slices.Sort(otherPaths)
+
+	for _, pkgPath := range mainPaths {
+		if err := visit(p.Packages[pkgPath]); err != nil {
+			return err
+		}
+	}
+	for _, pkgPath := range otherPaths {
+		if err := visit(p.Packages[pkgPath]); err != nil {
+			return err
+		}
 	}
 
-	p.OrderedPackages = make([]*packages.Package, len(sorted))
-	for i, node := range sorted {
-		p.OrderedPackages[i] = node.(*packageNode).pkg
-	}
-
+	p.OrderedPackages = order
 	return nil
 }
 

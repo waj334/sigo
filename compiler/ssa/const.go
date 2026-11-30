@@ -67,7 +67,7 @@ func (b *Builder) emitConstantDecl(ctx context.Context, decl *ast.GenDecl) {
 					return mlir.NewFloatAttr(b.ctx, b.f32, float64(k))
 				case types.Float64, types.UntypedFloat:
 					k, _ := constant.Float64Val(obj.Val())
-					return mlir.NewFloatAttr(b.ctx, b.f32, k)
+					return mlir.NewFloatAttr(b.ctx, b.f64, k)
 				case types.Int, types.Int8, types.Int16, types.Int32, types.Int64, types.UntypedInt, types.UntypedRune:
 					constVal, _ := constant.Int64Val(obj.Val())
 					return b.intAttr(constVal)
@@ -90,7 +90,12 @@ func (b *Builder) emitConstantDecl(ctx context.Context, decl *ast.GenDecl) {
 					setCurrentBlock(ctx, body)
 
 					var result mlir.Value
-					if valueSpec.Values != nil {
+					if obj.Val() != nil && obj.Val().Kind() != constant.Unknown {
+						value := fromObj(obj)
+						constOp := goir.NewConstantOperation(b.ctx, value, nil, T, location)
+						appendOperation(ctx, constOp)
+						result = resultOf(constOp).AsValue()
+					} else if valueSpec.Values != nil {
 						result = b.emitExpr(ctx, valueSpec.Values[i])[0].AsValue()
 					} else if prevValues != nil && i < len(prevValues) {
 						// Carry forward the expression from the previous explicit spec.

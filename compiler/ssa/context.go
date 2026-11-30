@@ -27,7 +27,50 @@ type (
 	scopeKey             struct{}
 	rangeFuncFrameKey    struct{}
 	pendingRangeLabelKey struct{}
+	pendingStmtLabelKey  struct{}
+	labeledTargetsKey    struct{}
 )
+
+type labeledTarget struct {
+	breakTarget    blockWithArgs
+	continueTarget blockWithArgs
+}
+
+func newContextWithPendingStmtLabel(ctx context.Context, label string) context.Context {
+	return context.WithValue(ctx, pendingStmtLabelKey{}, label)
+}
+
+func consumePendingStmtLabel(ctx context.Context) (string, context.Context) {
+	if val := ctx.Value(pendingStmtLabelKey{}); val != nil {
+		if label := val.(string); label != "" {
+			return label, context.WithValue(ctx, pendingStmtLabelKey{}, "")
+		}
+	}
+	return "", ctx
+}
+
+func currentLabeledTargets(ctx context.Context) map[string]labeledTarget {
+	if val := ctx.Value(labeledTargetsKey{}); val != nil {
+		return val.(map[string]labeledTarget)
+	}
+	return nil
+}
+
+func newContextWithLabeledTarget(ctx context.Context, label string, breakTarget, continueTarget blockWithArgs) context.Context {
+	if label == "" {
+		return ctx
+	}
+	prev := currentLabeledTargets(ctx)
+	next := make(map[string]labeledTarget, len(prev)+1)
+	for k, v := range prev {
+		next[k] = v
+	}
+	next[label] = labeledTarget{
+		breakTarget:    breakTarget,
+		continueTarget: continueTarget,
+	}
+	return context.WithValue(ctx, labeledTargetsKey{}, next)
+}
 
 // newContextWithPendingRangeLabel attaches a label name that the next
 // emitted range-over-func statement should record on its frame, so that
@@ -94,7 +137,8 @@ type rangeFuncFrame struct {
 	// under the override uses this to type the result values from the
 	// user's return statement (the closure's own signature is
 	// `func(...) bool` and would give the wrong number of result types).
-	outerSig *types.Signature
+	outerSig      *types.Signature
+	outerFuncType *ast.FuncType
 
 	// label is the source-level label of the for-statement creating this
 	// frame, or "" if the for-statement is unlabeled. Used by

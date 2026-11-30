@@ -451,6 +451,14 @@ func NewSliceToStringOperation(ctx mlir.Context, value mlir.ValueLike, typ mlir.
 	return wrapOperation(C.mlirGoCreateSliceToStringOperation(unwrapContext(ctx), unwrapValue(value), unwrapType(typ), unwrapLocation(location)))
 }
 
+func NewIntToStringOperation(ctx mlir.Context, value mlir.ValueLike, typ mlir.TypeLike, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateIntToStringOperation(unwrapContext(ctx), unwrapValue(value), unwrapType(typ), unwrapLocation(location)))
+}
+
+func NewSliceToArrayOperation(ctx mlir.Context, value mlir.ValueLike, typ mlir.TypeLike, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateSliceToArrayOperation(unwrapContext(ctx), unwrapValue(value), unwrapType(typ), unwrapLocation(location)))
+}
+
 //===----------------------------------------------------------------------===//
 // Function Operations
 //===----------------------------------------------------------------------===//

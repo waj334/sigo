@@ -340,7 +340,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
 
               // Insert the length value.
               Value lengthValue = mlir::LLVM::ConstantOp::create(
-                builder, loc, builder.getI16Type(), type.getLength());
+                builder, loc, uintptrType, type.getLength());
               dataValue = mlir::LLVM::InsertValueOp::create(
                 builder, loc, dataValue, lengthValue, ArrayRef<int64_t>{ 0 });
 
@@ -445,6 +445,12 @@ mlir::LLVM::GlobalOp createTypeInfo(
                       mlir::LLVM::AddressOfOp::create(builder, loc, methodSignatureDataGlobalOp);
                     dataValue = mlir::LLVM::InsertValueOp::create(
                       builder, loc, dataValue, methodSignatureDataValue, ArrayRef<int64_t>{ 1 });
+
+                    // Insert the method name string.
+                    Value methodNameStrValue =
+                      createGoStringValue(builder, module, converter, name, loc);
+                    dataValue = mlir::LLVM::InsertValueOp::create(
+                      builder, loc, dataValue, methodNameStrValue, ArrayRef<int64_t>{ 2 });
 
                     // Yield the interface method data value.
                     mlir::LLVM::ReturnOp::create(builder, loc, dataValue);
@@ -602,6 +608,10 @@ mlir::LLVM::GlobalOp createTypeInfo(
             {
               methodName = promotedAttr.getValue();
             }
+            else if (auto methodIdAttr = funcOp->getAttrOfType<mlir::StringAttr>("methodId"))
+            {
+              methodName = methodIdAttr.getValue();
+            }
             else
             {
               methodName = funcSymbol.getValue();
@@ -621,7 +631,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
             // but value receiver methods expect the receiver passed by value.
             std::string funcPtrSymbolStr = resolvedFuncSymbol;
 
-            const bool hasValueReceiver =
+            const bool hasValueReceiver = !funcOp->hasAttr("promotedFrom") &&
               fnT.hasReceiver() && !mlir::go::isa<mlir::go::PointerType>(fnT.getReceiver());
 
             if (hasValueReceiver)
@@ -746,6 +756,12 @@ mlir::LLVM::GlobalOp createTypeInfo(
                   mlir::LLVM::AddressOfOp::create(builder, loc, signatureTypeDataGlobalOp);
                 funcDataValue = mlir::LLVM::InsertValueOp::create(
                   builder, loc, funcDataValue, signatureTypeDataValue, ArrayRef<int64_t>{ 2 });
+
+                // Insert the method name string.
+                Value methodNameStrValue =
+                  createGoStringValue(builder, module, converter, methodName, loc);
+                funcDataValue = mlir::LLVM::InsertValueOp::create(
+                  builder, loc, funcDataValue, methodNameStrValue, ArrayRef<int64_t>{ 3 });
 
                 // Yield the function data value.
                 mlir::LLVM::ReturnOp::create(builder, loc, funcDataValue);
@@ -923,6 +939,15 @@ mlir::LLVM::GlobalOp createTypeInfo(
                         mlir::LLVM::ConstantOp::create(builder, loc, uintptrType, fieldOffsets[i]);
                       fieldValue = mlir::LLVM::InsertValueOp::create(
                         builder, loc, fieldValue, offsetValue, ArrayRef<int64_t>{ 2 });
+
+                      // Insert field name string (index 3).
+                      if (name && !name.empty())
+                      {
+                        Value nameValue =
+                          createGoStringValue(builder, module, converter, name.getValue(), loc);
+                        fieldValue = mlir::LLVM::InsertValueOp::create(
+                          builder, loc, fieldValue, nameValue, ArrayRef<int64_t>{ 3 });
+                      }
 
                       values.push_back(fieldValue);
                     }

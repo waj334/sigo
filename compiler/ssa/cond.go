@@ -68,6 +68,7 @@ func (b *Builder) emitIfStatement(ctx context.Context, stmt *ast.IfStmt) {
 }
 
 func (b *Builder) emitExpressionSwitchStatement(ctx context.Context, stmt *ast.SwitchStmt) {
+	stmtLabel, ctx := consumePendingStmtLabel(ctx)
 	// Evaluate the init statement first.
 	if stmt.Init != nil {
 		b.emitStmt(ctx, stmt.Init)
@@ -210,6 +211,7 @@ func (b *Builder) emitExpressionSwitchStatement(ctx context.Context, stmt *ast.S
 
 		// Any break statement should immediately branch to the exit block.
 		ctx = newContextWithSuccessorBlock(ctx, exitBlock, nil)
+		ctx = newContextWithLabeledTarget(ctx, stmtLabel, blockWithArgs{exitBlock, nil}, blockWithArgs{})
 
 		if i+1 < len(stmt.Body.List) {
 			// Fallthrough should go the next block.
@@ -244,6 +246,7 @@ func (b *Builder) emitExpressionSwitchStatement(ctx context.Context, stmt *ast.S
 }
 
 func (b *Builder) emitForStatement(ctx context.Context, stmt *ast.ForStmt) {
+	stmtLabel, ctx := consumePendingStmtLabel(ctx)
 	// Create the loop header block where the loop condition will be evaluated.
 	headerBlock := mlir.NewBlock(nil, nil)
 
@@ -297,6 +300,7 @@ func (b *Builder) emitForStatement(ctx context.Context, stmt *ast.ForStmt) {
 
 		// The break statement should immediately branch to the exit block.
 		ctx = newContextWithSuccessorBlock(ctx, exitBlock, nil)
+		ctx = newContextWithLabeledTarget(ctx, stmtLabel, blockWithArgs{exitBlock, nil}, blockWithArgs{postIterationBlock, nil})
 
 		b.emitBlock(ctx, stmt.Body)
 		if !blockHasTerminator(currentBlock(ctx)) {
@@ -371,6 +375,7 @@ func (b *Builder) emitRangeStatement(ctx context.Context, stmt *ast.RangeStmt) {
 }
 
 func (b *Builder) emitIntRange(ctx context.Context, stmt *ast.RangeStmt) {
+	stmtLabel, ctx := consumePendingStmtLabel(ctx)
 	location := b.location(ctx, stmt.Pos())
 	endLocation := b.location(ctx, stmt.End())
 	tokLocation := b.location(ctx, stmt.TokPos)
@@ -402,10 +407,6 @@ func (b *Builder) emitIntRange(ctx context.Context, stmt *ast.RangeStmt) {
 	// Evaluate the upper limit of the range.
 	X := b.emitExpr(ctx, stmt.X)[0]
 
-	// NOTE: The value variable can be omitted from the range statement. There is no need to even consider the element
-	//       value if no identifier to hold it is specified.
-	valueVar := b.valueOf(ctx, stmt.Key)
-
 	// Branch to the condition block from the current block.
 	zeroValue := b.emitConstInt(ctx, 0, elementT, location)
 	brOp := goir.NewBranchOperation(b.ctx, condBlock, b.values(zeroValue), location)
@@ -435,22 +436,20 @@ func (b *Builder) emitIntRange(ctx context.Context, stmt *ast.RangeStmt) {
 
 		// Set the predecessor block to the post loop iteration block where any continue statement will branch to.
 		ctx = newContextWithPredecessorBlock(ctx, postIterBlock, b.values(value))
+		ctx = newContextWithLabeledTarget(ctx, stmtLabel, blockWithArgs{exitBlock, nil}, blockWithArgs{postIterBlock, b.values(value)})
 
-		if stmt.Tok == token.DEFINE {
+		if stmt.Tok == token.ASSIGN {
+			b.emitRangeAssign(ctx, stmt, value, elementType, false, nil, nil)
+		} else if stmt.Tok == token.DEFINE && stmt.Key != nil {
 			ident := stmt.Key.(*ast.Ident)
 			if identIsValid(ident) {
 				// A copy should be emitted into this block. Heap escape analysis should handle converting the stack
 				// allocation to a heap allocation in the event that the loop variable escapes the current scope.
 				copyAddr := b.emitNamedAlloca(ctx, ident.Name, elementT, elementType, b.location(ctx, stmt.Key.Pos()))
-				valueVar = b.NewTempValue(copyAddr)
+				valueVar := b.NewTempValue(copyAddr)
 				b.setAddr(ctx, ident, valueVar)
+				valueVar.Store(ctx, value, tokLocation)
 			}
-		}
-
-		// Store the loop variable values before executing the loop body.
-		if valueVar != nil {
-			// Store it at the element variable address.
-			valueVar.Store(ctx, value, tokLocation)
 		}
 
 		// Emit the loop body.
@@ -483,6 +482,7 @@ func (b *Builder) emitIntRange(ctx context.Context, stmt *ast.RangeStmt) {
 }
 
 func (b *Builder) emitTypeSwitchStatement(ctx context.Context, stmt *ast.TypeSwitchStmt) {
+	stmtLabel, ctx := consumePendingStmtLabel(ctx)
 	// Create the successor block for this statement.
 	successor := mlir.NewBlock(nil, nil)
 
@@ -571,6 +571,7 @@ func (b *Builder) emitTypeSwitchStatement(ctx context.Context, stmt *ast.TypeSwi
 			scope := currentInfo(ctx).Scopes[clause]
 			ctx := newContextWithScope(ctx, b.scopeAttr(scope, currentScope(ctx)))
 			ctx = newContextWithSuccessorBlock(ctx, successor, nil)
+			ctx = newContextWithLabeledTarget(ctx, stmtLabel, blockWithArgs{successor, nil}, blockWithArgs{})
 
 			// Emit the body block statements.
 			b.emitStatements(ctx, clause.Body)
@@ -615,6 +616,7 @@ func (b *Builder) emitTypeSwitchStatement(ctx context.Context, stmt *ast.TypeSwi
 				// Emit the operation to perform the type assertion.
 				assertedT := b.GetStoredType(ctx, caseType)
 				op := goir.NewTypeAssertOperation(b.ctx, ifaceValue, b.types(assertedT, b.i1), b.location(ctx, expr.Pos()))
+				op.SetAttributeByName("assertedType", mlir.NewTypeAttr(b.GetType(ctx, caseType)))
 				appendOperation(ctx, op)
 				condVal = resultsOf(op)[1]
 			}

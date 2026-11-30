@@ -136,7 +136,7 @@ func (b *Builder) extractCallOpArgs(ctx context.Context, expr *ast.CallExpr) cal
 						} else {
 							call.callee, _ = b.emitMethodReceiverWithIndices(ctx, Fun.X, indices, recvT, signature, location)
 						}
-						call.function = funcObj.Name()
+						call.function = funcObj.Id()
 					} else {
 						call.calleeType = calleeIsSymbol
 						call.function = qualifiedFuncName(funcObj)
@@ -393,6 +393,11 @@ func (b *Builder) extractCallOpArgs(ctx context.Context, expr *ast.CallExpr) cal
 
 				if decl != nil {
 					data = b.addFunctionDecl(ctx, decl)
+					if data == nil {
+						b.funcDeclDataMutex.RLock()
+						data = b.genericFuncs[call.function]
+						b.funcDeclDataMutex.RUnlock()
+					}
 				}
 			}
 
@@ -574,6 +579,9 @@ func (b *Builder) emitCallArgs(ctx context.Context, signature *types.Signature, 
 func (b *Builder) emitGoStatement(ctx context.Context, stmt *ast.GoStmt) {
 	location := b.location(ctx, stmt.Pos())
 	if currentInfo(ctx).Types[stmt.Call.Fun].IsBuiltin() {
+		if ident, ok := ast.Unparen(stmt.Call.Fun).(*ast.Ident); ok && ident.Name == "recover" {
+			return
+		}
 		// go println(x), go panic(v), ...
 		fn, sigAttr := b.emitBuiltinClosure(ctx, stmt.Call, location)
 		appendOperation(ctx, goir.NewGoOperation3(b.ctx, sigAttr, fn, nil, location))
@@ -648,6 +656,9 @@ func (b *Builder) emitGoStatement(ctx context.Context, stmt *ast.GoStmt) {
 func (b *Builder) emitDeferStatement(ctx context.Context, stmt *ast.DeferStmt) {
 	location := b.location(ctx, stmt.Pos())
 	if currentInfo(ctx).Types[stmt.Call.Fun].IsBuiltin() {
+		if ident, ok := ast.Unparen(stmt.Call.Fun).(*ast.Ident); ok && ident.Name == "recover" {
+			return
+		}
 		// defer close(ch), defer println(x), ...
 		fn, sigAttr := b.emitBuiltinClosure(ctx, stmt.Call, location)
 		appendOperation(ctx, goir.NewDeferOperation3(b.ctx, sigAttr, fn, nil, location))
@@ -766,8 +777,19 @@ func (b *Builder) createInterfaceCallWrapper2(ctx context.Context, symbol string
 
 	// Look up the thunk in the symbol table first.
 	if _, ok := b.thunks[symbol]; !ok {
-		// Prepend the interface type to the beginning of the argument pack type list.
-		argTypes = append([]types.Type{iface}, argTypes...)
+		resolveT := func(t types.Type) types.Type {
+			if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(t) {
+				t = resolveTypeInTypeMap(t, tm)
+			}
+			return resolveType(ctx, t)
+		}
+		iface = resolveT(iface)
+		resolvedArgs := make([]types.Type, 0, len(argTypes)+1)
+		resolvedArgs = append(resolvedArgs, iface)
+		for _, at := range argTypes {
+			resolvedArgs = append(resolvedArgs, resolveT(at))
+		}
+		argTypes = resolvedArgs
 		vars := make([]*types.Var, len(argTypes))
 		for i := range argTypes {
 			vars[i] = types.NewVar(token.NoPos, nil, fmt.Sprintf("arg$%d", i), argTypes[i])
@@ -783,7 +805,7 @@ func (b *Builder) createInterfaceCallWrapper2(ctx context.Context, symbol string
 		paramTypes := []mlir.TypeLike{argPackPtrType}
 		paramVars := []*types.Var{types.NewVar(token.NoPos, nil, "param$0", argPackPtrT)}
 		for i := len(argTypes); i < signature.Params().Len()+1; i++ {
-			paramT := signature.Params().At(i - 1).Type()
+			paramT := resolveT(signature.Params().At(i - 1).Type())
 			paramTypes = append(paramTypes, b.GetStoredType(ctx, paramT))
 			paramVars = append(paramVars, types.NewVar(token.NoPos, nil, fmt.Sprintf("param$%d", i), paramT))
 		}
@@ -794,7 +816,7 @@ func (b *Builder) createInterfaceCallWrapper2(ctx context.Context, symbol string
 		resultTypes := make([]mlir.TypeLike, 0, signature.Results().Len())
 		resultVars := make([]*types.Var, 0, signature.Results().Len())
 		for i := 0; i < signature.Results().Len(); i++ {
-			resultT := signature.Results().At(i).Type()
+			resultT := resolveT(signature.Results().At(i).Type())
 			resultTypes = append(resultTypes, b.GetStoredType(ctx, resultT))
 			resultVars = append(resultVars, types.NewVar(token.NoPos, nil, fmt.Sprintf("result$%d", i), resultT))
 		}
@@ -1291,6 +1313,7 @@ func (b *Builder) emitMethodReceiverAtWithIndices(ctx context.Context, addr mlir
 			basePtr = b.emitLoad(ctx, basePtr, ptrType, location)
 			currentType = baseType(currentType).(*types.Pointer).Elem()
 		}
+		appendOperation(ctx, goir.NewNilPointerCheckOperation(b.ctx, basePtr, location))
 
 		structType := baseStructTypeOf(currentType)
 		fieldType := resolveType(ctx, structType.Field(fieldIdx).Type())
@@ -1405,13 +1428,13 @@ func (b *Builder) getOrCreateMethodExprShim(ctx context.Context, shimSymbol stri
 
 		var results []mlir.ValueLike
 		if isIfaceRecv {
-			op := goir.NewInterfaceCall(b.ctx, sel.Obj().Name(), resultTypes, recvValue, args, b._noLoc)
+			op := goir.NewInterfaceCall(b.ctx, sel.Obj().Id(), resultTypes, recvValue, args, b._noLoc)
 			appendOperation(shimCtx, op)
 			results = resultsOf(op)
 		} else if isIfaceMethod {
 			recvAddr := b.makeCopyOf(shimCtx, recvValue, recvT, b._noLoc)
 			ifaceVal, _ := b.emitMethodReceiverAtWithIndices(shimCtx, recvAddr, indices, recvT, methodSig, b._noLoc)
-			op := goir.NewInterfaceCall(b.ctx, sel.Obj().Name(), resultTypes, ifaceVal, args, b._noLoc)
+			op := goir.NewInterfaceCall(b.ctx, sel.Obj().Id(), resultTypes, ifaceVal, args, b._noLoc)
 			appendOperation(shimCtx, op)
 			results = resultsOf(op)
 		} else {
@@ -1569,6 +1592,11 @@ func (b *Builder) instantiateGenericFunc(ctx context.Context, symbol string, sig
 		b.funcDeclDataMutex.RUnlock()
 		if decl != nil {
 			data = b.addFunctionDecl(ctx, decl)
+			if data == nil {
+				b.funcDeclDataMutex.RLock()
+				data = b.genericFuncs[symbol]
+				b.funcDeclDataMutex.RUnlock()
+			}
 		}
 	}
 	if data == nil {

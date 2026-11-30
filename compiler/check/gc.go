@@ -48,8 +48,9 @@ const (
 )
 
 type anchor struct {
-	pos  token.Pos
-	kind int
+	pos      token.Pos
+	kind     int
+	funcDecl *ast.FuncDecl
 }
 
 // CheckDirectives reports misplaced gc compiler directives and misuse of
@@ -57,20 +58,20 @@ type anchor struct {
 // which case go:linkname targets are not checked.
 func CheckDirectives(fset *token.FileSet, file *ast.File, pkg *types.Package) []error {
 	var anchors []anchor
-	anchors = append(anchors, anchor{file.Package, anchorPackage})
+	anchors = append(anchors, anchor{pos: file.Package, kind: anchorPackage})
 	for _, decl := range file.Decls {
 		switch decl := decl.(type) {
 		case *ast.FuncDecl:
-			anchors = append(anchors, anchor{decl.Pos(), anchorFunc})
+			anchors = append(anchors, anchor{pos: decl.Pos(), kind: anchorFunc, funcDecl: decl})
 		case *ast.GenDecl:
-			anchors = append(anchors, anchor{decl.Pos(), anchorDecl})
+			anchors = append(anchors, anchor{pos: decl.Pos(), kind: anchorDecl})
 			if decl.Lparen.IsValid() {
 				for _, spec := range decl.Specs {
-					anchors = append(anchors, anchor{spec.Pos(), anchorDecl})
+					anchors = append(anchors, anchor{pos: spec.Pos(), kind: anchorDecl})
 				}
 				// The closing parenthesis ends the group: a directive
 				// inside an empty group applies to nothing.
-				anchors = append(anchors, anchor{decl.Rparen, anchorDecl})
+				anchors = append(anchors, anchor{pos: decl.Rparen, kind: anchorDecl})
 			}
 		}
 	}
@@ -78,9 +79,9 @@ func CheckDirectives(fset *token.FileSet, file *ast.File, pkg *types.Package) []
 	ast.Inspect(file, func(n ast.Node) bool {
 		if block, ok := n.(*ast.BlockStmt); ok {
 			for _, stmt := range block.List {
-				anchors = append(anchors, anchor{stmt.Pos(), anchorStmt})
+				anchors = append(anchors, anchor{pos: stmt.Pos(), kind: anchorStmt})
 			}
-			anchors = append(anchors, anchor{block.Rbrace, anchorStmt})
+			anchors = append(anchors, anchor{pos: block.Rbrace, kind: anchorStmt})
 		}
 		return true
 	})
@@ -168,6 +169,17 @@ func CheckDirectives(fset *token.FileSet, file *ast.File, pkg *types.Package) []
 			default:
 				if next != anchorFunc {
 					errs = append(errs, typesError(fset, c.Pos(), "misplaced compiler directive"))
+					continue
+				}
+				switch verb {
+				case "go:nowritebarrier", "go:nowritebarrierrec", "go:yeswritebarrierrec", "go:systemstack":
+					if pkg != nil && pkg.Path() != "runtime" {
+						errs = append(errs, typesError(fset, c.Pos(), "//%s only allowed in runtime", verb))
+					}
+				case "go:noescape":
+					if fn := anchors[i].funcDecl; fn != nil && fn.Body != nil {
+						errs = append(errs, typesError(fset, fn.Pos(), "can only use //go:noescape with external func implementations"))
+					}
 				}
 			}
 		}
@@ -395,6 +407,56 @@ func checkFrameSize(fset *token.FileSet, decl *ast.FuncDecl, info *types.Info, s
 	}
 	if args >= maxFrameSize {
 		return typesError(fset, decl.Pos(), "stack frame too large (>1GB): 0 MB locals + %d MB args", args>>20)
+	}
+
+	// Check call argument/result temporaries and by-value range temporaries
+	// that gc spills to the stack frame.
+	var maxCallTemp int64
+	var rangeTemp int64
+	ast.Inspect(decl.Body, func(n ast.Node) bool {
+		if _, isFuncLit := n.(*ast.FuncLit); isFuncLit {
+			return false
+		}
+		switch s := n.(type) {
+		case *ast.RangeStmt:
+			if s.Value != nil {
+				if T := info.TypeOf(s.X); T != nil {
+					if arr, ok := types.Unalias(T).Underlying().(*types.Array); ok && !containsTypeParam(arr) {
+						var sz int64
+						add(&sz, arr)
+						if sz > rangeTemp {
+							rangeTemp = sz
+						}
+					}
+				}
+			}
+		case *ast.CallExpr:
+			if fnSig, ok := types.Unalias(info.TypeOf(s.Fun)).(*types.Signature); ok {
+				var callBytes int64
+				for i := 0; i < fnSig.Params().Len(); i++ {
+					add(&callBytes, fnSig.Params().At(i).Type())
+				}
+				for i := 0; i < fnSig.Results().Len(); i++ {
+					add(&callBytes, fnSig.Results().At(i).Type())
+				}
+				for _, arg := range s.Args {
+					if argCall, ok := ast.Unparen(arg).(*ast.CallExpr); ok {
+						if argSig, ok := types.Unalias(info.TypeOf(argCall.Fun)).(*types.Signature); ok {
+							for j := 0; j < argSig.Results().Len(); j++ {
+								add(&callBytes, argSig.Results().At(j).Type())
+							}
+						}
+					}
+				}
+				if callBytes > maxCallTemp {
+					maxCallTemp = callBytes
+				}
+			}
+		}
+		return true
+	})
+	if locals := maxCallTemp + rangeTemp; locals+args >= maxFrameSize {
+		return typesError(fset, decl.Pos(), "stack frame too large (>1GB): %d MB locals + %d MB args", locals>>20, args>>20)
 	}
 	return nil
 }

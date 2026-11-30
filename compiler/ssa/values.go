@@ -363,6 +363,9 @@ func (b *Builder) emitInterfaceValue(ctx context.Context, T types.Type, valueTyp
 	if isNil(valueType) {
 		return b.emitZeroValue(ctx, T, location)
 	}
+	if typeIs[*types.Interface](valueType) {
+		return b.emitChangeType(ctx, T, value, location)
+	}
 
 	var addr mlir.Value
 	if isPointer(valueType) {

@@ -292,8 +292,7 @@ def CmpStringOp : Go_BinOp<"cmp.string", [Commutative]> {
 // divc
 //===----------------------------------------------------------------------===//
 
-def DivCOp : Go_ComplexBinOp<"divc", [HasCompatibleOperandsAndResultTypes,
-            NoMemoryEffect]> {
+def DivCOp : Go_ComplexBinOp<"divc", [HasCompatibleOperandsAndResultTypes]> {
     let summary = "Accepts two signed complex inputs and yields their quotient.";
     let description = [{
         The `go.divc` operation takes two complex operands and returns
@@ -330,8 +329,7 @@ def DivFOp : Go_FloatBinOp<"divf", [HasCompatibleOperandsAndResultTypes,
 // divsi
 //===----------------------------------------------------------------------===//
 
-def DivSIOp : Go_IntBinOp<"divsi", [Pure, HasCompatibleOperandsAndResultTypes,
-            NoMemoryEffect]> {
+def DivSIOp : Go_IntBinOp<"divsi", [HasCompatibleOperandsAndResultTypes]> {
     let summary = "Accepts two signed integer inputs and yields their quotient.";
     let description = [{
         The `go.divsi` operation takes two signed integer operands and returns
@@ -349,8 +347,7 @@ def DivSIOp : Go_IntBinOp<"divsi", [Pure, HasCompatibleOperandsAndResultTypes,
 // divui
 //===----------------------------------------------------------------------===//
 
-def DivUIOp : Go_IntBinOp<"divui", [Pure, HasCompatibleOperandsAndResultTypes,
-            NoMemoryEffect]> {
+def DivUIOp : Go_IntBinOp<"divui", [HasCompatibleOperandsAndResultTypes]> {
     let summary = "Accepts two unsigned integer inputs and yields their quotient.";
     let description = [{
         The `go.divui` operation takes two integer operands and returns the
@@ -463,8 +460,7 @@ def RemFOp : Go_FloatBinOp<"remf", [HasCompatibleOperandsAndResultTypes,
 // remsi
 //===----------------------------------------------------------------------===//
 
-def RemSIOp : Go_IntBinOp<"remsi", [HasCompatibleOperandsAndResultTypes,
-            NoMemoryEffect]> {
+def RemSIOp : Go_IntBinOp<"remsi", [HasCompatibleOperandsAndResultTypes]> {
     let summary = "Signed integer division remainder operation.";
     let description = [{
         The `go.remsi` operation takes two operands and returns the remainder
@@ -483,8 +479,7 @@ def RemSIOp : Go_IntBinOp<"remsi", [HasCompatibleOperandsAndResultTypes,
 // remui
 //===----------------------------------------------------------------------===//
 
-def RemUIOp : Go_IntBinOp<"remui", [HasCompatibleOperandsAndResultTypes,
-            NoMemoryEffect]> {
+def RemUIOp : Go_IntBinOp<"remui", [HasCompatibleOperandsAndResultTypes]> {
     let summary = "Unsigned integer division remainder operation.";
     let description = [{
         The `go.remui` operation takes two operands and returns the remainder
@@ -503,7 +498,7 @@ def RemUIOp : Go_IntBinOp<"remui", [HasCompatibleOperandsAndResultTypes,
 // shl
 //===----------------------------------------------------------------------===//
 
-def ShlOp : Go_IntBinOp<"shl", [NoMemoryEffect]> {
+def ShlOp : Go_IntBinOp<"shl", []> {
     let summary = "Shifts an integer value to the left by a variable amount.";
     let description = [{
         The `go.shl` operation shifts an integer value by a variable amount. The
@@ -522,7 +517,7 @@ def ShlOp : Go_IntBinOp<"shl", [NoMemoryEffect]> {
 // shru
 //===----------------------------------------------------------------------===//
 
-def ShrUIOp : Go_IntBinOp<"shrui", [NoMemoryEffect]> {
+def ShrUIOp : Go_IntBinOp<"shrui", []> {
     let summary = "Shifts an integer value to the right by a variable amount.";
     let description = [{
         The `go.shl` operation shifts an integer value by a variable amount. The
@@ -542,7 +537,7 @@ def ShrUIOp : Go_IntBinOp<"shrui", [NoMemoryEffect]> {
 // shrsi
 //===----------------------------------------------------------------------===//
 
-def ShrSIOp : Go_IntBinOp<"shrsi", [NoMemoryEffect]> {
+def ShrSIOp : Go_IntBinOp<"shrsi", []> {
     let summary = "Shifts an integer value to the right by a variable amount.";
     let description = [{
         The `go.shl` operation shifts an integer value by a variable amount. The

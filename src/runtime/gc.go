@@ -1188,8 +1188,14 @@ func initgc() {
 	}
 }
 
+// zerobase is the shared non-nil address returned for all zero-size allocations.
+var zerobase uintptr
+
 //go:export alloc runtime.alloc
 func alloc(size uintptr) unsafe.Pointer {
+	if size == 0 {
+		return unsafe.Pointer(&zerobase)
+	}
 	if InInterrupt() && !allowAllocFromInterrupt {
 		abort()
 	}
@@ -1277,6 +1283,9 @@ func gcAllocLocked(size uintptr) unsafe.Pointer {
 		}
 	}
 
+	dataPtr := unsafe.Add(ptr, gcObjectSize)
+	memset(dataPtr, 0, size)
+
 	obj := (*gcObject)(ptr)
 	obj.size = size
 
@@ -1293,7 +1302,7 @@ func gcAllocLocked(size uintptr) unsafe.Pointer {
 	obj.next = gc.head
 	gc.head = obj
 
-	return unsafe.Add(ptr, gcObjectSize)
+	return dataPtr
 }
 
 //go:export gcmain runtime.gcmain

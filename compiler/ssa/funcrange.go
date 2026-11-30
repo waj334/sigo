@@ -32,9 +32,35 @@ import (
 // Still TODO (later phases):
 //   - Labeled break/continue + nested-rangefunc return propagation (frame stack).
 //   - Yield-after-stop runtime panic.
+func cloneTypesInfo(src *types.Info) *types.Info {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.Types = make(map[ast.Expr]types.TypeAndValue, len(src.Types)+8)
+	for k, v := range src.Types {
+		cp.Types[k] = v
+	}
+	cp.Defs = make(map[*ast.Ident]types.Object, len(src.Defs)+4)
+	for k, v := range src.Defs {
+		cp.Defs[k] = v
+	}
+	cp.Uses = make(map[*ast.Ident]types.Object, len(src.Uses)+4)
+	for k, v := range src.Uses {
+		cp.Uses[k] = v
+	}
+	cp.Scopes = make(map[ast.Node]*types.Scope, len(src.Scopes)+2)
+	for k, v := range src.Scopes {
+		cp.Scopes[k] = v
+	}
+	return &cp
+}
+
 func (b *Builder) emitFuncRange(ctx context.Context, stmt *ast.RangeStmt) {
+	_, ctx = consumePendingStmtLabel(ctx)
 	location := b.location(ctx, stmt.Pos())
-	info := currentInfo(ctx)
+	info := cloneTypesInfo(currentInfo(ctx))
+	ctx = newContextWithInfo(ctx, info)
 
 	iterType := b.typeOf(ctx, stmt.X)
 	iterSig, ok := iterType.Underlying().(*types.Signature)
@@ -174,6 +200,7 @@ func (b *Builder) emitFuncRange(ctx context.Context, stmt *ast.RangeStmt) {
 	var stateVar types.Object
 	var resultTempVars []types.Object
 	var outerSig *types.Signature
+	var outerFuncType *ast.FuncType
 
 	var gotoLabels []string
 	var gotoSentinels map[string]int64
@@ -184,6 +211,7 @@ func (b *Builder) emitFuncRange(ctx context.Context, stmt *ast.RangeStmt) {
 		b.emitLocalVar(ctx, stateVar, intType, false)
 
 		outerSig = currentFuncData(ctx).signature
+		outerFuncType = currentFuncData(ctx).funcType
 		for i := 0; i < outerSig.Results().Len(); i++ {
 			res := outerSig.Results().At(i)
 			tempVar := types.NewVar(token.NoPos, nil, fmt.Sprintf("$rfret%d", i), res.Type())
@@ -236,6 +264,7 @@ func (b *Builder) emitFuncRange(ctx context.Context, stmt *ast.RangeStmt) {
 		stateVar = root.stateVar
 		resultTempVars = root.resultTempVars
 		outerSig = root.outerSig
+		outerFuncType = root.outerFuncType
 		gotoLabels = root.gotoLabels
 		gotoSentinels = root.gotoSentinels
 	}
@@ -264,6 +293,7 @@ func (b *Builder) emitFuncRange(ctx context.Context, stmt *ast.RangeStmt) {
 		returnSentinel:   returnSentinel,
 		resultTempVars:   resultTempVars,
 		outerSig:         outerSig,
+		outerFuncType:    outerFuncType,
 		label:            label,
 		depth:            depth,
 		stoppedVar:       stoppedVar,
@@ -282,6 +312,17 @@ func (b *Builder) emitFuncRange(ctx context.Context, stmt *ast.RangeStmt) {
 		b.addAnonCapture(ctx, anonData, stateVar)
 		for _, tv := range resultTempVars {
 			b.addAnonCapture(ctx, anonData, tv)
+		}
+		if outerFuncType != nil && outerFuncType.Results != nil {
+			for _, field := range outerFuncType.Results.List {
+				for _, name := range field.Names {
+					if name.Name != "_" {
+						if obj := info.ObjectOf(name); obj != nil {
+							b.addAnonCapture(ctx, anonData, obj)
+						}
+					}
+				}
+			}
 		}
 		// Phase 8: capture the per-frame stopped flag.
 		b.addAnonCapture(ctx, anonData, stoppedVar)

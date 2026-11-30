@@ -373,25 +373,23 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 	}
 
 	// Handle global initializers.
-	// NOTE: Need to range over the package list so each global is assigned a priority based on the dependency ordering
-	//       of the packages.
+	// NOTE: Range over the package list in dependency order so each package's
+	//       InitOrder variables run first, immediately followed by that package's
+	//       func init() declarations in source order, before moving to the next
+	//       dependent package.
 	initializedGlobals := map[*GlobalValue]struct{}{}
-	globalPriority := 0
+	initPriority := 1
+	pkgInitPriority := make(map[*packages.Package]int, len(pkgs))
 	for _, pkg := range pkgs {
-		for _, initializer := range pkg.TypesInfo.InitOrder {
-			if len(initializer.Lhs) == 1 {
+		pkgCtx := newContextWithInfo(ctx, pkg.TypesInfo)
+		for initIdx, initializer := range pkg.TypesInfo.InitOrder {
+			if len(initializer.Lhs) == 1 && initializer.Lhs[0].Name() != "_" {
 				lhs := initializer.Lhs[0]
-				if lhs.Name() == "_" {
-					// Don't actually emit a global that does not have name. These are commonly used
-					// to enforce a type check during parsing.
-					continue
-				}
-
 				gv := gvars[lhs]
-				location := b.location(ctx, lhs.Pos())
+				location := b.location(pkgCtx, lhs.Pos())
 
 				// Initialize this global.
-				err := gv.Initialize(ctx, b, globalPriority, func(ctx context.Context, builder *Builder) (mlir.Value, error) {
+				err := gv.Initialize(pkgCtx, b, initPriority, func(ctx context.Context, builder *Builder) (mlir.Value, error) {
 					ctx = newContextWithInfo(ctx, pkg.TypesInfo)
 					rhsType := b.typeOf(ctx, initializer.Rhs)
 
@@ -409,14 +407,29 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 				}
 
 				initializedGlobals[gv] = struct{}{}
+				initPriority++
+			} else {
+				// Blank identifier (`var _ = expr`) or multi-LHS (`var a, b = f()`).
+				// Emit a synthetic package initializer function at initPriority so
+				// side effects and multi-return assignments run in exact InitOrder.
+				b.emitSyntheticVarInit(pkgCtx, pkg, initializer, gvars, initIdx, initPriority)
+				initPriority++
 			}
+		}
 
-			// Increment the priority counter.
-			globalPriority++
+		// Reserve priorities for this package's func init() declarations immediately
+		// after its InitOrder variables.
+		pkgInitPriority[pkg] = initPriority
+		for _, file := range pkg.Syntax {
+			for _, decl := range file.Decls {
+				if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "init" {
+					initPriority++
+				}
+			}
 		}
 	}
 
-	// Handle embed-initialized globals.
+	// Handle embed-initialized globals (constant data; ready before any runtime init).
 	for obj, gv := range gvars {
 		if _, ok := initializedGlobals[gv]; ok {
 			continue
@@ -430,7 +443,7 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 		varType := obj.Type()
 		info := b.config.Program.Symbols.GetSymbolInfo(symbol)
 
-		err := gv.Initialize(ctx, b, globalPriority, func(ctx context.Context, b *Builder) (mlir.Value, error) {
+		err := gv.Initialize(ctx, b, 0, func(ctx context.Context, b *Builder) (mlir.Value, error) {
 			if len(info.AssetPath) > 0 {
 				assetType := b.config.Program.LookupType("asset", "Asset")
 				if assetType == nil {
@@ -459,7 +472,6 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 		}
 
 		initializedGlobals[gv] = struct{}{}
-		globalPriority++
 	}
 
 	// Zero initialize all other globals that are NOT externally linked.
@@ -493,7 +505,7 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 	}
 
 	// Perform a first pass on functions to create an initial state for top-level and any of their anonymous functions.
-	for pkgNum, pkg := range pkgs {
+	for _, pkg := range pkgs {
 		ctx = newContextWithInfo(ctx, pkg.TypesInfo)
 		for _, file := range pkg.Syntax {
 			for _, decl := range file.Decls {
@@ -544,12 +556,16 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 
 					// Create the data for this function if it has NOT been encountered before or the incoming function
 					// has a body and the previous did not (overrides the pre-declaration).
-					existing, ok := b.funcDeclData[symbol]
-					createData := !ok
-					if !createData {
-						if isPredeclaration(existing.decl) {
-							createData = !isPredeclaration(decl)
-							b.ungeneratedFuncs[symbol] = decl
+					// Package init() functions may appear multiple times in the same package.
+					createData := true
+					if !isPackageInit {
+						existing, ok := b.funcDeclData[symbol]
+						createData = !ok
+						if !createData {
+							if isPredeclaration(existing.decl) {
+								createData = !isPredeclaration(decl)
+								b.ungeneratedFuncs[symbol] = decl
+							}
 						}
 					}
 
@@ -565,9 +581,11 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 								counter = &atomic.Uint32{}
 								b.initPackageCounter[pkg] = counter
 							}
-							data.symbol = fmt.Sprintf("%s.%d", symbol, counter.Add(1))
+							idx := counter.Add(1)
+							data.symbol = fmt.Sprintf("%s.%d", symbol, idx)
+							data.linkname = data.symbol
 							data.isPackageInit = true
-							data.priority = pkgNum
+							data.priority = pkgInitPriority[pkg] + int(idx) - 1
 						}
 
 						// Queue this function to be generated.
@@ -760,9 +778,15 @@ func (b *Builder) addFunctionDecl(ctx context.Context, decl *ast.FuncDecl) *func
 		return nil
 	}
 
+	var methodId string
+	if signature.Recv() != nil {
+		methodId = obj.Id()
+	}
+
 	data := &funcData{
 		symbol:         symbol,
 		linkname:       actualSymbol,
+		methodId:       methodId,
 		funcType:       decl.Type,
 		recv:           decl.Recv,
 		body:           decl.Body,
@@ -790,7 +814,7 @@ func (b *Builder) addFunctionDecl(ctx context.Context, decl *ast.FuncDecl) *func
 	}
 
 	// NOTE: Init functions do not need to be tracked as they will ONLY be called by the runtime.
-	if symbol != "init" {
+	if !(obj.Name() == "init" && signature.Recv() == nil) {
 		b.funcDeclData[symbol] = data
 	}
 
@@ -798,6 +822,91 @@ func (b *Builder) addFunctionDecl(ctx context.Context, decl *ast.FuncDecl) *func
 	delete(b.ungeneratedFuncs, symbol)
 
 	return data
+}
+
+func (b *Builder) emitSyntheticVarInit(
+	ctx context.Context,
+	pkg *packages.Package,
+	initializer *types.Initializer,
+	gvars map[types.Object]*GlobalValue,
+	initIdx int,
+	priority int,
+) {
+	loc := b.location(ctx, initializer.Rhs.Pos())
+	sym := fmt.Sprintf("%s.$varinit.%d", pkg.PkgPath, initIdx)
+	fnType := goir.NewFunctionType(b.ctx, nil, nil, nil)
+
+	state := mlir.NewOperationState("go.func", loc)
+	region := mlir.NewRegion()
+	block := mlir.NewBlock(nil, nil)
+	region.AppendOwnedBlock(block)
+	state.AddOwnedRegions(region)
+	state.AddAttributes(
+		b.namedOf("function_type", mlir.NewTypeAttr(fnType)),
+		b.namedOf("sym_name", mlir.NewStringAttr(b.ctx, sym)),
+		b.namedOf("sym_visibility", mlir.NewStringAttr(b.ctx, "private")),
+		b.namedOf("llvm.linkage", mlir.NewLLVMLinkageAttr(b.ctx, mlir.LLVMLinkageInternal)),
+		b.namedOf("package_initializer", mlir.NewUnitAttr(b.ctx)),
+		b.namedOf("priority", b.int32Attr(int32(priority))),
+	)
+
+	fnData := &funcData{
+		symbol:         sym,
+		linkname:       sym,
+		mlirType:       fnType,
+		signature:      types.NewSignatureType(nil, nil, nil, nil, nil, false),
+		locals:         map[types.Object]Value{},
+		anonymousFuncs: map[*ast.FuncLit]*funcData{},
+		instances:      []*funcData{},
+		typeMap:        TypeParamMap{},
+		info:           pkg.TypesInfo,
+		isPackageInit:  true,
+		priority:       priority,
+	}
+
+	fnCtx := newContextWithInfo(ctx, pkg.TypesInfo)
+	fnCtx = newContextWithFuncData(fnCtx, fnData)
+	fnCtx = newContextWithRegion(fnCtx, region)
+	fnCtx = newContextWithCurrentBlock(fnCtx)
+	setCurrentBlock(fnCtx, block)
+
+	vals := b.emitExpr(fnCtx, initializer.Rhs)
+	rhsType := b.typeOf(fnCtx, initializer.Rhs)
+
+	var rhsTypes []types.Type
+	if tuple, ok := rhsType.(*types.Tuple); ok {
+		rhsTypes = make([]types.Type, tuple.Len())
+		for i := 0; i < tuple.Len(); i++ {
+			rhsTypes[i] = tuple.At(i).Type()
+		}
+	} else if len(initializer.Lhs) == 2 && len(vals) == 2 {
+		rhsTypes = []types.Type{rhsType, types.Typ[types.Bool]}
+	} else {
+		rhsTypes = []types.Type{rhsType}
+	}
+
+	for i, lhs := range initializer.Lhs {
+		if lhs.Name() == "_" || i >= len(vals) {
+			continue
+		}
+		gv, ok := gvars[lhs]
+		if !ok {
+			continue
+		}
+		val := vals[i]
+		if i < len(rhsTypes) && rhsTypes[i] != nil {
+			val = b.emitAssignableValue(fnCtx, lhs.Type(), rhsTypes[i], val, loc)
+		}
+		gv.Store(fnCtx, val, loc)
+	}
+
+	retOp := goir.NewReturnOperation(b.ctx, nil, loc)
+	appendOperation(fnCtx, retOp)
+
+	funcOp := state.Create()
+	b.addToModuleMutex.Lock()
+	b.addToModule[sym] = funcOp
+	b.addToModuleMutex.Unlock()
 }
 
 func (b *Builder) objectOf(ctx context.Context, node ast.Node) types.Object {

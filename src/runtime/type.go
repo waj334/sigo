@@ -50,6 +50,7 @@ type _funcData struct {
 	id        uint32
 	funcPtr   unsafe.Pointer
 	signature *_signatureTypeData
+	name      string
 }
 
 type _interfaceData struct {
@@ -59,6 +60,7 @@ type _interfaceData struct {
 type _interfaceMethodData struct {
 	id        uint32
 	signature *_signatureTypeData
+	name      string
 }
 
 type _signatureTypeData struct {
@@ -68,7 +70,7 @@ type _signatureTypeData struct {
 }
 
 type _arrayTypeData struct {
-	length      uint16
+	length      uintptr
 	elementType *_type
 }
 
@@ -80,6 +82,7 @@ type _structFieldData struct {
 	dataType *_type
 	tag      string
 	offset   uintptr
+	name     string
 }
 
 type _channelTypeData struct {

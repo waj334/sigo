@@ -15,23 +15,258 @@ import (
 	"pkg.si-go.dev/sigo/goir/binding/goir"
 )
 
-func (b *Builder) emitAssign(ctx context.Context, stmt *ast.AssignStmt) {
-	location := b.location(ctx, stmt.Pos())
-	info := currentInfo(ctx)
+type preparedLHSKind uint8
 
+const (
+	lhsDirect preparedLHSKind = iota
+	lhsSkip
+	lhsMap
+	lhsSlice
+	lhsArrPtr
+	lhsArrayElem
+	lhsSelector
+)
+
+type preparedLHS struct {
+	kind     preparedLHSKind
+	lval     Value
+	base     *preparedLHS
+	selExpr  *ast.SelectorExpr
+	val1     mlir.ValueLike
+	val2     mlir.ValueLike
+	keyAddr  mlir.Value
+	auxT     mlir.TypeLike
+	pointerT mlir.TypeLike
+	loc      mlir.LocationLike
+}
+
+func (b *Builder) prepareAssignExpr(ctx context.Context, lhs ast.Expr) preparedLHS {
+	exprLoc := b.location(ctx, lhs.Pos())
+	switch expr := ast.Unparen(lhs).(type) {
+	case *ast.Ident:
+		if expr.Name == "_" {
+			return preparedLHS{kind: lhsSkip, loc: exprLoc}
+		}
+		return preparedLHS{kind: lhsDirect, lval: b.valueOf(ctx, expr), loc: exprLoc}
+	case *ast.StarExpr:
+		return preparedLHS{kind: lhsDirect, lval: b.NewTempValue(b.emitExpr(ctx, expr.X)[0]), loc: exprLoc}
+	case *ast.IndexExpr:
+		loc := b.location(ctx, expr.Pos())
+		pointerT := b.GetStoredType(ctx, types.NewPointer(b.typeOf(ctx, expr)))
+		indexBaseType := baseType(b.typeOf(ctx, expr.X))
+		if tp, ok := indexBaseType.(*types.TypeParam); ok {
+			if typeMap := currentTypeMap(ctx); typeMap != nil {
+				indexBaseType = baseType(resolveTypeInTypeMap(typeMap.Lookup(tp), typeMap))
+			}
+		}
+		switch ut := indexBaseType.(type) {
+		case *types.Map:
+			mapVal := b.emitExpr(ctx, expr.X)[0]
+			keyAddr := b.mapKeyValueCopy(ctx, ut.Key(), expr.Index, loc)
+			return preparedLHS{
+				kind:     lhsMap,
+				val1:     mapVal,
+				keyAddr:  keyAddr,
+				pointerT: pointerT,
+				loc:      loc,
+			}
+		case *types.Slice:
+			sliceVal := b.emitExpr(ctx, expr.X)[0]
+			idxVal := b.emitExpr(ctx, expr.Index)[0]
+			return preparedLHS{
+				kind:     lhsSlice,
+				val1:     sliceVal,
+				val2:     idxVal,
+				pointerT: pointerT,
+				loc:      loc,
+			}
+		case *types.Pointer:
+			arrT := b.GetType(ctx, baseType(ut.Elem()))
+			arrPtr := b.emitExpr(ctx, expr.X)[0]
+			idxVal := b.emitExpr(ctx, expr.Index)[0]
+			return preparedLHS{
+				kind:     lhsArrPtr,
+				val1:     arrPtr,
+				val2:     idxVal,
+				auxT:     arrT,
+				pointerT: pointerT,
+				loc:      loc,
+			}
+		case *types.Array:
+			arrT := b.GetType(ctx, ut)
+			base := b.prepareAssignExpr(ctx, expr.X)
+			idxVal := b.emitExpr(ctx, expr.Index)[0]
+			return preparedLHS{
+				kind:     lhsArrayElem,
+				base:     &base,
+				val2:     idxVal,
+				auxT:     arrT,
+				pointerT: pointerT,
+				loc:      loc,
+			}
+		default:
+			return preparedLHS{kind: lhsDirect, lval: b.NewTempValue(b.emitIndexAddr(ctx, expr)), loc: loc}
+		}
+	case *ast.SelectorExpr:
+		loc := b.location(ctx, expr.Pos())
+		info := currentInfo(ctx)
+		if _, ok := info.Selections[expr]; ok {
+			xType := resolveType(ctx, b.typeOf(ctx, expr.X))
+			if isPointer(xType) {
+				ptrVal := b.emitExpr(ctx, expr.X)[0].AsValue()
+				copyPtr := b.makeCopyOf(ctx, ptrVal, b.typeOf(ctx, expr.X), loc)
+				base := preparedLHS{kind: lhsDirect, lval: b.NewTempValue(copyPtr), loc: loc}
+				return preparedLHS{
+					kind:    lhsSelector,
+					base:    &base,
+					selExpr: expr,
+					loc:     loc,
+				}
+			}
+			base := b.prepareAssignExpr(ctx, expr.X)
+			return preparedLHS{
+				kind:    lhsSelector,
+				base:    &base,
+				selExpr: expr,
+				loc:     loc,
+			}
+		}
+		return preparedLHS{kind: lhsDirect, lval: b.NewTempValue(b.emitSelectAddr(ctx, expr)), loc: loc}
+	default:
+		return preparedLHS{kind: lhsDirect, lval: b.NewTempValue(b.emitExpr(ctx, expr)[0]), loc: exprLoc}
+	}
+}
+
+func (b *Builder) selectFieldFromBase(ctx context.Context, expr *ast.SelectorExpr, basePtr mlir.Value, location mlir.LocationLike) mlir.Value {
+	info := currentInfo(ctx)
+	if selection, ok := info.Selections[expr]; ok {
+		currentType := selection.Recv()
+		for _, index := range selection.Index() {
+			if isPointer(currentType) {
+				ptrType := b.GetType(ctx, currentType)
+				basePtr = b.emitLoad(ctx, basePtr, ptrType, location)
+				appendOperation(ctx, goir.NewNilPointerCheckOperation(b.ctx, basePtr, location))
+				elemType := baseType(currentType).(*types.Pointer).Elem()
+				if _, ok := types.Unalias(currentType).(*types.Named); ok {
+					basePtr = b.bitcastTo(ctx, basePtr, b.pointerOf(ctx, elemType), location)
+				}
+				currentType = elemType
+			}
+			structType := baseStructTypeOf(currentType)
+			fieldType := structType.Field(index).Type()
+			if _, isSignature := fieldType.(*types.Signature); isSignature {
+				fieldType = b.config.Program.LookupType("runtime", "_func")
+			}
+			fieldPtrType := b.pointerOf(ctx, fieldType)
+			gepOp := goir.NewGepOperation(b.ctx,
+				basePtr, b.GetType(ctx, structType), []int{0, index}, nil, []bool{false, false}, fieldPtrType, location)
+			appendOperation(ctx, gepOp)
+			basePtr = resultOf(gepOp).AsValue()
+			currentType = fieldType.Underlying()
+		}
+	}
+	return basePtr
+}
+
+func (b *Builder) resolvePreparedAddr(ctx context.Context, p preparedLHS) mlir.Value {
+	switch p.kind {
+	case lhsDirect:
+		return p.lval.Pointer(ctx, p.loc)
+	case lhsMap:
+		addrOp := goir.NewMapAddrOperation(b.ctx, p.pointerT, p.val1, p.keyAddr, p.loc)
+		appendOperation(ctx, addrOp)
+		return resultOf(addrOp).AsValue()
+	case lhsSlice:
+		addrOp := goir.NewSliceAddrOperation(b.ctx, p.pointerT, p.val1, p.val2, p.loc)
+		appendOperation(ctx, addrOp)
+		return resultOf(addrOp).AsValue()
+	case lhsArrPtr:
+		appendOperation(ctx, goir.NewNilPointerCheckOperation(b.ctx, p.val1, p.loc))
+		gepOp := goir.NewGepOperation(b.ctx, p.val1, p.auxT, []int{0}, []mlir.ValueLike{p.val2}, []bool{false, true}, p.pointerT, p.loc)
+		appendOperation(ctx, gepOp)
+		return resultOf(gepOp).AsValue()
+	case lhsArrayElem:
+		arrPtr := b.resolvePreparedAddr(ctx, *p.base)
+		gepOp := goir.NewGepOperation(b.ctx, arrPtr, p.auxT, []int{0}, []mlir.ValueLike{p.val2}, []bool{false, true}, p.pointerT, p.loc)
+		appendOperation(ctx, gepOp)
+		return resultOf(gepOp).AsValue()
+	case lhsSelector:
+		basePtr := b.resolvePreparedAddr(ctx, *p.base)
+		return b.selectFieldFromBase(ctx, p.selExpr, basePtr, p.loc)
+	default:
+		panic("unexpected preparedLHS kind")
+	}
+}
+
+func (b *Builder) prepareAssignLHS(ctx context.Context, stmt *ast.AssignStmt) []preparedLHS {
+	prepared := make([]preparedLHS, len(stmt.Lhs))
+	for i, lhs := range stmt.Lhs {
+		prepared[i] = b.prepareAssignExpr(ctx, lhs)
+	}
+	return prepared
+}
+
+func (b *Builder) storePreparedAssign(ctx context.Context, stmt *ast.AssignStmt, prepared []preparedLHS, rvals []mlir.ValueLike, rhsTypes []types.Type) {
+	if len(prepared) > len(rvals) {
+		panic("len(lvals) > len(rvals)")
+	}
+	location := b.location(ctx, stmt.Pos())
+	for i, p := range prepared {
+		if p.kind == lhsSkip {
+			continue
+		}
+		lhsT := b.typeOf(ctx, stmt.Lhs[i])
+		rhs := b.emitAssignableValue(ctx, lhsT, rhsTypes[i], rvals[i], location)
+		if p.kind == lhsDirect {
+			p.lval.Store(ctx, rhs, location)
+		} else {
+			addr := b.resolvePreparedAddr(ctx, p)
+			b.NewTempValue(addr).Store(ctx, rhs, location)
+		}
+	}
+}
+
+func (b *Builder) emitRangeAssign(ctx context.Context, stmt *ast.RangeStmt, keyVal mlir.ValueLike, keyGoType types.Type, hasVal bool, loadVal func() mlir.ValueLike, valGoType types.Type) {
+	var lhs []ast.Expr
+	var rtypes []types.Type
+	if stmt.Key != nil {
+		lhs = append(lhs, stmt.Key)
+		rtypes = append(rtypes, keyGoType)
+	}
+	if hasVal && stmt.Value != nil {
+		lhs = append(lhs, stmt.Value)
+		rtypes = append(rtypes, valGoType)
+	}
+	if len(lhs) == 0 {
+		return
+	}
+	assignStmt := &ast.AssignStmt{
+		Lhs:    lhs,
+		TokPos: stmt.TokPos,
+		Tok:    token.ASSIGN,
+	}
+	prepared := b.prepareAssignLHS(ctx, assignStmt)
+	var rvals []mlir.ValueLike
+	if stmt.Key != nil {
+		rvals = append(rvals, keyVal)
+	}
+	if hasVal && stmt.Value != nil {
+		if prepared[len(rvals)].kind == lhsSkip {
+			rvals = append(rvals, nil)
+		} else {
+			rvals = append(rvals, loadVal())
+		}
+	}
+	b.storePreparedAssign(ctx, assignStmt, prepared, rvals, rtypes)
+}
+
+func (b *Builder) emitAssign(ctx context.Context, stmt *ast.AssignStmt) {
 	switch stmt.Tok {
 	case token.ADD_ASSIGN, token.SUB_ASSIGN, token.MUL_ASSIGN, token.QUO_ASSIGN, token.REM_ASSIGN, token.AND_ASSIGN,
 		token.OR_ASSIGN, token.XOR_ASSIGN, token.SHL_ASSIGN, token.SHR_ASSIGN, token.AND_NOT_ASSIGN:
 		b.emitCompoundAssign(ctx, stmt)
 		return
 	case token.ASSIGN, token.DEFINE:
-		// Get the types of the LHS expressions to use for type inference for untyped types.
-		lhsTypes := make([]types.Type, len(stmt.Lhs))
-		for i, lhs := range stmt.Lhs {
-			T := b.typeOf(ctx, lhs)
-			lhsTypes[i] = T
-		}
-
 		rhsTypes := make([]types.Type, 0, len(stmt.Rhs))
 		for _, rhs := range stmt.Rhs {
 			T := b.typeOf(ctx, rhs)
@@ -44,7 +279,19 @@ func (b *Builder) emitAssign(ctx context.Context, stmt *ast.AssignStmt) {
 			}
 		}
 
-		lvals := make([]Value, len(stmt.Lhs))
+		if stmt.Tok == token.ASSIGN {
+			// Per Go spec, evaluate LHS index and pointer-dereference operands
+			// left-to-right before evaluating RHS expressions.
+			prepared := b.prepareAssignLHS(ctx, stmt)
+			rvals := make([]mlir.ValueLike, 0, len(stmt.Rhs))
+			for _, rhss := range stmt.Rhs {
+				rval := b.emitExpr(ctx, rhss)
+				rvals = append(rvals, rval...)
+			}
+			b.storePreparedAssign(ctx, stmt, prepared, rvals, rhsTypes)
+			return
+		}
+
 		rvals := make([]mlir.ValueLike, 0, len(stmt.Rhs))
 
 		// Evaluate the RHS expressions first to guarantee that each is evaluated under the expected context. Otherwise,
@@ -55,73 +302,62 @@ func (b *Builder) emitAssign(ctx context.Context, stmt *ast.AssignStmt) {
 			rvals = append(rvals, rval...)
 		}
 
-		for i, lhs := range stmt.Lhs {
-			var lval Value
-			switch expr := ast.Unparen(stmt.Lhs[i]).(type) {
-			case *ast.Ident:
-				if expr.Name == "_" {
-					// Skip evaluating this expression.
-					continue
-				}
-			}
-
-			if stmt.Tok == token.DEFINE {
-				// Local variables need to be emitted into the current block.
-				ident := lhs.(*ast.Ident)
-
-				// NOTE: Under some conditions an existing declaration's Var object is re-purposed for a new
-				//       declaration as a Use rather than a Def.
-				obj := info.ObjectOf(ident)
-				if obj == nil {
-					panic("no object found that anchors ident")
-				}
-				lval = b.emitLocalVar(ctx, obj, b.GetStoredType(ctx, lhsTypes[i]), false)
-			} else {
-				// Memory to hold the value should have already been created. Acquire the address of the memory
-				// location.
-				lval = b.valueOf(ctx, ast.Unparen(lhs))
-			}
-			lvals[i] = lval
-		}
-
-		if len(lvals) > len(rvals) {
-			panic("len(lvals) > len(rvals)")
-		}
-
-		// Store the RHS values into the LHS addresses.
-		// NOTE: There can be fewer LHS addresses than RHS values. Any extra RHS values will be ignored.
-		for i := range lvals {
-			var lhs Value
-			if lvals[i] != nil {
-				lhs = lvals[i]
-			} else {
-				switch expr := ast.Unparen(stmt.Lhs[i]).(type) {
-				case *ast.Ident:
-					if expr.Name == "_" {
-						// Skip attempting to store this value.
-						continue
-					}
-				case *ast.IndexExpr:
-					lhs = b.NewTempValue(b.emitIndexAddr(ctx, expr))
-				case *ast.SelectorExpr:
-					// Compute the address to store to.
-					lhs = b.NewTempValue(b.emitSelectAddr(ctx, expr))
-				case *ast.StarExpr:
-					// The RHS value should be stored at the address of the variable.
-					lhs = b.NewTempValue(b.emitExpr(ctx, expr.X)[0])
-				default:
-					// Evaluate the LHS.
-					lhs = b.NewTempValue(b.emitExpr(ctx, expr)[0])
-				}
-			}
-
-			if i < len(rvals) {
-				rhs := b.emitAssignableValue(ctx, lhsTypes[i], rhsTypes[i], rvals[i], location)
-				lhs.Store(ctx, rhs, location)
-			}
-		}
+		b.emitAssignValues(ctx, stmt, rvals, rhsTypes)
 	default:
 		panic("unhandled")
+	}
+}
+
+func (b *Builder) emitAssignValues(ctx context.Context, stmt *ast.AssignStmt, rvals []mlir.ValueLike, rhsTypes []types.Type) {
+	if stmt.Tok == token.ASSIGN {
+		prepared := b.prepareAssignLHS(ctx, stmt)
+		b.storePreparedAssign(ctx, stmt, prepared, rvals, rhsTypes)
+		return
+	}
+
+	location := b.location(ctx, stmt.Pos())
+	info := currentInfo(ctx)
+
+	lhsTypes := make([]types.Type, len(stmt.Lhs))
+	for i, lhs := range stmt.Lhs {
+		lhsTypes[i] = b.typeOf(ctx, lhs)
+	}
+
+	lvals := make([]Value, len(stmt.Lhs))
+	for i, lhs := range stmt.Lhs {
+		switch expr := ast.Unparen(stmt.Lhs[i]).(type) {
+		case *ast.Ident:
+			if expr.Name == "_" {
+				// Skip evaluating this expression.
+				continue
+			}
+		}
+
+		// Local variables need to be emitted into the current block.
+		ident := ast.Unparen(lhs).(*ast.Ident)
+
+		// NOTE: Under some conditions an existing declaration's Var object is re-purposed for a new
+		//       declaration as a Use rather than a Def.
+		obj := info.ObjectOf(ident)
+		if obj == nil {
+			panic("no object found that anchors ident")
+		}
+		lvals[i] = b.emitLocalVar(ctx, obj, b.GetStoredType(ctx, lhsTypes[i]), false)
+	}
+
+	if len(lvals) > len(rvals) {
+		panic("len(lvals) > len(rvals)")
+	}
+
+	// Store the RHS values into the LHS addresses.
+	for i, lhs := range lvals {
+		if lhs == nil {
+			continue
+		}
+		if i < len(rvals) {
+			rhs := b.emitAssignableValue(ctx, lhsTypes[i], rhsTypes[i], rvals[i], location)
+			lhs.Store(ctx, rhs, location)
+		}
 	}
 }
 
@@ -156,20 +392,53 @@ func (b *Builder) emitCompoundAssign(ctx context.Context, stmt *ast.AssignStmt) 
 		panic("unhandled")
 	}
 
+	// Set up type inference.
+	lhsT := b.typeOf(ctx, stmt.Lhs[0])
+	T := b.GetStoredType(ctx, lhsT)
+
+	if idxExpr, ok := ast.Unparen(stmt.Lhs[0]).(*ast.IndexExpr); ok {
+		indexBaseType := baseType(b.typeOf(ctx, idxExpr.X))
+		if tp, isTP := indexBaseType.(*types.TypeParam); isTP {
+			if typeMap := currentTypeMap(ctx); typeMap != nil {
+				indexBaseType = baseType(resolveTypeInTypeMap(typeMap.Lookup(tp), typeMap))
+			}
+		}
+		if mapType, isMap := indexBaseType.(*types.Map); isMap {
+			mapVal := b.emitExpr(ctx, idxExpr.X)[0]
+			keyAddr := b.mapKeyValueCopy(ctx, mapType.Key(), idxExpr.Index, location)
+			lookupOp := goir.NewMapLookupOperation(b.ctx, T, mapVal, keyAddr, false, location)
+			appendOperation(ctx, lookupOp)
+			X := resultOf(lookupOp).AsValue()
+
+			rhsT := resolveType(ctx, b.typeOf(ctx, stmt.Rhs[0]))
+			Y := b.emitExpr(ctx, stmt.Rhs[0])[0]
+			if (op == token.SHL || op == token.SHR) && isUntyped(rhsT) {
+				Y = b.emitTypeConversion(ctx, Y, rhsT, types.Typ[types.Uint], location)
+			}
+			X = b.emitArith(ctx, op, X, Y, lhsT, T, location)
+
+			pointerT := b.GetStoredType(ctx, types.NewPointer(lhsT))
+			addrOp := goir.NewMapAddrOperation(b.ctx, pointerT, mapVal, keyAddr, location)
+			appendOperation(ctx, addrOp)
+			b.NewTempValue(resultOf(addrOp).AsValue()).Store(ctx, X, location)
+			return
+		}
+	}
+
 	// Get the address of the LHS variable.
 	lvar := b.lvalueOf(ctx, stmt.Lhs[0])
 
 	// Load the current value of the LHS variable.
 	X := lvar.Load(ctx, location)
 
-	// Set up type inference.
-	lhsT := b.typeOf(ctx, stmt.Lhs[0])
-
 	// Evaluate the RHS value.
+	rhsT := resolveType(ctx, b.typeOf(ctx, stmt.Rhs[0]))
 	Y := b.emitExpr(ctx, stmt.Rhs[0])[0]
+	if (op == token.SHL || op == token.SHR) && isUntyped(rhsT) {
+		Y = b.emitTypeConversion(ctx, Y, rhsT, types.Typ[types.Uint], location)
+	}
 
 	// Perform the respective arithmetic operation.
-	T := b.GetStoredType(ctx, lhsT)
 	X = b.emitArith(ctx, op, X, Y, lhsT, T, location)
 
 	// Store the result at the LHS address.
@@ -218,13 +487,9 @@ func (b *Builder) emitBinaryExpression(ctx context.Context, expr *ast.BinaryExpr
 			Y = b.emitExpr(ctx, expr.Y)[0]
 		}
 
-		if isUntyped(rhsT) && !isUntyped(lhsT) {
-			// Untyped constants take the type of the typed operand per Go spec.
-			Y = b.emitTypeConversion(ctx, Y, rhsT, lhsT, location)
-		} else if !types.Identical(lhsT, rhsT) && (!isUntyped(lhsT) && !isUntyped(rhsT)) {
-			// Cast the value on the right side to that of the left since parameters to shifts can be of any integer
-			// type.
-			Y = b.emitTypeConversion(ctx, Y, rhsT, lhsT, location)
+		if isUntyped(rhsT) {
+			// Per Go spec, an untyped shift count converts to uint (not lhsT).
+			Y = b.emitTypeConversion(ctx, Y, rhsT, types.Typ[types.Uint], location)
 		}
 
 		// Emit the arithmetic operation.
@@ -368,12 +633,15 @@ func (b *Builder) emitBranchStatement(ctx context.Context, stmt *ast.BranchStmt)
 	successor, succArgs := currentSuccessorBlock(ctx)
 	switch stmt.Tok {
 	case token.BREAK:
-		block := successor
+		block, args := successor, succArgs
 		if stmt.Label != nil {
-			// Immediately branch to the specified predecessor block.
-			block = currentLabeledBlocks(ctx)[stmt.Label.Name]
-		} // Otherwise, branch to the successor block.
-		brOp := goir.NewBranchOperation(b.ctx, block, succArgs, b.location(ctx, stmt.Pos()))
+			t, ok := currentLabeledTargets(ctx)[stmt.Label.Name]
+			if !ok {
+				panic("no break target with label " + stmt.Label.Name + " found")
+			}
+			block, args = t.breakTarget.block, t.breakTarget.args
+		}
+		brOp := goir.NewBranchOperation(b.ctx, block, args, b.location(ctx, stmt.Pos()))
 		appendOperation(ctx, brOp)
 		return
 	case token.GOTO:
@@ -391,8 +659,15 @@ func (b *Builder) emitBranchStatement(ctx context.Context, stmt *ast.BranchStmt)
 		brOp := goir.NewBranchOperation(b.ctx, block, args, b.location(ctx, stmt.Pos()))
 		appendOperation(ctx, brOp)
 	case token.CONTINUE:
-		// Immediately branch to the predecessor block.
-		brOp := goir.NewBranchOperation(b.ctx, predecessor, predArgs, b.location(ctx, stmt.Pos()))
+		block, args := predecessor, predArgs
+		if stmt.Label != nil {
+			t, ok := currentLabeledTargets(ctx)[stmt.Label.Name]
+			if !ok {
+				panic("no continue target with label " + stmt.Label.Name + " found")
+			}
+			block, args = t.continueTarget.block, t.continueTarget.args
+		}
+		brOp := goir.NewBranchOperation(b.ctx, block, args, b.location(ctx, stmt.Pos()))
 		appendOperation(ctx, brOp)
 	default:
 		panic("unhandled switch branch statement")
@@ -695,6 +970,17 @@ func (b *Builder) emitIndexExpr(ctx context.Context, expr *ast.IndexExpr) []mlir
 	}
 }
 
+func (b *Builder) mapKeyValueCopy(ctx context.Context, keyType types.Type, keyExpr ast.Expr, location mlir.LocationLike) mlir.Value {
+	if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(keyType) {
+		keyType = resolveTypeInTypeMap(keyType, tm)
+	}
+	keyType = resolveType(ctx, keyType)
+	exprT := resolveType(ctx, b.typeOf(ctx, keyExpr))
+	keyVal := b.emitExpr(ctx, keyExpr)[0]
+	keyVal = b.emitAssignableValue(ctx, keyType, exprT, keyVal, location)
+	return b.makeCopyOf(ctx, keyVal, keyType, location)
+}
+
 func (b *Builder) mapKeyAddress(ctx context.Context, keyType types.Type, keyExpr ast.Expr, location mlir.LocationLike) mlir.Value {
 	if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(keyType) {
 		keyType = resolveTypeInTypeMap(keyType, tm)
@@ -722,6 +1008,7 @@ func (b *Builder) emitIndexAddr(ctx context.Context, expr *ast.IndexExpr) mlir.V
 	default:
 		resultType = b.GetStoredType(ctx, T)
 	}
+	_ = resultType
 
 	pointerT := b.GetStoredType(ctx, types.NewPointer(T))
 
@@ -738,47 +1025,53 @@ func (b *Builder) emitIndexAddr(ctx context.Context, expr *ast.IndexExpr) mlir.V
 	case *types.Array:
 		arrayT := b.GetType(ctx, underlyingType)
 
-		// Evaluate the index value.
-		index := b.emitExpr(ctx, expr.Index)[0]
-
-		// Get the address of the array.
+		// Get the address of the array before evaluating the index.
 		ptr := b.addressOf(ctx, expr.X, location)
+
+		// Evaluate the index value; GoIR lowering emits the bounds check.
+		index := b.emitExpr(ctx, expr.Index)[0]
 
 		// GEP to the address of the element at the specified index.
 		gepOp := goir.NewGepOperation(b.ctx, ptr, arrayT, []int{0}, []mlir.ValueLike{index}, []bool{false, true}, pointerT, location)
 		appendOperation(ctx, gepOp)
 		return resultOf(gepOp).AsValue()
 	case *types.Basic:
+		// This is a string.
+		X := b.emitExpr(ctx, expr.X)[0]
+
 		// Evaluate the index value.
 		index := b.emitExpr(ctx, expr.Index)[0]
 
-		// This is a string.
-		X := b.emitExpr(ctx, expr.X)[0]
 		addrOp := goir.NewStringAddrOperation(b.ctx, pointerT, X, index, location)
 		appendOperation(ctx, addrOp)
 		return resultOf(addrOp).AsValue()
 	case *types.Pointer:
+		// This is a pointer to an array.
+		arrayT := b.GetType(ctx, baseType(underlyingType.Elem()))
+		X := b.emitExpr(ctx, expr.X)[0]
+
 		// Evaluate the index value.
 		index := b.emitExpr(ctx, expr.Index)[0]
 
-		// This is a pointer to an array.
-		X := b.emitExpr(ctx, expr.X)[0]
+		// Check nil pointer; GoIR lowering emits the array bounds check on the GEP.
+		appendOperation(ctx, goir.NewNilPointerCheckOperation(b.ctx, X, location))
 
-		// GEP into the array at the address
-		gepOp := goir.NewGepOperation(b.ctx, X, resultType, nil, []mlir.ValueLike{index}, []bool{true}, pointerT, location)
+		// GEP into the array at the address.
+		gepOp := goir.NewGepOperation(b.ctx, X, arrayT, []int{0}, []mlir.ValueLike{index}, []bool{false, true}, pointerT, location)
 		appendOperation(ctx, gepOp)
 		return resultOf(gepOp).AsValue()
 	case *types.Slice:
+		X := b.emitExpr(ctx, expr.X)[0]
+
 		// Evaluate the index value.
 		index := b.emitExpr(ctx, expr.Index)[0]
 
-		X := b.emitExpr(ctx, expr.X)[0]
 		addrOp := goir.NewSliceAddrOperation(b.ctx, pointerT, X, index, location)
 		appendOperation(ctx, addrOp)
 		return resultOf(addrOp).AsValue()
 	case *types.Map:
-		indexAddr := b.mapKeyAddress(ctx, underlyingType.Key(), expr.Index, location)
 		X := b.emitExpr(ctx, expr.X)[0]
+		indexAddr := b.mapKeyAddress(ctx, underlyingType.Key(), expr.Index, location)
 		addrOp := goir.NewMapAddrOperation(b.ctx, pointerT, X, indexAddr, location)
 		appendOperation(ctx, addrOp)
 		return resultOf(addrOp).AsValue()
@@ -798,6 +1091,25 @@ func (b *Builder) emitReturn(ctx context.Context, stmt *ast.ReturnStmt) {
 		// Evaluate the user's return values against the OUTER function's
 		// signature, not the closure's (which is `func(...) bool`).
 		results := b.evaluateReturnResults(ctx, stmt, frame.outerSig)
+		if stmt.Results != nil && frame.outerFuncType != nil && frame.outerFuncType.Results != nil {
+			idx := 0
+			for _, field := range frame.outerFuncType.Results.List {
+				if len(field.Names) == 0 {
+					idx++
+					continue
+				}
+				for _, name := range field.Names {
+					if name.Name != "_" && idx < len(results) {
+						if obj := b.objectOf(ctx, name); obj != nil {
+							if lv := b.lookupValue(ctx, obj); lv != nil {
+								lv.Store(ctx, results[idx], location)
+							}
+						}
+					}
+					idx++
+				}
+			}
+		}
 		// Inside the closure body, lookupValue returns a *FreeVar (the
 		// captured pointer-to-pointer). In the outer function it would
 		// return a *LocalValue. Both satisfy the Value interface, so go
@@ -826,7 +1138,32 @@ func (b *Builder) emitReturn(ctx context.Context, stmt *ast.ReturnStmt) {
 		return
 	}
 
-	results := b.evaluateReturnResults(ctx, stmt, currentFuncData(ctx).signature)
+	state := currentFuncData(ctx)
+	results := b.evaluateReturnResults(ctx, stmt, state.signature)
+
+	// Per Go spec, `return expr` in a function with named result parameters
+	// assigns the evaluated expressions to the result parameters before
+	// deferred functions execute.
+	if stmt.Results != nil && state.funcType != nil && state.funcType.Results != nil {
+		retLoc := b.location(ctx, stmt.Pos())
+		idx := 0
+		for _, field := range state.funcType.Results.List {
+			if len(field.Names) == 0 {
+				idx++
+				continue
+			}
+			for _, name := range field.Names {
+				if name.Name != "_" && idx < len(results) {
+					if obj := b.objectOf(ctx, name); obj != nil {
+						if lv := b.lookupValue(ctx, obj); lv != nil {
+							lv.Store(ctx, results[idx], retLoc)
+						}
+					}
+				}
+				idx++
+			}
+		}
+	}
 
 	// Create the return operation in the current block.
 	op := goir.NewReturnOperation(b.config.Ctx, results, b.location(ctx, stmt.End()))
@@ -859,14 +1196,26 @@ func (b *Builder) evaluateReturnResults(ctx context.Context, stmt *ast.ReturnStm
 	var results []mlir.ValueLike
 	info := currentInfo(ctx)
 	state := currentFuncData(ctx)
+	funcType := state.funcType
+	if frame := currentRangeFuncFrame(ctx); frame != nil && frame.outerFuncType != nil {
+		funcType = frame.outerFuncType
+	}
 
 	if stmt.Results == nil {
 		// Load the named results (if any) and return them.
-		if state.funcType.Results != nil {
-			for _, field := range state.funcType.Results.List {
+		if funcType != nil && funcType.Results != nil {
+			for _, field := range funcType.Results.List {
 				for _, name := range field.Names {
-					v := b.emitExpr(ctx, name)
-					results = append(results, v...)
+					if name.Name == "_" {
+						idx := len(results)
+						resT := sig.Results().At(idx).Type()
+						zeroOp := goir.NewZeroOperation(b.ctx, b.GetStoredType(ctx, resT), b.location(ctx, stmt.Pos()))
+						appendOperation(ctx, zeroOp)
+						results = append(results, resultOf(zeroOp))
+					} else {
+						v := b.emitExpr(ctx, name)
+						results = append(results, v...)
+					}
 				}
 			}
 		}
@@ -975,16 +1324,15 @@ func (b *Builder) emitLabeledStatement(ctx context.Context, stmt *ast.LabeledStm
 	// Continue emission in the labeled block.
 	setCurrentBlock(ctx, block)
 
-	// If the inner statement is a range-over-func loop, record the label so
-	// that emitFuncRange can attach it to the frame and labeled
-	// break/continue statements inside the body can target it. Other
-	// labeled-stmt cases use the existing labeled-blocks mechanism.
 	innerCtx := ctx
-	if rs, ok := stmt.Stmt.(*ast.RangeStmt); ok {
-		if t := currentInfo(ctx).TypeOf(rs.X); t != nil {
-			if _, ok := t.Underlying().(*types.Signature); ok {
-				innerCtx = newContextWithPendingRangeLabel(ctx, stmt.Label.Name)
-			}
+	switch inner := stmt.Stmt.(type) {
+	case *ast.ForStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+		innerCtx = newContextWithPendingStmtLabel(ctx, stmt.Label.Name)
+	case *ast.RangeStmt:
+		if _, ok := b.rangeOperandType(ctx, inner).(*types.Signature); ok {
+			innerCtx = newContextWithPendingRangeLabel(ctx, stmt.Label.Name)
+		} else {
+			innerCtx = newContextWithPendingStmtLabel(ctx, stmt.Label.Name)
 		}
 	}
 
@@ -1027,8 +1375,9 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 		}
 		signature := sel.Type().(*types.Signature)
 
-		// Evaluate the interface value.
+		// Evaluate the interface value and verify it is non-nil per Go spec.
 		ifaceValue := b.emitExpr(ctx, expr.X)
+		appendOperation(ctx, goir.NewNilPointerCheckOperation(b.ctx, ifaceValue[0], location))
 
 		// Create the argument pack (captures only the interface value).
 		argsValue, argsType, argsPtrType := b.createArgumentPack(ctx, ifaceValue, []types.Type{selRecv}, location)
@@ -1046,7 +1395,7 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 		wrapperSymbol := fmt.Sprintf("%s.%s.%s$wrapper$2", sel.Obj().Id(), recvStr, expr.Sel.Name)
 
 		// Create an interface call wrapper.
-		thunk := b.createInterfaceCallWrapper2(ctx, wrapperSymbol, expr.Sel.Name, selRecv, signature, nil)
+		thunk := b.createInterfaceCallWrapper2(ctx, wrapperSymbol, sel.Obj().Id(), selRecv, signature, nil)
 
 		// Get the address of the thunk.
 		fptrType := b.funcPointerOf(ctx, thunk.s)
@@ -1260,6 +1609,7 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 			if isIfaceMethod {
 				// Method value promoted from an embedded interface field.
 				ifaceVal, ifaceGoType := b.emitMethodReceiverWithIndices(ctx, expr.X, indices, recvT, signature, location)
+				appendOperation(ctx, goir.NewNilPointerCheckOperation(b.ctx, ifaceVal, location))
 				argsValue, argsType, argsPtrType := b.createArgumentPack(ctx, []mlir.ValueLike{ifaceVal}, []types.Type{ifaceGoType}, location)
 				allocOp := goir.NewAllocaOperation(b.ctx, argsPtrType, argsType, 1, true, location)
 				appendOperation(ctx, allocOp)
@@ -1268,7 +1618,7 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 
 				recvStr := strings.NewReplacer("*", "ptr_", "/", "_", ".", "_", " ", "_").Replace(ifaceGoType.String())
 				wrapperSymbol := fmt.Sprintf("%s.%s.%s$wrapper$2", sel.Obj().Id(), recvStr, expr.Sel.Name)
-				thunk := b.createInterfaceCallWrapper2(ctx, wrapperSymbol, expr.Sel.Name, ifaceGoType, signature, nil)
+				thunk := b.createInterfaceCallWrapper2(ctx, wrapperSymbol, sel.Obj().Id(), ifaceGoType, signature, nil)
 				fptrType := b.funcPointerOf(ctx, thunk.s)
 				wrapperAddr := b.addressOfSymbol(ctx, wrapperSymbol, fptrType, b._noLoc)
 				return []mlir.ValueLike{b.createFunctionValue(ctx, wrapperAddr, argsValue, 0, location)}
@@ -1362,6 +1712,7 @@ func (b *Builder) emitSelectAddr(ctx context.Context, expr *ast.SelectorExpr) ml
 				// Load the pointer value.
 				ptrType := b.GetType(ctx, currentType)
 				basePtr = b.emitLoad(ctx, basePtr, ptrType, location)
+				appendOperation(ctx, goir.NewNilPointerCheckOperation(b.ctx, basePtr, location))
 				elemType := baseType(currentType).(*types.Pointer).Elem()
 				if _, ok := types.Unalias(currentType).(*types.Named); ok {
 					basePtr = b.bitcastTo(ctx, basePtr, b.pointerOf(ctx, elemType), location)
@@ -1542,6 +1893,13 @@ func (b *Builder) emitTypeAssertExpr(ctx context.Context, expr *ast.TypeAssertEx
 
 	// Create the type assertion operation.
 	op := goir.NewTypeAssertOperation(b.ctx, X, b.exprTypes(ctx, expr), location)
+	if expr.Type != nil {
+		assertedGoType := resolveType(ctx, b.typeOf(ctx, expr.Type))
+		if typeMap := currentTypeMap(ctx); typeMap != nil && containsTypeParam(assertedGoType) {
+			assertedGoType = resolveTypeInTypeMap(assertedGoType, typeMap)
+		}
+		op.SetAttributeByName("assertedType", mlir.NewTypeAttr(b.GetType(ctx, assertedGoType)))
+	}
 	appendOperation(ctx, op)
 	return resultsOf(op)
 }

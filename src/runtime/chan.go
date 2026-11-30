@@ -31,30 +31,35 @@ type _chanState struct {
 	//   - my value was received, even if the channel was closed afterward
 	//   - channel was closed before my value was received
 	//
-	full         bool
-	sendSeq      uint32
-	deliveredSeq uint32
-	recvWaiting  int
+	full              bool
+	sendSeq           uint32
+	deliveredSeq      uint32
+	recvWaiting       int
+	selectRecvWaiting int
 }
+
+var zeroChanElem byte
 
 func channelMake(T *_type, capacity int) _channel {
 	if capacity < 0 {
-		panic(plainError("makechan: negative channel capacity"))
+		panic(plainError("makechan: size out of range"))
 	}
 
 	channelType := (*_channelTypeData)(T.data)
 	elemSize := uintptr(channelType.elementType.size)
-	if elemSize == 0 {
-		elemSize = 1
+	if elemSize > 0 && uintptr(capacity) > (^uintptr(0)>>1)/elemSize {
+		panic(plainError("makechan: size out of range"))
 	}
 
 	var buffer unsafe.Pointer
-	if capacity == 0 {
-		// One rendezvous slot. This is not channel capacity; it is only the
-		// temporary handoff storage between a blocked sender and receiver.
-		buffer = alloc(elemSize)
-	} else {
-		buffer = alloc(elemSize * uintptr(capacity))
+	if elemSize > 0 {
+		if capacity == 0 {
+			// One rendezvous slot. This is not channel capacity; it is only the
+			// temporary handoff storage between a blocked sender and receiver.
+			buffer = alloc(elemSize)
+		} else {
+			buffer = alloc(elemSize * uintptr(capacity))
+		}
 	}
 
 	state := &_chanState{
@@ -78,11 +83,7 @@ func channelMustNotBeInInterrupt() {
 
 func channelElemSize(c _channel) uintptr {
 	channelType := (*_channelTypeData)(c.chanType.data)
-	elemSize := uintptr(channelType.elementType.size)
-	if elemSize == 0 {
-		return 1
-	}
-	return elemSize
+	return uintptr(channelType.elementType.size)
 }
 
 func channelSend(c _channel, val unsafe.Pointer) {
@@ -98,72 +99,79 @@ func channelSend(c _channel, val unsafe.Pointer) {
 	s := c.state
 	s.cond.L.Lock()
 
+	var closedErr bool
 	if c.capacity == 0 {
-		channelSendUnbuffered(c, val)
-		s.cond.L.Unlock()
-		return
+		closedErr = channelSendUnbuffered(c, val)
+	} else {
+		closedErr = channelSendBuffered(c, val)
 	}
 
-	channelSendBuffered(c, val)
-
 	s.cond.L.Unlock()
+	if closedErr {
+		panic(plainError("send on closed channel"))
+	}
 }
 
-func channelSendBuffered(c _channel, val unsafe.Pointer) {
+func channelSendBuffered(c _channel, val unsafe.Pointer) bool {
 	s := c.state
 	elemSize := channelElemSize(c)
 
 	if s.closed {
-		panic(plainError("send on closed channel"))
+		return true
 	}
 
 	for s.count == c.capacity {
 		if s.closed {
-			panic(plainError("send on closed channel"))
+			return true
 		}
 
 		s.cond.Wait()
 	}
 
 	if s.closed {
-		panic(plainError("send on closed channel"))
+		return true
 	}
 
-	dst := unsafe.Add(s.buffer, uintptr(s.windex)*elemSize)
-	memcpy(dst, val, elemSize)
+	if elemSize > 0 {
+		dst := unsafe.Add(s.buffer, uintptr(s.windex)*elemSize)
+		memcpy(dst, val, elemSize)
+	}
 
 	s.windex = (s.windex + 1) % c.capacity
 	s.count++
 
 	// Wake receivers.
 	s.cond.Broadcast()
+	return false
 }
 
-func channelSendUnbuffered(c _channel, val unsafe.Pointer) {
+func channelSendUnbuffered(c _channel, val unsafe.Pointer) bool {
 	s := c.state
 	elemSize := channelElemSize(c)
 
 	if s.closed {
-		panic(plainError("send on closed channel"))
+		return true
 	}
 
 	// Only one sender may occupy the rendezvous slot at a time.
 	for s.full {
 		if s.closed {
-			panic(plainError("send on closed channel"))
+			return true
 		}
 
 		s.cond.Wait()
 	}
 
 	if s.closed {
-		panic(plainError("send on closed channel"))
+		return true
 	}
 
 	s.sendSeq++
 	mySeq := s.sendSeq
 
-	memcpy(s.buffer, val, elemSize)
+	if elemSize > 0 {
+		memcpy(s.buffer, val, elemSize)
+	}
 	s.full = true
 
 	// Wake receivers.
@@ -176,14 +184,14 @@ func channelSendUnbuffered(c _channel, val unsafe.Pointer) {
 	}
 
 	// If a receiver consumed this sender's value, the send succeeds even if
-	// another goroutine closed the channel before this sender reacquired the
-	// lock.
-	if s.deliveredSeq == mySeq {
-		return
+	// another sender already advanced deliveredSeq or another goroutine closed
+	// the channel before this sender reacquired the lock.
+	if int32(s.deliveredSeq-mySeq) >= 0 {
+		return false
 	}
 
 	// Otherwise the channel was closed before rendezvous completed.
-	panic(plainError("send on closed channel"))
+	return true
 }
 
 func channelReceive(c _channel, block bool) (unsafe.Pointer, bool) {
@@ -232,7 +240,16 @@ func channelReceiveBuffered(c _channel, block bool) (unsafe.Pointer, bool) {
 		s.cond.Wait()
 	}
 
-	src := unsafe.Add(s.buffer, uintptr(s.rindex)*elemSize)
+	var out unsafe.Pointer
+	if elemSize > 0 {
+		src := unsafe.Add(s.buffer, uintptr(s.rindex)*elemSize)
+		// Copy out while holding the channel lock so a woken sender cannot
+		// overwrite this ring slot before our caller loads the value.
+		out = alloc(elemSize)
+		memcpy(out, src, elemSize)
+	} else {
+		out = unsafe.Pointer(&zeroChanElem)
+	}
 
 	s.rindex = (s.rindex + 1) % c.capacity
 	s.count--
@@ -240,11 +257,12 @@ func channelReceiveBuffered(c _channel, block bool) (unsafe.Pointer, bool) {
 	// Wake blocked senders.
 	s.cond.Broadcast()
 
-	return src, true
+	return out, true
 }
 
 func channelReceiveUnbuffered(c _channel, block bool) (unsafe.Pointer, bool) {
 	s := c.state
+	elemSize := channelElemSize(c)
 
 	if !s.full {
 		if s.closed {
@@ -269,7 +287,15 @@ func channelReceiveUnbuffered(c _channel, block bool) (unsafe.Pointer, bool) {
 		return nil, false
 	}
 
-	result := s.buffer
+	// Copy out while holding the channel lock so the woken sender (or next
+	// sender) cannot overwrite s.buffer before our caller loads the value.
+	var out unsafe.Pointer
+	if elemSize > 0 {
+		out = alloc(elemSize)
+		memcpy(out, s.buffer, elemSize)
+	} else {
+		out = unsafe.Pointer(&zeroChanElem)
+	}
 
 	s.deliveredSeq = s.sendSeq
 	s.full = false
@@ -278,7 +304,7 @@ func channelReceiveUnbuffered(c _channel, block bool) (unsafe.Pointer, bool) {
 	// were waiting for the rendezvous slot.
 	s.cond.Broadcast()
 
-	return result, true
+	return out, true
 }
 
 func channelClose(c _channel) {
@@ -343,6 +369,22 @@ func channelSelect(chanArr *_channel, sendArr *bool, readyArr *int, count int, h
 	ss := unsafe.Slice(sendArr, count)
 	rdy := unsafe.Slice(readyArr, count)
 
+	registered := false
+	unregister := func() {
+		if !registered {
+			return
+		}
+		for i := range cc {
+			if !ss[i] && cc[i].state != nil && cc[i].capacity == 0 {
+				s := cc[i].state
+				s.cond.L.Lock()
+				s.selectRecvWaiting--
+				s.cond.L.Unlock()
+			}
+		}
+		registered = false
+	}
+
 	for {
 		readyCount := 0
 
@@ -364,9 +406,9 @@ func channelSelect(chanArr *_channel, sendArr *bool, readyArr *int, count int, h
 					rdy[readyCount] = i
 					readyCount++
 				} else if c.capacity == 0 {
-					// Approximation: unbuffered send is ready if a receiver is
-					// already blocked.
-					if s.recvWaiting > 0 && !s.full {
+					// Unbuffered send is ready if a receiver (direct or in
+					// another blocking select) is waiting.
+					if (s.recvWaiting+s.selectRecvWaiting) > 0 && !s.full {
 						rdy[readyCount] = i
 						readyCount++
 					}
@@ -392,15 +434,30 @@ func channelSelect(chanArr *_channel, sendArr *bool, readyArr *int, count int, h
 		}
 
 		if readyCount == 1 {
+			unregister()
 			return rdy[0]
 		}
 
 		if readyCount > 1 {
+			unregister()
 			return rdy[randn(uint32(readyCount))]
 		}
 
 		if hasDefault {
+			unregister()
 			return -1
+		}
+
+		if !registered {
+			for i := range cc {
+				if !ss[i] && cc[i].state != nil && cc[i].capacity == 0 {
+					s := cc[i].state
+					s.cond.L.Lock()
+					s.selectRecvWaiting++
+					s.cond.L.Unlock()
+				}
+			}
+			registered = true
 		}
 
 		gosched()

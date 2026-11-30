@@ -15,6 +15,13 @@ func stringLen(s _string) int {
 }
 
 func stringConcat(lhs _string, rhs _string) _string {
+	if lhs.len == 0 {
+		return rhs
+	}
+	if rhs.len == 0 {
+		return lhs
+	}
+
 	// Allocate storage buffer for the new string
 	newLen := lhs.len + rhs.len
 	newArray := alloc(uintptr(newLen))
@@ -31,9 +38,8 @@ func stringConcat(lhs _string, rhs _string) _string {
 }
 
 func stringIndexAddr(str _string, index int) unsafe.Pointer {
-	// Index MUST not be greater than the length of the string
-	if index >= str.len {
-		panic("runtime: index out of range")
+	if index < 0 || index >= str.len {
+		panicindex(int64(index), true, int64(str.len))
 	}
 	// Return the address of the element at the specified index
 	return unsafe.Add(str.array, uintptr(index))
@@ -43,6 +49,9 @@ func stringCompare(lhs, rhs _string) bool {
 	// Fast path
 	if lhs.len != rhs.len {
 		return false
+	}
+	if lhs.len == 0 {
+		return true
 	}
 	// memcmp, not strncmp: Go strings may contain NUL bytes.
 	return memcmp(lhs.array, rhs.array, uintptr(lhs.len)) == 0
@@ -95,26 +104,22 @@ func stringRange(it *_stringIterator) (int, rune, bool) {
 }
 
 func stringSlice(str _string, low, high int) _string {
-	if low == -1 {
-		low = 0
-	}
-
-	if high == -1 {
-		high = str.len
-	}
-
-	if 0 > low || low > high || low > str.len || high > str.len {
-		panic("runtime error: slice out of bounds [::]")
+	if low < 0 || high < low || high > str.len {
+		panic(errorString("slice bounds out of range"))
 	}
 
 	newLen := high - low
+	if newLen == 0 {
+		return _string{
+			array: str.array,
+			len:   0,
+		}
+	}
 
-	result := _string{
-		array: alloc(uintptr(newLen)),
+	return _string{
+		array: unsafe.Add(str.array, low),
 		len:   newLen,
 	}
-	memcpy(result.array, unsafe.Add(str.array, low), uintptr(newLen))
-	return result
 }
 
 func stringToSlice(str _string) _slice {
@@ -123,11 +128,16 @@ func stringToSlice(str _string) _slice {
 		len:   str.len,
 		cap:   str.len,
 	}
-	memcpy(result.array, str.array, uintptr(str.len))
+	if str.len > 0 {
+		memcpy(result.array, str.array, uintptr(str.len))
+	}
 	return result
 }
 
 func sliceToString(s _slice) _string {
+	if s.len == 0 {
+		return _string{}
+	}
 	result := _string{
 		array: alloc(uintptr(s.len)),
 		len:   s.len,
@@ -136,11 +146,91 @@ func sliceToString(s _slice) _string {
 	return result
 }
 
+//sigo:export intToString runtime.intToString
+func intToString(r int64) string {
+	if r < 0 || r > utf8.MaxRune || (0xD800 <= r && r <= 0xDFFF) {
+		r = utf8.RuneError
+	}
+	var buf [utf8.UTFMax]byte
+	n := utf8.EncodeRune(buf[:], rune(r))
+	p := alloc(uintptr(n))
+	memcpy(p, unsafe.Pointer(&buf[0]), uintptr(n))
+	return unsafe.String((*byte)(p), n)
+}
+
+func stringToRuneSlice(str _string) _slice {
+	if str.len == 0 {
+		return _slice{
+			array: alloc(0),
+			len:   0,
+			cap:   0,
+		}
+	}
+	s := unsafe.String((*byte)(str.array), str.len)
+	n := 0
+	for i := 0; i < len(s); {
+		_, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		n++
+	}
+	p := alloc(uintptr(n) * 4)
+	out := unsafe.Slice((*rune)(p), n)
+	idx := 0
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		out[idx] = r
+		i += size
+		idx++
+	}
+	return _slice{
+		array: p,
+		len:   n,
+		cap:   n,
+	}
+}
+
+func runeSliceToString(s _slice) _string {
+	if s.len == 0 {
+		return _string{}
+	}
+	runes := unsafe.Slice((*rune)(s.array), s.len)
+	total := 0
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if r < 0 || r > utf8.MaxRune || (0xD800 <= r && r <= 0xDFFF) {
+			r = utf8.RuneError
+		}
+		total += utf8.RuneLen(r)
+	}
+	p := alloc(uintptr(total))
+	buf := unsafe.Slice((*byte)(p), total)
+	off := 0
+	for i := 0; i < len(runes); i++ {
+		off += utf8.EncodeRune(buf[off:], runes[i])
+	}
+	return _string{
+		array: p,
+		len:   total,
+	}
+}
+
 func stringData(str _string) unsafe.Pointer {
 	return str.array
 }
 
 func stringFromPointer(ptr unsafe.Pointer, length int) _string {
+	if length == 0 {
+		return _string{}
+	}
+	if length < 0 {
+		panic(errorString("unsafe.String: len out of range"))
+	}
+	if ptr == nil {
+		panic(errorString("unsafe.String: ptr is nil and len is not zero"))
+	}
+	if uintptr(length) > -uintptr(ptr) {
+		panic(errorString("unsafe.String: len out of range"))
+	}
 	return _string{
 		array: ptr,
 		len:   length,

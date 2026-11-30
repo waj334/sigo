@@ -33,7 +33,7 @@ static bool isProvablyNonNull(mlir::Value addr)
 {
   while (auto* def = addr.getDefiningOp())
   {
-    if (isa<go::AddressOfOp>(def) || isa<go::AllocaOp>(def))
+    if (isa<go::AddressOfOp>(def) || isa<go::AllocaOp>(def) || isa<go::MakeInterfaceOp>(def))
       return true;
 
     // String/slice indexing runtime functions either panic or return a valid

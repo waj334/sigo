@@ -18,7 +18,7 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 	// Determine the built-in function name up front; it influences the synthetic
 	// signature shape (print/println are variadic over any).
 	var builtinName string
-	switch T := expr.Fun.(type) {
+	switch T := ast.Unparen(expr.Fun).(type) {
 	case *ast.Ident:
 		if obj := b.objectOf(ctx, T); obj != nil && obj.Pkg() == types.Unsafe {
 			builtinName = "unsafe." + T.Name
@@ -26,7 +26,7 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 			builtinName = T.Name
 		}
 	case *ast.SelectorExpr:
-		X := T.X.(*ast.Ident)
+		X := ast.Unparen(T.X).(*ast.Ident)
 		if pkgName, ok := b.objectOf(ctx, X).(*types.PkgName); ok && pkgName.Imported() == types.Unsafe {
 			builtinName = "unsafe." + T.Sel.Name
 		} else {
@@ -152,7 +152,23 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 			}
 		}
 		return b.values(b.emitConstInt(ctx, val, b.GetStoredType(ctx, b.typeOf(ctx, expr)), location))
-	case "new", "make":
+	case "new":
+		info := currentInfo(ctx)
+		if tv, ok := info.Types[expr.Args[0]]; ok && !tv.IsType() {
+			ptrType := baseType(resolveType(ctx, b.typeOf(ctx, expr))).(*types.Pointer)
+			elemType := ptrType.Elem()
+			val := b.emitExpr(ctx, expr.Args[0])[0]
+			val = b.emitAssignableValue(ctx, elemType, b.typeOf(ctx, expr.Args[0]), val, location)
+			addr := b.makeCopyOf(ctx, val, elemType, location)
+			resT := b.GetStoredType(ctx, b.typeOf(ctx, expr))
+			if !addr.Type().Equal(resT) {
+				addr = b.bitcastTo(ctx, addr, resT, location)
+			}
+			return b.values(addr)
+		}
+		results = append(results, b.GetStoredType(ctx, baseType(resolveType(ctx, b.typeOf(ctx, expr)))))
+		offset = 1
+	case "make":
 		// First argument is a type. Unwrap named types so the verifier sees
 		// the underlying map/slice/chan type.
 		results = append(results, b.GetStoredType(ctx, baseType(resolveType(ctx, b.typeOf(ctx, expr)))))
@@ -221,10 +237,17 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 
 		switch name {
 		case "make":
+			makeArgTypes := flattenArgTypes(b.argTypes(ctx, expr.Args[offset:]))
 			for i := range operands {
-				// Convert to integer type.
-				// TODO: This should be done during IR lowering.
-				operands[i] = b.emitTypeConversion(ctx, operands[i], b.typeOf(ctx, expr.Args[offset+i]), types.Typ[types.Int], location)
+				opT := resolveType(ctx, makeArgTypes[i])
+				if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(opT) {
+					opT = resolveTypeInTypeMap(opT, tm)
+				}
+				if isUntyped(opT) {
+					operands[i] = b.emitTypeConversion(ctx, operands[i], opT, types.Typ[types.Int], location)
+				} else if _, isNamed := types.Unalias(opT).(*types.Named); isNamed {
+					operands[i] = b.bitcastTo(ctx, operands[i], b.GetStoredType(ctx, baseType(opT)), location)
+				}
 			}
 		case "copy":
 			// First convert arguments to match the builtin's signature (e.g. untyped string -> string).

@@ -61,29 +61,32 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
     funcOp.walk(
       [&](AllocaOp allocaOp)
       {
-        if (allocaOp->hasAttr("isArgument"))
+        if (allocaOp.getHeapAttr())
         {
-          // Skip function arguments.
           return;
         }
 
-        DenseSet<Operation*> visited;
+        DenseSet<std::pair<Operation*, unsigned>> visited;
         if (analyzeOperation(allocaOp, visited) == Result::EscapesToHeap)
         {
-          // This stack allocation has been determined to escape from the heap.
+          // This stack allocation has been determined to escape to the heap.
           allocaOp.setHeap(true);
         }
       });
   }
 
-  Result analyzeOperation(Operation* op, DenseSet<Operation*>& visited, bool considerLoads = false)
+  Result analyzeOperation(
+    Operation* op,
+    DenseSet<std::pair<Operation*, unsigned>>& visited,
+    bool considerLoads = false)
   {
-    if (visited.contains(op))
+    const std::pair<Operation*, unsigned> key{ op, considerLoads ? 1u : 0u };
+    if (!op || visited.contains(key))
     {
       return Result::DoesNotEscape;
     }
 
-    visited.insert(op);
+    visited.insert(key);
 
     // Analyze this operation's users.
     for (auto user : op->getUsers())
@@ -126,39 +129,55 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
               }
 
               auto calleeFuncOp =
-                mlir::dyn_cast<mlir::go::FuncOp>(moduleOp.lookupSymbol(*symbol));
+                mlir::dyn_cast_or_null<mlir::go::FuncOp>(moduleOp.lookupSymbol(*symbol));
+              if (!calleeFuncOp || calleeFuncOp.getBody().empty())
+              {
+                return Result::EscapesToHeap;
+              }
 
               // Check if our op is passed as the receiver
               size_t argStart = 0;
               if (
                 calleeFuncOp.getFunctionType().getReceiver() &&
+                callOp.getNumOperands() > 0 &&
                 callOp.getOperand(0).getDefiningOp() == op)
               {
                 // Step into the callee and analyze how the receiver is used.
                 const auto entryBlock = &calleeFuncOp.front();
                 const auto receiverArg = entryBlock->getArgument(0);
-                DenseSet<Operation*> innerVisited;
 
                 // The next section shouldn't consider the receiver argument value.
                 argStart = 1;
 
                 // Detect direct storage into stack allocas.
-                for (Operation* user : receiverArg.getUsers())
+                bool receiverEscapes = false;
+                for (Operation* rUser : receiverArg.getUsers())
                 {
-                  if (auto store = dyn_cast<StoreOp>(user))
+                  if (auto store = dyn_cast<StoreOp>(rUser))
                   {
                     if (store.getValue() == receiverArg)
                     {
-                      if (auto alloca = dyn_cast<AllocaOp>(store.getAddr().getDefiningOp()))
+                      if (auto alloca = dyn_cast_or_null<AllocaOp>(store.getAddr().getDefiningOp()))
                       {
-                        return this->analyzeOperation(alloca, visited, true);
+                        if (this->analyzeOperation(alloca, visited, true) == Result::EscapesToHeap)
+                        {
+                          receiverEscapes = true;
+                          break;
+                        }
+                        continue;
                       }
                     }
                   }
+                  receiverEscapes = true;
+                  break;
+                }
+                if (receiverEscapes)
+                {
+                  return Result::EscapesToHeap;
                 }
               }
 
-              // Check if the alloca is passed as an argument.
+              // Check if the op is passed as an argument.
               for (size_t index = argStart; index < callOp.getNumOperands(); ++index)
               {
                 if (const auto operand = callOp.getOperand(index); operand.getDefiningOp() == op)
@@ -168,31 +187,66 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
               }
               return Result::DoesNotEscape;
             })
+          .Case([&](BuiltInCallOp builtInOp)
+                {
+                  const auto callee = builtInOp.getCallee();
+                  if (callee == "len" || callee == "cap" || callee == "close" || callee == "delete" ||
+                      callee == "clear")
+                  {
+                    return Result::DoesNotEscape;
+                  }
+                  return Result::EscapesToHeap;
+                })
+          .Case([&](CallIndirectOp) { return Result::EscapesToHeap; })
+          .Case([&](InterfaceCallOp) { return Result::EscapesToHeap; })
+          .Case([&](DeferOp) { return Result::EscapesToHeap; })
+          .Case([&](GoOp) { return Result::EscapesToHeap; })
+          .Case([&](ChanSendOp) { return Result::EscapesToHeap; })
+          .Case([&](MapAddrOp) { return Result::EscapesToHeap; })
+          .Case([&](PtrToIntOp) { return Result::EscapesToHeap; })
+          .Case([&](YieldOp) { return Result::EscapesToHeap; })
           .Case([&](GetElementPointerOp gepOp)
-                { return this->analyzeOperation(gepOp.getValue().getDefiningOp(), visited); })
-          .Case([&](InsertOp insertOp) { return this->analyzeOperation(insertOp, visited); })
+                { return this->analyzeOperation(gepOp, visited, considerLoads); })
+          .Case([&](SliceOp sliceOp)
+                { return this->analyzeOperation(sliceOp, visited, considerLoads); })
+          .Case([&](SliceAddrOp sliceAddrOp)
+                { return this->analyzeOperation(sliceAddrOp, visited, considerLoads); })
+          .Case([&](SliceToArrayOp staOp)
+                { return this->analyzeOperation(staOp, visited, considerLoads); })
+          .Case([&](BitcastOp bitcastOp)
+                { return this->analyzeOperation(bitcastOp, visited, considerLoads); })
+          .Case([&](ExtractOp extractOp)
+                { return this->analyzeOperation(extractOp, visited, considerLoads); })
+          .Case([&](InsertOp insertOp)
+                { return this->analyzeOperation(insertOp, visited, considerLoads); })
           .Case(
             [&](LoadOp loadOp)
             {
               if (considerLoads)
               {
-                return this->analyzeOperation(loadOp, visited);
+                return this->analyzeOperation(loadOp, visited, considerLoads);
               }
               return Result::DoesNotEscape;
             })
-          .Case([&](MakeInterfaceOp makeOp) { return this->analyzeOperation(makeOp, visited); })
+          .Case([&](MakeInterfaceOp makeOp)
+                { return this->analyzeOperation(makeOp, visited, considerLoads); })
+          .Case([&](ChangeInterfaceOp changeOp)
+                { return this->analyzeOperation(changeOp, visited, considerLoads); })
+          .Case([&](TypeAssertOp taOp)
+                { return this->analyzeOperation(taOp, visited, considerLoads); })
+          .Case([&](PanicOp) { return Result::EscapesToHeap; })
+          .Case([&](BranchOp) { return Result::EscapesToHeap; })
+          .Case([&](CondBranchOp) { return Result::EscapesToHeap; })
           .Case([&](ReturnOp) { return Result::EscapesToHeap; })
-          .Case([&](SliceAddrOp sliceAddrOp)
-                { return this->analyzeOperation(sliceAddrOp.getSlice().getDefiningOp(), visited); })
           .Case(
             [&](StoreOp storeOp)
             {
-              // Is the value being stored a block argument?
-              if (!storeOp.getValue().getDefiningOp())
+              // Only storing `op` as the VALUE into an address can cause `op` to escape.
+              // Storing something INTO `op` (when `op` is the destination address) does not
+              // itself make `op` escape.
+              if (storeOp.getValue().getDefiningOp() != op)
               {
-                // This type of store does not escape since it is just setting up the local
-                // variables.
-                return this->analyzeOperation(storeOp.getAddr().getDefiningOp(), visited);
+                return Result::DoesNotEscape;
               }
 
               // Evaluate whether the address being stored to will cause the value to escape the
@@ -225,13 +279,22 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
 
   std::pair<bool, Operation*> isEscapingAddress(const mlir::Value addr) const
   {
-    return mlir::TypeSwitch<Operation*, std::pair<bool, Operation*>>(addr.getDefiningOp())
+    Operation* defOp = addr.getDefiningOp();
+    if (!defOp)
+    {
+      // Block argument (e.g. function parameter pointer): storing into it escapes.
+      return { true, nullptr };
+    }
+    return mlir::TypeSwitch<Operation*, std::pair<bool, Operation*>>(defOp)
       .Case(
         [&](GetElementPointerOp gepOp) -> std::pair<bool, Operation*>
         {
           // Analyze the base address.
           return this->isEscapingAddress(gepOp.getValue());
         })
+      .Case(
+        [&](BitcastOp bitcastOp) -> std::pair<bool, Operation*>
+        { return this->isEscapingAddress(bitcastOp.getValue()); })
       .Case(
         [&](AddressOfOp addressOp) -> std::pair<bool, Operation*>
         {
@@ -242,19 +305,59 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
         [&](SliceAddrOp sliceAddrOp) -> std::pair<bool, Operation*>
         { return this->isEscapingAddress(sliceAddrOp.getSlice()); })
       .Case(
+        [&](SliceOp sliceOp) -> std::pair<bool, Operation*>
+        { return this->isEscapingAddress(sliceOp.getInput()); })
+      .Case(
+        [&](SliceToArrayOp staOp) -> std::pair<bool, Operation*>
+        { return this->isEscapingAddress(staOp.getValue()); })
+      .Case(
+        [&](MapAddrOp) -> std::pair<bool, Operation*>
+        { return { true, nullptr }; })
+      .Case(
+        [&](CallOp) -> std::pair<bool, Operation*>
+        { return { true, nullptr }; })
+      .Case(
+        [&](CallIndirectOp) -> std::pair<bool, Operation*>
+        { return { true, nullptr }; })
+      .Case(
+        [&](InterfaceCallOp) -> std::pair<bool, Operation*>
+        { return { true, nullptr }; })
+      .Case(
+        [&](BuiltInCallOp) -> std::pair<bool, Operation*>
+        { return { true, nullptr }; })
+      .Case(
         [&](LoadOp loadOp) -> std::pair<bool, Operation*>
-        { return this->isEscapingAddress(loadOp.getOperand()); })
+        {
+          // Loading a pointer from a local/heap/param and storing through it:
+          // conservatively assume the dereferenced pointer may escape unless it
+          // comes from a non-escaping local alloca whose own users don't escape.
+          auto [esc, base] = this->isEscapingAddress(loadOp.getOperand());
+          if (esc)
+          {
+            return { true, nullptr };
+          }
+          if (auto alloca = dyn_cast_or_null<AllocaOp>(base))
+          {
+            if (alloca.getHeapAttr() || alloca->hasAttr("isArgument"))
+            {
+              return { true, nullptr };
+            }
+            // A pointer loaded from a local variable might point to heap/caller memory.
+            return { true, nullptr };
+          }
+          return { true, nullptr };
+        })
       .Case(
         [&](AllocaOp allocaOp) -> std::pair<bool, Operation*>
         {
-          if (allocaOp->hasAttr("isArgument"))
+          if (allocaOp.getHeapAttr() || allocaOp->hasAttr("isArgument"))
           {
-            // The address is derived from a function argument.
+            // The address is on the heap or derived from a function argument.
             return { true, nullptr };
           }
           return { false, allocaOp };
         })
-      .Default([&](auto op) -> std::pair<bool, Operation*> { return { false, nullptr }; });
+      .Default([&](auto op) -> std::pair<bool, Operation*> { return { true, nullptr }; });
   }
 
   void getDependentDialects(DialectRegistry& registry) const override

@@ -161,6 +161,9 @@ func (b *Builder) emitStructCompare(ctx context.Context, op token.Token, X mlir.
 	// Compare each field, AND-ing results together in a single block.
 	for i := 0; i < T.NumFields(); i++ {
 		field := T.Field(i)
+		if field.Name() == "_" {
+			continue
+		}
 		elementType := b.GetStoredType(ctx, field.Type())
 
 		// Extract the struct fields at the current index.

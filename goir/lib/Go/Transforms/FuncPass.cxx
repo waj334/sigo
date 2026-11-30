@@ -38,23 +38,18 @@ struct FuncPass : ::mlir::go::impl::FuncPassBase<FuncPass>
     // be the block where defers will be initialized.
     auto entrySuccessor = entryBlock->splitBlock(entryBlock->begin());
 
-    // Examine each alloca operation in this function.
-    mlir::SmallVector<AllocaOp> allocaOpsToRelocate;
+    // Only relocate the defer stack alloca into the entry block; regular stack
+    // allocas are hoisted by AllocaOpLowering while keeping zero-initialization
+    // at their original block (e.g. inside loops).
+    mlir::SmallVector<AllocaOp> namedReturnAllocas;
     funcOp.walk(
       [&](AllocaOp allocaOp)
       {
-        if (!allocaOp.getHeapAttr())
+        if (allocaOp->hasAttr("go.named_return_index"))
         {
-          // Move this allocation to the function's entry block.
-          allocaOpsToRelocate.push_back(allocaOp);
+          namedReturnAllocas.push_back(allocaOp);
         }
       });
-
-    // Relocate stack allocations.
-    for (const auto& allocaOp : allocaOpsToRelocate)
-    {
-      allocaOp->moveBefore(entryBlock, entryBlock->end());
-    }
 
     bool hasDefer = false;
     funcOp.walk(
@@ -126,8 +121,9 @@ struct FuncPass : ::mlir::go::impl::FuncPassBase<FuncPass>
             mlir::ValueRange{ setJmpResult, deferStackPtrValue })
           .getResult(0);
 
-      // Create the recover block at the end of this function. The recover block will just return
-      // the zero value of this function's result type.
+      // Create the recover block at the end of this function. If the function
+      // has named return variables, return their current values (which a
+      // deferred recover closure may have modified); otherwise return zeros.
       auto recoveryBlock = new mlir::Block();
       recoveryBlock->insertAfter(&*funcOp.getBody().rbegin());
       {
@@ -143,10 +139,34 @@ struct FuncPass : ::mlir::go::impl::FuncPassBase<FuncPass>
         }
         else
         {
-          mlir::SmallVector<Value> values;
-          for (const auto& resultType : resultTypes)
+          mlir::SmallVector<AllocaOp> namedByIdx(resultTypes.size(), nullptr);
+          for (auto allocaOp : namedReturnAllocas)
           {
-            values.push_back(ZeroOp::create(builder, loc, resultType));
+            // Move named return allocas into the entry block BEFORE defer setup
+            // so they dominate recoveryBlock even if they escaped to the heap.
+            allocaOp->moveBefore(entryBlock, entryBlock->begin());
+            if (auto idxAttr = allocaOp->getAttrOfType<IntegerAttr>("go.named_return_index"))
+            {
+              const int64_t idx = idxAttr.getInt();
+              if (idx >= 0 && static_cast<size_t>(idx) < namedByIdx.size())
+              {
+                namedByIdx[idx] = allocaOp;
+              }
+            }
+          }
+
+          mlir::SmallVector<Value> values;
+          for (size_t i = 0; i < resultTypes.size(); ++i)
+          {
+            if (namedByIdx[i])
+            {
+              values.push_back(
+                LoadOp::create(builder, loc, resultTypes[i], namedByIdx[i].getResult(), UnitAttr(), UnitAttr()));
+            }
+            else
+            {
+              values.push_back(ZeroOp::create(builder, loc, resultTypes[i]));
+            }
           }
           ReturnOp::create(builder, loc, values);
         }

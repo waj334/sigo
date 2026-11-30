@@ -30,9 +30,11 @@ type goroutine struct {
 	next       *goroutine
 	prev       *goroutine
 	state      goroutineState
-	deferStack *deferStack
-	panicValue any
-	chacha8    chacha8rand.State
+	deferStack  *deferStack
+	deferCallPC uintptr
+	panicValue  any
+	panics      *_panicFrame
+	chacha8     chacha8rand.State
 
 	waitNext *goroutine
 	waitAddr unsafe.Pointer
@@ -62,6 +64,10 @@ var (
 	targetGoroutine    *goroutine
 	retiredGoroutines  *goroutine
 	goroutineStackSize uintptr
+
+	// MainStackSize overrides the default stack size for the initial main
+	// goroutine when non-zero, leaving spawned goroutines at goroutineStackSize.
+	MainStackSize uintptr
 )
 
 func initGoroutine(unsafe.Pointer)
@@ -220,7 +226,11 @@ func addGoroutine(f _func) {
 
 	stackSize := f.stackSize
 	if stackSize == 0 {
-		stackSize = goroutineStackSize
+		if headGoroutine == nil && MainStackSize != 0 {
+			stackSize = MainStackSize
+		} else {
+			stackSize = goroutineStackSize
+		}
 	}
 
 	// Allocate and initialize outside the interrupts-disabled region. The raw
@@ -230,6 +240,16 @@ func addGoroutine(f _func) {
 	gcMu.lock()
 	stack := malloc(stackSize)
 	gcMu.unlock()
+	if stack == nil && !InInterrupt() && currentGoroutine != nil {
+		for tries := 0; stack == nil && tries < 2_000_000 &&
+			headGoroutine != nil && headGoroutine.next != headGoroutine; tries++ {
+			reapRetiredGoroutines()
+			gosched()
+			gcMu.lock()
+			stack = malloc(stackSize)
+			gcMu.unlock()
+		}
+	}
 	if stack == nil {
 		abort()
 	}

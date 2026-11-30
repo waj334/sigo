@@ -98,10 +98,7 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
         return go::isa<StringType>(resultType);
       });
 
-    target.addIllegalOp<DivCOp>();
     target.addIllegalOp<DivFOp>();
-    target.addIllegalOp<DivSIOp>();
-    target.addIllegalOp<DivUIOp>();
 
     target.addDynamicallyLegalOp<GlobalOp>(
       [](GlobalOp op)
@@ -135,12 +132,7 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addIllegalOp<OrOp>();
     target.addIllegalOp<RealOp>();
     target.addIllegalOp<RemFOp>();
-    target.addIllegalOp<RemSIOp>();
-    target.addIllegalOp<RemUIOp>();
     target.addIllegalOp<ReturnOp>();
-    target.addIllegalOp<ShlOp>();
-    target.addIllegalOp<ShrSIOp>();
-    target.addIllegalOp<ShrUIOp>();
     target.addIllegalOp<SignedExtendOp>();
     target.addIllegalOp<SignedIntToFloatOp>();
     target.addIllegalOp<SubCOp>();
@@ -187,6 +179,9 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<CmpNilOp>();
     target.addLegalOp<CmpStringOp>();
     target.addLegalOp<DeferOp>();
+    target.addLegalOp<DivCOp>();
+    target.addLegalOp<DivSIOp>();
+    target.addLegalOp<DivUIOp>();
     target.addLegalOp<ExtractOp>();
     target.addLegalOp<FunctionToPointerOp>();
     target.addLegalOp<GetElementPointerOp>();
@@ -196,6 +191,7 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<InsertOp>();
     target.addLegalOp<InterfaceCallOp>();
     target.addLegalOp<IntToPtrOp>();
+    target.addLegalOp<IntToStringOp>();
     target.addLegalOp<LoadOp>();
     target.addLegalOp<MakeInterfaceOp>();
     target.addLegalOp<MakeMapOp>();
@@ -209,9 +205,15 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<PtrToIntOp>();
     target.addLegalOp<RecoverOp>();
     target.addLegalOp<RecvOp>();
+    target.addLegalOp<RemSIOp>();
+    target.addLegalOp<RemUIOp>();
     target.addLegalOp<RunDefersOp>();
+    target.addLegalOp<ShlOp>();
+    target.addLegalOp<ShrSIOp>();
+    target.addLegalOp<ShrUIOp>();
     target.addLegalOp<SliceAddrOp>();
     target.addLegalOp<SliceOp>();
+    target.addLegalOp<SliceToArrayOp>();
     target.addLegalOp<SliceToStringOp>();
     target.addLegalOp<StringAddrOp>();
     target.addLegalOp<StringRangeOp>();
@@ -283,7 +285,85 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
     if (failed(applyFullConversion(module, target, std::move(patterns))))
     {
       signalPassFailure();
+      return;
     }
+
+    // Lower runtime.callerPC() to return ptrtoint(llvm.returnaddress(0)) so
+    // defer wrappers can record the exact return-address region for recover().
+    if (auto callerPCFn =
+          dyn_cast_or_null<mlir::LLVM::LLVMFuncOp>(module.lookupSymbol("runtime.callerPC"));
+        callerPCFn && !callerPCFn.isExternal() && !callerPCFn.getBody().empty())
+    {
+      const auto loc = callerPCFn.getLoc();
+      const auto ptrType = mlir::LLVM::LLVMPointerType::get(&getContext());
+      const auto i32Type = mlir::IntegerType::get(&getContext(), 32);
+      const auto intrFnType = mlir::LLVM::LLVMFunctionType::get(ptrType, { i32Type });
+      if (!module.lookupSymbol("llvm.returnaddress.p0"))
+      {
+        OpBuilder modBuilder(module.getBody(), module.getBody()->begin());
+        mlir::LLVM::LLVMFuncOp::create(
+          modBuilder,
+          modBuilder.getUnknownLoc(),
+          "llvm.returnaddress.p0",
+          intrFnType,
+          mlir::LLVM::Linkage::External);
+      }
+      callerPCFn.getBody().getBlocks().clear();
+      OpBuilder entryBuilder(&getContext());
+      Block* entry = callerPCFn.addEntryBlock(entryBuilder);
+      OpBuilder fnBuilder(entry, entry->begin());
+      Value zero = mlir::LLVM::ConstantOp::create(fnBuilder, loc, i32Type, 0);
+      auto callOp = mlir::LLVM::CallOp::create(
+        fnBuilder,
+        loc,
+        intrFnType,
+        FlatSymbolRefAttr::get(&getContext(), "llvm.returnaddress.p0"),
+        ValueRange{ zero });
+      callOp.getProperties().operandSegmentSizes = { { 1, 0 } };
+      callOp.getProperties().op_bundle_sizes = fnBuilder.getDenseI32ArrayAttr({});
+      Value pc = mlir::LLVM::PtrToIntOp::create(
+        fnBuilder, loc, callerPCFn.getFunctionType().getReturnType(), callOp.getResult());
+      mlir::LLVM::ReturnOp::create(fnBuilder, loc, ValueRange{ pc });
+    }
+
+    // Hoist all constant-size LLVM::AllocaOps in non-entry blocks to the start
+    // of each function's entry block so LLVM treats them as static stack slots
+    // (avoiding dynamic stack adjustments that fail on ARM Thumb-2 frames and
+    // preventing stack leaks in loops or after defer entry-block splitting).
+    module.walk(
+      [](mlir::LLVM::LLVMFuncOp funcOp)
+      {
+        if (funcOp.isExternal() || funcOp.getBody().empty())
+          return;
+        Block& entryBlock = funcOp.getBody().front();
+        SmallVector<mlir::LLVM::AllocaOp> toHoist;
+        for (Block& block : llvm::drop_begin(funcOp.getBody(), 1))
+        {
+          for (Operation& op : block)
+          {
+            if (auto allocaOp = dyn_cast<mlir::LLVM::AllocaOp>(&op))
+            {
+              if (auto sizeConst = allocaOp.getArraySize().getDefiningOp<mlir::LLVM::ConstantOp>())
+              {
+                (void)sizeConst;
+                toHoist.push_back(allocaOp);
+              }
+            }
+          }
+        }
+        if (toHoist.empty())
+          return;
+        OpBuilder builder(&entryBlock, entryBlock.begin());
+        for (auto allocaOp : toHoist)
+        {
+          auto sizeConst = allocaOp.getArraySize().getDefiningOp<mlir::LLVM::ConstantOp>();
+          auto newSize = mlir::LLVM::ConstantOp::create(
+            builder, allocaOp.getLoc(), sizeConst.getType(), sizeConst.getValue());
+          allocaOp.getArraySizeMutable().assign(newSize.getResult());
+          allocaOp->moveAfter(newSize);
+          builder.setInsertionPointAfter(allocaOp);
+        }
+      });
   }
 
   void getDependentDialects(DialectRegistry& registry) const override

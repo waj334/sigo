@@ -11,9 +11,15 @@ type _slice struct {
 }
 
 func sliceMake(elementType *_type, n int, m int) _slice {
-	// The length MUST not be greater than the capacity of the slice!
-	if n > m {
-		panic("runtime error: makeslice: cap out of range")
+	maxElems := ^uintptr(0)
+	if elementType.size > 0 {
+		maxElems = (^uintptr(0) >> 1) / elementType.size
+	}
+	if n < 0 || uintptr(n) > maxElems {
+		panic(errorString("makeslice: len out of range"))
+	}
+	if m < n || uintptr(m) > maxElems {
+		panic(errorString("makeslice: cap out of range"))
 	}
 
 	result := _slice{
@@ -21,30 +27,59 @@ func sliceMake(elementType *_type, n int, m int) _slice {
 		cap: m,
 	}
 
-	// Allocate the underlying array
-	result.array = alloc(uintptr(result.cap) * uintptr(elementType.size))
+	// Allocate the underlying array (alloc(0) returns &zerobase, non-nil).
+	result.array = alloc(uintptr(result.cap) * elementType.size)
 
 	// Finally, return the new slice
 	return result
 }
 
 func sliceAppend(base _slice, incoming _slice, elementType *_type) _slice {
+	if incoming.len == 0 {
+		return base
+	}
+
 	newLen := base.len + incoming.len
+	if newLen < base.len {
+		panic(errorString("growslice: len out of range"))
+	}
 	newCap := base.cap
 	array := base.array
-	offset := uintptr(base.len) * uintptr(elementType.size)
+	offset := uintptr(base.len) * elementType.size
 	if newCap < newLen {
-		newCap = newLen
+		if newCap == 0 {
+			newCap = 1
+		}
+		for newCap < newLen {
+			nextCap := newCap
+			if nextCap < 256 {
+				nextCap *= 2
+			} else {
+				nextCap += nextCap / 4
+			}
+			if nextCap <= newCap {
+				newCap = newLen
+				break
+			}
+			newCap = nextCap
+		}
+		if elementType.size > 0 && uintptr(newCap) > ^uintptr(0)/elementType.size {
+			panic(errorString("growslice: cap out of range"))
+		}
 
 		// Allocate a new underlying array
-		array = alloc(uintptr(newCap) * uintptr(elementType.size))
+		array = alloc(uintptr(newCap) * elementType.size)
 
 		// Copy the contents of the old array into the new array
-		memcpy(array, base.array, offset)
+		if base.len > 0 && elementType.size > 0 {
+			memcpy(array, base.array, offset)
+		}
 	}
 
 	// Copy the incoming elements after the existing elements
-	memcpy(unsafe.Add(array, offset), incoming.array, uintptr(incoming.len)*uintptr(elementType.size))
+	if elementType.size > 0 {
+		memmove(unsafe.Add(array, offset), incoming.array, uintptr(incoming.len)*elementType.size)
+	}
 
 	// Return a new slice
 	return _slice{
@@ -63,22 +98,25 @@ func sliceCap(s _slice) int {
 }
 
 func sliceClear(s _slice, elementType *_type) {
+	if s.len <= 0 || elementType.size == 0 {
+		return
+	}
 	// Zero out the backing array of the slice.
-	memset(s.array, 0, uintptr(elementType.size)*uintptr(s.len))
+	memset(s.array, 0, elementType.size*uintptr(s.len))
 }
 
 func sliceCopy(dst, src _slice, elementType *_type) int {
 	// The spec requires copy to transfer min(len(dst), len(src)) elements.
-	// Clamping to dst.cap instead of dst.len writes past the destination's
-	// length (silently corrupting whatever follows within the backing
-	// array) and over-reports the count to the caller.
 	n := src.len
 	if n > dst.len {
 		n = dst.len
 	}
+	if n <= 0 || elementType.size == 0 {
+		return n
+	}
 
-	// Copy N elements from the src into dst
-	memcpy(dst.array, src.array, uintptr(n)*elementType.size)
+	// Use memmove because dst and src may overlap.
+	memmove(dst.array, src.array, uintptr(n)*elementType.size)
 
 	// Return the number elements copied
 	return n
@@ -91,66 +129,60 @@ func sliceCopyString(dst _slice, src _string) int {
 	if n > dst.len {
 		n = dst.len
 	}
+	if n <= 0 {
+		return 0
+	}
 
 	// Copy N chars from the src into dst
-	memcpy(dst.array, src.array, uintptr(n))
+	memmove(dst.array, src.array, uintptr(n))
 
 	// Return the number elements copied
 	return n
 }
 
 func sliceIndexAddr(s _slice, index int, elementType *_type) unsafe.Pointer {
-	// Index MUST not be greater than the length of the slice
-	if index >= s.len {
-		panic("runtime: index out of range")
+	if index < 0 || index >= s.len {
+		panicindex(int64(index), true, int64(s.len))
 	}
 	// Return the address of the element at the specified index
-	return unsafe.Add(s.array, uintptr(index)*uintptr(elementType.size))
+	return unsafe.Add(s.array, uintptr(index)*elementType.size)
 }
 
 func sliceReslice(s _slice, elementType *_type, low, high, max int) _slice {
-	if low == -1 {
-		low = 0
+	if low < 0 || high < low || max < high || max > s.cap {
+		panic(errorString("slice bounds out of range"))
 	}
 
-	if high == -1 {
-		high = s.len
-	}
-
-	if max == -1 {
-		max = s.cap
-	}
-
-	if 0 > low || low > high || low > max ||
-		high < low || high > max ||
-		max < low || max < high {
-		panic("runtime error: slice out of bounds [::]")
+	array := s.array
+	if low > 0 && low < s.cap {
+		array = unsafe.Add(s.array, uintptr(low)*elementType.size)
 	}
 
 	return _slice{
-		array: unsafe.Add(s.array, uintptr(low)*uintptr(elementType.size)),
+		array: array,
 		len:   high - low,
 		cap:   max - low,
 	}
 }
 
-func sliceAddr(ptr unsafe.Pointer, low, high, length int, stride uintptr) _slice {
-	if low == -1 {
-		low = 0
+func sliceAddr(ptr unsafe.Pointer, low, high, max, length int, stride uintptr) _slice {
+	if ptr == nil {
+		panicmem()
 	}
 
-	if high == -1 {
-		high = length
+	if low < 0 || high < low || max < high || max > length {
+		panic(errorString("slice bounds out of range"))
 	}
 
-	if 0 > low || low > high || low > length || high > length {
-		panic("runtime error: slice out of bounds [::]")
+	array := ptr
+	if low > 0 && low < length {
+		array = unsafe.Add(ptr, uintptr(low)*stride)
 	}
 
 	return _slice{
-		array: unsafe.Add(ptr, uintptr(low)*uintptr(stride)),
+		array: array,
 		len:   high - low,
-		cap:   high - low,
+		cap:   max - low,
 	}
 }
 
@@ -162,10 +194,35 @@ func sliceData(s _slice) unsafe.Pointer {
 	return s.array
 }
 
-func slice(ptr unsafe.Pointer, len int) _slice {
+func slice(ptr unsafe.Pointer, length int, elemSize uintptr) _slice {
+	if length == 0 {
+		if ptr == nil {
+			return _slice{}
+		}
+		return _slice{
+			array: ptr,
+			len:   0,
+			cap:   0,
+		}
+	}
+	if length < 0 {
+		panic(errorString("unsafe.Slice: len out of range"))
+	}
+	if ptr == nil {
+		panic(errorString("unsafe.Slice: ptr is nil and len is not zero"))
+	}
+	if elemSize > 0 {
+		if uintptr(length) > ^uintptr(0)/elemSize {
+			panic(errorString("unsafe.Slice: len out of range"))
+		}
+		bytes := uintptr(length) * elemSize
+		if bytes > -uintptr(ptr) {
+			panic(errorString("unsafe.Slice: len out of range"))
+		}
+	}
 	return _slice{
 		array: ptr,
-		len:   len,
-		cap:   len,
+		len:   length,
+		cap:   length,
 	}
 }

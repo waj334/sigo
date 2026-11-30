@@ -11,6 +11,7 @@ import (
 )
 
 func (b *Builder) emitSliceRange(ctx context.Context, stmt *ast.RangeStmt) {
+	stmtLabel, ctx := consumePendingStmtLabel(ctx)
 	location := b.location(ctx, stmt.Pos())
 	endLocation := b.location(ctx, stmt.End())
 	tokLocation := b.location(ctx, stmt.TokPos)
@@ -20,8 +21,11 @@ func (b *Builder) emitSliceRange(ctx context.Context, stmt *ast.RangeStmt) {
 	ptrT := b.GetStoredType(ctx, types.NewPointer(sliceType.Elem()))
 
 	var keyT mlir.TypeLike = b.si
-	if keyType := b.typeOf(ctx, stmt.Key); keyType != nil {
+	keyGoType := types.Type(types.Typ[types.Int])
+	keyType := b.typeOf(ctx, stmt.Key)
+	if keyType != nil && typeHasFlags(resolveType(ctx, keyType), types.IsInteger) {
 		keyT = b.GetStoredType(ctx, keyType)
+		keyGoType = keyType
 	}
 
 	// Create the exit block where execution will continue following the range statement.
@@ -48,12 +52,10 @@ func (b *Builder) emitSliceRange(ctx context.Context, stmt *ast.RangeStmt) {
 	// Get the length of the slice.
 	lenCallOp := goir.NewBuiltInCallOperation(b.ctx, "len", b.types(b.si), b.values(X), location)
 	appendOperation(ctx, lenCallOp)
-	lenValue := resultOf(lenCallOp)
-
-	// NOTE: The element variable can be omitted from the range statement. There is no need to even consider the element
-	//       value if no identifier to hold it is specified.
-	keyVar := b.valueOf(ctx, stmt.Key)
-	elementVar := b.valueOf(ctx, stmt.Value)
+	lenValue := mlir.ValueLike(resultOf(lenCallOp))
+	if keyType != nil && !types.Identical(keyType, types.Typ[types.Int]) {
+		lenValue = b.emitTypeConversion(ctx, lenValue, types.Typ[types.Int], keyType, location)
+	}
 
 	// Branch to the condition block from the current block.
 	zeroValue := b.emitConstInt(ctx, 0, keyT, location)
@@ -84,44 +86,54 @@ func (b *Builder) emitSliceRange(ctx context.Context, stmt *ast.RangeStmt) {
 
 		// Set the predecessor block to the post loop iteration block where any continue statement will branch to.
 		ctx = newContextWithPredecessorBlock(ctx, postIterBlock, b.values(keyValue))
+		ctx = newContextWithLabeledTarget(ctx, stmtLabel, blockWithArgs{exitBlock, nil}, blockWithArgs{postIterBlock, b.values(keyValue)})
 
-		if stmt.Tok == token.DEFINE {
-			ident := stmt.Key.(*ast.Ident)
-			if identIsValid(ident) {
-				// A copy should be emitted into this block. Heap escape analysis should handle converting the stack
-				// allocation to a heap allocation in the event that the loop variable escapes the current scope.
-				copyAddr := b.emitNamedAlloca(ctx, ident.Name, keyT, b.typeOf(ctx, stmt.Key), b.location(ctx, stmt.Key.Pos()))
-				keyVar = b.NewTempValue(copyAddr)
-				b.setAddr(ctx, ident, keyVar)
+		if stmt.Tok == token.ASSIGN {
+			b.emitRangeAssign(ctx, stmt, keyValue, keyGoType, true, func() mlir.ValueLike {
+				gepOp := goir.NewGepOperation(b.ctx, arrValue, elementT, nil, []mlir.ValueLike{keyValue}, []bool{true}, ptrT, location)
+				appendOperation(ctx, gepOp)
+				return b.emitLoad(ctx, resultOf(gepOp), elementT, location)
+			}, sliceType.Elem())
+		} else {
+			var keyVar, elementVar Value
+			if stmt.Tok == token.DEFINE && stmt.Key != nil {
+				ident := stmt.Key.(*ast.Ident)
+				if identIsValid(ident) {
+					// A copy should be emitted into this block. Heap escape analysis should handle converting the stack
+					// allocation to a heap allocation in the event that the loop variable escapes the current scope.
+					copyAddr := b.emitNamedAlloca(ctx, ident.Name, keyT, b.typeOf(ctx, stmt.Key), b.location(ctx, stmt.Key.Pos()))
+					keyVar = b.NewTempValue(copyAddr)
+					b.setAddr(ctx, ident, keyVar)
+				}
 			}
-		}
 
-		if stmt.Tok == token.DEFINE && stmt.Value != nil {
-			ident := stmt.Value.(*ast.Ident)
-			if identIsValid(ident) {
-				// A copy should be emitted into this block. Heap escape analysis should handle converting the stack
-				// allocation to a heap allocation in the event that the loop variable escapes the current scope.
-				copyAddr := b.emitNamedAlloca(ctx, ident.Name, elementT, sliceType.Elem(), b.location(ctx, stmt.Value.Pos()))
-				elementVar = b.NewTempValue(copyAddr)
-				b.setAddr(ctx, ident, elementVar)
+			if stmt.Tok == token.DEFINE && stmt.Value != nil {
+				ident := stmt.Value.(*ast.Ident)
+				if identIsValid(ident) {
+					// A copy should be emitted into this block. Heap escape analysis should handle converting the stack
+					// allocation to a heap allocation in the event that the loop variable escapes the current scope.
+					copyAddr := b.emitNamedAlloca(ctx, ident.Name, elementT, sliceType.Elem(), b.location(ctx, stmt.Value.Pos()))
+					elementVar = b.NewTempValue(copyAddr)
+					b.setAddr(ctx, ident, elementVar)
+				}
 			}
-		}
 
-		// Store the loop variable values before executing the loop body.
-		if keyVar != nil {
-			keyVar.Store(ctx, keyValue, tokLocation)
-		}
+			// Store the loop variable values before executing the loop body.
+			if keyVar != nil {
+				keyVar.Store(ctx, keyValue, tokLocation)
+			}
 
-		if elementVar != nil {
-			// Get the address of the array element at the current iterator index.
-			gepOp := goir.NewGepOperation(b.ctx, arrValue, elementT, nil, []mlir.ValueLike{keyValue}, []bool{true}, ptrT, location)
-			appendOperation(ctx, gepOp)
+			if elementVar != nil {
+				// Get the address of the array element at the current iterator index.
+				gepOp := goir.NewGepOperation(b.ctx, arrValue, elementT, nil, []mlir.ValueLike{keyValue}, []bool{true}, ptrT, location)
+				appendOperation(ctx, gepOp)
 
-			// Load the value from the array.
-			value := b.emitLoad(ctx, resultOf(gepOp), elementT, location)
+				// Load the value from the array.
+				value := b.emitLoad(ctx, resultOf(gepOp), elementT, location)
 
-			// Store it at the element variable address.
-			elementVar.Store(ctx, value, tokLocation)
+				// Store it at the element variable address.
+				elementVar.Store(ctx, value, tokLocation)
+			}
 		}
 
 		// Emit the loop body.

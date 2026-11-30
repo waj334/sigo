@@ -39,58 +39,91 @@ func printOne(a any) {
 	if os.Stdout == nil {
 		return
 	}
-	switch v := a.(type) {
-	case string:
-		_, _ = os.Stdout.Write([]byte(v))
-	case []byte:
-		_, _ = os.Stdout.Write(v)
-	case bool:
-		if v {
-			_, _ = os.Stdout.Write([]byte("true"))
+	iface := *(*_interface)(unsafe.Pointer(&a))
+	if iface.valueT == nil {
+		printBytes([]byte("(0x0,0x0)"))
+		return
+	}
+
+	switch iface.valueT.kind {
+	case Bool:
+		if *(*bool)(iface.value) {
+			printBytes([]byte("true"))
 		} else {
-			_, _ = os.Stdout.Write([]byte("false"))
+			printBytes([]byte("false"))
 		}
-	case int:
-		writeInt64(int64(v))
-	case int8:
-		writeInt64(int64(v))
-	case int16:
-		writeInt64(int64(v))
-	case int32:
-		writeInt64(int64(v))
-	case int64:
-		writeInt64(v)
-	case uint:
-		writeUint64(uint64(v))
-	case uint8:
-		writeUint64(uint64(v))
-	case uint16:
-		writeUint64(uint64(v))
-	case uint32:
-		writeUint64(uint64(v))
-	case uint64:
-		writeUint64(v)
-	case uintptr:
-		writeUint64(uint64(v))
-	case float32:
-		writeFloat(float64(v))
-	case float64:
-		writeFloat(v)
-	case complex64:
-		writeComplex(complex128(v))
-	case complex128:
-		writeComplex(v)
-	case unsafe.Pointer:
-		writeHex64(uint64(uintptr(v)))
+	case Int:
+		writeInt64(int64(*(*int)(iface.value)))
+	case Int8:
+		writeInt64(int64(*(*int8)(iface.value)))
+	case Int16:
+		writeInt64(int64(*(*int16)(iface.value)))
+	case Int32:
+		writeInt64(int64(*(*int32)(iface.value)))
+	case Int64:
+		writeInt64(*(*int64)(iface.value))
+	case Uint:
+		writeUint64(uint64(*(*uint)(iface.value)))
+	case Uint8:
+		writeUint64(uint64(*(*uint8)(iface.value)))
+	case Uint16:
+		writeUint64(uint64(*(*uint16)(iface.value)))
+	case Uint32:
+		writeUint64(uint64(*(*uint32)(iface.value)))
+	case Uint64:
+		writeUint64(*(*uint64)(iface.value))
+	case Uintptr:
+		writeUint64(uint64(*(*uintptr)(iface.value)))
+	case Float32:
+		writeFloat(float64(*(*float32)(iface.value)), 7)
+	case Float64:
+		writeFloat(*(*float64)(iface.value), 15)
+	case Complex64:
+		writeComplex(complex128(*(*complex64)(iface.value)), 7)
+	case Complex128:
+		writeComplex(*(*complex128)(iface.value), 15)
+	case String:
+		printBytes([]byte(*(*string)(iface.value)))
+	case Pointer, UnsafePointer:
+		// Pointer values are stored directly in the interface value slot.
+		writeHex64(uint64(uintptr(iface.value)))
+	case Slice:
+		s := *(*_slice)(iface.value)
+		printBytes([]byte{'['})
+		writeInt64(int64(s.len))
+		printBytes([]byte{'/'})
+		writeInt64(int64(s.cap))
+		printBytes([]byte{']'})
+		writeHex64(uint64(uintptr(s.array)))
+	case Map:
+		m := *(*_map)(iface.value)
+		writeHex64(uint64(uintptr(unsafe.Pointer(m.state))))
+	case Chan:
+		c := *(*_channel)(iface.value)
+		writeHex64(uint64(uintptr(unsafe.Pointer(c.state))))
+	case kindFunc:
+		writeHex64(uint64(uintptr(*(*unsafe.Pointer)(iface.value))))
+	case Interface:
+		in := *(*_interface)(iface.value)
+		printBytes([]byte{'('})
+		writeHex64(uint64(uintptr(unsafe.Pointer(in.valueT))))
+		printBytes([]byte{','})
+		writeHex64(uint64(uintptr(in.value)))
+		printBytes([]byte{')'})
 	default:
-		_, _ = os.Stdout.Write([]byte("?"))
+		printBytes([]byte{'('})
+		writeHex64(uint64(uintptr(unsafe.Pointer(iface.valueT))))
+		printBytes([]byte{','})
+		writeHex64(uint64(uintptr(iface.value)))
+		printBytes([]byte{')'})
 	}
 }
 
 func writeInt64(v int64) {
 	if v < 0 {
-		_, _ = os.Stdout.Write([]byte{'-'})
-		v = -v
+		printBytes([]byte{'-'})
+		writeUint64(uint64(-(v + 1)) + 1)
+		return
 	}
 	writeUint64(uint64(v))
 }
@@ -99,7 +132,7 @@ func writeUint64(v uint64) {
 	var buf [20]byte
 	i := len(buf)
 	if v == 0 {
-		_, _ = os.Stdout.Write([]byte{'0'})
+		printBytes([]byte{'0'})
 		return
 	}
 	for v > 0 {
@@ -107,17 +140,15 @@ func writeUint64(v uint64) {
 		buf[i] = byte('0' + v%10)
 		v /= 10
 	}
-	_, _ = os.Stdout.Write(buf[i:])
+	printBytes(buf[i:])
 }
 
 func writeHex64(v uint64) {
 	const hex = "0123456789abcdef"
 	var buf [18]byte
-	buf[0] = '0'
-	buf[1] = 'x'
 	i := len(buf)
 	if v == 0 {
-		_, _ = os.Stdout.Write([]byte("0x0"))
+		printBytes([]byte("0x0"))
 		return
 	}
 	for v > 0 {
@@ -125,13 +156,15 @@ func writeHex64(v uint64) {
 		buf[i] = hex[v&0xf]
 		v >>= 4
 	}
-	out := append([]byte("0x"), buf[i:]...)
-	_, _ = os.Stdout.Write(out)
+	i--
+	buf[i] = 'x'
+	i--
+	buf[i] = '0'
+	printBytes(buf[i:])
 }
 
-// writeFloat formats v like gc's runtime.printfloat: a sign, one digit, a
-// point, six digits and a three-digit exponent (e.g. +1.500000e+000).
-func writeFloat(v float64) {
+// writeFloat formats v in Go 1.27's shortest %g style for print/println.
+func writeFloat(v float64, prec int) {
 	switch {
 	case v != v:
 		printBytes([]byte("NaN"))
@@ -144,68 +177,168 @@ func writeFloat(v float64) {
 		return
 	}
 
-	const n = 7 // digits printed
-	var buf [n + 7]byte
-	buf[0] = '+'
-	e := 0 // exponent
 	if v == 0 {
 		if 1/v < 0 {
-			buf[0] = '-'
+			printBytes([]byte("-0"))
+		} else {
+			printBytes([]byte("0"))
+		}
+		return
+	}
+
+	neg := false
+	if v < 0 {
+		neg = true
+		v = -v
+	}
+
+	// Normalize v into [1, 10) while tracking base-10 exponent e.
+	e := 0
+	for v >= 1e16 {
+		v /= 1e16
+		e += 16
+	}
+	for v >= 1e8 {
+		v /= 1e8
+		e += 8
+	}
+	for v >= 1e4 {
+		v /= 1e4
+		e += 4
+	}
+	for v >= 10 {
+		v /= 10
+		e++
+	}
+	for v < 1e-16 {
+		v *= 1e16
+		e -= 16
+	}
+	for v < 1e-8 {
+		v *= 1e8
+		e -= 8
+	}
+	for v < 1e-4 {
+		v *= 1e4
+		e -= 4
+	}
+	for v < 1 {
+		v *= 10
+		e--
+	}
+
+	scale := 1.0
+	limit := uint64(1)
+	for i := 0; i < prec-1; i++ {
+		scale *= 10
+		limit *= 10
+	}
+	limit *= 10
+
+	d := uint64(v*scale + 0.5)
+	if d >= limit {
+		d /= 10
+		e++
+	}
+
+	var digits [20]byte
+	for i := prec - 1; i >= 0; i-- {
+		digits[i] = byte('0' + d%10)
+		d /= 10
+	}
+
+	ndigits := prec
+	for ndigits > 1 && digits[ndigits-1] == '0' {
+		ndigits--
+	}
+
+	var out [32]byte
+	n := 0
+	if neg {
+		out[n] = '-'
+		n++
+	}
+
+	if e < -4 || e >= 6 {
+		out[n] = digits[0]
+		n++
+		if ndigits > 1 {
+			out[n] = '.'
+			n++
+			for i := 1; i < ndigits; i++ {
+				out[n] = digits[i]
+				n++
+			}
+		}
+		out[n] = 'e'
+		n++
+		if e < 0 {
+			out[n] = '-'
+			n++
+			e = -e
+		} else {
+			out[n] = '+'
+			n++
+		}
+		if e >= 100 {
+			out[n] = byte('0' + e/100)
+			n++
+		}
+		out[n] = byte('0' + (e/10)%10)
+		n++
+		out[n] = byte('0' + e%10)
+		n++
+	} else if e < 0 {
+		out[n] = '0'
+		n++
+		out[n] = '.'
+		n++
+		for i := 0; i < -e-1; i++ {
+			out[n] = '0'
+			n++
+		}
+		for i := 0; i < ndigits; i++ {
+			out[n] = digits[i]
+			n++
+		}
+	} else if e+1 >= ndigits {
+		for i := 0; i < ndigits; i++ {
+			out[n] = digits[i]
+			n++
+		}
+		for i := ndigits; i < e+1; i++ {
+			out[n] = '0'
+			n++
 		}
 	} else {
-		if v < 0 {
-			v = -v
-			buf[0] = '-'
+		for i := 0; i < e+1; i++ {
+			out[n] = digits[i]
+			n++
 		}
-
-		// Normalize to [1, 10).
-		for v >= 10 {
-			e++
-			v /= 10
-		}
-		for v < 1 {
-			e--
-			v *= 10
-		}
-
-		// Round.
-		h := 5.0
-		for i := 0; i < n; i++ {
-			h /= 10
-		}
-		v += h
-		if v >= 10 {
-			e++
-			v /= 10
+		out[n] = '.'
+		n++
+		for i := e + 1; i < ndigits; i++ {
+			out[n] = digits[i]
+			n++
 		}
 	}
 
-	// Format +d.dddddde+ddd.
-	for i := 0; i < n; i++ {
-		s := int(v)
-		buf[i+2] = byte(s + '0')
-		v -= float64(s)
-		v *= 10
-	}
-	buf[1] = buf[2]
-	buf[2] = '.'
-
-	buf[n+2] = 'e'
-	buf[n+3] = '+'
-	if e < 0 {
-		e = -e
-		buf[n+3] = '-'
-	}
-	buf[n+4] = byte(e/100 + '0')
-	buf[n+5] = byte(e/10)%10 + '0'
-	buf[n+6] = byte(e%10) + '0'
-	printBytes(buf[:])
+	printBytes(out[:n])
 }
 
-// writeComplex formats v like gc's runtime.printcomplex: (re+imi).
-func writeComplex(v complex128) {
+// writeComplex formats v like Go 1.27's runtime.printcomplex: (re+imi).
+func writeComplex(v complex128, prec int) {
+	re := real(v)
+	im := imag(v)
 	printBytes([]byte{'('})
-	writeFloat(real(v))
-	writeFloat(imag(v))
+	writeFloat(re, prec)
+	// Emit '+' before non-negative imaginary part unless it already prints a sign
+	// (+Inf prints '+', negative and -0 print '-', NaN prints "NaN" which needs '+').
+	isPosInf := im+im == im && im > 0
+	isNeg := im < 0 || (im == 0 && 1/im < 0)
+	if !isNeg && !isPosInf {
+		printBytes([]byte{'+'})
+	}
+	writeFloat(im, prec)
 	printBytes([]byte("i)"))
 }

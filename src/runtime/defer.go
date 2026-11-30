@@ -13,7 +13,9 @@ type deferFrame struct {
 	next *deferFrame
 }
 
-type jmp_buf [16]int
+// ARM picolibc defines _JBLEN=20 and _JBTYPE=long long (160 bytes, 8-byte aligned)
+// to hold r4-r10, fp, sp, lr plus VFP d8-d15.
+type jmp_buf [20]int64
 
 //sigo:extern setjmp setjmp
 func setjmp(*jmp_buf) int32
@@ -25,39 +27,73 @@ func deferStackCreate() deferStack {
 	return deferStack{}
 }
 
+// bootGoroutine holds defer/panic/recover state while package init() functions
+// run on the boot stack before the scheduler starts.
+var bootGoroutine goroutine
+
+//go:nowritebarrier
+func curGoroutine() *goroutine {
+	if currentGoroutine != nil {
+		return currentGoroutine
+	}
+	return &bootGoroutine
+}
+
+//sigo:export callerPC runtime.callerPC
+func callerPC() uintptr { return 0 }
+
+//sigo:export deferBegin runtime.deferBegin
+func deferBegin(pc uintptr) uintptr {
+	g := curGoroutine()
+	prev := g.deferCallPC
+	g.deferCallPC = pc
+	return prev
+}
+
+//sigo:export deferEnd runtime.deferEnd
+func deferEnd(prev uintptr) {
+	curGoroutine().deferCallPC = prev
+}
+
 //go:nowritebarrier
 func deferInit(isLongjmp int32, stack *deferStack) bool {
+	g := curGoroutine()
 	if isLongjmp != 0 {
-		nextStack := currentGoroutine.deferStack.next
+		// Unwinding via longjmp may have bypassed deferEnd in a panicking defer.
+		g.deferCallPC = 0
 
-		// Execute the defers.
-		deferRun(currentGoroutine.deferStack)
+		// Execute any remaining defers in this frame. Note that stack stays
+		// on top of g.deferStack while each defer executes so a nested panic
+		// inside a defer longjmps back here to run the remaining defers in
+		// this same frame.
+		deferRun(stack)
 
-		// Unwind the stack.
-		if currentGoroutine.state == goroutinePanicking {
-			if nextStack != nil {
-				longjmp(&nextStack.jb, 1)
-			} else {
-				// Unrecovered panic
-				abort()
+		// Continue unwinding if an unrecovered panic is still active.
+		g = curGoroutine()
+		if g.panics != nil {
+			if g.deferStack != nil {
+				longjmp(&g.deferStack.jb, 1)
 			}
+			printPanicAndAbort(g.panics.arg)
 		}
 
 		// Continue unwinding for Goexit.
-		if currentGoroutine.state == goroutineExiting {
-			if nextStack != nil {
-				longjmp(&nextStack.jb, 1)
-			} else {
-				// All defers done — terminate this goroutine.
+		if g.state == goroutineExiting {
+			if g.deferStack != nil {
+				longjmp(&g.deferStack.jb, 1)
+			}
+			// All defers done — terminate this goroutine.
+			if currentGoroutine != nil {
 				removeGoroutine(unsafe.Pointer(currentGoroutine))
 				gosched()
 			}
+			abort()
 		}
 
 		return true
 	} else {
-		stack.next = currentGoroutine.deferStack
-		currentGoroutine.deferStack = stack
+		stack.next = g.deferStack
+		g.deferStack = stack
 		return false
 	}
 }
@@ -74,22 +110,32 @@ func deferPush(s *deferStack, fn _func) {
 
 //go:nowritebarrier
 func deferRun(s *deferStack) {
-	lastState := currentGoroutine.state
 	for s.head != nil {
-		// Pop a frame from the stack
+		// Pop a frame from the stack before invoking it so a panic inside
+		// this defer does not re-run it.
 		frame := s.head
 		s.head = frame.next
 
-		// Execute the deferred function
-		exec(frame.fn.args, frame.fn.f)
+		if frame.fn.f == nil {
+			panicmem()
+		}
 
-		// Check if a panic recovered
-		if lastState == goroutinePanicking && currentGoroutine.state == goroutineRecovered {
-			// Transition this goroutine back to the running state
-			currentGoroutine.state = goroutineRunning
+		// Execute the deferred function.
+		g := curGoroutine()
+		prevPC := g.deferCallPC
+		exec(frame.fn.args, frame.fn.f)
+		g = curGoroutine()
+		g.deferCallPC = prevPC
+
+		// If the defer recovered a panic, transition back to running.
+		if g.state == goroutineRecovered {
+			g.state = goroutineRunning
 		}
 	}
 
-	// Pop this defer stack.
-	currentGoroutine.deferStack = s.next
+	// Pop this defer stack frame once all its defers have run.
+	g := curGoroutine()
+	if g.deferStack == s {
+		g.deferStack = s.next
+	}
 }

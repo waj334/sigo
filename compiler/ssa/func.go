@@ -15,6 +15,7 @@ import (
 type funcData struct {
 	symbol      string
 	linkname    string
+	methodId    string
 	scope       *types.Scope
 	funcType    *ast.FuncType
 	mlirType    goir.FunctionType
@@ -242,12 +243,21 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 
 		// Handle named results.
 		if data.funcType.Results != nil {
-			result := 0
+			resultIdx := 0
 			for _, field := range data.funcType.Results.List {
+				if len(field.Names) == 0 {
+					resultIdx++
+					continue
+				}
 				for _, name := range field.Names {
 					resultVar := b.objectOf(ctx, name)
-					result++
-					b.emitLocalVar(ctx, resultVar, b.GetStoredType(ctx, resultVar.Type()), false)
+					lv := b.emitLocalVar(ctx, resultVar, b.GetStoredType(ctx, resultVar.Type()), false)
+					if name.Name != "_" {
+						if res, ok := lv.ptr.AsValue().AsResult(); ok {
+							res.OwningOperation().SetAttributeByName("go.named_return_index", b.int32Attr(int32(resultIdx)))
+						}
+					}
+					resultIdx++
 				}
 			}
 		}
@@ -349,6 +359,32 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 		b.namedOf("llvm.linkage", linkageAttr),
 	)
 
+	if data.signature != nil && data.signature.Recv() != nil {
+		recvGoType := resolveType(ctx, data.signature.Recv().Type())
+		if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(recvGoType) {
+			recvGoType = resolveTypeInTypeMap(recvGoType, tm)
+		}
+		var origRecv mlir.TypeLike
+		if ptrGo, isPtr := types.Unalias(recvGoType).(*types.Pointer); isPtr {
+			origRecv = goir.NewPointerType(b.GetType(ctx, ptrGo.Elem()))
+		} else {
+			origRecv = b.GetType(ctx, recvGoType)
+		}
+		var origInputs, origResults []mlir.TypeLike
+		for i := 0; i < data.signature.Params().Len(); i++ {
+			origInputs = append(origInputs, b.GetStoredType(ctx, data.signature.Params().At(i).Type()))
+		}
+		for i := 0; i < data.signature.Results().Len(); i++ {
+			origResults = append(origResults, b.GetStoredType(ctx, data.signature.Results().At(i).Type()))
+		}
+		origFnT := goir.NewFunctionType(b.ctx, origRecv, origInputs, origResults)
+		state.AddAttributes(b.namedOf("originalType", mlir.NewTypeAttr(origFnT)))
+	}
+
+	if len(data.methodId) > 0 {
+		state.AddAttributes(b.namedOf("methodId", mlir.NewStringAttr(b.ctx, data.methodId)))
+	}
+
 	for _, attr := range data.attributes {
 		state.AddAttributes(b.namedOf(attr, mlir.NewUnitAttr(b.ctx)))
 	}
@@ -426,11 +462,12 @@ func (b *Builder) createFuncInstance(ctx context.Context, signature *types.Signa
 	instanceData := &funcData{
 		symbol:         fmt.Sprintf("%s$instance_%d", data.symbol, instanceNo),
 		linkname:       fmt.Sprintf("%s$instance_%d", data.linkname, instanceNo),
+		methodId:       data.methodId,
 		locals:         map[types.Object]Value{},
 		scope:          data.scope,
 		funcType:       data.funcType,
 		signature:      signature,
-		anonymousFuncs: data.anonymousFuncs,
+		anonymousFuncs: map[*ast.FuncLit]*funcData{},
 		freeVars:       data.freeVars,
 		recv:           data.recv,
 		body:           data.body,
@@ -610,6 +647,8 @@ func (b *Builder) emitFuncReferenceValue(ctx context.Context, calleeSymbol strin
 }
 
 func (b *Builder) createThunk2(ctx context.Context, symbol string, callee string, signature *types.Signature, argTypes []types.Type, hasReceiver bool) thunkType {
+	b.queueJob(ctx, callee)
+
 	b.thunkMutex.Lock()
 	defer b.thunkMutex.Unlock()
 
@@ -822,7 +861,7 @@ func (b *Builder) createPromotedMethodTrampoline(
 ) string {
 	method := sel.Obj().(*types.Func)
 	targetSymbol := qualifiedFuncName(method)
-	symbol := promotedTrampolineSymbol(outerNamed, method.Name())
+	symbol := b.promotedTrampolineSymbol(ctx, outerNamed, method.Name())
 
 	// If the promoted method belongs to an instantiated generic embedded type
 	// (e.g. AnyCache[any] embedding *anyCache[any]), resolve targetSymbol to
@@ -948,6 +987,7 @@ func (b *Builder) createPromotedMethodTrampoline(
 					}
 
 					// GEP to the interface field's address.
+					appendOperation(bodyCtx, goir.NewNilPointerCheckOperation(b.ctx, cur, b._noLoc))
 					fieldPtrT := b.GetStoredType(bodyCtx, types.NewPointer(field.Type()))
 					gepOp := goir.NewGepOperation(b.ctx, cur,
 						b.GetStoredType(bodyCtx, curStructT),
@@ -959,6 +999,7 @@ func (b *Builder) createPromotedMethodTrampoline(
 					// Load the interface value (fat pointer: type + data).
 					ifaceVal := b.emitLoad(bodyCtx, ifaceAddr,
 						b.GetStoredType(bodyCtx, field.Type()), b._noLoc)
+					appendOperation(bodyCtx, goir.NewNilPointerCheckOperation(b.ctx, ifaceVal, b._noLoc))
 
 					// Forward trampoline args (block arg 0 is the *Outer receiver).
 					callArgs := make([]mlir.ValueLike, 0, entryBlock.NumArguments()-1)
@@ -966,7 +1007,7 @@ func (b *Builder) createPromotedMethodTrampoline(
 						callArgs = append(callArgs, entryBlock.Argument(i))
 					}
 
-					callOp := goir.NewInterfaceCall(b.ctx, method.Name(),
+					callOp := goir.NewInterfaceCall(b.ctx, method.Id(),
 						resultTypes, ifaceVal, callArgs, b._noLoc)
 					appendOperation(bodyCtx, callOp)
 					appendOperation(bodyCtx, goir.NewReturnOperation(
@@ -976,6 +1017,7 @@ func (b *Builder) createPromotedMethodTrampoline(
 
 				// ===== Existing struct/pointer-embed handling unchanged below =====
 
+				appendOperation(bodyCtx, goir.NewNilPointerCheckOperation(b.ctx, cur, b._noLoc))
 				fieldPtrT := b.GetStoredType(bodyCtx, types.NewPointer(field.Type()))
 				gepOp := goir.NewGepOperation(b.ctx, cur,
 					b.GetStoredType(bodyCtx, curStructT),
@@ -1013,14 +1055,25 @@ func (b *Builder) createPromotedMethodTrampoline(
 		})
 
 		trampolineT := b.GetType(ctx, syntheticSig)
-		funcOp := mlir.NewOperationState("go.func", b._noLoc).
+		trampState := mlir.NewOperationState("go.func", b._noLoc).
 			AddOwnedRegions(region).
 			AddAttributes(
 				b.namedOf("function_type", mlir.NewTypeAttr(trampolineT)),
 				b.namedOf("sym_name", mlir.NewStringAttr(b.ctx, symbol)),
 				b.namedOf("sym_visibility", mlir.NewStringAttr(b.ctx, "private")),
-				b.namedOf("promotedFrom", mlir.NewStringAttr(b.ctx, method.Name())),
-			).Create()
+				b.namedOf("promotedFrom", mlir.NewStringAttr(b.ctx, method.Id())),
+			)
+		if types.NewMethodSet(outerNamed).Lookup(method.Pkg(), method.Name()) != nil {
+			valRecvSig := types.NewSignatureType(
+				types.NewVar(token.NoPos, nil, "recv", outerNamed),
+				nil, nil,
+				types.NewTuple(paramVars...),
+				types.NewTuple(resultVars...),
+				innerSig.Variadic(),
+			)
+			trampState.AddAttributes(b.namedOf("originalType", mlir.NewTypeAttr(b.GetType(ctx, valRecvSig))))
+		}
+		funcOp := trampState.Create()
 
 		b.addToModuleMutex.Lock()
 		b.addToModule[symbol] = funcOp

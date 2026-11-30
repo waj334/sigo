@@ -2,32 +2,70 @@ package runtime
 
 import "unsafe"
 
-func _panic(arg any) {
-	// Transition the current goroutine to the panicking state
-	currentGoroutine.state = goroutinePanicking
-
-	// Store the arg in the current goroutine's context
-	currentGoroutine.panicValue = arg
-
-	// TODO: Attempt to print the arguments
-
-	if currentGoroutine.deferStack != nil {
-		// Begin unwinding the stack.
-		longjmp(&currentGoroutine.deferStack.jb, 1)
-	}
-
-	for currentGoroutine.state == goroutinePanicking {
-		abort()
-	}
+type _panicFrame struct {
+	arg  any
+	next *_panicFrame
 }
 
-func _recover() any {
-	if currentGoroutine.state == goroutinePanicking {
-		// Transition goroutine state to recovered
-		currentGoroutine.state = goroutineRecovered
+// PanicNilError is the runtime error raised when panic is called with a nil
+// interface value (Go 1.21+).
+type PanicNilError struct{}
 
-		// Return the argument passed to panic
-		return currentGoroutine.panicValue
+func (*PanicNilError) Error() string { return "panic called with nil argument" }
+func (*PanicNilError) RuntimeError() {}
+
+func printPanicAndAbort(arg any) {
+	printBytes([]byte("panic: "))
+	switch v := arg.(type) {
+	case error:
+		printBytes([]byte(v.Error()))
+	case interface{ String() string }:
+		printBytes([]byte(v.String()))
+	default:
+		printOne(arg)
+	}
+	printBytes([]byte{'\n'})
+	abort()
+}
+
+func _panic(arg any) {
+	if arg == nil {
+		arg = new(PanicNilError)
+	}
+
+	g := curGoroutine()
+
+	// Push onto the goroutine's panic stack.
+	p := &_panicFrame{
+		arg:  arg,
+		next: g.panics,
+	}
+	g.panics = p
+	g.panicValue = arg
+	g.state = goroutinePanicking
+
+	if g.deferStack != nil {
+		// Begin unwinding the stack.
+		longjmp(&g.deferStack.jb, 1)
+	}
+
+	printPanicAndAbort(arg)
+}
+
+func _recover(callerPC uintptr) any {
+	g := curGoroutine()
+	if g.panics != nil {
+		deferPC := g.deferCallPC &^ 1
+		pc := callerPC &^ 1
+		if deferPC == 0 || pc <= deferPC || pc-deferPC >= 256 {
+			return nil
+		}
+		val := g.panics.arg
+		// Recovering stops panicking completely (clears active panic stack).
+		g.panics = nil
+		g.panicValue = nil
+		g.state = goroutineRecovered
+		return val
 	}
 	return nil
 }
@@ -52,16 +90,20 @@ func goPersonality(version int32, actions int32, class uint64, e *exception, ctx
 // Goexit runs all deferred functions before terminating the goroutine. Because Goexit
 // is not a panic, any recover calls in those deferred functions will return nil.
 func Goexit() {
-	currentGoroutine.state = goroutineExiting
+	g := curGoroutine()
+	g.state = goroutineExiting
 
-	if currentGoroutine.deferStack != nil {
+	if g.deferStack != nil {
 		// Begin unwinding the defer stack.
-		longjmp(&currentGoroutine.deferStack.jb, 1)
+		longjmp(&g.deferStack.jb, 1)
 	}
 
 	// No defers — terminate immediately.
-	removeGoroutine(unsafe.Pointer(currentGoroutine))
-	gosched()
+	if currentGoroutine != nil {
+		removeGoroutine(unsafe.Pointer(currentGoroutine))
+		gosched()
+	}
+	abort()
 }
 
 // An errorString represents a runtime error described by a single string.
@@ -74,9 +116,54 @@ func (e errorString) Error() string {
 }
 
 var memoryError = error(errorString("invalid memory address or nil pointer dereference"))
+var divideError = error(errorString("integer divide by zero"))
+var shiftError = error(errorString("negative shift amount"))
+var indexError = error(errorString("index out of range"))
 
 //sigo:export panicmem runtime.panicmem
 func panicmem() {
-	//panicCheck2("invalid memory address or nil pointer dereference")
 	panic(memoryError)
+}
+
+//sigo:export panicdivide runtime.panicdivide
+func panicdivide() {
+	panic(divideError)
+}
+
+//sigo:export panicshift runtime.panicshift
+func panicshift() {
+	panic(shiftError)
+}
+
+func runtimeUint64ToStr(u uint64) string {
+	if u == 0 {
+		return "0"
+	}
+	var buf [24]byte
+	i := len(buf)
+	for u > 0 {
+		i--
+		buf[i] = byte('0' + u%10)
+		u /= 10
+	}
+	return string(buf[i:])
+}
+
+//sigo:export panicindex runtime.panicindex
+func panicindex(index int64, signed bool, length int64) {
+	var idxStr string
+	if signed && index < 0 {
+		idxStr = "-" + runtimeUint64ToStr(uint64(-index))
+	} else {
+		idxStr = runtimeUint64ToStr(uint64(index))
+	}
+	panic(errorString("index out of range [" + idxStr + "] with length " + runtimeUint64ToStr(uint64(length))))
+}
+
+//sigo:export panicSliceConvert runtime.panicSliceConvert
+func panicSliceConvert(xLen, arrLen int) {
+	panic(errorString("cannot convert slice with length " +
+		runtimeUintToStr(uintptr(xLen)) +
+		" to array or pointer to array with length " +
+		runtimeUintToStr(uintptr(arrLen))))
 }

@@ -19,6 +19,7 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
 {
   llvm::SmallDenseMap<llvm::hash_code, std::string> m_thunkSymbols;
   llvm::SmallDenseMap<llvm::hash_code, std::string> m_wrapperSymbols;
+  llvm::SmallDenseMap<llvm::hash_code, std::string> m_deferWrapperSymbols;
 
   std::pair<mlir::FlatSymbolRefAttr, mlir::Value> createCallWrapper(
     mlir::OpBuilder& builder,
@@ -26,7 +27,8 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
     const mlir::Location loc,
     mlir::Value callee,
     mlir::ValueRange args,
-    mlir::StringAttr method = mlir::StringAttr())
+    mlir::StringAttr method = mlir::StringAttr(),
+    bool isDefer = false)
   {
     const auto ptrType = builder.getType<mlir::go::PointerType>(std::nullopt);
 
@@ -74,6 +76,7 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
 
     // Collect all the callee arg types.
     llvm::hash_code argsHash = llvm::hash_combine(
+      isDefer,
       isInterface,
       isInterface ? method.getAsOpaquePointer() : nullptr,
       calleeValue.getType().getAsOpaquePointer(),
@@ -110,21 +113,21 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
         mlir::go::InsertOp::create(builder, loc, ctxStructType, calleeArgs[i], i + 1, ctxValue);
     }
 
+    auto& wrapperMap = isDefer ? this->m_deferWrapperSymbols : this->m_wrapperSymbols;
     std::string symbol;
-    if (const auto it = this->m_wrapperSymbols.find(argsHash); it == this->m_wrapperSymbols.end())
+    if (const auto it = wrapperMap.find(argsHash); it == wrapperMap.end())
     {
       mlir::OpBuilder::InsertionGuard guard(builder);
       builder.setInsertionPointToStart(module.getBody());
 
       // Format the wrapper symbol name.
-      symbol = "_call_wrapper_" + std::to_string(argsHash);
+      symbol = (isDefer ? "_defer_wrapper_" : "_call_wrapper_") + std::to_string(argsHash);
 
       // Create the signature for this function.
       auto signature = builder.getType<mlir::go::FunctionType>(
         mlir::SmallVector<mlir::Type>{ ptrType }, resultTypes);
 
       // Create a new call wrapper function.
-
       {
         auto funcOp = FuncOp::create(builder, loc, symbol, signature);
         auto entryBlock = funcOp.addEntryBlock();
@@ -149,13 +152,48 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
           callArgs[i] = LoadOp::create(builder, loc, argType, callArgPtr, UnitAttr(), UnitAttr());
         }
 
-        mlir::ValueRange results;
+        mlir::Value interfaceValue;
+        mlir::Value funcPtr;
         if (isInterface)
         {
           // Unpack the interface receiver value.
-          Value interfaceValue =
+          interfaceValue =
             LoadOp::create(builder, loc, interfaceType, closureValue, UnitAttr(), UnitAttr());
+        }
+        else
+        {
+          // Unpack the callee function pointer and nil-check it.
+          funcPtr = LoadOp::create(builder, loc, ptrType, closureValue, UnitAttr(), UnitAttr());
+          NilPointerCheckOp::create(builder, loc, funcPtr);
+        }
 
+        // For defer wrappers, record the wrapper PC immediately before the direct
+        // deferred call so runtime._recover can distinguish direct deferred calls
+        // from nested helper calls.
+        mlir::Value prevDeferPC;
+        if (isDefer)
+        {
+          const auto uintPtrType =
+            mlir::go::IntegerType::get(builder.getContext(), mlir::go::IntegerType::Uintptr);
+          mlir::Value wrapperPC = CallOp::create(
+                                    builder,
+                                    loc,
+                                    SmallVector<mlir::Type>{ uintPtrType },
+                                    "runtime.callerPC",
+                                    ValueRange{})
+                                    .getResult(0);
+          prevDeferPC = CallOp::create(
+                          builder,
+                          loc,
+                          SmallVector<mlir::Type>{ uintPtrType },
+                          "runtime.deferBegin",
+                          ValueRange{ wrapperPC })
+                          .getResult(0);
+        }
+
+        mlir::ValueRange results;
+        if (isInterface)
+        {
           // Call the function being wrapped.
           results =
             InterfaceCallOp::create(builder, loc, resultTypes, method, interfaceValue, callArgs)
@@ -163,13 +201,15 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
         }
         else
         {
-          // Unpack the callee function pointer.
-          Value funcPtr =
-            LoadOp::create(builder, loc, ptrType, closureValue, UnitAttr(), UnitAttr());
-
           // Call the function being wrapped.
           results =
             CallIndirectOp::create(builder, loc, resultTypes, funcPtr, callArgs).getResults();
+        }
+
+        if (isDefer)
+        {
+          CallOp::create(
+            builder, loc, SmallVector<mlir::Type>{}, "runtime.deferEnd", ValueRange{ prevDeferPC });
         }
 
         // Create return operation.
@@ -177,7 +217,7 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
       }
 
       // Cache this wrapper symbol.
-      this->m_wrapperSymbols[argsHash] = symbol;
+      wrapperMap[argsHash] = symbol;
     }
     else
     {
@@ -203,6 +243,7 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
     auto typeConverter = mlir::go::LLVMTypeConverter(module, options);
     const auto ptrType = PointerType::get(context, std::nullopt);
     const auto funcType = typeConverter.lookupRuntimeType("func");
+    const auto ifaceRuntimeType = typeConverter.lookupRuntimeType("interface");
 
     // Walk all defer calls and make sure all return paths in the parent function run defers before
     // exiting.
@@ -221,18 +262,57 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
               auto parentOp = op->getParentOfType<mlir::go::FuncOp>();
               if (visitedFuncs.insert(parentOp.getOperation()).second)
               {
+                const auto resultTypes = parentOp.getFunctionType().getResults();
+                mlir::SmallVector<AllocaOp> namedByIdx(resultTypes.size(), nullptr);
+                bool hasNamedReturns = false;
+                parentOp.walk(
+                  [&](AllocaOp allocaOp)
+                  {
+                    if (auto idxAttr = allocaOp->getAttrOfType<IntegerAttr>("go.named_return_index"))
+                    {
+                      const int64_t idx = idxAttr.getInt();
+                      if (idx >= 0 && static_cast<size_t>(idx) < namedByIdx.size())
+                      {
+                        namedByIdx[idx] = allocaOp;
+                        hasNamedReturns = true;
+                      }
+                    }
+                  });
+
                 parentOp.walk(
                   [&](mlir::go::ReturnOp returnOp)
                   {
                     OpBuilder builder(returnOp);
                     mlir::go::RunDefersOp::create(builder, returnOp.getLoc());
+                    if (hasNamedReturns && returnOp.getNumOperands() == resultTypes.size())
+                    {
+                      for (size_t i = 0; i < resultTypes.size(); ++i)
+                      {
+                        if (namedByIdx[i])
+                        {
+                          mlir::Value reloaded = LoadOp::create(
+                            builder,
+                            returnOp.getLoc(),
+                            resultTypes[i],
+                            namedByIdx[i].getResult(),
+                            UnitAttr(),
+                            UnitAttr());
+                          returnOp.setOperand(i, reloaded);
+                        }
+                      }
+                    }
                   });
               }
 
-              this->processSpecialCallOp(module, op, ptrType, funcType);
+              this->processSpecialCallOp(
+                module, op, ptrType, funcType, ifaceRuntimeType, /*isDefer=*/true);
             })
-          .Case([&](mlir::go::GoOp op)
-                { this->processSpecialCallOp(module, op, ptrType, funcType); });
+          .Case(
+            [&](mlir::go::GoOp op)
+            {
+              this->processSpecialCallOp(
+                module, op, ptrType, funcType, ifaceRuntimeType, /*isDefer=*/false);
+            });
       });
   }
 
@@ -249,6 +329,8 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
       const mlir::Value fptr = mlir::go::ExtractOp::create(builder, loc, ptrType, 0, callee);
       const mlir::Value args = mlir::go::ExtractOp::create(builder, loc, ptrType, 1, callee);
 
+      mlir::go::NilPointerCheckOp::create(builder, loc, fptr);
+
       mlir::SmallVector<mlir::Value> allArgs;
       allArgs.push_back(args);
       allArgs.insert(allArgs.end(), callOperands.begin(), callOperands.end());
@@ -261,7 +343,13 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
   }
 
   template<typename T>
-  void processSpecialCallOp(mlir::ModuleOp module, T op, mlir::Type ptrType, mlir::Type funcType)
+  void processSpecialCallOp(
+    mlir::ModuleOp module,
+    T op,
+    mlir::Type ptrType,
+    mlir::Type funcType,
+    mlir::Type ifaceRuntimeType,
+    bool isDefer)
   {
     const auto loc = op.getLoc();
     std::optional<std::pair<mlir::FlatSymbolRefAttr, mlir::Value>> wrappedCallee;
@@ -273,27 +361,39 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
       signature = funcOp.getFunctionType();
       const auto fptrT = mlir::go::PointerType::get(module->getContext(), signature);
       const mlir::Value fptr = AddressOfOp::create(builder, loc, fptrT, *op.getSymName());
-      wrappedCallee = createCallWrapper(builder, module, loc, fptr, op.getCalleeOperands());
+      wrappedCallee =
+        createCallWrapper(builder, module, loc, fptr, op.getCalleeOperands(), StringAttr(), isDefer);
     }
     else if (op.getCalleeValue())
     {
       signature = mlir::cast<mlir::go::FunctionType>(*op.getSignature());
-      if (op.getCalleeOperands().size() > 0)
+      if (isDefer || op.getCalleeOperands().size() > 0)
       {
-        // Create a call wrapper for any previously wrapped call that specifies more arguments.
+        // Always wrap deferred calls so deferBegin/deferEnd bracket the direct
+        // deferred invocation (and nil function values are nil-checked).
         wrappedCallee = createCallWrapper(
-          builder, module, op.getLoc(), op.getCalleeValue(), op.getCalleeOperands());
+          builder, module, op.getLoc(), op.getCalleeValue(), op.getCalleeOperands(), StringAttr(), isDefer);
       }
     }
     else if (op.getIfaceValue())
     {
+      if (ifaceRuntimeType)
+      {
+        const auto ifaceStructType = mlir::go::cast<mlir::go::GoStructType>(ifaceRuntimeType);
+        const mlir::Value ifaceStruct =
+          BitcastOp::create(builder, loc, ifaceRuntimeType, op.getIfaceValue());
+        const mlir::Value typePtr =
+          ExtractOp::create(builder, loc, ifaceStructType.getFieldType(1), 1, ifaceStruct);
+        NilPointerCheckOp::create(builder, loc, typePtr);
+      }
       wrappedCallee = createCallWrapper(
         builder,
         module,
         op.getLoc(),
         op.getIfaceValue(),
         op.getCalleeOperands(),
-        op.getMethodNameAttr());
+        op.getMethodNameAttr(),
+        isDefer);
       const auto ifaceType = mlir::go::cast<mlir::go::InterfaceType>(op.getIfaceValue().getType());
       signature =
         mlir::cast<mlir::go::FunctionType>(ifaceType.getMethods().at(op.getMethodName()->str()));

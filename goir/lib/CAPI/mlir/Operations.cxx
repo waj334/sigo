@@ -1281,6 +1281,38 @@ MlirOperation mlirGoCreateSliceToStringOperation(
   return wrap(op);
 }
 
+MlirOperation mlirGoCreateIntToStringOperation(
+  const MlirContext context,
+  const MlirValue value,
+  const MlirType type,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _value = unwrap(value);
+  const auto _type = unwrap(type);
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::IntToStringOp::create(builder, _location, _type, _value);
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateSliceToArrayOperation(
+  const MlirContext context,
+  const MlirValue value,
+  const MlirType type,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _value = unwrap(value);
+  const auto _type = unwrap(type);
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::SliceToArrayOp::create(builder, _location, _type, _value);
+  return wrap(op);
+}
+
 //===----------------------------------------------------------------------===//
 // Function Operations
 //===----------------------------------------------------------------------===//
