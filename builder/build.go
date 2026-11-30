@@ -18,6 +18,7 @@ import (
 	"pkg.si-go.dev/sigo/compiler/ssa"
 	"pkg.si-go.dev/sigo/goir/binding/goir"
 	"pkg.si-go.dev/sigo/llvm/tablegen"
+	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
 
 type (
@@ -159,6 +160,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 	var cpuType string
 	var fpuType string
 	var machine mlir.LLVMTargetMachineRef
+	var targetMeta *elfimg.TargetMetadata
 
 	for _, pkg := range allPkgs {
 		fname := filepath.Join(pkg.Dir, "platform.td")
@@ -191,11 +193,13 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 
 		// Find the variant matching the series.
 		var variantTags []string
+		var matchedVariant *tablegen.Record
 		variantExists := false
 		for _, variant := range variants {
 			variantName := strings.ToLower(variant.GetValueAsString("name"))
 			if options.Cpu == variantName {
 				variantExists = true
+				matchedVariant = variant
 				variantTags = variant.GetValueAsListOfStrings("tags")
 				break
 			}
@@ -207,6 +211,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 
 		// Get the architecture information.
 		arch := series.GetValueAsDef("arch")
+		targetMeta = extractTargetMetadata(series, matchedVariant, arch, options.Cpu, options.Float)
 		archTags := arch.GetValueAsListOfStrings("tags")
 		archFpu := arch.GetValueAsDef("fpu")
 
@@ -563,6 +568,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 		targetMachine: machine,
 		module:        llvmModule,
 		preambleObj:   preambleObjFile,
+		targetMeta:    targetMeta,
 	}, options,
 	); err != nil {
 		fmt.Println()
@@ -584,6 +590,7 @@ type linkOptions struct {
 	targetMachine mlir.LLVMTargetMachineRef
 	module        mlir.LLVMModuleRef
 	preambleObj   string // path to compiled C preamble object file (empty if none)
+	targetMeta    *elfimg.TargetMetadata
 	ramRegion     string
 	heapRegion    string
 	stackRegion   string
@@ -743,8 +750,13 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 		return errors.Join(ErrCompilerFailed, err)
 	}
 
+	// Embed non-alloc .sigo.target metadata section into the ELF before conversion.
+	if err := embedTargetMetadata(toolchain.ObjCopy, buildOptions.BuildDir, elfOut, options.targetMeta); err != nil {
+		return errors.Join(ErrCompilerFailed, err)
+	}
+
 	// Convert the final binary image to the specified output binary type
-	switch filepath.Ext(buildOptions.Output) {
+	switch strings.ToLower(filepath.Ext(buildOptions.Output)) {
 	case ".bin":
 		objCopyCmd := exec.Command(toolchain.ObjCopy, "-O", "binary", elfOut, buildOptions.Output)
 		if err := objCopyCmd.Run(); err != nil {
@@ -756,6 +768,25 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 		if err := objCopyCmd.Run(); err != nil {
 			output, _ := lldCmd.Output()
 			return errors.Join(ErrCompilerFailed, err, errors.New(string(output)))
+		}
+	case ".uf2":
+		var memories []elfimg.MemoryRegion
+		var familyID uint32
+		if options.targetMeta != nil {
+			memories = options.targetMeta.Memories
+			familyID = options.targetMeta.Flash.UF2FamilyID
+		}
+		inspected, err := elfimg.InspectELF(elfOut, memories, nil, nil)
+		if err != nil {
+			return errors.Join(ErrCompilerFailed, err)
+		}
+		segments := append(inspected.Segments, inspected.Unmapped...)
+		uf2Bytes, err := elfimg.EncodeUF2(segments, familyID)
+		if err != nil {
+			return errors.Join(ErrCompilerFailed, err)
+		}
+		if err := os.WriteFile(buildOptions.Output, uf2Bytes, 0644); err != nil {
+			return err
 		}
 	default:
 		// Load the ELF into memory

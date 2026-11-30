@@ -18,6 +18,15 @@ func (r *Record) GetName() string {
 	return C.GoString(cstr)
 }
 
+func (r *Record) HasValue(name string) bool {
+	if r == nil || r.ptr == nil {
+		return false
+	}
+	cname := C.CString(name)
+	defer C.free(unsafe.Pointer(cname))
+	return bool(C.LLVMRecordHasValue(r.ptr, cname))
+}
+
 func (r *Record) GetValueAsString(name string) string {
 	cname := C.CString(name)
 	defer C.free(unsafe.Pointer(cname))

@@ -1,0 +1,378 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"pkg.si-go.dev/sigo/builder"
+	"pkg.si-go.dev/sigo/programmer"
+	"pkg.si-go.dev/sigo/programmer/elfimg"
+	"pkg.si-go.dev/sigo/programmer/flm"
+)
+
+type flashFlagValues struct {
+	buildFlagValues
+
+	imagePath       string
+	programmerName  string
+	probe           string
+	device          string
+	iface           string
+	speed           int
+	address         uint64
+	erase           string
+	verify          bool
+	reset           bool
+	dryRun          bool
+	flashLoaders    []string
+	skipRegions     []string
+	jlinkScript     string
+	chipDescription string
+}
+
+var (
+	flashOpts flashFlagValues
+
+	flashCmd = &cobra.Command{
+		Use:   "flash [flags] [package | image.(elf|bin|hex|uf2)]",
+		Short: "Build and program a target device, or program a prebuilt firmware image",
+		Long: `Program a target device (or launch an emulated target in QEMU).
+
+If the argument is an existing firmware image (.elf, .bin, .hex, .uf2) or --image
+is specified, sigoc programs that file directly without compiling. SiGo-built ELF
+images carry embedded .sigo.target metadata; raw binaries and external ELFs
+require --cpu / --device or a target.yaml file.
+
+Otherwise, sigoc compiles the specified Go package (defaulting to ".") using the
+same flags as 'sigoc build' and immediately programs the resulting image.`,
+		Run: func(cmd *cobra.Command, args []string) {
+			if err := runFlashCommand(cmd, args); err != nil {
+				fmt.Fprintf(os.Stderr, "Flash error: %v\n", err)
+				os.Exit(1)
+			}
+		},
+	}
+)
+
+func init() {
+	bindBuildFlags(flashCmd, &flashOpts.buildFlagValues)
+
+	flashCmd.Flags().StringVar(&flashOpts.imagePath, "image", "", "prebuilt firmware image (.elf, .bin, .hex, .uf2) to flash without building")
+	flashCmd.Flags().StringVarP(&flashOpts.programmerName, "programmer", "p", "auto", "programmer backend ("+strings.Join(programmer.DriverNames(), ", ")+")")
+	flashCmd.Flags().StringVar(&flashOpts.probe, "probe", "", "probe selector (serial number, VID:PID, serial port, or UF2 mount path)")
+	flashCmd.Flags().StringVar(&flashOpts.device, "device", "", "override target device/chip name for programmer")
+	flashCmd.Flags().StringVar(&flashOpts.iface, "interface", "", "debug interface (swd, jtag)")
+	flashCmd.Flags().IntVar(&flashOpts.speed, "speed", 0, "interface clock speed in kHz")
+	flashCmd.Flags().Uint64Var(&flashOpts.address, "address", 0, "load address when flashing a raw .bin file")
+	flashCmd.Flags().StringVar(&flashOpts.erase, "erase", "sector", "flash erase mode (sector, chip, none)")
+	flashCmd.Flags().BoolVar(&flashOpts.verify, "verify", true, "verify flash contents after programming")
+	flashCmd.Flags().BoolVar(&flashOpts.reset, "reset", true, "reset and run target after programming")
+	flashCmd.Flags().BoolVar(&flashOpts.dryRun, "dry-run", false, "print planned programmer config and commands without executing")
+	flashCmd.Flags().StringArrayVar(&flashOpts.flashLoaders, "flash-loader", nil, "CMSIS .FLM external flash loader path[@base[:size]] (repeatable)")
+	flashCmd.Flags().StringArrayVar(&flashOpts.skipRegions, "skip-region", nil, "skip ELF section, region, or base address (e.g. .qspi_flash or 0x90000000)")
+	flashCmd.Flags().StringVar(&flashOpts.jlinkScript, "jlink-script", "", "J-Link script file (.jlinkscript)")
+	flashCmd.Flags().StringVar(&flashOpts.chipDescription, "chip-description", "", "probe-rs target description YAML file")
+}
+
+func isPrebuiltImageArg(arg string) bool {
+	info, err := os.Stat(arg)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	ext := strings.ToLower(filepath.Ext(arg))
+	if ext == ".go" {
+		return false
+	}
+	switch ext {
+	case ".elf", ".bin", ".hex", ".ihex", ".uf2", ".axf", ".out":
+		return true
+	}
+	fmtType, detectErr := elfimg.DetectFormat(arg)
+	return detectErr == nil && (fmtType == elfimg.FormatELF || fmtType == elfimg.FormatUF2)
+}
+
+func runFlashCommand(cmd *cobra.Command, args []string) error {
+	ctx := context.Background()
+
+	env, err := builder.Environment()
+	if err != nil {
+		return fmt.Errorf("toolchain environment: %w", err)
+	}
+
+	cfg, err := loadOptionalTargetYAML(cmd, &flashOpts.buildFlagValues, args)
+	if err != nil {
+		return err
+	}
+
+	workDir, err := os.MkdirTemp("", "sigo-flash-*")
+	if err != nil {
+		return err
+	}
+	if !flashOpts.keepWorkDir {
+		defer os.RemoveAll(workDir)
+	} else {
+		fmt.Printf("Flash work directory: %s\n", workDir)
+	}
+
+	// Determine whether we are flashing a prebuilt image or building first.
+	prebuiltImage := flashOpts.imagePath
+	if prebuiltImage == "" && len(args) == 1 && isPrebuiltImageArg(args[0]) {
+		prebuiltImage = args[0]
+	}
+
+	var imagePath string
+	if prebuiltImage != "" {
+		if _, statErr := os.Stat(prebuiltImage); statErr != nil {
+			return statErr
+		}
+		imagePath = prebuiltImage
+	} else {
+		buildOptions, bErr := resolveBuildOptions(cmd, &flashOpts.buildFlagValues, args, cfg, env)
+		if bErr != nil {
+			return bErr
+		}
+		// If output was left at default "." (a directory), build into workDir/firmware.elf.
+		if !cmd.Flags().Changed("output") && (cfg == nil || cfg.Output == "") {
+			buildOptions.Output = filepath.Join(workDir, "firmware.elf")
+		} else if info, statErr := os.Stat(buildOptions.Output); statErr == nil && info.IsDir() {
+			buildOptions.Output = filepath.Join(buildOptions.Output, "firmware.elf")
+		}
+
+		if err := builder.BuildPackages(ctx, buildOptions); err != nil {
+			if errors.Is(err, builder.ErrParserError) {
+				return fmt.Errorf("build failed: %w", err)
+			}
+			return err
+		}
+		imagePath = buildOptions.Output
+	}
+
+	// Resolve target metadata:
+	// 1. Embedded .sigo.target section if imagePath is a SiGo ELF.
+	var targetMeta *elfimg.TargetMetadata
+	imgFormat, err := elfimg.DetectFormat(imagePath)
+	if err != nil {
+		return err
+	}
+	if imgFormat == elfimg.FormatELF {
+		targetMeta, err = elfimg.ReadTargetMetadata(imagePath)
+		if err != nil {
+			return err
+		}
+	}
+
+	// 2. If --cpu was explicitly passed (or targetMeta is still nil and cpu is set in target.yaml),
+	//    resolve TableGen metadata so non-SiGo ELFs and raw .bin files get full chip defaults.
+	effectiveCPU := flashOpts.cpu
+	if !cmd.Flags().Changed("cpu") && effectiveCPU == "" && cfg != nil && cfg.CPU != "" {
+		effectiveCPU = cfg.CPU
+	}
+	if effectiveCPU != "" && (targetMeta == nil || cmd.Flags().Changed("cpu") || !strings.EqualFold(targetMeta.CPU, effectiveCPU)) {
+		modDir := ""
+		if cfg != nil && cfg.BaseDir != "" {
+			if found, mErr := findModuleRoot(cfg.BaseDir); mErr == nil {
+				modDir = found
+			}
+		}
+		if modDir == "" {
+			if cwd, cErr := os.Getwd(); cErr == nil {
+				if found, mErr := findModuleRoot(cwd); mErr == nil {
+					modDir = found
+				}
+			}
+		}
+		floatMode := flashOpts.float
+		if !cmd.Flags().Changed("float") && cfg != nil && cfg.Float != "" {
+			floatMode = cfg.Float
+		}
+		var tags []string
+		if cfg != nil {
+			tags = append(tags, cfg.Tags...)
+		}
+		if resolvedMeta, rErr := builder.ResolveTargetMetadata(ctx, modDir, ".", effectiveCPU, floatMode, tags, env); rErr == nil {
+			targetMeta = resolvedMeta
+		} else if targetMeta == nil {
+			// Keep CPU name if user also supplied explicit --device / target.yaml programmer config.
+			targetMeta = &elfimg.TargetMetadata{CPU: strings.ToLower(effectiveCPU)}
+		}
+	}
+
+	// Apply target.yaml flash-level chip overrides onto targetMeta if present.
+	if cfg != nil {
+		if targetMeta == nil && cfg.CPU != "" {
+			targetMeta = &elfimg.TargetMetadata{CPU: strings.ToLower(cfg.CPU)}
+		}
+		if targetMeta != nil {
+			yamlFlash := elfimg.FlashSpec{
+				DefaultProgrammer: cfg.Flash.Programmer,
+				DebugInterface:    cfg.Flash.Interface,
+				DefaultSpeedKHz:   cfg.Flash.Speed,
+				JLinkDevice:       cfg.Flash.JLink.Device,
+				JLinkCore:         cfg.Flash.JLink.Core,
+				JLinkVendor:       cfg.Flash.JLink.Vendor,
+				ProbeRsChip:       cfg.Flash.ProbeRs.Chip,
+				OpenOCDInterface:  cfg.Flash.OpenOCD.Interface,
+				OpenOCDTarget:     cfg.Flash.OpenOCD.Target,
+				DFUVidPid:         cfg.Flash.DFU.VidPid,
+				UF2FamilyID:       cfg.Flash.UF2.FamilyID,
+				QEMUMachine:       cfg.Flash.QEMU.Machine,
+				QEMUCPU:           cfg.Flash.QEMU.CPU,
+			}
+			targetMeta.Flash = targetMeta.Flash.Merge(yamlFlash)
+		}
+	}
+
+	// Build Request by merging target.yaml -> CLI flags.
+	req := &programmer.Request{
+		Programmer: flashOpts.programmerName,
+		Image: programmer.Image{
+			Path:   imagePath,
+			Format: imgFormat,
+		},
+		Target:  targetMeta,
+		Verify:  flashOpts.verify,
+		Reset:   flashOpts.reset,
+		DryRun:  flashOpts.dryRun,
+		WorkDir: workDir,
+		Env:     env,
+		Stdout:  os.Stdout,
+		Stderr:  os.Stderr,
+	}
+
+	if cfg != nil {
+		f := cfg.Flash
+		if !cmd.Flags().Changed("programmer") && f.Programmer != "" {
+			req.Programmer = f.Programmer
+		}
+		if f.Probe != "" {
+			req.Probe = f.Probe
+		}
+		if f.Device != "" {
+			req.DeviceOverride = f.Device
+		}
+		if f.Interface != "" {
+			req.Interface = f.Interface
+		}
+		if f.Speed > 0 {
+			req.SpeedKHz = f.Speed
+		}
+		if f.Address != nil {
+			addr := *f.Address
+			req.BaseAddress = &addr
+		}
+		if f.Erase != "" {
+			mode, mErr := programmer.ParseEraseMode(f.Erase)
+			if mErr != nil {
+				return mErr
+			}
+			req.EraseMode = mode
+		}
+		if !cmd.Flags().Changed("verify") && f.Verify != nil {
+			req.Verify = *f.Verify
+		}
+		if !cmd.Flags().Changed("reset") && f.Reset != nil {
+			req.Reset = *f.Reset
+		}
+		req.SkipRegions = append(req.SkipRegions, f.SkipRegion...)
+		if f.JLink.Script != "" {
+			req.JLinkScript = cfg.ResolvePath(f.JLink.Script)
+		}
+		if f.ProbeRs.ChipDescription != "" {
+			req.ChipDescription = cfg.ResolvePath(f.ProbeRs.ChipDescription)
+		}
+		req.OpenOCDConfig = f.OpenOCD
+		req.DFUConfig = f.DFU
+		req.QEMUConfig = f.QEMU
+
+		for _, lcfg := range f.Loaders {
+			ldrPath := cfg.ResolvePath(lcfg.Path)
+			ldr, lErr := flm.ParseFile(ldrPath)
+			if lErr != nil {
+				return lErr
+			}
+			if lcfg.Name != "" {
+				ldr.Name = lcfg.Name
+			}
+			if lcfg.Base != nil {
+				ldr.BaseAddr = *lcfg.Base
+			}
+			if lcfg.Size != nil {
+				ldr.Size = *lcfg.Size
+			}
+			if lcfg.AlwaysPresent != nil {
+				ldr.AlwaysPresent = *lcfg.AlwaysPresent
+			}
+			req.Loaders = append(req.Loaders, ldr)
+		}
+	}
+
+	// CLI flags have highest precedence.
+	if cmd.Flags().Changed("programmer") {
+		req.Programmer = flashOpts.programmerName
+	}
+	if cmd.Flags().Changed("probe") {
+		req.Probe = flashOpts.probe
+	}
+	if cmd.Flags().Changed("device") {
+		req.DeviceOverride = flashOpts.device
+	}
+	if cmd.Flags().Changed("interface") {
+		req.Interface = flashOpts.iface
+	}
+	if cmd.Flags().Changed("speed") {
+		req.SpeedKHz = flashOpts.speed
+	}
+	if cmd.Flags().Changed("address") {
+		addr := flashOpts.address
+		req.BaseAddress = &addr
+	}
+	if cmd.Flags().Changed("erase") {
+		mode, mErr := programmer.ParseEraseMode(flashOpts.erase)
+		if mErr != nil {
+			return mErr
+		}
+		req.EraseMode = mode
+	}
+	if cmd.Flags().Changed("verify") {
+		req.Verify = flashOpts.verify
+	}
+	if cmd.Flags().Changed("reset") {
+		req.Reset = flashOpts.reset
+	}
+	if cmd.Flags().Changed("jlink-script") {
+		req.JLinkScript = flashOpts.jlinkScript
+	}
+	if cmd.Flags().Changed("chip-description") {
+		req.ChipDescription = flashOpts.chipDescription
+	}
+	if len(flashOpts.skipRegions) > 0 {
+		req.SkipRegions = append(req.SkipRegions, flashOpts.skipRegions...)
+	}
+	for _, spec := range flashOpts.flashLoaders {
+		ldr, lErr := flm.ParseSpec(spec)
+		if lErr != nil {
+			return lErr
+		}
+		req.Loaders = append(req.Loaders, ldr)
+	}
+
+	if !req.DryRun {
+		fmt.Printf("Programming device (%s)...\n", filepath.Base(imagePath))
+	}
+	start := time.Now()
+	plan, err := programmer.PrepareAndProgram(ctx, req)
+	if err != nil {
+		return err
+	}
+	if !req.DryRun {
+		fmt.Printf("Programming complete via %s (%.2fs)\n", plan.Driver, time.Since(start).Seconds())
+	}
+	return nil
+}

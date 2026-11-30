@@ -33,6 +33,7 @@ LLVMGlobalMapIterator* LLVMGlobalMapBegin(LLVMGlobalMap* GM);
 
 void LLVMDisposeRecord(LLVMRecord* R);
 bool LLVMRecordIsNull(const LLVMRecord* R);
+bool LLVMRecordHasValue(const LLVMRecord* R, const char* name);
 const char* LLVMRecordGetName(LLVMRecord* R);
 const char* LLVMRecordGetValueAsString(LLVMRecord* R, const char* name);
 LLVMRecord* LLVMRecordGetValueAsDef(LLVMRecord* R, const char* name);

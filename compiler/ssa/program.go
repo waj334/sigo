@@ -93,6 +93,7 @@ type Program struct {
 	Defines         map[string]string
 	Files           map[string][]string
 	LinkerScript    string
+	TargetConfig    string
 	FileSet         *token.FileSet
 	Info            *types.Info
 	Symbols         *SymbolInfoStore
@@ -246,6 +247,27 @@ func (p *Program) Parse(ctx context.Context) error {
 		p.LinkerScript = userOverride
 	} else {
 		p.LinkerScript = generated
+	}
+
+	// Locate target configuration (exact "target.yaml"/"target.yml" in main module
+	// overrides build-tagged "target_<cpu>.yaml" from imported packages).
+	targetConfigs := append(p.Files[".yaml"], p.Files[".yml"]...)
+	var userTargetCfg, generatedTargetCfg string
+	for _, fname := range targetConfigs {
+		base := filepath.Base(fname)
+		name := strings.TrimSuffix(base, filepath.Ext(base))
+		if mainPkgDir != "" && filepath.Dir(fname) == mainPkgDir && name == "target" {
+			userTargetCfg = fname
+			continue
+		}
+		if name == fmt.Sprintf("target_%s", p.Config.CpuName) || strings.HasPrefix(name, "target_") {
+			generatedTargetCfg = fname
+		}
+	}
+	if userTargetCfg != "" {
+		p.TargetConfig = userTargetCfg
+	} else {
+		p.TargetConfig = generatedTargetCfg
 	}
 
 	// Locate the main function symbol.

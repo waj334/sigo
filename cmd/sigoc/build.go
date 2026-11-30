@@ -12,116 +12,54 @@ import (
 	"github.com/spf13/cobra"
 
 	"pkg.si-go.dev/sigo/builder"
+	"pkg.si-go.dev/sigo/programmer"
 )
 
+type buildFlagValues struct {
+	output        string
+	verbose       string
+	debug         bool
+	dumpIR        bool
+	cpu           string
+	float         string
+	tags          string
+	ctypes        bool
+	jobs          int
+	optimize      string
+	stackSize     int
+	coroStackSize int
+	keepWorkDir   bool
+	debugLowering bool
+	configPath    string
+}
+
 var (
-	buildOpts = struct {
-		output        string
-		verbose       string
-		debug         bool
-		dumpIR        bool
-		cpu           string
-		float         string
-		tags          string
-		ctypes        bool
-		jobs          int
-		optimize      string
-		stackSize     int
-		coroStackSize int
-		keepWorkDir   bool
-		debugLowering bool
-	}{}
+	buildOpts buildFlagValues
 
 	buildCmd = &cobra.Command{
 		Use:   "build",
 		Short: "Build a package or .go file",
 		Long:  "Build a package or .go file and output a flashable image for a target system",
 		Run: func(cmd *cobra.Command, args []string) {
-			// Get the current working directory
-			cwd, err := os.Getwd()
-			if err != nil {
-				panic(err)
-			}
-
-			// Check the target CPU string
-			if len(buildOpts.cpu) == 0 {
-				fmt.Fprintln(os.Stderr, "no target CPU specified.")
-				fmt.Fprintln(os.Stderr, "Example:")
-				fmt.Fprintln(os.Stderr, "-cpu=\"atsamd21g18a\"")
-				fmt.Fprintln(os.Stderr, `--cpu=samd21 --tags=atsamd21g18a,other,tags,...`)
-				cmd.Help()
-				return
-			}
-
-			// Check the float string
-			if buildOpts.float != "softfp" && buildOpts.float != "hardfp" {
-				fmt.Fprintln(os.Stderr, "invalid floating-point mode\"", buildOpts.float, "\" specified")
-				cmd.Help()
-				return
-			}
-
 			env, err := builder.Environment()
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Toolchain error: %v\n", err)
-				return
+				os.Exit(1)
 			}
 
-			builderOptions := builder.BuildOptions{
-				Output:      buildOpts.output,
-				DumpIR:      buildOpts.dumpIR,
-				Environment: env,
-				//CompilerVerbosity: compiler.Debug,
-				GenerateDebugInfo: buildOpts.debug,
-				Cpu:               strings.ToLower(buildOpts.cpu),
-				Float:             buildOpts.float,
-				CTypeNames:        buildOpts.ctypes,
-				NumJobs:           buildOpts.jobs,
-				Optimization:      buildOpts.optimize,
-				StackSize:         buildOpts.stackSize,
-				CoroStackSize:     buildOpts.coroStackSize,
-				KeepWorkDir:       buildOpts.keepWorkDir,
-				Packages:          map[string]string{},
-				DebugLowering:     buildOpts.debugLowering,
+			cfg, err := loadOptionalTargetYAML(cmd, &buildOpts, args)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Configuration error: %v\n", err)
+				os.Exit(1)
 			}
 
-			if len(buildOpts.tags) > 0 {
-				for _, tag := range strings.Split(buildOpts.tags, ",") {
-					builderOptions.BuildTags = append(builderOptions.BuildTags, strings.ToLower(tag))
-				}
+			builderOptions, err := resolveBuildOptions(cmd, &buildOpts, args, cfg, env)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				_ = cmd.Help()
+				os.Exit(1)
 			}
 
-			if len(cmd.Flags().Args()) == 0 {
-				// Build the current directory by default
-				builderOptions.Packages[cwd] = "."
-			} else {
-				// Convert the paths to relative paths
-				for _, arg := range cmd.Flags().Args() {
-					modulePath, err := findModuleRoot(arg)
-					if err != nil {
-						fmt.Fprintf(os.Stderr, "Build error: %v\n", err)
-					}
-					builderOptions.Packages[modulePath] = arg
-				}
-			}
-
-			// Determine output verbosity
-			/*switch strings.ToLower(buildOpts.verbose) {
-			case "", "verbose":
-				builderOptions.CompilerVerbosity = compiler.Verbose
-			case "quiet":
-				builderOptions.CompilerVerbosity = compiler.Quiet
-			case "info":
-				builderOptions.CompilerVerbosity = compiler.Info
-			case "warning":
-				builderOptions.CompilerVerbosity = compiler.Warning
-			case "debug":
-				builderOptions.CompilerVerbosity = compiler.Debug
-			default:
-				println("Unknown output verbosity mode. Defaulting to \"quiet\"")
-				builderOptions.CompilerVerbosity = compiler.Quiet
-			}*/
-
-			// Begin building the packages
 			if err = builder.BuildPackages(context.Background(), builderOptions); err != nil {
 				if errors.Is(err, builder.ErrParserError) {
 					fmt.Fprintf(os.Stderr, "Build error: %v\n", err)
@@ -135,26 +73,197 @@ var (
 )
 
 func init() {
-	buildCmd.Flags().StringVarP(&buildOpts.output, "output", "o", ".", "output file")
-	buildCmd.Flags().StringVarP(&buildOpts.verbose, "verbose", "v", "", "verbosity level")
-	buildCmd.Flags().StringVar(&buildOpts.cpu, "cpu", "", "target cpu")
-	buildCmd.Flags().StringVar(&buildOpts.float, "float", "softfp", "floating-point mode (softfp, hardfp)")
-	buildCmd.Flags().BoolVarP(&buildOpts.debug, "debug", "g", false, "generate debug information")
-	buildCmd.Flags().BoolVar(&buildOpts.dumpIR, "dump-ir", false, "dump the IR")
-	buildCmd.Flags().StringVarP(&buildOpts.tags, "tags", "t", "", "build tags")
-	buildCmd.Flags().BoolVar(&buildOpts.ctypes, "ctypenames", false, "use C type names for primitives in debug information")
-	buildCmd.Flags().IntVarP(&buildOpts.jobs, "jobs", "j", runtime.NumCPU(), "number of concurrent builds")
-	buildCmd.Flags().StringVarP(&buildOpts.optimize, "opt", "O", "0", "optimization level")
+	bindBuildFlags(buildCmd, &buildOpts)
+}
+
+func bindBuildFlags(cmd *cobra.Command, opts *buildFlagValues) {
+	cmd.Flags().StringVarP(&opts.output, "output", "o", ".", "output file")
+	cmd.Flags().StringVarP(&opts.verbose, "verbose", "v", "", "verbosity level")
+	cmd.Flags().StringVar(&opts.cpu, "cpu", "", "target cpu")
+	cmd.Flags().StringVar(&opts.float, "float", "softfp", "floating-point mode (softfp, hardfp)")
+	cmd.Flags().BoolVarP(&opts.debug, "debug", "g", false, "generate debug information")
+	cmd.Flags().BoolVar(&opts.dumpIR, "dump-ir", false, "dump the IR")
+	cmd.Flags().StringVarP(&opts.tags, "tags", "t", "", "build tags")
+	cmd.Flags().BoolVar(&opts.ctypes, "ctypenames", false, "use C type names for primitives in debug information")
+	cmd.Flags().IntVarP(&opts.jobs, "jobs", "j", runtime.NumCPU(), "number of concurrent builds")
+	cmd.Flags().StringVarP(&opts.optimize, "opt", "O", "0", "optimization level")
 	// fmt formats numbers through picolibc's snprintf, which needs about 3KB of
 	// goroutine stack at -O0; 2KB overflowed into a HardFault.
-	buildCmd.Flags().IntVarP(&buildOpts.stackSize, "stack-size", "s", 4096, "stack size of each goroutine")
-	buildCmd.Flags().IntVar(&buildOpts.coroStackSize, "coro-stack-size", 512, "default stack size of each coroutine (iter.Pull)")
-	buildCmd.Flags().BoolVar(&buildOpts.keepWorkDir, "work", false, "do not delete the work directory upon build")
-	buildCmd.Flags().BoolVar(&buildOpts.debugLowering, "debug-lowering", false, "output the IR before and after each lowering pass")
+	cmd.Flags().IntVarP(&opts.stackSize, "stack-size", "s", 4096, "stack size of each goroutine")
+	cmd.Flags().IntVar(&opts.coroStackSize, "coro-stack-size", 512, "default stack size of each coroutine (iter.Pull)")
+	cmd.Flags().BoolVar(&opts.keepWorkDir, "work", false, "do not delete the work directory upon build")
+	cmd.Flags().BoolVar(&opts.debugLowering, "debug-lowering", false, "output the IR before and after each lowering pass")
+	cmd.Flags().StringVar(&opts.configPath, "config", "", "path to target.yaml configuration file")
+}
+
+func loadOptionalTargetYAML(cmd *cobra.Command, opts *buildFlagValues, args []string) (*programmer.TargetConfigFile, error) {
+	if opts.configPath != "" {
+		return programmer.LoadTargetConfig(opts.configPath)
+	}
+
+	cwd, _ := os.Getwd()
+	var searchDirs []string
+	for _, arg := range args {
+		info, err := os.Stat(arg)
+		if err == nil {
+			if info.IsDir() {
+				searchDirs = append(searchDirs, arg)
+				if modRoot, mErr := findModuleRoot(arg); mErr == nil {
+					searchDirs = append(searchDirs, modRoot)
+				}
+			} else {
+				dir := filepath.Dir(arg)
+				searchDirs = append(searchDirs, dir)
+				if modRoot, mErr := findModuleRoot(dir); mErr == nil {
+					searchDirs = append(searchDirs, modRoot)
+				}
+			}
+		}
+	}
+	if cwd != "" {
+		searchDirs = append(searchDirs, cwd)
+		if modRoot, mErr := findModuleRoot(cwd); mErr == nil {
+			searchDirs = append(searchDirs, modRoot)
+		}
+	}
+
+	cfgPath, err := programmer.DiscoverTargetConfig(searchDirs...)
+	if err != nil || cfgPath == "" {
+		return nil, err
+	}
+	return programmer.LoadTargetConfig(cfgPath)
+}
+
+func resolveBuildOptions(
+	cmd *cobra.Command,
+	opts *buildFlagValues,
+	args []string,
+	cfg *programmer.TargetConfigFile,
+	env builder.Env,
+) (builder.BuildOptions, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return builder.BuildOptions{}, err
+	}
+
+	cpu := opts.cpu
+	if !cmd.Flags().Changed("cpu") && cfg != nil && cfg.CPU != "" {
+		cpu = cfg.CPU
+	}
+	if len(cpu) == 0 {
+		return builder.BuildOptions{}, errors.New("no target CPU specified.\nExample:\n  --cpu=stm32h747xi\n  (or set 'cpu:' in target.yaml)")
+	}
+
+	floatMode := opts.float
+	if !cmd.Flags().Changed("float") && cfg != nil && cfg.Float != "" {
+		floatMode = cfg.Float
+	}
+	if floatMode != "softfp" && floatMode != "hardfp" {
+		return builder.BuildOptions{}, fmt.Errorf("invalid floating-point mode %q specified", floatMode)
+	}
+
+	output := opts.output
+	if !cmd.Flags().Changed("output") && cfg != nil && cfg.Output != "" {
+		output = cfg.ResolvePath(cfg.Output)
+	}
+
+	debugInfo := opts.debug
+	if !cmd.Flags().Changed("debug") && cfg != nil && cfg.Debug != nil {
+		debugInfo = *cfg.Debug
+	}
+
+	optimizeLevel := opts.optimize
+	if !cmd.Flags().Changed("opt") && cfg != nil && cfg.Optimization != "" {
+		optimizeLevel = cfg.Optimization
+	}
+
+	stackSize := opts.stackSize
+	if !cmd.Flags().Changed("stack-size") && cfg != nil && cfg.StackSize > 0 {
+		stackSize = cfg.StackSize
+	}
+
+	coroStackSize := opts.coroStackSize
+	if !cmd.Flags().Changed("coro-stack-size") && cfg != nil && cfg.CoroStackSize > 0 {
+		coroStackSize = cfg.CoroStackSize
+	}
+
+	builderOptions := builder.BuildOptions{
+		Output:            output,
+		DumpIR:            opts.dumpIR,
+		Environment:       env,
+		GenerateDebugInfo: debugInfo,
+		Cpu:               strings.ToLower(cpu),
+		Float:             floatMode,
+		CTypeNames:        opts.ctypes,
+		NumJobs:           opts.jobs,
+		Optimization:      optimizeLevel,
+		StackSize:         stackSize,
+		CoroStackSize:     coroStackSize,
+		KeepWorkDir:       opts.keepWorkDir,
+		Packages:          map[string]string{},
+		DebugLowering:     opts.debugLowering,
+	}
+
+	if cmd.Flags().Changed("tags") {
+		if len(opts.tags) > 0 {
+			for _, tag := range strings.Split(opts.tags, ",") {
+				if trimmed := strings.TrimSpace(tag); trimmed != "" {
+					builderOptions.BuildTags = append(builderOptions.BuildTags, strings.ToLower(trimmed))
+				}
+			}
+		}
+	} else if cfg != nil && len(cfg.Tags) > 0 {
+		for _, tag := range cfg.Tags {
+			if trimmed := strings.TrimSpace(tag); trimmed != "" {
+				builderOptions.BuildTags = append(builderOptions.BuildTags, strings.ToLower(trimmed))
+			}
+		}
+	}
+
+	if len(args) == 0 {
+		modRoot := cwd
+		if found, mErr := findModuleRoot(cwd); mErr == nil {
+			modRoot = found
+		}
+		rel, rErr := filepath.Rel(modRoot, cwd)
+		if rErr != nil || rel == "" {
+			rel = "."
+		} else if rel != "." && !strings.HasPrefix(rel, ".") {
+			rel = "./" + filepath.ToSlash(rel)
+		}
+		builderOptions.Packages[modRoot] = rel
+	} else {
+		for _, arg := range args {
+			modulePath, mErr := findModuleRoot(arg)
+			if mErr != nil {
+				return builder.BuildOptions{}, fmt.Errorf("Build error: %w", mErr)
+			}
+			rel := arg
+			if absArg, aErr := filepath.Abs(arg); aErr == nil {
+				if relPath, rErr := filepath.Rel(modulePath, absArg); rErr == nil {
+					if relPath == "." {
+						rel = "."
+					} else {
+						rel = "./" + filepath.ToSlash(relPath)
+					}
+				}
+			}
+			builderOptions.Packages[modulePath] = rel
+		}
+	}
+
+	return builderOptions, nil
 }
 
 func findModuleRoot(start string) (string, error) {
-	dir := filepath.Clean(start)
+	absStart, err := filepath.Abs(start)
+	if err != nil {
+		absStart = filepath.Clean(start)
+	}
+	dir := absStart
+	if info, statErr := os.Stat(dir); statErr == nil && !info.IsDir() {
+		dir = filepath.Dir(dir)
+	}
 	for {
 		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
 			return dir, nil

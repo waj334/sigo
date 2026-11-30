@@ -234,6 +234,11 @@ bool LLVMRecordIsNull(const LLVMRecord* R)
     return R == nullptr || R->PTR == nullptr;
 }
 
+bool LLVMRecordHasValue(const LLVMRecord* R, const char* name)
+{
+    return R != nullptr && R->PTR != nullptr && R->PTR->getValue(name) != nullptr;
+}
+
 const char* LLVMRecordGetName(LLVMRecord* R)
 {
     return LLVMCreateCString(R->PTR->getName().str());

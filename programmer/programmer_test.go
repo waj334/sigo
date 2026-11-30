@@ -1,0 +1,391 @@
+package programmer
+
+import (
+	"bytes"
+	"context"
+	"debug/elf"
+	"encoding/binary"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"pkg.si-go.dev/sigo/programmer/elfimg"
+	"pkg.si-go.dev/sigo/programmer/flm"
+)
+
+// buildSyntheticELF constructs a minimal valid 32-bit little-endian ARM ELF
+// with the requested PT_LOAD segments and optional extra sections for testing.
+func buildSyntheticELF(t *testing.T, path string, progs []elfimg.Segment, extraSecName string, extraSecData []byte) {
+	t.Helper()
+
+	const (
+		ehdrSize = 52
+		phdrSize = 32
+		shdrSize = 40
+	)
+
+	numProgs := len(progs)
+	shstrtab := []byte("\x00.shstrtab\x00")
+	var secNameOff int
+	numSecs := 2 // null + .shstrtab
+	if extraSecName != "" {
+		secNameOff = len(shstrtab)
+		shstrtab = append(shstrtab, []byte(extraSecName+"\x00")...)
+		numSecs = 3
+	}
+	var qspiSecOff int
+	hasQSPI := false
+	for _, p := range progs {
+		if p.Addr == 0x90000000 {
+			qspiSecOff = len(shstrtab)
+			shstrtab = append(shstrtab, []byte(".qspi_flash\x00")...)
+			numSecs++
+			hasQSPI = true
+			break
+		}
+	}
+
+	dataOffset := ehdrSize + numProgs*phdrSize
+	// Align dataOffset to 16 bytes.
+	if rem := dataOffset % 16; rem != 0 {
+		dataOffset += 16 - rem
+	}
+
+	progOffsets := make([]int, numProgs)
+	cur := dataOffset
+	for i, p := range progs {
+		progOffsets[i] = cur
+		cur += len(p.Data)
+		if rem := cur % 16; rem != 0 {
+			cur += 16 - rem
+		}
+	}
+
+	var extraOffset int
+	if extraSecName != "" {
+		extraOffset = cur
+		cur += len(extraSecData)
+		if rem := cur % 4; rem != 0 {
+			cur += 4 - rem
+		}
+	}
+
+	shstrOffset := cur
+	cur += len(shstrtab)
+	if rem := cur % 4; rem != 0 {
+		cur += 4 - rem
+	}
+	shdrOffset := cur
+	totalSize := shdrOffset + numSecs*shdrSize
+
+	buf := make([]byte, totalSize)
+	// ELF header
+	copy(buf[0:4], []byte{0x7f, 'E', 'L', 'F'})
+	buf[4] = byte(elf.ELFCLASS32)
+	buf[5] = byte(elf.ELFDATA2LSB)
+	buf[6] = byte(elf.EV_CURRENT)
+	binary.LittleEndian.PutUint16(buf[16:18], uint16(elf.ET_EXEC))
+	binary.LittleEndian.PutUint16(buf[18:20], uint16(elf.EM_ARM))
+	binary.LittleEndian.PutUint32(buf[20:24], uint32(elf.EV_CURRENT))
+	if numProgs > 0 {
+		binary.LittleEndian.PutUint32(buf[24:28], uint32(progs[0].Addr|1))
+	}
+	binary.LittleEndian.PutUint32(buf[28:32], ehdrSize)
+	binary.LittleEndian.PutUint32(buf[32:36], uint32(shdrOffset))
+	binary.LittleEndian.PutUint16(buf[40:42], ehdrSize)
+	binary.LittleEndian.PutUint16(buf[42:44], phdrSize)
+	binary.LittleEndian.PutUint16(buf[44:46], uint16(numProgs))
+	binary.LittleEndian.PutUint16(buf[46:48], shdrSize)
+	binary.LittleEndian.PutUint16(buf[48:50], uint16(numSecs))
+	binary.LittleEndian.PutUint16(buf[50:52], 1) // .shstrtab index = 1
+
+	// Program headers & data
+	qspiProgIdx := -1
+	for i, p := range progs {
+		ph := buf[ehdrSize+i*phdrSize : ehdrSize+(i+1)*phdrSize]
+		binary.LittleEndian.PutUint32(ph[0:4], uint32(elf.PT_LOAD))
+		binary.LittleEndian.PutUint32(ph[4:8], uint32(progOffsets[i]))
+		binary.LittleEndian.PutUint32(ph[8:12], uint32(p.Addr))
+		binary.LittleEndian.PutUint32(ph[12:16], uint32(p.Addr))
+		binary.LittleEndian.PutUint32(ph[16:20], uint32(len(p.Data)))
+		binary.LittleEndian.PutUint32(ph[20:24], uint32(len(p.Data)))
+		binary.LittleEndian.PutUint32(ph[24:28], uint32(elf.PF_R|elf.PF_X))
+		binary.LittleEndian.PutUint32(ph[28:32], 4)
+		copy(buf[progOffsets[i]:progOffsets[i]+len(p.Data)], p.Data)
+		if p.Addr == 0x90000000 {
+			qspiProgIdx = i
+		}
+	}
+
+	if extraSecName != "" {
+		copy(buf[extraOffset:extraOffset+len(extraSecData)], extraSecData)
+	}
+	copy(buf[shstrOffset:shstrOffset+len(shstrtab)], shstrtab)
+
+	// Section 1: .shstrtab
+	sh1 := buf[shdrOffset+shdrSize : shdrOffset+2*shdrSize]
+	binary.LittleEndian.PutUint32(sh1[0:4], 1)
+	binary.LittleEndian.PutUint32(sh1[4:8], uint32(elf.SHT_STRTAB))
+	binary.LittleEndian.PutUint32(sh1[16:20], uint32(shstrOffset))
+	binary.LittleEndian.PutUint32(sh1[20:24], uint32(len(shstrtab)))
+	binary.LittleEndian.PutUint32(sh1[32:36], 1)
+
+	secIdx := 2
+	if extraSecName != "" {
+		sh := buf[shdrOffset+secIdx*shdrSize : shdrOffset+(secIdx+1)*shdrSize]
+		binary.LittleEndian.PutUint32(sh[0:4], uint32(secNameOff))
+		binary.LittleEndian.PutUint32(sh[4:8], uint32(elf.SHT_PROGBITS))
+		binary.LittleEndian.PutUint32(sh[16:20], uint32(extraOffset))
+		binary.LittleEndian.PutUint32(sh[20:24], uint32(len(extraSecData)))
+		binary.LittleEndian.PutUint32(sh[32:36], 1)
+		secIdx++
+	}
+	if hasQSPI && qspiProgIdx >= 0 {
+		sh := buf[shdrOffset+secIdx*shdrSize : shdrOffset+(secIdx+1)*shdrSize]
+		binary.LittleEndian.PutUint32(sh[0:4], uint32(qspiSecOff))
+		binary.LittleEndian.PutUint32(sh[4:8], uint32(elf.SHT_PROGBITS))
+		binary.LittleEndian.PutUint32(sh[8:12], uint32(elf.SHF_ALLOC))
+		binary.LittleEndian.PutUint32(sh[12:16], 0x90000000)
+		binary.LittleEndian.PutUint32(sh[16:20], uint32(progOffsets[qspiProgIdx]))
+		binary.LittleEndian.PutUint32(sh[20:24], uint32(len(progs[qspiProgIdx].Data)))
+		binary.LittleEndian.PutUint32(sh[32:36], 4)
+	}
+
+	if err := os.WriteFile(path, buf, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func buildSyntheticFLM(t *testing.T, path string, name string, baseAddr, size, sectorSize uint32) {
+	t.Helper()
+	desc := make([]byte, 160+16)
+	binary.LittleEndian.PutUint16(desc[0:2], 0x0101)
+	copy(desc[2:130], []byte(name))
+	binary.LittleEndian.PutUint16(desc[130:132], 5) // ExtSPI
+	binary.LittleEndian.PutUint32(desc[132:136], baseAddr)
+	binary.LittleEndian.PutUint32(desc[136:140], size)
+	binary.LittleEndian.PutUint32(desc[140:144], 0x1000)
+	desc[148] = 0xFF
+	binary.LittleEndian.PutUint32(desc[152:156], 1000)
+	binary.LittleEndian.PutUint32(desc[156:160], 6000)
+	binary.LittleEndian.PutUint32(desc[160:164], sectorSize)
+	binary.LittleEndian.PutUint32(desc[164:168], 0)
+	binary.LittleEndian.PutUint32(desc[168:172], 0xFFFFFFFF)
+	binary.LittleEndian.PutUint32(desc[172:176], 0xFFFFFFFF)
+
+	buildSyntheticELF(t, path, nil, "DevDscr", desc)
+}
+
+func TestTargetMetadataRoundTrip(t *testing.T) {
+	tmp := t.TempDir()
+	meta := &elfimg.TargetMetadata{
+		CPU:               "stm32h747xi",
+		Series:            "STM32H7x7",
+		Arch:              "thumb2",
+		CPUType:           "cortex-m7",
+		Triple:            "thumbv7em-unknown-none-eabihf",
+		Float:             "hardfp",
+		DefaultTextRegion: "FLASH",
+		Memories: []elfimg.MemoryRegion{
+			{Name: "FLASH", Origin: 0x08000000, Size: 0x200000, Executable: true, NonVolatile: true},
+			{Name: "SRAM_AXI", Origin: 0x24000000, Size: 0x80000, Executable: true, NonVolatile: false},
+		},
+		Flash: elfimg.FlashSpec{
+			DebugInterface:  "swd",
+			DefaultSpeedKHz: 4000,
+			JLinkDevice:     "STM32H747XI_M7",
+			JLinkCore:       "JLINK_CORE_CORTEX_M7",
+			JLinkVendor:     "ST",
+			ProbeRsChip:     "STM32H747XI",
+			OpenOCDTarget:   "target/stm32h7x_dual_bank.cfg",
+			DFUVidPid:       "0483:df11",
+		},
+	}
+	encoded, err := meta.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	elfPath := filepath.Join(tmp, "test.elf")
+	buildSyntheticELF(t, elfPath, []elfimg.Segment{{Addr: 0x08000000, Data: []byte{1, 2, 3, 4}}}, elfimg.TargetMetadataSection, encoded)
+
+	got, err := elfimg.ReadTargetMetadata(elfPath)
+	if err != nil {
+		t.Fatalf("ReadTargetMetadata failed: %v", err)
+	}
+	if got == nil || got.CPU != "stm32h747xi" || got.Flash.JLinkDevice != "STM32H747XI_M7" {
+		t.Fatalf("unexpected decoded metadata: %+v", got)
+	}
+	addr, ok := got.DefaultLoadAddress()
+	if !ok || addr != 0x08000000 {
+		t.Fatalf("expected DefaultLoadAddress 0x08000000, got 0x%x (%v)", addr, ok)
+	}
+}
+
+func TestParseFLMAndRealGigaLoader(t *testing.T) {
+	tmp := t.TempDir()
+	synthPath := filepath.Join(tmp, "at25sf128a_test.FLM")
+	buildSyntheticFLM(t, synthPath, "AT25SF128A Synthetic", 0x90000000, 0x01000000, 0x1000)
+
+	ldr, err := flm.ParseFile(synthPath)
+	if err != nil {
+		t.Fatalf("ParseFile failed: %v", err)
+	}
+	if ldr.BaseAddr != 0x90000000 || ldr.Size != 0x01000000 || ldr.PageSize != 0x1000 || len(ldr.Sectors) != 1 {
+		t.Fatalf("unexpected parsed synthetic FLM: %+v", ldr)
+	}
+
+	// Also verify against the real GIGA R1 AT25SF128A .FLM if available next to sigo.
+	realFLM := "/home/waj334/Projects/sigo-arduino-giga-r1-example/cmsis-loader/at25sf128a_giga_r1.FLM"
+	if _, statErr := os.Stat(realFLM); statErr == nil {
+		realLdr, rErr := flm.ParseFile(realFLM)
+		if rErr != nil {
+			t.Fatalf("ParseFile(realFLM) failed: %v", rErr)
+		}
+		if realLdr.BaseAddr != 0x90000000 || realLdr.Size != 0x01000000 || realLdr.InstructionsB64 == "" {
+			t.Fatalf("unexpected real GIGA R1 FLM fields: %+v", realLdr)
+		}
+	}
+}
+
+func TestDisjointMultiBankAndMissingTargetValidation(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1. Foreign ELF with NO .sigo.target and NO --cpu / target.yaml must fail.
+	foreignELF := filepath.Join(tmp, "foreign.elf")
+	buildSyntheticELF(t, foreignELF, []elfimg.Segment{{Addr: 0x08000000, Data: []byte{0xAA, 0xBB}}}, "", nil)
+
+	_, err := PrepareAndProgram(context.Background(), &Request{
+		Image:  Image{Path: foreignELF},
+		DryRun: true,
+		Stdout: &bytes.Buffer{},
+		Stderr: &bytes.Buffer{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "target metadata not found") {
+		t.Fatalf("expected missing target metadata error, got: %v", err)
+	}
+
+	// 2. Multi-bank ELF (0x08000000 .text + 0x08000008 .data + 0x24000000 RAM + 0x90000000 .qspi_flash)
+	meta := &elfimg.TargetMetadata{
+		CPU: "stm32h747xi",
+		Memories: []elfimg.MemoryRegion{
+			{Name: "FLASH", Origin: 0x08000000, Size: 0x200000, NonVolatile: true},
+			{Name: "SRAM_AXI", Origin: 0x24000000, Size: 0x80000, NonVolatile: false},
+		},
+		Flash: elfimg.FlashSpec{
+			JLinkDevice:   "STM32H747XI_M7",
+			JLinkCore:     "JLINK_CORE_CORTEX_M7",
+			JLinkVendor:   "ST",
+			ProbeRsChip:   "STM32H747XI",
+			OpenOCDTarget: "target/stm32h7x_dual_bank.cfg",
+			DFUVidPid:     "2341:0366",
+		},
+	}
+	encodedMeta, _ := meta.Encode()
+	multiELF := filepath.Join(tmp, "multi.elf")
+	buildSyntheticELF(t, multiELF, []elfimg.Segment{
+		{Addr: 0x08000000, Data: []byte{1, 2, 3, 4}},
+		{Addr: 0x08000008, Data: []byte{5, 6, 7, 8}},       // coalesced with 4 bytes of 0xFF padding
+		{Addr: 0x24000000, Data: []byte{9, 9, 9, 9}},       // volatile RAM -> ignored
+		{Addr: 0x90000000, Data: []byte{0xCA, 0xFE, 0xBA}}, // external QSPI
+	}, elfimg.TargetMetadataSection, encodedMeta)
+
+	// Without an external loader covering 0x90000000, PrepareAndProgram must fail fast!
+	_, err = PrepareAndProgram(context.Background(), &Request{
+		Programmer: "jlink",
+		Image:      Image{Path: multiELF},
+		DryRun:     true,
+		Stdout:     &bytes.Buffer{},
+		Stderr:     &bytes.Buffer{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "0x90000000") {
+		t.Fatalf("expected unmapped external segment error for 0x90000000, got: %v", err)
+	}
+
+	// With the synthetic .FLM loader configured, J-Link, OpenOCD, CubeProg, and DFU all plan cleanly!
+	flmPath := filepath.Join(tmp, "at25sf128a_giga_r1.FLM")
+	buildSyntheticFLM(t, flmPath, "AT25SF128A QSPI", 0x90000000, 0x01000000, 0x1000)
+	ldr, err := flm.ParseFile(flmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, drv := range []string{"jlink", "openocd", "cubeprog", "dfu"} {
+		var out bytes.Buffer
+		plan, pErr := PrepareAndProgram(context.Background(), &Request{
+			Programmer: drv,
+			Image:      Image{Path: multiELF},
+			Loaders:    []flm.Loader{ldr},
+			DFUConfig:  DFUYAMLConfig{VidPid: "2341:0366", AltSettings: map[uint64]int{0x08000000: 0, 0x90000000: 1}},
+			Verify:     true,
+			Reset:      true,
+			DryRun:     true,
+			Stdout:     &out,
+			Stderr:     &out,
+		})
+		if pErr != nil {
+			t.Fatalf("driver %s Plan failed: %v", drv, pErr)
+		}
+		if len(plan.Steps) == 0 {
+			t.Fatalf("driver %s produced empty steps", drv)
+		}
+		if drv == "jlink" {
+			if !strings.Contains(out.String(), "JLinkDevicesXMLPath=") || !strings.Contains(out.String(), "FLASH_ALGO_TYPE_CMSIS") {
+				t.Fatalf("jlink dry-run missing synthesized JLinkDevices.xml:\n%s", out.String())
+			}
+		}
+		if drv == "dfu" && len(plan.Steps) != 2 {
+			t.Fatalf("dfu expected 2 coalesced bank steps (0x08000000 and 0x90000000), got %d: %+v", len(plan.Steps), plan.Steps)
+		}
+	}
+
+	// Verify --skip-region=.qspi_flash allows flashing without an external loader when llvm-objcopy is present.
+	if _, lookErr := exec.LookPath("llvm-objcopy"); lookErr == nil {
+		var out bytes.Buffer
+		plan, skipErr := PrepareAndProgram(context.Background(), &Request{
+			Programmer:  "jlink",
+			Image:       Image{Path: multiELF},
+			SkipRegions: []string{".qspi_flash"},
+			Verify:      true,
+			Reset:       true,
+			DryRun:      true,
+			Stdout:      &out,
+			Stderr:      &out,
+		})
+		if skipErr != nil {
+			t.Fatalf("--skip-region=.qspi_flash failed: %v", skipErr)
+		}
+		if len(plan.Steps) != 1 {
+			t.Fatalf("expected 1 J-Link step after --skip-region, got %d", len(plan.Steps))
+		}
+	}
+}
+
+func TestUF2EncodingAndTargetConfigCollisionGuard(t *testing.T) {
+	uf2Bytes, err := elfimg.EncodeUF2([]elfimg.Segment{{Addr: 0x08000000, Data: make([]byte, 300)}}, 0x68ed2b88)
+	if err != nil {
+		t.Fatalf("EncodeUF2 failed: %v", err)
+	}
+	if len(uf2Bytes) != 1024 { // 2 blocks of 512 bytes
+		t.Fatalf("expected 1024 UF2 bytes, got %d", len(uf2Bytes))
+	}
+
+	tmp := t.TempDir()
+	// Ensure a directory named "target" does not collide with target.yaml discovery.
+	if err := os.MkdirAll(filepath.Join(tmp, "target"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	found, err := DiscoverTargetConfig(tmp)
+	if err != nil || found != "" {
+		t.Fatalf("expected empty discovery when only target/ directory exists, got %q (%v)", found, err)
+	}
+
+	// Ensure passing a probe-rs chip YAML to LoadTargetConfig gives a clear hint.
+	probeYAML := filepath.Join(tmp, "target", "chip.yaml")
+	_ = os.WriteFile(probeYAML, []byte("name: STM32\nvariants:\n  - name: STM32H747XI\n"), 0o644)
+	if _, loadErr := LoadTargetConfig(probeYAML); loadErr == nil || !strings.Contains(loadErr.Error(), "probe-rs chip description") {
+		t.Fatalf("expected probe-rs YAML hint error, got: %v", loadErr)
+	}
+}
