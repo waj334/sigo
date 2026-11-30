@@ -1,3 +1,7 @@
+#include <memory>
+#include <mutex>
+
+#include <llvm/ADT/StringMap.h>
 #include <llvm/ADT/TypeSwitch.h>
 #include <mlir/Dialect/Func/IR/FuncOps.h>
 
@@ -8,6 +12,31 @@ namespace mlir::go
 {
 #define GEN_PASS_DEF_HEAPESCAPEPASS
 #include "Go/Transforms/Passes.h.inc"
+
+namespace
+{
+struct ModuleFuncIndex
+{
+  std::once_flag once;
+  llvm::StringMap<mlir::go::FuncOp> funcs;
+
+  void init(mlir::ModuleOp module)
+  {
+    std::call_once(
+      once,
+      [&]()
+      {
+        for (mlir::Operation& op : *module.getBody())
+        {
+          if (auto fn = mlir::dyn_cast<mlir::go::FuncOp>(&op))
+          {
+            funcs[fn.getSymName()] = fn;
+          }
+        }
+      });
+  }
+};
+} // namespace
 
 struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
 {
@@ -21,10 +50,12 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
 
   mlir::DenseMap<Operation*, Result> results;
   mlir::DenseSet<Operation*> visited;
+  std::shared_ptr<ModuleFuncIndex> funcIndex = std::make_shared<ModuleFuncIndex>();
 
   void runOnOperation() override
   {
     auto funcOp = getOperation();
+    funcIndex->init(funcOp->getParentOfType<mlir::ModuleOp>());
 
     // Lower "new" built-in calls to alloca operations.
     OpBuilder builder(&this->getContext());
@@ -127,7 +158,6 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
           .Case(
             [&](CallOp callOp)
             {
-              auto moduleOp = callOp->getParentOfType<mlir::ModuleOp>();
               const auto symbol = callOp.getCallee();
               if (!symbol)
               {
@@ -135,8 +165,9 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                 return Result::EscapesToHeap;
               }
 
+              const auto calleeIt = funcIndex->funcs.find(*symbol);
               auto calleeFuncOp =
-                mlir::dyn_cast_or_null<mlir::go::FuncOp>(moduleOp.lookupSymbol(*symbol));
+                calleeIt != funcIndex->funcs.end() ? calleeIt->second : mlir::go::FuncOp();
               if (!calleeFuncOp || calleeFuncOp.getBody().empty())
               {
                 return Result::EscapesToHeap;

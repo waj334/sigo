@@ -1,4 +1,8 @@
+#include <memory>
+#include <mutex>
+
 #include <llvm/ADT/DenseSet.h>
+#include <llvm/ADT/StringMap.h>
 #include <mlir/Dialect/LLVMIR/LLVMDialect.h>
 #include <mlir/IR/IRMapping.h>
 #include <mlir/IR/Iterators.h>
@@ -15,15 +19,73 @@ namespace mlir::go
 #define GEN_PASS_DEF_VALUENORMALIZATIONGLOBALPASS
 #include "Go/Transforms/Passes.h.inc"
 
+namespace
+{
+struct ModuleSymbolIndex
+{
+  std::once_flag once;
+  llvm::StringMap<mlir::go::GlobalConstantOp> globalConstants;
+  llvm::StringMap<mlir::go::FuncOp> funcs;
+
+  void init(mlir::ModuleOp module)
+  {
+    std::call_once(
+      once,
+      [&]()
+      {
+        for (mlir::Operation& op : *module.getBody())
+        {
+          if (auto gc = mlir::dyn_cast<mlir::go::GlobalConstantOp>(&op))
+          {
+            globalConstants[gc.getSymName()] = gc;
+          }
+          else if (auto fn = mlir::dyn_cast<mlir::go::FuncOp>(&op))
+          {
+            funcs[fn.getSymName()] = fn;
+          }
+        }
+      });
+  }
+};
+} // namespace
+
 template <typename OpT, typename BaseT>
 struct ValueNormalizationPass : public BaseT
 {
   using BaseT::BaseT;
 
+  std::shared_ptr<ModuleSymbolIndex> symIndex = std::make_shared<ModuleSymbolIndex>();
+
+  mlir::SmallVector<mlir::Type>
+  resolveOperandTypesFast(mlir::Operation* op, mlir::go::UntypedTypeResolverInterface resolver)
+  {
+    if (auto callOp = mlir::dyn_cast<mlir::go::CallOp>(op))
+    {
+      if (const auto symbolName = callOp.getCallee())
+      {
+        auto it = symIndex->funcs.find(*symbolName);
+        if (it == symIndex->funcs.end())
+        {
+          return {};
+        }
+        const auto fnT = it->second.getFunctionType();
+        mlir::SmallVector<mlir::Type> result;
+        if (const auto recvT = fnT.getReceiver())
+        {
+          result.push_back(recvT);
+        }
+        llvm::append_range(result, fnT.getInputs());
+        return result;
+      }
+    }
+    return resolver.resolveOperandTypes();
+  }
+
   void runOnOperation() override
   {
     const auto parentOp = this->getOperation();
     auto module = this->getOperation()->template getParentOfType<mlir::ModuleOp>();
+    symIndex->init(module);
 
     // Set up the rewriter so the operations can be replaced.
     mlir::IRRewriter rewriter(&this->getContext());
@@ -39,8 +101,9 @@ struct ValueNormalizationPass : public BaseT
           return mlir::WalkResult::skip();
         }
 
+        auto gcIt = symIndex->globalConstants.find(*constantRefOp.getSymRef());
         auto globalConstantOp =
-          module.template lookupSymbol<mlir::go::GlobalConstantOp>(*constantRefOp.getSymRef());
+          gcIt != symIndex->globalConstants.end() ? gcIt->second : mlir::go::GlobalConstantOp();
         if (!globalConstantOp)
         {
           constantRefOp->emitOpError()
@@ -108,13 +171,21 @@ struct ValueNormalizationPass : public BaseT
           return;
         }
 
+        const bool hasUntypedOperand = llvm::any_of(
+          op->getOperandTypes(),
+          [](mlir::Type t) { return mlir::isa<mlir::go::UntypedType>(t); });
+        if (!hasUntypedOperand)
+        {
+          return;
+        }
+
         auto resolver = mlir::dyn_cast<mlir::go::UntypedTypeResolverInterface>(op);
         if (!resolver)
         {
           return;
         }
 
-        const auto resolvedOperandsTypes = resolver.resolveOperandTypes();
+        const auto resolvedOperandsTypes = this->resolveOperandTypesFast(op, resolver);
 
 #if 0
         static std::mutex mutex;
@@ -227,8 +298,17 @@ struct ValueNormalizationPass : public BaseT
       return newOp;
     }
 
-    const auto resolvedOperandsTypes = resolver.resolveOperandTypes();
-    const auto resolvedResultsTypes = resolver.resolveResultTypes();
+    const bool newOpHasUntypedOperand = llvm::any_of(
+      newOp->getOperandTypes(),
+      [](mlir::Type t) { return mlir::isa<mlir::go::UntypedType>(t); });
+    if (!newOpHasUntypedOperand)
+    {
+      erasureSet.insert(originalOp);
+      erasures.push_back(originalOp);
+      return newOp;
+    }
+
+    const auto resolvedOperandsTypes = this->resolveOperandTypesFast(newOp, resolver);
 
     for (auto [operand, resolvedType] : llvm::zip(newOp->getOperands(), resolvedOperandsTypes))
     {

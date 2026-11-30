@@ -49,30 +49,33 @@ std::string typeInfoSymbol(const mlir::Type& type, const std::string& prefix)
 ::mlir::LLVM::GlobalOp createUninitializedGlobal(
   mlir::OpBuilder& builder,
   mlir::ModuleOp module,
+  const mlir::go::LLVMTypeConverter& converter,
   mlir::Type type,
   const std::string& symbol,
   const mlir::Location& loc)
 {
   mlir::OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToStart(module.getBody());
-  return ::mlir::LLVM::GlobalOp::create(
+  auto globalOp = ::mlir::LLVM::GlobalOp::create(
     builder, loc, type, true, mlir::LLVM::Linkage::External, symbol, Attribute());
+  converter.registerLLVMGlobal(symbol, globalOp);
+  return globalOp;
 }
 
 ::mlir::LLVM::GlobalOp createGlobal(
   mlir::OpBuilder& builder,
   mlir::ModuleOp module,
+  const mlir::go::LLVMTypeConverter& converter,
   mlir::Type type,
   const std::string& symbol,
   const mlir::Location& loc,
   const std::function<void(OpBuilder&)>& fn)
 {
-  mlir::LLVM::GlobalOp globalOp =
-    mlir::dyn_cast_or_null<mlir::LLVM::GlobalOp>(module.lookupSymbol(symbol));
+  mlir::LLVM::GlobalOp globalOp = converter.lookupLLVMGlobal(symbol);
   if (!globalOp)
   {
     // Create the global struct.
-    globalOp = createUninitializedGlobal(builder, module, type, symbol, loc);
+    globalOp = createUninitializedGlobal(builder, module, converter, type, symbol, loc);
   }
 
   // If this global was already initialized (e.g. via a recursive type reference), return it.
@@ -105,8 +108,7 @@ Value createGoStringValue(
   Value cstrValue;
   const auto strHash = hash_value(llvm::StringRef(value));
   std::string cstrName = "cstr_" + std::to_string(strHash);
-  if (
-    auto cstrGlobalOp = mlir::dyn_cast_or_null<mlir::LLVM::GlobalOp>(module.lookupSymbol(cstrName)))
+  if (auto cstrGlobalOp = converter.lookupLLVMGlobal(cstrName))
   {
     // Get the address of the existing C string.
     cstrValue = mlir::LLVM::AddressOfOp::create(builder, loc, cstrGlobalOp);
@@ -116,6 +118,13 @@ Value createGoStringValue(
     // Create a new global C char string to hold the string data.
     cstrValue =
       mlir::LLVM::createGlobalString(loc, builder, cstrName, value, mlir::LLVM::Linkage::External);
+    if (auto created = mlir::dyn_cast<mlir::LLVM::GlobalOp>(module.getBody()->front()))
+    {
+      if (created.getSymName() == cstrName)
+      {
+        converter.registerLLVMGlobal(cstrName, created);
+      }
+    }
   }
 
   // Create the Go string value.
@@ -152,6 +161,7 @@ Value createSliceValue(
   const auto arrGlobalOp = createGlobal(
     builder,
     module,
+    converter,
     arrayType,
     arrSymbol,
     loc,
@@ -195,8 +205,7 @@ mlir::LLVM::GlobalOp createSignatureDataGlobal(
 
   // Create the chan type data.
   const auto symbol = typeInfoSymbol(type, "signature");
-  if (auto globalOp = mlir::dyn_cast_or_null<mlir::LLVM::GlobalOp>(module.lookupSymbol(symbol));
-      globalOp)
+  if (auto globalOp = converter.lookupLLVMGlobal(symbol))
   {
     return globalOp;
   }
@@ -205,6 +214,7 @@ mlir::LLVM::GlobalOp createSignatureDataGlobal(
   return createGlobal(
     builder,
     module,
+    converter,
     dataType,
     symbol,
     loc,
@@ -302,15 +312,14 @@ mlir::LLVM::GlobalOp createTypeInfo(
 
   // Look up type info in module first.
   const auto infoSymbol = typeInfoSymbol(T);
-  if (auto globalOp = mlir::dyn_cast_or_null<mlir::LLVM::GlobalOp>(module.lookupSymbol(infoSymbol));
-      globalOp)
+  if (auto globalOp = converter.lookupLLVMGlobal(infoSymbol))
   {
     return globalOp;
   }
 
   // Create the global for this type earlier to prevent infinite recursion when generating type
   // information for types.
-  createUninitializedGlobal(builder, module, infoType, infoSymbol, loc);
+  createUninitializedGlobal(builder, module, converter, infoType, infoSymbol, loc);
 
   // Generate the type information.
   StringRef typeName;
@@ -330,6 +339,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
           return createGlobal(
             builder,
             module,
+            converter,
             arrayTypeDataType,
             symbol,
             loc,
@@ -368,6 +378,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
           return createGlobal(
             builder,
             module,
+            converter,
             chanTypeDataType,
             symbol,
             loc,
@@ -404,6 +415,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
           return createGlobal(
             builder,
             module,
+            converter,
             interfaceDataType,
             symbol,
             loc,
@@ -423,6 +435,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
                 auto interfaceMethodDataGlobalOp = createGlobal(
                   builder,
                   module,
+                  converter,
                   interfaceMethodDataType,
                   interfaceMethodSymbol,
                   loc,
@@ -507,63 +520,39 @@ mlir::LLVM::GlobalOp createTypeInfo(
           SmallVector<mlir::LLVM::GlobalOp> funcDataGlobalOps;
           const auto funcDataType = converter.convertType(converter.lookupRuntimeType("funcData"));
 
-          // Pre-build a map from base symbol to instance functions for efficient
-          // generic instance resolution (avoids up to 64 symbol lookups per method).
-          llvm::StringMap<SmallVector<std::pair<std::string, mlir::FunctionOpInterface>>>
-            instanceMap;
-          module.walk(
-            [&](mlir::Operation* op)
-            {
-              if (auto funcIface = dyn_cast<mlir::FunctionOpInterface>(op))
-              {
-                StringRef name = funcIface.getName();
-                auto dollarPos = name.find("$instance_");
-                if (dollarPos != StringRef::npos)
-                {
-                  StringRef base = name.substr(0, dollarPos);
-                  instanceMap[base].emplace_back(name.str(), funcIface);
-                }
-              }
-            });
-
-          // Create the function data globals.
+          // Create the function data globals using the pre-indexed function
+          // metadata and generic instance tables on LLVMTypeConverter.
           funcDataGlobalOps.reserve(methodSymbols.size());
           for (const auto& methodSymbol : methodSymbols)
           {
             const auto funcSymbol = cast<mlir::FlatSymbolRefAttr>(methodSymbol);
 
-            mlir::go::FunctionType fnT;
-            // Look up the function in the current module.
-            auto funcOp = cast_or_null<mlir::FunctionOpInterface>(module.lookupSymbol(funcSymbol));
+            const CachedFuncMetadata* funcMeta =
+              converter.lookupFuncMetadata(funcSymbol.getValue());
 
             // For generic type instances, the method symbol references the uninstantiated
             // generic name, but the compiled function has an $instance_N suffix.
             // Search for the matching instance by checking receiver type.
             std::string resolvedFuncSymbol = funcSymbol.getValue().str();
-            if (!funcOp)
+            if (!funcMeta)
             {
-              auto it = instanceMap.find(funcSymbol.getValue());
-              if (it != instanceMap.end())
+              if (const auto* instances = converter.lookupGenericInstances(funcSymbol.getValue()))
               {
-                for (auto& [instanceSymbol, candidateOp] : it->second)
+                for (const auto& [instanceSymbol, candidateMeta] : *instances)
                 {
-                  // Verify this instance's receiver type matches the current named type.
-                  if (auto attr = candidateOp->getAttrOfType<mlir::TypeAttr>("originalType"))
+                  if (auto candidateFnT = candidateMeta.originalType)
                   {
-                    if (auto candidateFnT = dyn_cast<FunctionType>(attr.getValue()))
+                    if (candidateFnT.hasReceiver())
                     {
-                      if (candidateFnT.hasReceiver())
+                      auto recvType = candidateFnT.getReceiver();
+                      if (auto ptrT = dyn_cast<PointerType>(recvType))
+                        if (ptrT.getElementType().has_value())
+                          recvType = *ptrT.getElementType();
+                      if (recvType == type)
                       {
-                        auto recvType = candidateFnT.getReceiver();
-                        if (auto ptrT = dyn_cast<PointerType>(recvType))
-                          if (ptrT.getElementType().has_value())
-                            recvType = *ptrT.getElementType();
-                        if (recvType == type)
-                        {
-                          funcOp = candidateOp;
-                          resolvedFuncSymbol = instanceSymbol;
-                          break;
-                        }
+                        funcMeta = &candidateMeta;
+                        resolvedFuncSymbol = instanceSymbol;
+                        break;
                       }
                     }
                   }
@@ -573,29 +562,12 @@ mlir::LLVM::GlobalOp createTypeInfo(
 
             // Note: It is possible for some method functions to be dropped if there is no usage of
             // them. Do not generate information for these.
-            if (!funcOp)
+            if (!funcMeta)
             {
               continue;
             }
 
-            // Resolve the function type. For methods emitted from Go source, the
-            // pre-instantiation/uncanonicalized go.FunctionType lives on the
-            // "originalType" attribute. Promoted-method trampolines emitted by the
-            // SSA layer don't set originalType, but their "function_type" attribute
-            // already carries the same go.FunctionType (built from the synthetic
-            // types.Signature, not LLVM-lowered).
-            if (auto originalTypeAttr = funcOp->getAttrOfType<mlir::TypeAttr>("originalType"))
-            {
-              fnT = mlir::dyn_cast<mlir::go::FunctionType>(originalTypeAttr.getValue());
-            }
-            if (!fnT)
-            {
-              if (auto functionTypeAttr = funcOp->getAttrOfType<mlir::TypeAttr>("function_type"))
-              {
-                fnT = mlir::dyn_cast<mlir::go::FunctionType>(functionTypeAttr.getValue());
-              }
-            }
-
+            mlir::go::FunctionType fnT = funcMeta->goFuncType;
             assert(fnT && "function type is unknown");
 
             // Compute the hash id for the type method. For promoted-method
@@ -604,13 +576,13 @@ mlir::LLVM::GlobalOp createTypeInfo(
             // "promotedFrom" attribute, which holds the original method name
             // ("Deadline") that interfaces use.
             StringRef methodName;
-            if (auto promotedAttr = funcOp->getAttrOfType<mlir::StringAttr>("promotedFrom"))
+            if (funcMeta->promotedFrom)
             {
-              methodName = promotedAttr.getValue();
+              methodName = funcMeta->promotedFrom.getValue();
             }
-            else if (auto methodIdAttr = funcOp->getAttrOfType<mlir::StringAttr>("methodId"))
+            else if (funcMeta->methodId)
             {
-              methodName = methodIdAttr.getValue();
+              methodName = funcMeta->methodId.getValue();
             }
             else
             {
@@ -631,7 +603,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
             // but value receiver methods expect the receiver passed by value.
             std::string funcPtrSymbolStr = resolvedFuncSymbol;
 
-            const bool hasValueReceiver = !funcOp->hasAttr("promotedFrom") &&
+            const bool hasValueReceiver = !funcMeta->promotedFrom &&
               fnT.hasReceiver() && !mlir::go::isa<mlir::go::PointerType>(fnT.getReceiver());
 
             if (hasValueReceiver)
@@ -639,21 +611,9 @@ mlir::LLVM::GlobalOp createTypeInfo(
               const std::string wrapperName = "__iface_thunk." + resolvedFuncSymbol;
 
               // Only create the wrapper if it doesn't already exist.
-              if (!module.lookupSymbol(wrapperName))
+              if (!converter.hasSymbol(wrapperName))
               {
-                // Get the LLVM function type of the actual method.
-                mlir::LLVM::LLVMFunctionType llvmFuncType;
-                if (auto llvmFunc = dyn_cast<mlir::LLVM::LLVMFuncOp>(funcOp.getOperation()))
-                {
-                  llvmFuncType = llvmFunc.getFunctionType();
-                }
-                else if (auto stdFunc = dyn_cast<mlir::func::FuncOp>(funcOp.getOperation()))
-                {
-                  mlir::TypeConverter::SignatureConversion sigConv(stdFunc.getNumArguments());
-                  llvmFuncType =
-                    cast<mlir::LLVM::LLVMFunctionType>(converter.convertFunctionSignature(
-                      stdFunc.getFunctionType(), false, false, sigConv));
-                }
+                const mlir::LLVM::LLVMFunctionType llvmFuncType = funcMeta->llvmFuncType;
 
                 if (llvmFuncType && llvmFuncType.getNumParams() > 0)
                 {
@@ -676,6 +636,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
                   auto wrapperOp =
                     mlir::LLVM::LLVMFuncOp::create(builder, loc, wrapperName, wrapperFnType);
                   wrapperOp.setLinkage(mlir::LLVM::Linkage::Private);
+                  converter.registerSymbol(wrapperName);
 
                   auto* entry = wrapperOp.addEntryBlock(builder);
                   builder.setInsertionPointToStart(entry);
@@ -729,6 +690,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
             auto funcDataGlobalOp = createGlobal(
               builder,
               module,
+              converter,
               funcDataType,
               funcDataSymbol,
               loc,
@@ -774,6 +736,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
           return createGlobal(
             builder,
             module,
+            converter,
             namedTypeDataType,
             namedTypeDataSymbol,
             loc,
@@ -837,6 +800,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
           return createGlobal(
             builder,
             module,
+            converter,
             mapTypeDataType,
             symbol,
             loc,
@@ -873,7 +837,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
 
           // Pre-create type info globals for each field's type (outside the
           // initializer callbacks to avoid ordering issues).
-          const auto dataLayout = mlir::DataLayout(module);
+          const auto& dataLayout = converter.getMLIRDataLayout();
           SmallVector<mlir::LLVM::GlobalOp> fieldTypeInfoGlobals;
           SmallVector<uint64_t> fieldOffsets;
           fieldTypeInfoGlobals.reserve(fields.size());
@@ -889,6 +853,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
           return createGlobal(
             builder,
             module,
+            converter,
             structTypeDataType,
             symbol,
             loc,
@@ -980,6 +945,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
   return createGlobal(
     builder,
     module,
+    converter,
     infoType,
     infoSymbol,
     loc,
@@ -996,7 +962,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
         builder, loc, typeValue, kindValue, ArrayRef<int64_t>{ constKindIndex });
 
       // Insert the type size value.
-      const auto dataLayout = mlir::DataLayout(module);
+      const auto& dataLayout = converter.getMLIRDataLayout();
       const auto typeSize = dataLayout.getTypeSize(T);
       Value sizeValue =
         mlir::LLVM::ConstantOp::create(builder, loc, uintptrType, static_cast<uint64_t>(typeSize));

@@ -2,6 +2,7 @@
 
 #include <mlir/Conversion/LLVMCommon/LoweringOptions.h>
 #include <mlir/Dialect/Complex/IR/Complex.h>
+#include <mlir/Dialect/Func/IR/FuncOps.h>
 #include <mlir/Dialect/LLVMIR/LLVMDialect.h>
 #include <mlir/Dialect/MemRef/IR/MemRef.h>
 
@@ -16,8 +17,7 @@ RuntimeTypeLookUp::RuntimeTypeLookUp(mlir::ModuleOp module)
   auto typeMap = mlir::dyn_cast<mlir::DictionaryAttr>(module->getAttr("go.runtimeTypes"));
   for (auto entry : typeMap)
   {
-    std::string mnemonic = entry.getName().getValue().str();
-    m_typeMap[mnemonic] = mlir::dyn_cast<mlir::TypeAttr>(entry.getValue()).getValue();
+    m_typeMap[entry.getName().getValue()] = mlir::dyn_cast<mlir::TypeAttr>(entry.getValue()).getValue();
   }
 }
 
@@ -136,6 +136,8 @@ mlir::Type CoreTypeConverter::convertArray(ArrayType T) const
 LLVMTypeConverter::LLVMTypeConverter(mlir::ModuleOp module, const mlir::LowerToLLVMOptions& options)
   : mlir::LLVMTypeConverter(module.getContext(), options)
   , RuntimeTypeLookUp(module)
+  , m_module(module)
+  , m_mlirDataLayout(module)
 {
   this->addConversion([&](const NamedType T) { return this->convertType(baseType(T)); });
 
@@ -152,8 +154,7 @@ LLVMTypeConverter::LLVMTypeConverter(mlir::ModuleOp module, const mlir::LowerToL
   this->addConversion(
     [&](const GoStructType type) -> std::optional<Type>
     {
-      const auto hashCode = llvm::hash_combine(type);
-      if (const auto it = this->m_typeMap.find(hashCode); it != this->m_typeMap.end())
+      if (const auto it = this->m_typeMap.find(type); it != this->m_typeMap.end())
       {
         // Return the cached type.
         return it->second;
@@ -185,8 +186,8 @@ LLVMTypeConverter::LLVMTypeConverter(mlir::ModuleOp module, const mlir::LowerToL
 
         structType = mlir::LLVM::LLVMStructType::getIdentified(type.getContext(), name);
 
-        // Cache this struct type for converting recursive struct types.
-        this->m_typeMap[hashCode] = structType;
+        // Cache this struct type early for converting recursive struct types.
+        this->m_typeMap[type] = structType;
       }
 
       // Convert the struct field types.
@@ -199,7 +200,9 @@ LLVMTypeConverter::LLVMTypeConverter(mlir::ModuleOp module, const mlir::LowerToL
 
       if (type.isLiteral())
       {
-        return mlir::LLVM::LLVMStructType::getLiteral(type.getContext(), fieldTypes);
+        auto litType = mlir::LLVM::LLVMStructType::getLiteral(type.getContext(), fieldTypes);
+        this->m_typeMap[type] = litType;
+        return litType;
       }
 
       if (structType.setBody(fieldTypes, false).failed())
@@ -255,6 +258,66 @@ LLVMTypeConverter::LLVMTypeConverter(mlir::ModuleOp module, const mlir::LowerToL
   this->addRuntimeTypeConversion<MapType>();
   this->addRuntimeTypeConversion<SliceType>();
   this->addRuntimeTypeConversion<StringType>();
+
+  // Index top-level module symbols and function metadata once so LowerToLLVM
+  // patterns and TypeInfo generation perform O(1) lookups instead of linear
+  // module.lookupSymbol / module.walk scans.
+  for (mlir::Operation& op : *module.getBody())
+  {
+    if (auto symOp = mlir::dyn_cast<mlir::SymbolOpInterface>(&op))
+    {
+      m_moduleSymbols.insert(symOp.getName());
+    }
+    if (auto globalOp = mlir::dyn_cast<mlir::LLVM::GlobalOp>(&op))
+    {
+      m_llvmGlobals[globalOp.getSymName()] = globalOp;
+      continue;
+    }
+    if (auto funcIface = mlir::dyn_cast<mlir::FunctionOpInterface>(&op))
+    {
+      CachedFuncMetadata meta;
+      if (auto origAttr = op.getAttrOfType<mlir::TypeAttr>("originalType"))
+      {
+        meta.originalType = mlir::dyn_cast<mlir::go::FunctionType>(origAttr.getValue());
+        meta.goFuncType = meta.originalType;
+      }
+      if (!meta.goFuncType)
+      {
+        if (auto fnTypeAttr = op.getAttrOfType<mlir::TypeAttr>("function_type"))
+        {
+          meta.goFuncType = mlir::dyn_cast<mlir::go::FunctionType>(fnTypeAttr.getValue());
+        }
+      }
+      meta.promotedFrom = op.getAttrOfType<mlir::StringAttr>("promotedFrom");
+      meta.methodId = op.getAttrOfType<mlir::StringAttr>("methodId");
+
+      if (auto stdFunc = mlir::dyn_cast<mlir::func::FuncOp>(&op))
+      {
+        const auto fnTy = stdFunc.getFunctionType();
+        meta.numResults = fnTy.getNumResults();
+        SignatureConversion sigConv(fnTy.getNumInputs());
+        if (auto convTy = this->convertFunctionSignature(fnTy, false, false, sigConv))
+        {
+          meta.llvmFuncType = mlir::dyn_cast<mlir::LLVM::LLVMFunctionType>(convTy);
+        }
+      }
+      else if (auto llvmFunc = mlir::dyn_cast<mlir::LLVM::LLVMFuncOp>(&op))
+      {
+        meta.llvmFuncType = llvmFunc.getFunctionType();
+        if (meta.originalType)
+        {
+          meta.numResults = meta.originalType.getNumResults();
+        }
+      }
+
+      const llvm::StringRef name = funcIface.getName();
+      m_funcMetadata[name] = meta;
+      if (const auto dollarPos = name.find("$instance_"); dollarPos != llvm::StringRef::npos)
+      {
+        m_genericInstances[name.substr(0, dollarPos)].emplace_back(name.str(), meta);
+      }
+    }
+  }
 }
 
 mlir::Type LLVMTypeConverter::convertPointer(PointerType T) const

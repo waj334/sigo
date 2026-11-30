@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"os"
 
 	"pkg.si-go.dev/go-mlir/mlir"
 	"pkg.si-go.dev/sigo/goir/binding/goir"
@@ -14,6 +15,10 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 	pm := mlir.NewPassManagerOnOperation(module.Context(), moduleOpName).
 		EnableVerifier(true)
 	defer pm.Destroy()
+
+	if os.Getenv("SIGO_TIME_PASSES") != "" {
+		pm.EnableTiming()
+	}
 
 	if debug {
 		module.Context().EnableMultithreading(false)
@@ -39,10 +44,13 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 		AddOwnedPass(goir.NewCallPass()).
 		AddOwnedPass(goir.NewGlobalConstantsPass())
 
-	// Canonicalize following NewGlobalConstantsPass so that constant expressions are folded.
-	pm.AddOwnedPass(mlir.NewTransformsCanonicalizer())
+	// Canonicalize functions and globals in parallel following NewGlobalConstantsPass
+	// so constant expressions are folded before global immutability analysis.
+	pm.NestedUnder("go.func").
+		AddOwnedPass(mlir.NewTransformsCanonicalizer())
 
 	pm.NestedUnder("go.global").
+		AddOwnedPass(mlir.NewTransformsCanonicalizer()).
 		AddOwnedPass(goir.NewValueNormalizationGlobalPass())
 
 	pm.AddOwnedPass(goir.NewImmutableGlobalsPass()).
@@ -51,34 +59,37 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 	pm.NestedUnder("go.global").
 		AddOwnedPass(goir.NewAttachDebugInfoToGlobalPass())
 
-	// Handle heap and stack allocations after lowering globals.
-	pm.NestedUnder("go.func").
+	// Handle heap and stack allocations after lowering globals, then canonicalize
+	// each go.func in parallel before lowering to Core.
+	goFuncPM := pm.NestedUnder("go.func").
 		AddOwnedPass(goir.NewHeapEscapePass()).
 		AddOwnedPass(goir.NewFuncPass()).
 		AddOwnedPass(goir.NewInsertGCWriteBarrierPass()).
-		AddOwnedPass(goir.NewAttachDebugInfoToFuncPass()).
-		NestedUnder("go.alloca").
+		AddOwnedPass(goir.NewAttachDebugInfoToFuncPass())
+	goFuncPM.NestedUnder("go.alloca").
 		AddOwnedPass(goir.NewAttachDebugInfoToAllocaPass())
+	goFuncPM.AddOwnedPass(mlir.NewTransformsCanonicalizer())
 
 	// Lower GoIR dialect to builtin dialects.
-	pm.AddOwnedPass(mlir.NewTransformsCanonicalizer()).
-		AddOwnedPass(goir.NewLowerToCorePass())
+	pm.AddOwnedPass(goir.NewLowerToCorePass())
 
-	// Lower to LLVMIR.
-	pm.AddOwnedPass(mlir.NewTransformsCanonicalizer()).
-		AddOwnedPass(goir.NewLowerToLLVMPass())
-
-	// Attach debug info to CIR-derived llvm.func ops that lack it.
-	// GoIR-derived functions already have DISubprogramAttr and are skipped.
-	pm.NestedUnder("llvm.func").
-		AddOwnedPass(goir.NewAttachDebugInfoToLLVMFuncPass())
-
-	// LLVM export and cleanup.
-	pm.NestedUnder("llvm.func").
-		AddOwnedPass(mlir.NewLLVMLegalizeForExportPass())
-	pm.AddOwnedPass(mlir.NewTransformsCanonicalizer()).
-		AddOwnedPass(mlir.NewTransformsSymbolDCE()).
+	// Canonicalize lowered func.func and go.global bodies in parallel, then lower to LLVMIR.
+	pm.NestedUnder("func.func").
 		AddOwnedPass(mlir.NewTransformsCanonicalizer())
+	pm.NestedUnder("go.global").
+		AddOwnedPass(mlir.NewTransformsCanonicalizer())
+	pm.AddOwnedPass(goir.NewLowerToLLVMPass())
+
+	// Attach debug info to CIR-derived llvm.func ops, legalize for export, and
+	// canonicalize llvm.func and llvm.mlir.global bodies in parallel before
+	// dead-symbol elimination.
+	pm.NestedUnder("llvm.func").
+		AddOwnedPass(goir.NewAttachDebugInfoToLLVMFuncPass()).
+		AddOwnedPass(mlir.NewLLVMLegalizeForExportPass()).
+		AddOwnedPass(mlir.NewTransformsCanonicalizer())
+	pm.NestedUnder("llvm.mlir.global").
+		AddOwnedPass(mlir.NewTransformsCanonicalizer())
+	pm.AddOwnedPass(mlir.NewTransformsSymbolDCE())
 
 	if debug {
 		fmt.Printf("Pipeline:\n%s\n", pm.AsOpPassManager().String())

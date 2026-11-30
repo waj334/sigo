@@ -301,7 +301,7 @@ Value castValueToUIntPtrWord(OpBuilder& b, const Location loc, const Value value
 /// Store rewrite
 /// -------------------------------------------------------------------------
 
-static LogicalResult rewriteStore(go::StoreOp store, HeapProvenance& prov, mlir::go::FuncOp barrierFn)
+static LogicalResult rewriteStore(go::StoreOp store, HeapProvenance& prov)
 {
   const Value addr = store.getAddr();
   const Value val = store.getValue();
@@ -332,7 +332,7 @@ static LogicalResult rewriteStore(go::StoreOp store, HeapProvenance& prov, mlir:
     return store.emitOpError("failed to cast stored value to uintptr");
 
   mlir::go::CallOp::create(
-    rewriter, store.getLoc(), TypeRange{}, barrierFn.getSymName(), ValueRange{ slot, word });
+    rewriter, store.getLoc(), TypeRange{}, "runtime.gcWriteBarrier", ValueRange{ slot, word });
   rewriter.eraseOp(store);
   return success();
 }
@@ -381,8 +381,6 @@ struct InsertGCWriteBarrierPass
     if (!shouldInsertBarriers(funcOp))
       return;
 
-    const mlir::go::FuncOp barrierFn = getOrCreateBarrierDecl(funcOp);
-
     HeapProvenance prov;
     SmallVector<go::StoreOp> stores;
 
@@ -399,7 +397,7 @@ struct InsertGCWriteBarrierPass
 
       if (needsBarrier)
       {
-        if (failed(rewriteStore(store, prov, barrierFn)))
+        if (failed(rewriteStore(store, prov)))
         {
           // If we determined this store needs a barrier but failed to rewrite it,
           // that's a hard error - we can't continue without correct barriers

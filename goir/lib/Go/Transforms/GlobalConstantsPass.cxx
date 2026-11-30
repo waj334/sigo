@@ -1,4 +1,5 @@
 #include <llvm/ADT/StringMap.h>
+#include <llvm/ADT/StringSet.h>
 
 #include <mlir/Dialect/LLVMIR/LLVMDialect.h>
 
@@ -93,6 +94,15 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
           }
         });
 
+      llvm::StringSet<> existingSymbols;
+      for (Operation& topOp : *module.getBody())
+      {
+        if (auto symOp = dyn_cast<SymbolOpInterface>(&topOp))
+        {
+          existingSymbols.insert(symOp.getName());
+        }
+      }
+
       size_t ifaceConstCounter = 0;
       for (AllocaOp allocaOp : candidateAllocas)
       {
@@ -167,7 +177,8 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
         do
         {
           symName = "__go_iface_const_" + std::to_string(ifaceConstCounter++);
-        } while (module.lookupSymbol(symName));
+        } while (existingSymbols.contains(symName));
+        existingSymbols.insert(symName);
 
         const auto loc = allocaOp.getLoc();
         const auto elemType = allocaOp.getElement();
@@ -362,6 +373,15 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
   createGlobals(mlir::ModuleOp module, const LLVMTypeConverter& typeConverter, OpBuilder& builder)
   {
     mlir::OpBuilder::InsertionGuard guard(builder);
+    llvm::StringSet<> definedSymbols;
+    for (Operation& topOp : *module.getBody())
+    {
+      if (auto symOp = dyn_cast<SymbolOpInterface>(&topOp))
+      {
+        definedSymbols.insert(symOp.getName());
+      }
+    }
+
     DenseMap<StringRef, GlobalOp> globalOps;
 
     // Find all globals. The resulting set is de-duplicated by symbol name.
@@ -371,7 +391,7 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
         const auto symbol = op.getSymName();
 
         // Avoid redefinitions.
-        if (module.lookupSymbol(symbol))
+        if (definedSymbols.contains(symbol))
           return;
 
         // De-duplicate by symbol name - first occurrence wins.
