@@ -277,16 +277,310 @@ done:
 }
 
 func (p *Program) computePackageOrder() error {
-	// Follow Go's deterministic package initialization order: traverse imports
-	// in lexicographic order of import path and emit packages in post-order,
-	// with runtime always initialized first.
+	// Build the package dependency graph:
+	//  1. Explicit Go import edges (imported before importer), with "runtime"
+	//     always initialized first.
+	//  2. Implicit cross-package linkname edges (//sigo:extern, //go:linkname,
+	//     //go:export, //sigo:export, and strong overrides of weak runtime/HAL
+	//     hooks such as runtime.rand), added whenever they do not create a cycle
+	//     against existing dependencies.
+	allPaths := make([]string, 0, len(p.Packages))
+	for pkgPath := range p.Packages {
+		if pkgPath == "C" {
+			continue
+		}
+		allPaths = append(allPaths, pkgPath)
+	}
+	slices.Sort(allPaths)
+
+	// depSet[a][b] == true means package a depends on package b (b initializes before a).
+	depSet := make(map[string]map[string]bool, len(allPaths))
+	for _, pkgPath := range allPaths {
+		depSet[pkgPath] = make(map[string]bool)
+	}
+
+	hasRuntime := p.Packages["runtime"] != nil
+	for _, pkgPath := range allPaths {
+		if pkgPath == "runtime" {
+			continue
+		}
+		if hasRuntime {
+			depSet[pkgPath]["runtime"] = true
+		}
+		pkg := p.Packages[pkgPath]
+		for _, imported := range pkg.Imports {
+			if imported.PkgPath == "C" || imported.PkgPath == pkgPath {
+				continue
+			}
+			if p.Packages[imported.PkgPath] != nil {
+				depSet[pkgPath][imported.PkgPath] = true
+			}
+		}
+	}
+
+	// Verify that explicit imports are acyclic before adding soft linkname edges.
 	const (
 		unvisited = 0
 		visiting  = 1
 		visited   = 2
 	)
-	state := make(map[string]int, len(p.Packages))
-	order := make([]*packages.Package, 0, len(p.Packages))
+	checkState := make(map[string]int, len(allPaths))
+	var checkExplicit func(pkgPath string) error
+	checkExplicit = func(pkgPath string) error {
+		switch checkState[pkgPath] {
+		case visited:
+			return nil
+		case visiting:
+			return fmt.Errorf("import cycle involving package %q", pkgPath)
+		}
+		checkState[pkgPath] = visiting
+		deps := make([]string, 0, len(depSet[pkgPath]))
+		for dep := range depSet[pkgPath] {
+			deps = append(deps, dep)
+		}
+		slices.Sort(deps)
+		for _, dep := range deps {
+			if err := checkExplicit(dep); err != nil {
+				return err
+			}
+		}
+		checkState[pkgPath] = visited
+		return nil
+	}
+	for _, pkgPath := range allPaths {
+		if err := checkExplicit(pkgPath); err != nil {
+			return err
+		}
+	}
+
+	// Collect symbol linkname providers and consumers across all packages.
+	strongProviders := make(map[string][]string)
+	weakProviders := make(map[string][]string)
+	externConsumers := make(map[string][]string)
+
+	addUnique := func(m map[string][]string, key, pkgPath string) {
+		list := m[key]
+		if !slices.Contains(list, pkgPath) {
+			m[key] = append(list, pkgPath)
+		}
+	}
+
+	p.Symbols.mu.Lock()
+	for _, pkgPath := range allPaths {
+		pkg := p.Packages[pkgPath]
+		if pkg == nil || pkg.Types == nil || pkg.TypesInfo == nil {
+			continue
+		}
+		for _, file := range pkg.Syntax {
+			for _, decl := range file.Decls {
+				switch decl := decl.(type) {
+				case *ast.FuncDecl:
+					if decl.Recv == nil && decl.Name.Name == "init" {
+						continue
+					}
+					var sym string
+					if obj, ok := pkg.TypesInfo.Defs[decl.Name].(*types.Func); ok && obj != nil {
+						sym = qualifiedFuncName(obj)
+					} else if decl.Recv == nil {
+						sym = qualifiedName(decl.Name.Name, pkg.Types)
+					}
+					if sym == "" {
+						continue
+					}
+					info := p.Symbols.info[sym]
+					if decl.Body == nil || (info != nil && info.ExternalLinkage) {
+						if info != nil && info.LinkName != "" {
+							addUnique(externConsumers, info.LinkName, pkgPath)
+						}
+						continue
+					}
+					linkName := sym
+					if info != nil && info.LinkName != "" {
+						linkName = info.LinkName
+					}
+					if info != nil && info.Linkage == "weak" {
+						addUnique(weakProviders, linkName, pkgPath)
+					} else {
+						addUnique(strongProviders, linkName, pkgPath)
+					}
+
+				case *ast.GenDecl:
+					if decl.Tok != token.VAR {
+						continue
+					}
+					for _, spec := range decl.Specs {
+						vspec, ok := spec.(*ast.ValueSpec)
+						if !ok {
+							continue
+						}
+						for _, ident := range vspec.Names {
+							if ident.Name == "_" {
+								continue
+							}
+							sym := qualifiedName(ident.Name, pkg.Types)
+							info := p.Symbols.info[sym]
+							if info != nil && info.ExternalLinkage {
+								if info.LinkName != "" {
+									addUnique(externConsumers, info.LinkName, pkgPath)
+								}
+								continue
+							}
+							linkName := sym
+							if info != nil && info.LinkName != "" {
+								linkName = info.LinkName
+							}
+							if info != nil && info.Linkage == "weak" {
+								addUnique(weakProviders, linkName, pkgPath)
+							} else {
+								addUnique(strongProviders, linkName, pkgPath)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	p.Symbols.mu.Unlock()
+
+	// dependsOn reports whether pkgA transitively depends on pkgB in depSet.
+	dependsOn := func(pkgA, pkgB string) bool {
+		if pkgA == pkgB {
+			return true
+		}
+		seen := make(map[string]bool, len(allPaths))
+		stack := []string{pkgA}
+		seen[pkgA] = true
+		for len(stack) > 0 {
+			cur := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			for dep := range depSet[cur] {
+				if dep == pkgB {
+					return true
+				}
+				if !seen[dep] {
+					seen[dep] = true
+					stack = append(stack, dep)
+				}
+			}
+		}
+		return false
+	}
+
+	// addSoftDep records that consumer depends on provider (provider initializes
+	// before consumer) unless doing so would introduce a cycle.
+	addSoftDep := func(consumer, provider string) {
+		if consumer == provider || consumer == "runtime" {
+			return
+		}
+		if p.Packages[consumer] == nil || p.Packages[provider] == nil {
+			return
+		}
+		if depSet[consumer][provider] {
+			return
+		}
+		if !dependsOn(provider, consumer) {
+			depSet[consumer][provider] = true
+		}
+	}
+
+	// 1. Direct extern consumer -> symbol provider dependencies.
+	externLinkNames := make([]string, 0, len(externConsumers))
+	for linkName := range externConsumers {
+		externLinkNames = append(externLinkNames, linkName)
+	}
+	slices.Sort(externLinkNames)
+	for _, linkName := range externLinkNames {
+		providers := strongProviders[linkName]
+		if len(providers) == 0 {
+			providers = weakProviders[linkName]
+		}
+		if len(providers) == 0 {
+			continue
+		}
+		for _, consumer := range externConsumers[linkName] {
+			if consumer == "runtime" {
+				continue
+			}
+			for _, provider := range providers {
+				addSoftDep(consumer, provider)
+			}
+		}
+	}
+
+	// 2. Packages that strongly implement or override a runtime extern/weak symbol
+	//    (such as HAL RNG providing runtime.rand) must initialize before packages
+	//    that can invoke those hooks through runtime.
+	isRuntimeProvider := make(map[string]bool)
+	var runtimeProviders []string
+	recordRuntimeProviders := func(linkNames []string) {
+		for _, linkName := range linkNames {
+			for _, provider := range strongProviders[linkName] {
+				if provider == "runtime" || isRuntimeProvider[provider] {
+					continue
+				}
+				isRuntimeProvider[provider] = true
+				runtimeProviders = append(runtimeProviders, provider)
+			}
+		}
+	}
+
+	var runtimeHookSymbols []string
+	for _, linkName := range externLinkNames {
+		if slices.Contains(externConsumers[linkName], "runtime") {
+			runtimeHookSymbols = append(runtimeHookSymbols, linkName)
+		}
+	}
+	for linkName, pkgs := range weakProviders {
+		if slices.Contains(pkgs, "runtime") {
+			runtimeHookSymbols = append(runtimeHookSymbols, linkName)
+		}
+	}
+	slices.Sort(runtimeHookSymbols)
+	recordRuntimeProviders(runtimeHookSymbols)
+	slices.Sort(runtimeProviders)
+
+	for _, provider := range runtimeProviders {
+		for _, pkgPath := range allPaths {
+			if pkgPath == "runtime" || isRuntimeProvider[pkgPath] {
+				continue
+			}
+			addSoftDep(pkgPath, provider)
+		}
+	}
+
+	// 3. Strong overrides of non-runtime weak symbols: initialize the strong
+	//    provider before packages that depend on the weak-default package.
+	weakLinkNames := make([]string, 0, len(weakProviders))
+	for linkName := range weakProviders {
+		weakLinkNames = append(weakLinkNames, linkName)
+	}
+	slices.Sort(weakLinkNames)
+	for _, linkName := range weakLinkNames {
+		providers := strongProviders[linkName]
+		if len(providers) == 0 {
+			continue
+		}
+		for _, weakPkg := range weakProviders[linkName] {
+			if weakPkg == "runtime" {
+				continue
+			}
+			for _, provider := range providers {
+				if provider == weakPkg {
+					continue
+				}
+				addSoftDep(weakPkg, provider)
+				for _, pkgPath := range allPaths {
+					if dependsOn(pkgPath, weakPkg) {
+						addSoftDep(pkgPath, provider)
+					}
+				}
+			}
+		}
+	}
+
+	// Emit packages in deterministic post-order over depSet.
+	state := make(map[string]int, len(allPaths))
+	order := make([]*packages.Package, 0, len(allPaths))
 
 	var visit func(pkg *packages.Package) error
 	visit = func(pkg *packages.Package) error {
@@ -297,22 +591,19 @@ func (p *Program) computePackageOrder() error {
 		case visited:
 			return nil
 		case visiting:
-			return fmt.Errorf("import cycle involving package %q", pkg.PkgPath)
+			return fmt.Errorf("dependency cycle involving package %q", pkg.PkgPath)
 		}
 		state[pkg.PkgPath] = visiting
 
 		if pkg.PkgPath != "runtime" {
-			importPaths := make([]string, 0, len(pkg.Imports))
-			for _, imported := range pkg.Imports {
-				if imported.PkgPath == "C" {
-					continue
-				}
-				importPaths = append(importPaths, imported.PkgPath)
+			deps := make([]string, 0, len(depSet[pkg.PkgPath]))
+			for dep := range depSet[pkg.PkgPath] {
+				deps = append(deps, dep)
 			}
-			slices.Sort(importPaths)
-			for _, impPath := range importPaths {
-				if impPkg := p.Packages[impPath]; impPkg != nil {
-					if err := visit(impPkg); err != nil {
+			slices.Sort(deps)
+			for _, depPath := range deps {
+				if depPkg := p.Packages[depPath]; depPkg != nil {
+					if err := visit(depPkg); err != nil {
 						return err
 					}
 				}
@@ -333,19 +624,18 @@ func (p *Program) computePackageOrder() error {
 	// Visit main packages first, then any remaining packages, each sorted
 	// lexicographically by package path.
 	mainPaths := make([]string, 0, 1)
-	otherPaths := make([]string, 0, len(p.Packages))
-	for pkgPath, pkg := range p.Packages {
+	otherPaths := make([]string, 0, len(allPaths))
+	for _, pkgPath := range allPaths {
 		if pkgPath == "runtime" {
 			continue
 		}
+		pkg := p.Packages[pkgPath]
 		if pkg.Name == "main" {
 			mainPaths = append(mainPaths, pkgPath)
 		} else {
 			otherPaths = append(otherPaths, pkgPath)
 		}
 	}
-	slices.Sort(mainPaths)
-	slices.Sort(otherPaths)
 
 	for _, pkgPath := range mainPaths {
 		if err := visit(p.Packages[pkgPath]); err != nil {
