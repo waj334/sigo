@@ -72,8 +72,12 @@ func getStdlibEnv() (*stdlibEnv, error) {
 }
 
 func cleanupStdlibEnv() {
-	if sharedEnv != nil && sharedEnv.stageDir != "" {
-		_ = os.RemoveAll(sharedEnv.stageDir)
+	if sharedEnv != nil {
+		sharedEnv.targetLayout.Dispose()
+		sharedEnv.machine.Dispose()
+		if sharedEnv.stageDir != "" {
+			_ = os.RemoveAll(sharedEnv.stageDir)
+		}
 	}
 }
 

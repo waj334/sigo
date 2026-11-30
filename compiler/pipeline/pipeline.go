@@ -13,6 +13,7 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 	moduleOpName := module.Operation().Name().String()
 	pm := mlir.NewPassManagerOnOperation(module.Context(), moduleOpName).
 		EnableVerifier(true)
+	defer pm.Destroy()
 
 	if debug {
 		module.Context().EnableMultithreading(false)

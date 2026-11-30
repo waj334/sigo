@@ -283,8 +283,10 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 	if !platformFound {
 		return errors.New("no target platform could be determined")
 	}
+	defer machine.Dispose()
 
 	targetLayout := mlir.NewTargetDataLayout(machine)
+	defer targetLayout.Dispose()
 
 	// Set up sizes.
 	sizes := types.StdSizes{
@@ -352,6 +354,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 
 	// Initialize MLIR.
 	mlirCtx := mlir.NewContext()
+	defer mlirCtx.Destroy()
 	mlirCtx.RegisterAllLLVMTranslations()
 	goir.DialectHandle().RegisterDialect(mlirCtx)
 	mlirCtx.LoadAllAvailableDialects()
@@ -360,6 +363,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 
 	// Create the MLIR module.
 	mlirModule := mlir.NewModule(mlir.NewUnknownLoc(mlirCtx))
+	defer mlirModule.Destroy()
 
 	// Set module attributes before creating the SSA builder.
 	goir.SetTargetDataLayout(mlirModule, targetLayout)
@@ -503,9 +507,15 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 
 	// Generate the LLVM module
 	llvmContext := mlir.NewLLVMContext()
+	defer llvmContext.Dispose()
 	fmt.Print("Translating Go IR to LLVM IR...")
 	phaseStart = time.Now()
 	llvmModule := mlir.TranslateModuleToLLVMIR(mlirModule.Operation(), llvmContext)
+	if llvmModule.IsNil() {
+		fmt.Println()
+		return errors.Join(ErrCodeGeneratorError, errors.New("translation of Go IR to LLVM IR failed"))
+	}
+	defer llvmModule.Dispose()
 
 	if !options.GenerateDebugInfo {
 		// Strip debug info
@@ -530,7 +540,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 		fmt.Println()
 		return errors.Join(ErrCodeGeneratorError, err)
 	}
-	ensureARMFramePointers(llvmModule, machine, archType)
+	ensureARMFramePointers(llvmModule, targetLayout, archType)
 	fmt.Printf("done (%.2fs)\n", time.Since(phaseStart).Seconds())
 
 	if options.DumpIR {
@@ -559,8 +569,6 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 		return err
 	}
 	fmt.Printf("done (%.2fs)\n", time.Since(phaseStart).Seconds())
-
-	// TODO: Clean up
 
 	return nil
 }

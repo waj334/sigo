@@ -1,10 +1,5 @@
 package pipeline
 
-/*
-#include <llvm-c/Core.h>
-*/
-import "C"
-
 import (
 	"errors"
 
@@ -16,25 +11,13 @@ import (
 // releases the LLVM module and context before returning.
 func TranslateAndVerifyLLVM(module mlir.Module) error {
 	llvmCtx := mlir.NewLLVMContext()
-	defer disposeLLVMContext(llvmCtx)
+	defer llvmCtx.Dispose()
 
 	llvmModule := mlir.TranslateModuleToLLVMIR(module.Operation(), llvmCtx)
-	if llvmModule.Ptr() == nil {
+	if llvmModule.IsNil() {
 		return errors.New("translation of MLIR module to LLVM IR failed")
 	}
-	defer disposeLLVMModule(llvmModule)
+	defer llvmModule.Dispose()
 
 	return llvmModule.Verify(mlir.LLVMReturnStatusAction)
-}
-
-func disposeLLVMModule(m mlir.LLVMModuleRef) {
-	if p := m.Ptr(); p != nil {
-		C.LLVMDisposeModule(C.LLVMModuleRef(p))
-	}
-}
-
-func disposeLLVMContext(ctx mlir.LLVMContextRef) {
-	if p := ctx.Ptr(); p != nil {
-		C.LLVMContextDispose(C.LLVMContextRef(p))
-	}
 }
