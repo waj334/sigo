@@ -104,6 +104,18 @@ struct ImmutableGlobalsPass : impl::ImmutableGlobalsPassBase<ImmutableGlobalsPas
       if (isa<go::NilPointerCheckOp>(user))
         continue;
 
+      // Non-pointer interface boxing reads/references the immutable value slot
+      // without mutating storage at addr.
+      if (auto makeOp = dyn_cast<go::MakeInterfaceOp>(user))
+      {
+        if (
+          makeOp.getValue() == addr &&
+          !go::isa<go::PointerType>(go::baseType(makeOp.getDynamicType())))
+        {
+          continue;
+        }
+      }
+
       // Store: mutating iff addr is the destination operand.
       if (auto storeOp = dyn_cast<go::StoreOp>(user))
       {

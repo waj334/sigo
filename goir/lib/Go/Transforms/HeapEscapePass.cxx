@@ -67,7 +67,7 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
         }
 
         DenseSet<std::pair<Operation*, unsigned>> visited;
-        if (analyzeOperation(allocaOp, visited) == Result::EscapesToHeap)
+        if (analyzeOperation(allocaOp, visited, 0) == Result::EscapesToHeap)
         {
           // This stack allocation has been determined to escape to the heap.
           allocaOp.setHeap(true);
@@ -78,9 +78,16 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
   Result analyzeOperation(
     Operation* op,
     DenseSet<std::pair<Operation*, unsigned>>& visited,
-    bool considerLoads = false)
+    unsigned indirectionDepth = 0)
   {
-    const std::pair<Operation*, unsigned> key{ op, considerLoads ? 1u : 0u };
+    // Cap tracked pointer indirection depth to guarantee termination across
+    // recursive call graphs.
+    if (indirectionDepth > 8)
+    {
+      return Result::EscapesToHeap;
+    }
+
+    const std::pair<Operation*, unsigned> key{ op, indirectionDepth };
     if (!op || visited.contains(key))
     {
       return Result::DoesNotEscape;
@@ -149,7 +156,11 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                 // The next section shouldn't consider the receiver argument value.
                 argStart = 1;
 
-                // Detect direct storage into stack allocas.
+                // Detect direct storage into stack allocas. Storing the receiver into a
+                // local receiver slot adds one level of pointer indirection; loading
+                // the receiver back out of that slot decrements indirectionDepth back
+                // to its caller level so loads of receiver fields (depth == 0) are not
+                // mistaken for loads of the receiver address itself.
                 bool receiverEscapes = false;
                 for (Operation* rUser : receiverArg.getUsers())
                 {
@@ -159,7 +170,9 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                     {
                       if (auto alloca = dyn_cast_or_null<AllocaOp>(store.getAddr().getDefiningOp()))
                       {
-                        if (this->analyzeOperation(alloca, visited, true) == Result::EscapesToHeap)
+                        if (
+                          this->analyzeOperation(alloca, visited, indirectionDepth + 1) ==
+                          Result::EscapesToHeap)
                         {
                           receiverEscapes = true;
                           break;
@@ -206,34 +219,34 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
           .Case([&](PtrToIntOp) { return Result::EscapesToHeap; })
           .Case([&](YieldOp) { return Result::EscapesToHeap; })
           .Case([&](GetElementPointerOp gepOp)
-                { return this->analyzeOperation(gepOp, visited, considerLoads); })
+                { return this->analyzeOperation(gepOp, visited, indirectionDepth); })
           .Case([&](SliceOp sliceOp)
-                { return this->analyzeOperation(sliceOp, visited, considerLoads); })
+                { return this->analyzeOperation(sliceOp, visited, indirectionDepth); })
           .Case([&](SliceAddrOp sliceAddrOp)
-                { return this->analyzeOperation(sliceAddrOp, visited, considerLoads); })
+                { return this->analyzeOperation(sliceAddrOp, visited, indirectionDepth); })
           .Case([&](SliceToArrayOp staOp)
-                { return this->analyzeOperation(staOp, visited, considerLoads); })
+                { return this->analyzeOperation(staOp, visited, indirectionDepth); })
           .Case([&](BitcastOp bitcastOp)
-                { return this->analyzeOperation(bitcastOp, visited, considerLoads); })
+                { return this->analyzeOperation(bitcastOp, visited, indirectionDepth); })
           .Case([&](ExtractOp extractOp)
-                { return this->analyzeOperation(extractOp, visited, considerLoads); })
+                { return this->analyzeOperation(extractOp, visited, indirectionDepth); })
           .Case([&](InsertOp insertOp)
-                { return this->analyzeOperation(insertOp, visited, considerLoads); })
+                { return this->analyzeOperation(insertOp, visited, indirectionDepth); })
           .Case(
             [&](LoadOp loadOp)
             {
-              if (considerLoads)
+              if (indirectionDepth > 0)
               {
-                return this->analyzeOperation(loadOp, visited, considerLoads);
+                return this->analyzeOperation(loadOp, visited, indirectionDepth - 1);
               }
               return Result::DoesNotEscape;
             })
           .Case([&](MakeInterfaceOp makeOp)
-                { return this->analyzeOperation(makeOp, visited, considerLoads); })
+                { return this->analyzeOperation(makeOp, visited, indirectionDepth); })
           .Case([&](ChangeInterfaceOp changeOp)
-                { return this->analyzeOperation(changeOp, visited, considerLoads); })
+                { return this->analyzeOperation(changeOp, visited, indirectionDepth); })
           .Case([&](TypeAssertOp taOp)
-                { return this->analyzeOperation(taOp, visited, considerLoads); })
+                { return this->analyzeOperation(taOp, visited, indirectionDepth); })
           .Case([&](PanicOp) { return Result::EscapesToHeap; })
           .Case([&](BranchOp) { return Result::EscapesToHeap; })
           .Case([&](CondBranchOp) { return Result::EscapesToHeap; })
@@ -260,10 +273,10 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
 
               if (baseAddrOp)
               {
-                // Evaluate if the value of the address being stored to escapes through another
-                // operation. Load operations should be examined to determine if the base address
-                // is derived from a value that already escapes.
-                return this->analyzeOperation(baseAddrOp, visited, true);
+                // Storing `op` into another local allocation adds one level of pointer
+                // indirection: loading from `baseAddrOp` recovers `op` at its current
+                // indirectionDepth.
+                return this->analyzeOperation(baseAddrOp, visited, indirectionDepth + 1);
               }
 
               return Result::DoesNotEscape;

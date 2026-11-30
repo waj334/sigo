@@ -77,6 +77,140 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
         op.erase();
       });
 
+    // Promote stack allocas that solely back compile-time constant non-pointer
+    // interface values (e.g. `err = ErrConst` inside an ISR) into immutable
+    // module globals in .rodata so they neither heap-allocate nor dangle.
+    {
+      SmallVector<AllocaOp> candidateAllocas;
+      module.walk(
+        [&](AllocaOp allocaOp)
+        {
+          if (
+            !allocaOp.getHeapAttr() && !allocaOp->hasAttr("isArgument") &&
+            allocaOp.getNumElements() == 1)
+          {
+            candidateAllocas.push_back(allocaOp);
+          }
+        });
+
+      size_t ifaceConstCounter = 0;
+      for (AllocaOp allocaOp : candidateAllocas)
+      {
+        StoreOp singleStore = nullptr;
+        SmallVector<NilPointerCheckOp, 2> nilChecks;
+        bool hasMakeInterface = false;
+        bool valid = true;
+
+        for (Operation* user : allocaOp->getUsers())
+        {
+          if (auto nilChk = dyn_cast<NilPointerCheckOp>(user))
+          {
+            if (nilChk.getAddr() != allocaOp.getResult())
+            {
+              valid = false;
+              break;
+            }
+            nilChecks.push_back(nilChk);
+          }
+          else if (auto storeOp = dyn_cast<StoreOp>(user))
+          {
+            if (
+              singleStore || storeOp.getAddr() != allocaOp.getResult() ||
+              storeOp.getValue() == allocaOp.getResult())
+            {
+              valid = false;
+              break;
+            }
+            singleStore = storeOp;
+          }
+          else if (auto makeOp = dyn_cast<MakeInterfaceOp>(user))
+          {
+            if (
+              makeOp.getValue() != allocaOp.getResult() ||
+              go::isa<go::PointerType>(go::baseType(makeOp.getDynamicType())))
+            {
+              valid = false;
+              break;
+            }
+            hasMakeInterface = true;
+          }
+          else
+          {
+            valid = false;
+            break;
+          }
+        }
+
+        if (!valid || !singleStore || !hasMakeInterface)
+        {
+          continue;
+        }
+
+        Operation* valDefOp = singleStore.getValue().getDefiningOp();
+        if (!valDefOp)
+        {
+          continue;
+        }
+
+        bool isConstInit = isa<ZeroOp>(valDefOp);
+        if (auto constOp = dyn_cast<ConstantOp>(valDefOp))
+        {
+          isConstInit =
+            constOp.getValue().has_value() && !constOp.getSymRef() && constOp.getBody().empty();
+        }
+        if (!isConstInit)
+        {
+          continue;
+        }
+
+        std::string symName;
+        do
+        {
+          symName = "__go_iface_const_" + std::to_string(ifaceConstCounter++);
+        } while (module.lookupSymbol(symName));
+
+        const auto loc = allocaOp.getLoc();
+        const auto elemType = allocaOp.getElement();
+
+        {
+          mlir::OpBuilder::InsertionGuard modGuard(builder);
+          builder.setInsertionPointToStart(module.getBody());
+
+          auto globalOp = GlobalOp::create(
+            builder,
+            loc,
+            mlir::TypeAttr::get(elemType),
+            builder.getStringAttr(symName),
+            mlir::StringAttr(),
+            mlir::IntegerAttr());
+          globalOp->setAttr(
+            "llvm.linkage",
+            mlir::LLVM::LinkageAttr::get(&getContext(), mlir::LLVM::Linkage::Internal));
+          globalOp->setAttr("go.immutable", mlir::UnitAttr::get(&getContext()));
+
+          auto* initBlock = builder.createBlock(&globalOp.getInitializerRegion());
+          builder.setInsertionPointToStart(initBlock);
+          Operation* clonedValOp = builder.clone(*valDefOp);
+          YieldOp::create(builder, loc, clonedValOp->getResult(0));
+        }
+
+        {
+          mlir::OpBuilder::InsertionGuard fnGuard(builder);
+          builder.setInsertionPoint(allocaOp);
+          auto addrOf =
+            AddressOfOp::create(builder, loc, allocaOp.getType(), builder.getStringAttr(symName));
+          allocaOp.replaceAllUsesWith(addrOf.getResult());
+        }
+
+        singleStore.erase();
+        for (NilPointerCheckOp nilChk : nilChecks)
+        {
+          nilChk.erase();
+        }
+        allocaOp.erase();
+      }
+    }
+
     // Now all global constants can be removed.
     module.walk(
       [&](GlobalConstantOp op)
