@@ -1,5 +1,22 @@
 # Agent Guidelines
 
+## Compiler Architecture (`compiler/ssa` vs. GoIR Lowering)
+
+The `compiler/ssa` package must **NEVER** emit direct calls to `runtime.*`
+functions (e.g. `goir.NewCallOperation(ctx, "runtime.foo", ...)`) or hardcode
+runtime implementation details that belong to IR lowering. Emitting runtime
+calls is the exclusive responsibility of the GoIR lowering passes under
+`goir/lib/Go/Transforms/` (such as `CallPass.cxx`, `LowerToCore.cxx`, and
+`LowerToLLVM.cxx`).
+
+When a Go language operation requires runtime support (conversions, bounds or
+nil checks, panic helpers, allocations, channel/map/interface/slice/string
+operations, defer/go/recover), represent the semantics as a GoIR dialect
+operation in `goir/include/Go/IR/Operations/` (with C API bindings in
+`goir/include/Go-c/mlir/` + `goir/lib/CAPI/mlir/` and Go bindings in
+`goir/binding/goir/`) and lower that operation to runtime calls in the GoIR C++
+transforms.
+
 ## Committing
 
 Commit messages must not contain any trailers. Do not add `Co-Authored-By:`,
