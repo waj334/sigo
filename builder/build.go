@@ -530,6 +530,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 		fmt.Println()
 		return errors.Join(ErrCodeGeneratorError, err)
 	}
+	ensureARMFramePointers(llvmModule, machine, archType)
 	fmt.Printf("done (%.2fs)\n", time.Since(phaseStart).Seconds())
 
 	if options.DumpIR {

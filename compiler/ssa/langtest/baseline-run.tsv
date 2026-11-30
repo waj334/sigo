@@ -17,7 +17,7 @@ assign.go	errorcheck	pass	done
 assign1.go	errorcheck	pass	done	
 atomicload.go	run	pass	done	
 bigalg.go	run	pass	done	
-bigmap.go	run	xfail	qemu_build	qemu_build: error: assertion "TFI->hasReservedCallFrame(MF) && "Cannot use SP to access the emergency spill slot in " "functions without a reserved call...
+bigmap.go	run	pass	done	
 blank.go	run	pass	done	
 blank1.go	errorcheck	pass	done	
 bloop.go	errorcheck	skip	skip	skip: gc_flag
@@ -1520,7 +1520,7 @@ fixedbugs/issue50788.go	errorcheckdir	pass	done
 fixedbugs/issue50854.go	run	pass	done	
 fixedbugs/issue5089.go	errorcheck	pass	done	
 fixedbugs/issue5105.go	rundir	pass	done	
-fixedbugs/issue51101.go	run	xfail	qemu_build	qemu_build: error: assertion "TFI->hasReservedCallFrame(MF) && "Cannot use SP to access the emergency spill slot in " "functions without a reserved call...
+fixedbugs/issue51101.go	run	pass	done	
 fixedbugs/issue5125.go	compiledir	pass	done	
 fixedbugs/issue51291.go	compiledir	pass	done	
 fixedbugs/issue51401.go	run	skip	skip	skip: unsupported:runtime_introspection
@@ -1952,7 +1952,7 @@ fixedbugs/issue81089.go	run	pass	done
 fixedbugs/issue81165.go	build	pass	done	
 fixedbugs/issue81240.go	compile	pass	done	
 fixedbugs/issue81242.go	compile	pass	done	
-fixedbugs/issue8132.go	run	xfail	qemu_build	qemu_build: error: assertion "TFI->hasReservedCallFrame(MF) && "Cannot use SP to access the emergency spill slot in " "functions without a reserved call...
+fixedbugs/issue8132.go	run	pass	done	
 fixedbugs/issue8139.go	run	pass	done	
 fixedbugs/issue8154.go	compile	pass	done	
 fixedbugs/issue8155.go	run	pass	done	

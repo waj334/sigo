@@ -2,43 +2,42 @@
 
 - **Go test suite version:** `go1.27.4` (`$GOROOT/test`)
 - **Target stage:** `run`
-- **Overall parity:** **2157 / 2238 (96.4%)** applicable tests passing (343 skipped)
+- **Overall parity:** **2160 / 2238 (96.5%)** applicable tests passing (343 skipped)
 
 ## Parity by Suite
 
 | Suite | Total | Applicable | Pass | XFail | Skip | Parity |
 |---|---:|---:|---:|---:|---:|---:|
-| `core` | 356 | 226 | 203 | 23 | 130 | 89.8% |
+| `core` | 356 | 226 | 204 | 22 | 130 | 90.3% |
 | `ken` | 40 | 40 | 40 | 0 | 0 | 100.0% |
 | `interface` | 21 | 20 | 20 | 0 | 1 | 100.0% |
 | `chan` | 19 | 16 | 13 | 3 | 3 | 81.2% |
 | `syntax` | 19 | 19 | 16 | 3 | 0 | 84.2% |
 | `typeparam` | 266 | 258 | 253 | 5 | 8 | 98.1% |
-| `fixedbugs` | 1860 | 1659 | 1612 | 47 | 201 | 97.2% |
-| **TOTAL** | **2581** | **2238** | **2157** | **81** | **343** | **96.4%** |
+| `fixedbugs` | 1860 | 1659 | 1614 | 45 | 201 | 97.3% |
+| **TOTAL** | **2581** | **2238** | **2160** | **78** | **343** | **96.5%** |
 
 ## Failures by Pipeline Step
 
 | Step | Count |
 |---|---:|
 | `errorcheck` | 16 |
-| `qemu_build` | 6 |
+| `qemu_build` | 3 |
 | `qemu_run` | 59 |
 
 ## Top Failure Signatures
 
 | Count | Signature | Example |
 |---:|---|---|
-| 19 | `qemu_run: exit status 1:` | `fixedbugs/bug424.go` |
+| 19 | `qemu_run: exit status 1:` | `stackobj2.go` |
 | 12 | `qemu_run: timeout after 45s` | `chan/goroutines.go` |
-| 7 | `errorcheck: missing error` | `fixedbugs/bug274.go` |
-| 5 | `errorcheck: message mismatch` | `fixedbugs/issue13273.go` |
+| 7 | `errorcheck: missing error` | `fixedbugs/issue33386.go` |
+| 5 | `errorcheck: message mismatch` | `fixedbugs/issue22581.go` |
 | 4 | `errorcheck: unexpected error` | `fixedbugs/bug228.go` |
-| 4 | `qemu_run: output mismatch` | `fixedbugs/issue19040.go` |
-| 3 | `qemu_build: error: assertion "TFI->hasReservedCallFrame(MF) && "Cannot use SP to access the emergency spill slot in " "functions without a reserved call...` | `bigmap.go` |
-| 3 | `qemu_run: exit status 1: panic: FAIL` | `fixedbugs/issue42401.go` |
-| 3 | `qemu_run: exit status 1: panic: never GC'd` | `fixedbugs/issue46725.go` |
-| 3 | `qemu_run: exit status 1: panic: not all finalizers are called` | `deferfin.go` |
+| 4 | `qemu_run: output mismatch` | `typeparam/issue48645a.go` |
+| 3 | `qemu_run: exit status 1: panic: FAIL` | `fixedbugs/issue47087.go` |
+| 3 | `qemu_run: exit status 1: panic: never GC'd` | `fixedbugs/issue57823.go` |
+| 3 | `qemu_run: exit status 1: panic: not all finalizers are called` | `fixedbugs/issue5493.go` |
 | 3 | `qemu_run: exit status 1: panic: runtime error: invalid memory address or nil pointer dereference` | `fixedbugs/issue72844.go` |
 | 2 | `qemu_build: signal: killed` | `nilptr.go` |
 | 2 | `qemu_run: exit status 1: panic: heap object finalized at the wrong time` | `fixedbugs/issue27518b.go` |
@@ -58,26 +57,26 @@
 
 | Count | Reason | Example |
 |---:|---|---|
-| 110 | `skip: gc_flag` | `bloop.go` |
-| 87 | `skip: buildtag` | `checkbce.go` |
-| 33 | `skip: unsupported:runtime_introspection` | `devirtualization_nil_panics.go` |
-| 26 | `skip: meta_output` | `64bit.go` |
-| 13 | `skip: upstream_skip` | `cmplxdivide1.go` |
-| 10 | `skip: missing_stdlib:runtime/debug` | `fixedbugs/issue18636.go` |
-| 9 | `skip: missing_stdlib:os/exec` | `const7.go` |
-| 6 | `skip: missing_stdlib:testing` | `fixedbugs/bug229.go` |
-| 6 | `skip: unsupported_action:runindir` | `fixedbugs/issue11656.go` |
-| 5 | `skip: unsupported_action:errorcheckandrundir` | `closure3.go` |
-| 3 | `skip: int_size` | `fixedbugs/bug114.go` |
+| 110 | `skip: gc_flag` | `fixedbugs/issue52193.go` |
+| 87 | `skip: buildtag` | `fixedbugs/issue71225.go` |
+| 33 | `skip: unsupported:runtime_introspection` | `inline_literal.go` |
+| 26 | `skip: meta_output` | `fixedbugs/bug447.go` |
+| 13 | `skip: upstream_skip` | `linkx.go` |
+| 10 | `skip: missing_stdlib:runtime/debug` | `fixedbugs/issue22083.go` |
+| 9 | `skip: missing_stdlib:os/exec` | `fixedbugs/issue33555.go` |
+| 6 | `skip: missing_stdlib:testing` | `fixedbugs/issue4667.go` |
+| 6 | `skip: unsupported_action:runindir` | `fixedbugs/issue68526.go` |
+| 5 | `skip: unsupported_action:errorcheckandrundir` | `intrinsic.go` |
+| 3 | `skip: int_size` | `printbig.go` |
 | 3 | `skip: missing_stdlib:path/filepath` | `fixedbugs/bug387.go` |
 | 3 | `skip: missing_stdlib:syscall` | `fixedbugs/issue6403.go` |
-| 2 | `skip: missing_stdlib:flag` | `chan/doubleselect.go` |
+| 2 | `skip: missing_stdlib:flag` | `fixedbugs/issue20298.go` |
 | 2 | `skip: missing_stdlib:math/big` | `fixedbugs/issue62360.go` |
-| 2 | `skip: missing_stdlib:regexp` | `fixedbugs/issue68415.go` |
+| 2 | `skip: missing_stdlib:regexp` | `fixedbugs/issue7690.go` |
 | 2 | `skip: missing_stdlib:runtime/trace` | `fixedbugs/issue73748a.go` |
 | 2 | `skip: missing_stdlib:text/tabwriter` | `fixedbugs/issue30116.go` |
-| 2 | `skip: unsupported_action:buildrundir` | `asmhdr.go` |
-| 2 | `skip: unsupported_action:errorcheckwithauto` | `inline.go` |
+| 2 | `skip: unsupported_action:buildrundir` | `retjmp.go` |
+| 2 | `skip: unsupported_action:errorcheckwithauto` | `live.go` |
 | 1 | `skip: missing_stdlib:/foo` | `import6.go` |
 | 1 | `skip: missing_stdlib:container/ring` | `chan/sieve2.go` |
 | 1 | `skip: missing_stdlib:crypto/md5` | `fixedbugs/bug257.go` |

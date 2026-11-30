@@ -330,15 +330,24 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
     // of each function's entry block so LLVM treats them as static stack slots
     // (avoiding dynamic stack adjustments that fail on ARM Thumb-2 frames and
     // preventing stack leaks in loops or after defer entry-block splitting).
+    // Also enable a frame pointer ("frame-pointer"="non-leaf") on functions
+    // with large outgoing call frames (>= 1024 bytes) or dynamic allocas to
+    // work around an upstream LLVM ARM/Thumb-2 backend bug where
+    // !hasReservedCallFrame(MF) (triggered at MaxCallFrameSize >= 2047) leaves
+    // hasFP(MF) == false and asserts when RegScavenger accesses its emergency
+    // spill slot via SP.
     module.walk(
-      [](mlir::LLVM::LLVMFuncOp funcOp)
+      [&](mlir::LLVM::LLVMFuncOp funcOp)
       {
         if (funcOp.isExternal() || funcOp.getBody().empty())
           return;
         Block& entryBlock = funcOp.getBody().front();
         SmallVector<mlir::LLVM::AllocaOp> toHoist;
-        for (Block& block : llvm::drop_begin(funcOp.getBody(), 1))
+        bool needsFramePointer = false;
+
+        for (Block& block : funcOp.getBody())
         {
+          const bool isEntry = (&block == &entryBlock);
           for (Operation& op : block)
           {
             if (auto allocaOp = dyn_cast<mlir::LLVM::AllocaOp>(&op))
@@ -346,11 +355,39 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
               if (auto sizeConst = allocaOp.getArraySize().getDefiningOp<mlir::LLVM::ConstantOp>())
               {
                 (void)sizeConst;
-                toHoist.push_back(allocaOp);
+                if (!isEntry)
+                  toHoist.push_back(allocaOp);
+              }
+              else if (!isEntry)
+              {
+                needsFramePointer = true;
+              }
+            }
+            else if (auto callOp = dyn_cast<mlir::LLVM::CallOp>(&op))
+            {
+              uint64_t callArgBytes = 0;
+              for (Value operand : callOp.getOperands())
+              {
+                const auto sz = dataLayout.getTypeSize(operand.getType());
+                if (!sz.isScalable())
+                {
+                  callArgBytes = llvm::alignTo(callArgBytes, 8) + sz.getFixedValue();
+                }
+              }
+              if (callArgBytes >= 1024)
+              {
+                needsFramePointer = true;
               }
             }
           }
         }
+
+        if (needsFramePointer && !funcOp.getFramePointerAttr())
+        {
+          funcOp.setFramePointerAttr(mlir::LLVM::FramePointerKindAttr::get(
+            &getContext(), mlir::LLVM::framePointerKind::FramePointerKind::NonLeaf));
+        }
+
         if (toHoist.empty())
           return;
         OpBuilder builder(&entryBlock, entryBlock.begin());
