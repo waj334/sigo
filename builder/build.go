@@ -212,6 +212,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 		// Get the architecture information.
 		arch := series.GetValueAsDef("arch")
 		targetMeta = extractTargetMetadata(series, matchedVariant, arch, options.Cpu, options.Float)
+		targetMeta.Optimization = normalizeOptimizationLevel(options.Optimization)
 		archTags := arch.GetValueAsListOfStrings("tags")
 		archFpu := arch.GetValueAsDef("fpu")
 

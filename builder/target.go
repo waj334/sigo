@@ -49,6 +49,14 @@ func extractFlashSpec(rec *tablegen.Record) elfimg.FlashSpec {
 	}
 }
 
+func normalizeOptimizationLevel(level string) string {
+	trimmed := strings.TrimSpace(level)
+	if trimmed == "" {
+		return "0"
+	}
+	return trimmed
+}
+
 func extractTargetMetadata(series, variant, arch *tablegen.Record, cpuName, floatMode string) *elfimg.TargetMetadata {
 	meta := &elfimg.TargetMetadata{
 		Version: elfimg.TargetMetadataVersion,

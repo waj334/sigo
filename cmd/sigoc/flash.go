@@ -213,6 +213,9 @@ func runFlashCommand(cmd *cobra.Command, args []string) error {
 			tags = append(tags, cfg.Tags...)
 		}
 		if resolvedMeta, rErr := builder.ResolveTargetMetadata(ctx, modDir, ".", effectiveCPU, floatMode, tags, env); rErr == nil {
+			if targetMeta != nil && resolvedMeta.Optimization == "" {
+				resolvedMeta.Optimization = targetMeta.Optimization
+			}
 			targetMeta = resolvedMeta
 		} else if targetMeta == nil {
 			// Keep CPU name if user also supplied explicit --device / target.yaml programmer config.

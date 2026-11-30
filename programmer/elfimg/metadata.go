@@ -106,6 +106,7 @@ type TargetMetadata struct {
 	CPUType            string         `json:"cpuType,omitempty"`
 	Triple             string         `json:"triple,omitempty"`
 	Float              string         `json:"float,omitempty"`
+	Optimization       string         `json:"optimization,omitempty"`
 	DefaultTextRegion  string         `json:"defaultTextRegion,omitempty"`
 	DefaultRAMRegion   string         `json:"defaultRAMRegion,omitempty"`
 	DefaultHeapRegion  string         `json:"defaultHeapRegion,omitempty"`

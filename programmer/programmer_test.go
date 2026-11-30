@@ -187,6 +187,7 @@ func TestTargetMetadataRoundTrip(t *testing.T) {
 		CPUType:           "cortex-m7",
 		Triple:            "thumbv7em-unknown-none-eabihf",
 		Float:             "hardfp",
+		Optimization:      "2",
 		DefaultTextRegion: "FLASH",
 		Memories: []elfimg.MemoryRegion{
 			{Name: "FLASH", Origin: 0x08000000, Size: 0x200000, Executable: true, NonVolatile: true},
@@ -215,7 +216,7 @@ func TestTargetMetadataRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadTargetMetadata failed: %v", err)
 	}
-	if got == nil || got.CPU != "stm32h747xi" || got.Flash.JLinkDevice != "STM32H747XI_M7" {
+	if got == nil || got.CPU != "stm32h747xi" || got.Optimization != "2" || got.Flash.JLinkDevice != "STM32H747XI_M7" {
 		t.Fatalf("unexpected decoded metadata: %+v", got)
 	}
 	addr, ok := got.DefaultLoadAddress()

@@ -47,7 +47,7 @@ sigoc flash ./bin/firmware.elf --dry-run
 Configuration merges four layers from lowest to highest precedence:
 
 1. **Embedded `.sigo.target` ELF section / TableGen (`platform.td`)**
-   - Every ELF linked by `sigoc` embeds a non-allocatable `.sigo.target` JSON section (`sh_flags = 0`, **0 bytes** in target flash/RAM) containing the resolved CPU, architecture, memory map (`nonVolatile` flash regions vs. volatile RAM), and `FlashConfig` programmer defaults from `chip` TableGen.
+   - Every ELF linked by `sigoc` embeds a non-allocatable `.sigo.target` JSON section (`sh_flags = 0`, **0 bytes** in target flash/RAM) containing the resolved CPU, architecture, floating-point mode, optimization level (`optimization`), memory map (`nonVolatile` flash regions vs. volatile RAM), and `FlashConfig` programmer defaults from `chip` TableGen.
    - Because SiGo-built ELFs carry `.sigo.target`, `sigoc flash firmware.elf` works even outside a Go module without passing `--cpu`.
    - **Foreign ELFs and raw `.bin` / `.hex` / `.uf2` files** do not have `.sigo.target`, so `sigoc flash` requires either `target.yaml` or explicit CLI flags (`--cpu` / `--device`, plus `--address` for raw `.bin` files when no target memory map is known).
 2. **Package-level `target_<cpu>.yaml` / `target_<tag>.yaml`**
