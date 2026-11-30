@@ -3,9 +3,11 @@ package ssa
 import "sync"
 
 type jobQueue struct {
-	jobs []*funcData
+	jobs     []*funcData
+	head     int
+	inflight int
+	sealed   bool
 
-	done bool
 	cond *sync.Cond
 	mu   sync.Mutex
 }
@@ -16,37 +18,79 @@ func newJobQueue(capacity int) *jobQueue {
 	return q
 }
 
+func (j *jobQueue) compactLocked() {
+	if j.head == len(j.jobs) {
+		j.jobs = j.jobs[:0]
+		j.head = 0
+		return
+	}
+	if j.head > 1024 && j.head*2 >= len(j.jobs) {
+		n := copy(j.jobs, j.jobs[j.head:])
+		clear(j.jobs[n:])
+		j.jobs = j.jobs[:n]
+		j.head = 0
+	}
+}
+
 func (j *jobQueue) push(f *funcData) {
 	j.mu.Lock()
+	j.compactLocked()
 	j.jobs = append(j.jobs, f)
 	j.mu.Unlock()
 	j.cond.Signal()
 }
 
 func (j *jobQueue) pushAll(f []*funcData) {
+	if len(f) == 0 {
+		return
+	}
 	j.mu.Lock()
+	j.compactLocked()
 	j.jobs = append(j.jobs, f...)
 	j.mu.Unlock()
-	j.cond.Signal()
+	if len(f) == 1 {
+		j.cond.Signal()
+	} else {
+		j.cond.Broadcast()
+	}
 }
 
 func (j *jobQueue) pop() *funcData {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	for len(j.jobs) == 0 && !j.done {
+	for j.head == len(j.jobs) {
+		if j.sealed && j.inflight == 0 {
+			return nil
+		}
 		j.cond.Wait()
 	}
-	if len(j.jobs) == 0 {
-		return nil
+	job := j.jobs[j.head]
+	j.jobs[j.head] = nil
+	j.head++
+	if j.head == len(j.jobs) {
+		j.jobs = j.jobs[:0]
+		j.head = 0
 	}
-	job := j.jobs[0]
-	j.jobs = j.jobs[1:]
+	j.inflight++
 	return job
+}
+
+func (j *jobQueue) complete() {
+	j.mu.Lock()
+	j.inflight--
+	done := j.sealed && j.inflight == 0 && j.head == len(j.jobs)
+	j.mu.Unlock()
+	if done {
+		j.cond.Broadcast()
+	}
 }
 
 func (j *jobQueue) close() {
 	j.mu.Lock()
-	j.done = true
+	j.sealed = true
+	done := j.inflight == 0 && j.head == len(j.jobs)
 	j.mu.Unlock()
-	j.cond.Broadcast()
+	if done {
+		j.cond.Broadcast()
+	}
 }

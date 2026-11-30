@@ -26,7 +26,7 @@ func (b *Builder) emitArrayRange(ctx context.Context, stmt *ast.RangeStmt) {
 		panic("emitArrayRange: unexpected type " + xt.String())
 	}
 	elementT := b.GetStoredType(ctx, arrayType.Elem())
-	ptrT := b.GetStoredType(ctx, types.NewPointer(arrayType.Elem()))
+	ptrT := b.pointerOf(ctx, arrayType.Elem())
 
 	var keyT mlir.TypeLike = b.si
 	keyGoType := types.Type(types.Typ[types.Int])

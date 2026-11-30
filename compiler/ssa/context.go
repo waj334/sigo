@@ -323,6 +323,9 @@ func currentInfo(ctx context.Context) *types.Info {
 }
 
 func newContextWithTypeMap(ctx context.Context, typeMap TypeParamMap) context.Context {
+	if len(typeMap) == 0 {
+		return ctx
+	}
 	ctx = context.WithValue(ctx, typeMapKey{}, typeMap)
 	// Create a per-instance type cache for TypeParam-containing types so that
 	// different generic instances don't pollute each other's cache entries while

@@ -7,7 +7,6 @@ import (
 	"go/token"
 	"go/types"
 	"os"
-	"path/filepath"
 	"runtime/debug"
 	"strings"
 
@@ -52,7 +51,7 @@ func (b *Builder) prepareAssignExpr(ctx context.Context, lhs ast.Expr) preparedL
 		return preparedLHS{kind: lhsDirect, lval: b.NewTempValue(b.emitExpr(ctx, expr.X)[0]), loc: exprLoc}
 	case *ast.IndexExpr:
 		loc := b.location(ctx, expr.Pos())
-		pointerT := b.GetStoredType(ctx, types.NewPointer(b.typeOf(ctx, expr)))
+		pointerT := b.pointerOf(ctx, b.typeOf(ctx, expr))
 		indexBaseType := baseType(b.typeOf(ctx, expr.X))
 		if tp, ok := indexBaseType.(*types.TypeParam); ok {
 			if typeMap := currentTypeMap(ctx); typeMap != nil {
@@ -417,7 +416,7 @@ func (b *Builder) emitCompoundAssign(ctx context.Context, stmt *ast.AssignStmt) 
 			}
 			X = b.emitArith(ctx, op, X, Y, lhsT, T, location)
 
-			pointerT := b.GetStoredType(ctx, types.NewPointer(lhsT))
+			pointerT := b.pointerOf(ctx, lhsT)
 			addrOp := goir.NewMapAddrOperation(b.ctx, pointerT, mapVal, keyAddr, location)
 			appendOperation(ctx, addrOp)
 			b.NewTempValue(resultOf(addrOp).AsValue()).Store(ctx, X, location)
@@ -678,7 +677,7 @@ func (b *Builder) emitDecl(ctx context.Context, decl ast.Decl) {
 	defer func() {
 		if v := recover(); v != nil {
 			pos := b.config.Fset.Position(decl.Pos())
-			fname, _ := filepath.EvalSymlinks(pos.Filename)
+			fname := b.resolveFilename(pos.Filename)
 			fname = fmt.Sprintf("%s:%d:%d", fname, pos.Line, pos.Column)
 			fmt.Fprintf(os.Stderr, "failure while emitting %T: %+v\n%s\n\n%s\n",
 				decl, v, fname, string(debug.Stack()))
@@ -701,7 +700,7 @@ func (b *Builder) emitExpr(ctx context.Context, expr ast.Expr) []mlir.ValueLike 
 	defer func() {
 		if v := recover(); v != nil {
 			pos := b.config.Fset.Position(expr.Pos())
-			fname, _ := filepath.EvalSymlinks(pos.Filename)
+			fname := b.resolveFilename(pos.Filename)
 			fname = fmt.Sprintf("%s:%d:%d", fname, pos.Line, pos.Column)
 			line := b.locationString(expr.Pos())
 			fmt.Fprintf(os.Stderr, "failure while emitting %T: %+v\n%s\n\n%s\n\n%s\n",
@@ -997,20 +996,7 @@ func (b *Builder) mapKeyAddress(ctx context.Context, keyType types.Type, keyExpr
 
 func (b *Builder) emitIndexAddr(ctx context.Context, expr *ast.IndexExpr) mlir.Value {
 	location := b.location(ctx, expr.Pos())
-
-	// Handle various result type scenarios.
-	var resultType mlir.TypeLike
-	T := b.typeOf(ctx, expr)
-	switch T := T.(type) {
-	case *types.Tuple:
-		// The result type of the index operation is that of the first member of the tuple.
-		resultType = b.GetStoredType(ctx, T.At(0).Type())
-	default:
-		resultType = b.GetStoredType(ctx, T)
-	}
-	_ = resultType
-
-	pointerT := b.GetStoredType(ctx, types.NewPointer(T))
+	pointerT := b.pointerOf(ctx, b.typeOf(ctx, expr))
 
 	// Perform the specific index operation based on the input value type.
 	indexBaseType := baseType(b.typeOf(ctx, expr.X))
@@ -1543,13 +1529,7 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 								}
 							}
 
-							b.queueJob(ctx, genericSymbol)
-
-							b.funcDeclDataMutex.RLock()
-							genericData, ok := b.genericFuncs[genericSymbol]
-							b.funcDeclDataMutex.RUnlock()
-
-							if ok {
+							if genericData := b.ensureGenericFunc(ctx, genericSymbol); genericData != nil {
 								instanceData := b.findFuncInstance(genericData, typeMap)
 								if instanceData == nil {
 									instanceData = b.createFuncInstance(ctx, signature, genericData, typeMap)
@@ -1584,11 +1564,7 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 						}
 						signature = types.NewSignatureType(recvVar, nil, nil, instSig.Params(), instSig.Results(), instSig.Variadic())
 
-						b.queueJob(ctx, calleeSymbol)
-						b.funcDeclDataMutex.RLock()
-						genericData, ok := b.genericFuncs[calleeSymbol]
-						b.funcDeclDataMutex.RUnlock()
-						if ok {
+						if genericData := b.ensureGenericFunc(ctx, calleeSymbol); genericData != nil {
 							instanceData := b.findFuncInstance(genericData, mTypeMap)
 							if instanceData == nil {
 								instanceData = b.createFuncInstance(ctx, signature, genericData, mTypeMap)
@@ -1827,7 +1803,7 @@ func (b *Builder) emitStmt(ctx context.Context, stmt ast.Stmt) {
 	defer func() {
 		if v := recover(); v != nil {
 			pos := b.config.Fset.Position(stmt.Pos())
-			fname, _ := filepath.EvalSymlinks(pos.Filename)
+			fname := b.resolveFilename(pos.Filename)
 			fname = fmt.Sprintf("%s:%d:%d", fname, pos.Line, pos.Column)
 			line := b.locationString(stmt.Pos())
 			fmt.Fprintf(os.Stderr, "failure while emitting %T: %+v\n%s\n\n%s\n\n%s\n",

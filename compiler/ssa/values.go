@@ -101,7 +101,7 @@ func (b *Builder) emitLocalVar(ctx context.Context, obj types.Object, T mlir.Typ
 func (b *Builder) emitGlobalVar(ctx context.Context, ident *ast.Ident) *GlobalValue {
 	obj := b.objectOf(ctx, ident).(*types.Var)
 	symbol := qualifiedName(obj.Name(), obj.Pkg())
-	info := b.config.Program.Symbols.GetSymbolInfo(symbol)
+	info := b.config.Program.Symbols.LookupSymbolInfo(symbol)
 	T := b.GetStoredType(ctx, obj.Type())
 
 	// Resolve the actual symbol name for this global.
@@ -162,7 +162,7 @@ func (b *Builder) emitCastPointerToInt(ctx context.Context, X mlir.ValueLike, lo
 
 func (b *Builder) makeCopyOf(ctx context.Context, X mlir.ValueLike, XT types.Type, location mlir.LocationLike) mlir.Value {
 	elementType := b.GetStoredType(ctx, XT)
-	ptrType := b.GetStoredType(ctx, types.NewPointer(XT))
+	ptrType := b.pointerOf(ctx, XT)
 
 	// Taking the address in global initializers causes the allocation to escape to the heap.
 	isHeap := false

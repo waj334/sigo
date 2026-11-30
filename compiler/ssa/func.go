@@ -642,7 +642,7 @@ func (b *Builder) emitFuncReferenceValue(ctx context.Context, calleeSymbol strin
 	// _func value's stackSize field so runtime.newcoro / runtime.addGoroutine
 	// can allocate the right stack when the value is used to launch a
 	// goroutine or coroutine.
-	stackSize := int64(b.config.Program.Symbols.GetSymbolInfo(calleeSymbol).StackSize)
+	stackSize := int64(b.config.Program.Symbols.LookupSymbolInfo(calleeSymbol).StackSize)
 	return b.createFunctionValue(ctx, shimAddr, nil, stackSize, location)
 }
 
@@ -898,11 +898,7 @@ func (b *Builder) createPromotedMethodTrampoline(
 				}
 				if originMethod != nil {
 					genericSymbol := qualifiedFuncName(originMethod)
-					b.queueJob(ctx, genericSymbol)
-					b.funcDeclDataMutex.RLock()
-					genericData, ok := b.genericFuncs[genericSymbol]
-					b.funcDeclDataMutex.RUnlock()
-					if ok {
+					if genericData := b.ensureGenericFunc(ctx, genericSymbol); genericData != nil {
 						instanceData := b.findFuncInstance(genericData, typeMap)
 						if instanceData == nil {
 							instanceData = b.createFuncInstance(ctx, innerSig, genericData, typeMap)

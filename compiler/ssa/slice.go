@@ -18,7 +18,7 @@ func (b *Builder) emitSliceRange(ctx context.Context, stmt *ast.RangeStmt) {
 
 	sliceType := b.rangeOperandType(ctx, stmt).(*types.Slice)
 	elementT := b.GetStoredType(ctx, sliceType.Elem())
-	ptrT := b.GetStoredType(ctx, types.NewPointer(sliceType.Elem()))
+	ptrT := b.pointerOf(ctx, sliceType.Elem())
 
 	var keyT mlir.TypeLike = b.si
 	keyGoType := types.Type(types.Typ[types.Int])

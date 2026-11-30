@@ -11,9 +11,52 @@ import (
 	"pkg.si-go.dev/sigo/goir/binding/goir"
 )
 
+func (b *Builder) lookupBasicType(T types.Type) (mlir.TypeLike, bool) {
+	if basic, ok := T.(*types.Basic); ok {
+		if k := basic.Kind(); int(k) >= 0 && int(k) < len(b.basicTypes) {
+			if t := b.basicTypes[k]; t != nil {
+				return t, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func (b *Builder) lookupCachedType(ctx context.Context, T types.Type) (mlir.TypeLike, bool) {
+	if t, ok := b.lookupBasicType(T); ok {
+		return t, true
+	}
+	T = resolveType(ctx, T)
+	T = types.Unalias(T)
+	if t, ok := b.lookupBasicType(T); ok {
+		return t, true
+	}
+	if currentTypeMap(ctx) != nil {
+		if containsTypeParam(T) {
+			if instCache := currentInstanceTypeCache(ctx); instCache != nil {
+				cached, ok := instCache[T]
+				return cached, ok
+			}
+			return nil, false
+		}
+	}
+	b.typeCacheMutex.RLock()
+	if ptr, isPtr := T.(*types.Pointer); isPtr {
+		cached, ok := b.ptrTypeCache[ptr.Elem()]
+		b.typeCacheMutex.RUnlock()
+		return cached, ok
+	}
+	cached, ok := b.typeCache[T]
+	b.typeCacheMutex.RUnlock()
+	return cached, ok
+}
+
 // GetType is the public entry point for resolving a Go type to an MLIR type.
-// It acquires the type cache lock and delegates to getTypeImpl.
+// It checks lock-free/read-locked caches before acquiring the exclusive lock.
 func (b *Builder) GetType(ctx context.Context, T types.Type) mlir.TypeLike {
+	if cached, ok := b.lookupCachedType(ctx, T); ok {
+		return cached
+	}
 	b.typeCacheMutex.Lock()
 	defer b.typeCacheMutex.Unlock()
 	return b.getTypeImpl(ctx, T)
@@ -22,6 +65,9 @@ func (b *Builder) GetType(ctx context.Context, T types.Type) mlir.TypeLike {
 // getTypeImpl does the actual type resolution without locking. All internal
 // recursive calls (from create* methods) must use this instead of GetType.
 func (b *Builder) getTypeImpl(ctx context.Context, T types.Type) (result mlir.TypeLike) {
+	if t, ok := b.lookupBasicType(T); ok {
+		return t
+	}
 	// First attempt to resolve type params.
 	T = resolveType(ctx, T)
 
@@ -52,6 +98,13 @@ func (b *Builder) getTypeImpl(ctx context.Context, T types.Type) (result mlir.Ty
 	if !useInstCache {
 		if cached, ok := b.typeCache[T]; ok {
 			return cached
+		}
+		if instCache == nil {
+			if ptr, isPtr := T.(*types.Pointer); isPtr {
+				if cached, ok := b.ptrTypeCache[ptr.Elem()]; ok {
+					return cached
+				}
+			}
 		}
 	}
 
@@ -118,6 +171,11 @@ func (b *Builder) getTypeImpl(ctx context.Context, T types.Type) (result mlir.Ty
 		instCache[T] = result
 	} else {
 		b.typeCache[T] = result
+		if instCache == nil {
+			if ptr, isPtr := T.(*types.Pointer); isPtr {
+				b.ptrTypeCache[ptr.Elem()] = result.(goir.PointerType)
+			}
+		}
 	}
 	return result
 }
@@ -435,6 +493,9 @@ func (b *Builder) createPointerType(ctx context.Context, T *types.Pointer) goir.
 			}
 		} else {
 			b.typeCache[T] = ptrType
+			if currentTypeMap(ctx) == nil {
+				b.ptrTypeCache[T.Elem()] = ptrType
+			}
 		}
 	}
 
@@ -499,6 +560,14 @@ func resolveToNamed(T types.Type) (*types.Named, bool) {
 }
 
 func (b *Builder) pointerOf(ctx context.Context, T types.Type) goir.PointerType {
+	if currentTypeMap(ctx) == nil {
+		b.typeCacheMutex.RLock()
+		cached, ok := b.ptrTypeCache[T]
+		b.typeCacheMutex.RUnlock()
+		if ok {
+			return cached
+		}
+	}
 	return b.GetType(ctx, types.NewPointer(T)).(goir.PointerType)
 }
 
@@ -771,6 +840,19 @@ func (b *Builder) createStructType(ctx context.Context, T *types.Struct) goir.St
 }
 
 func (b *Builder) GetStoredType(ctx context.Context, T types.Type) mlir.TypeLike {
+	if t, ok := b.lookupBasicType(T); ok {
+		return t
+	}
+	resolved := resolveType(ctx, T)
+	if t, ok := b.lookupBasicType(resolved); ok {
+		return t
+	}
+	if _, isSig := baseType(resolved).(*types.Signature); isSig {
+		return b._func
+	}
+	if cached, ok := b.lookupCachedType(ctx, resolved); ok {
+		return cached
+	}
 	b.typeCacheMutex.Lock()
 	defer b.typeCacheMutex.Unlock()
 	return b.getStoredTypeImpl(ctx, T)
@@ -778,6 +860,9 @@ func (b *Builder) GetStoredType(ctx context.Context, T types.Type) mlir.TypeLike
 
 // getStoredTypeImpl is the lock-free version of GetStoredType for internal use.
 func (b *Builder) getStoredTypeImpl(ctx context.Context, T types.Type) mlir.TypeLike {
+	if t, ok := b.lookupBasicType(T); ok {
+		return t
+	}
 	// First attempt to resolve type params.
 	T = resolveType(ctx, T)
 

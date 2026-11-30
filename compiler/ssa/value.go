@@ -99,7 +99,7 @@ func (g GlobalValue) Store(ctx context.Context, value mlir.ValueLike, location m
 }
 
 func (g GlobalValue) Pointer(ctx context.Context, location mlir.LocationLike) mlir.Value {
-	ptrT := g.b.GetStoredType(ctx, types.NewPointer(g.GoT))
+	ptrT := g.b.pointerOf(ctx, g.GoT)
 	op := goir.NewAddressOfOperation(g.ctx, g.symbol, ptrT, location)
 	appendOperation(ctx, op)
 	return resultOf(op).AsValue()
@@ -239,7 +239,7 @@ func (f FreeVar) Pointer(ctx context.Context, location mlir.LocationLike) mlir.V
 	}
 
 	// Load the address of the value.
-	ptrT := f.b.GetStoredType(ctx, types.NewPointer(f.GoT))
+	ptrT := f.b.pointerOf(ctx, f.GoT)
 	loadOp := goir.NewLoadOperation(f.b.ctx, f.ptr, ptrT, location)
 	appendOperation(ctx, loadOp)
 	return resultOf(loadOp).AsValue()

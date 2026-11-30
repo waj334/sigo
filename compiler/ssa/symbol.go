@@ -26,13 +26,25 @@ type SymbolInfo struct {
 
 type SymbolInfoStore struct {
 	info map[string]*SymbolInfo
-	mu   sync.Mutex
+	mu   sync.RWMutex
 }
+
+var emptySymbolInfo SymbolInfo
 
 func NewSymbolInfoStore() *SymbolInfoStore {
 	return &SymbolInfoStore{
 		info: map[string]*SymbolInfo{},
 	}
+}
+
+func (s *SymbolInfoStore) LookupSymbolInfo(symbol string) *SymbolInfo {
+	s.mu.RLock()
+	info, ok := s.info[symbol]
+	s.mu.RUnlock()
+	if !ok {
+		return &emptySymbolInfo
+	}
+	return info
 }
 
 func (s *SymbolInfoStore) GetSymbolInfo(symbol string) *SymbolInfo {

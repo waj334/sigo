@@ -43,7 +43,7 @@ func qualifiedFuncName(obj *types.Func) string {
 }
 
 func (b *Builder) resolveSymbol(symbol string) string {
-	symbolInfo := b.config.Program.Symbols.GetSymbolInfo(symbol)
+	symbolInfo := b.config.Program.Symbols.LookupSymbolInfo(symbol)
 	if len(symbolInfo.LinkName) > 0 {
 		symbol = symbolInfo.LinkName
 	}

@@ -284,13 +284,7 @@ func (b *Builder) extractCallOpArgs(ctx context.Context, expr *ast.CallExpr) cal
 									// Ensure the generic method is registered. It may not
 									// have been processed yet if the declaring type's methods
 									// are discovered through embedding during instance emission.
-									b.queueJob(ctx, genericSymbol)
-
-									b.funcDeclDataMutex.RLock()
-									genericData, ok := b.genericFuncs[genericSymbol]
-									b.funcDeclDataMutex.RUnlock()
-
-									if ok {
+									if genericData := b.ensureGenericFunc(ctx, genericSymbol); genericData != nil {
 										instanceData := b.findFuncInstance(genericData, typeMap)
 										if instanceData == nil {
 											instanceData = b.createFuncInstance(ctx, signature, genericData, typeMap)
@@ -383,24 +377,7 @@ func (b *Builder) extractCallOpArgs(ctx context.Context, expr *ast.CallExpr) cal
 		// Is the callee a generic function?
 		if !instanceResolved && (signature.TypeParams().Len() > 0 || signature.RecvTypeParams().Len() > 0) {
 			// Need to instantiate this generic function.
-			b.funcDeclDataMutex.RLock()
-			data, ok := b.genericFuncs[call.function]
-			b.funcDeclDataMutex.RUnlock()
-			if !ok {
-				b.funcDeclDataMutex.RLock()
-				decl := b.ungeneratedFuncs[call.function]
-				b.funcDeclDataMutex.RUnlock()
-
-				if decl != nil {
-					data = b.addFunctionDecl(ctx, decl)
-					if data == nil {
-						b.funcDeclDataMutex.RLock()
-						data = b.genericFuncs[call.function]
-						b.funcDeclDataMutex.RUnlock()
-					}
-				}
-			}
-
+			data := b.ensureGenericFunc(ctx, call.function)
 			if data != nil {
 				typeMap := call.typeMap
 				if typeMap == nil {
@@ -621,7 +598,7 @@ func (b *Builder) emitGoStatement(ctx context.Context, stmt *ast.GoStmt) {
 		// path has no slot for a per-launch stack size — addGoroutine
 		// reads it only from f.stackSize. The cost is one shim
 		// indirection on the goroutine entry; the win is no C++ change.
-		symInfo := b.config.Program.Symbols.GetSymbolInfo(opArgs.function)
+		symInfo := b.config.Program.Symbols.LookupSymbolInfo(opArgs.function)
 		if symInfo.StackSize != 0 || stmtSize > 0 {
 			if stmtSize == 0 {
 				stmtSize = int64(symInfo.StackSize)
@@ -1583,22 +1560,7 @@ func (b *Builder) emitGenericFuncValue(ctx context.Context, expr ast.Expr) (valu
 // instance if needed. It returns symbol and signature unchanged if the
 // function's declaration is unknown.
 func (b *Builder) instantiateGenericFunc(ctx context.Context, symbol string, signature *types.Signature, typeMap TypeParamMap) (string, *types.Signature) {
-	b.funcDeclDataMutex.RLock()
-	data, ok := b.genericFuncs[symbol]
-	b.funcDeclDataMutex.RUnlock()
-	if !ok {
-		b.funcDeclDataMutex.RLock()
-		decl := b.ungeneratedFuncs[symbol]
-		b.funcDeclDataMutex.RUnlock()
-		if decl != nil {
-			data = b.addFunctionDecl(ctx, decl)
-			if data == nil {
-				b.funcDeclDataMutex.RLock()
-				data = b.genericFuncs[symbol]
-				b.funcDeclDataMutex.RUnlock()
-			}
-		}
-	}
+	data := b.ensureGenericFunc(ctx, symbol)
 	if data == nil {
 		return symbol, signature
 	}

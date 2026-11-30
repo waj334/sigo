@@ -53,8 +53,14 @@ type Builder struct {
 	ungeneratedFuncs  map[string]*ast.FuncDecl
 
 	typeCache          map[types.Type]mlir.TypeLike
-	typeCacheMutex     sync.Mutex
+	ptrTypeCache       map[types.Type]goir.PointerType
+	typeCacheMutex     sync.RWMutex
 	activeDeferredPtrs map[string]bool
+	basicTypes         [32]mlir.TypeLike
+
+	resolvedPathsMutex sync.RWMutex
+	resolvedPaths      map[string]string
+	locCache           [locCacheShards]locCacheShard
 
 	valueCache      map[types.Object]Value
 	valueCacheMutex sync.RWMutex
@@ -120,7 +126,8 @@ type Builder struct {
 	_asset          mlir.TypeLike
 	_assetHeaderPtr mlir.TypeLike
 
-	_noLoc mlir.LocationLike
+	_noLoc     mlir.LocationLike
+	_noFileLoc mlir.FileLineColLoc
 
 	initPackageCounter map[*packages.Package]*atomic.Uint32
 }
@@ -160,7 +167,9 @@ func NewBuilder(config Config) *Builder {
 	builder := &Builder{
 		config:             config,
 		typeCache:          map[types.Type]mlir.TypeLike{},
+		ptrTypeCache:       map[types.Type]goir.PointerType{},
 		activeDeferredPtrs: map[string]bool{},
+		resolvedPaths:      map[string]string{},
 		valueCache:         map[types.Object]Value{},
 		ctx:                config.Ctx,
 		program:            config.Program,
@@ -181,6 +190,20 @@ func NewBuilder(config Config) *Builder {
 		compileUnits:       map[*token.File]mlir.LLVMDICompileUnitAttr{},
 		initPackageCounter: map[*packages.Package]*atomic.Uint32{},
 		declInfo:           map[ast.Decl]*types.Info{},
+	}
+	for i := range builder.locCache {
+		builder.locCache[i].m = make(map[token.Pos]mlir.FileLineColLoc, 256)
+	}
+	builder._noFileLoc = mlir.NewFileLineCol(config.Ctx, "<unknown>", 0, 0)
+	builder._noLoc = builder._noFileLoc
+	for kind := types.Bool; int(kind) < len(types.Typ) && int(kind) < len(builder.basicTypes); kind++ {
+		if basic := types.Typ[kind]; basic != nil {
+			t := builder.createBasicType(basic)
+			builder.basicTypes[kind] = t
+			if !typeHasFlags(basic, types.IsUntyped) {
+				builder.typeCache[basic] = t
+			}
+		}
 	}
 
 	// Create all basic types up front for ease of use later.
@@ -279,10 +302,7 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 				continue
 			}
 
-			fname := file.Name()
-			if evalPath, err := filepath.EvalSymlinks(fname); err == nil {
-				fname = evalPath
-			}
+			fname := b.resolveFilename(file.Name())
 
 			nameAttr := mlir.NewStringAttr(b.ctx, filepath.Base(fname))
 			fnameAttr := mlir.NewStringAttr(b.ctx, filepath.Dir(fname))
@@ -441,7 +461,7 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 		}
 		location := b.location(ctx, obj.Pos())
 		varType := obj.Type()
-		info := b.config.Program.Symbols.GetSymbolInfo(symbol)
+		info := b.config.Program.Symbols.LookupSymbolInfo(symbol)
 
 		err := gv.Initialize(ctx, b, 0, func(ctx context.Context, b *Builder) (mlir.Value, error) {
 			if len(info.AssetPath) > 0 {
@@ -481,7 +501,7 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 
 			// Get the symbol information.
 			symbol := qualifiedName(obj.Name(), obj.Pkg())
-			info := b.config.Program.Symbols.GetSymbolInfo(symbol)
+			info := b.config.Program.Symbols.LookupSymbolInfo(symbol)
 
 			// Is this global NOT externally linked?
 			// Use ExternalLinkage (set by //sigo:extern) rather than LinkName
@@ -524,7 +544,7 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 						continue
 					}
 
-					symbolInfo := b.config.Program.Symbols.GetSymbolInfo(symbol)
+					symbolInfo := b.config.Program.Symbols.LookupSymbolInfo(symbol)
 
 					isPackageInit := false
 					if strings.HasSuffix(symbol, ".init") && obj.Signature().Recv() == nil {
@@ -599,31 +619,31 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 	// Bound the number of worker goroutines.
 	g := max(1, b.config.NumWorkers)
 
-	// Fast-path: Do nothing if there are no functions to generate.
-	if len(queue.jobs) == 0 {
-		return nil
-	}
+	// Begin consuming the queue if there are functions to generate.
+	if queue.head < len(queue.jobs) {
+		var activeWorkers sync.WaitGroup
+		activeWorkers.Add(g)
 
-	// Begin consuming the queue.
-	var activeWorkers sync.WaitGroup
-	activeWorkers.Add(g)
-
-	for c := 0; c < g; c++ {
-		go func() {
-			defer activeWorkers.Done()
-			for {
-				job := queue.pop()
-				if job == nil {
-					break
+		for c := 0; c < g; c++ {
+			go func() {
+				defer activeWorkers.Done()
+				for {
+					job := queue.pop()
+					if job == nil {
+						break
+					}
+					func() {
+						defer queue.complete()
+						b.emitFunc(ctx, job)
+					}()
 				}
-				b.emitFunc(ctx, job)
-			}
-		}()
-	}
+			}()
+		}
 
-	// Wait for all workers to exit.
-	queue.close()
-	activeWorkers.Wait()
+		// Seal initial seeding and wait for all workers (including transitive jobs) to exit.
+		queue.close()
+		activeWorkers.Wait()
+	}
 
 	// Sort module-level operations by symbol name.
 	symbolKeys := maps.Keys(b.addToModule)
@@ -703,13 +723,7 @@ func (b *Builder) queueNamedTypeJobs(ctx context.Context, T *types.Named) {
 			}
 			symbol := qualifiedFuncName(method)
 
-			// Ensure the generic method declaration is processed first.
-			b.queueJob(ctx, symbol)
-
-			b.funcDeclDataMutex.RLock()
-			data, ok := b.genericFuncs[symbol]
-			b.funcDeclDataMutex.RUnlock()
-			if ok {
+			if data := b.ensureGenericFunc(ctx, symbol); data != nil {
 				// Create (or find existing) function instance for this type instantiation.
 				b.createFuncInstance(ctx, method.Type().(*types.Signature), data, typeMap)
 			}
@@ -737,6 +751,28 @@ func (b *Builder) queueNamedTypeJobs(ctx context.Context, T *types.Named) {
 	}
 }
 
+func (b *Builder) ensureGenericFunc(ctx context.Context, symbol string) *funcData {
+	b.funcDeclDataMutex.RLock()
+	data, ok := b.genericFuncs[symbol]
+	var decl *ast.FuncDecl
+	if !ok {
+		decl = b.ungeneratedFuncs[symbol]
+	}
+	b.funcDeclDataMutex.RUnlock()
+	if ok {
+		return data
+	}
+	if decl != nil {
+		if added := b.addFunctionDecl(ctx, decl); added != nil {
+			return added
+		}
+		b.funcDeclDataMutex.RLock()
+		data = b.genericFuncs[symbol]
+		b.funcDeclDataMutex.RUnlock()
+	}
+	return data
+}
+
 func (b *Builder) queueJob(ctx context.Context, symbol string) {
 	if decl := b.lookUpUngeneratedJob(symbol); decl != nil {
 		if job := b.addFunctionDecl(ctx, decl); job != nil {
@@ -753,9 +789,6 @@ func (b *Builder) addToJobQueue(ctx context.Context, data *funcData) {
 }
 
 func (b *Builder) addFunctionDecl(ctx context.Context, decl *ast.FuncDecl) *funcData {
-	b.funcDeclDataMutex.Lock()
-	defer b.funcDeclDataMutex.Unlock()
-
 	info := b.declInfo[decl]
 	if info == nil {
 		info = currentInfo(ctx)
@@ -770,17 +803,20 @@ func (b *Builder) addFunctionDecl(ctx context.Context, decl *ast.FuncDecl) *func
 	}
 
 	signature := baseType(obj.Type()).(*types.Signature)
-	symbolInfo := b.config.Program.Symbols.GetSymbolInfo(symbol)
+	symbolInfo := b.config.Program.Symbols.LookupSymbolInfo(symbol)
 	actualSymbol := b.resolveSymbol(symbol)
-
-	if _, ok := b.ungeneratedFuncs[symbol]; !ok && obj.Name() != "init" {
-		// Do nothing.
-		return nil
-	}
 
 	var methodId string
 	if signature.Recv() != nil {
 		methodId = obj.Id()
+	}
+	isGeneric := signature.RecvTypeParams() != nil || signature.TypeParams() != nil
+	isInit := obj.Name() == "init" && signature.Recv() == nil
+
+	b.funcDeclDataMutex.Lock()
+	if _, ok := b.ungeneratedFuncs[symbol]; !ok && obj.Name() != "init" {
+		b.funcDeclDataMutex.Unlock()
+		return nil
 	}
 
 	data := &funcData{
@@ -793,7 +829,7 @@ func (b *Builder) addFunctionDecl(ctx context.Context, decl *ast.FuncDecl) *func
 		pos:            decl.Pos(),
 		signature:      signature,
 		isExported:     decl.Name.IsExported() || symbolInfo.Exported,
-		isGeneric:      signature.RecvTypeParams() != nil || signature.TypeParams() != nil,
+		isGeneric:      isGeneric,
 		locals:         map[types.Object]Value{},
 		anonymousFuncs: map[*ast.FuncLit]*funcData{},
 		instances:      []*funcData{},
@@ -805,21 +841,18 @@ func (b *Builder) addFunctionDecl(ctx context.Context, decl *ast.FuncDecl) *func
 		attributes:     maps.Keys(symbolInfo.Attributes),
 	}
 
-	// NOTE: Have to create the function type after the func object has been initialized if the function is
-	//       NOT generic.
-	if !data.isGeneric {
-		data.mlirType = b.GetType(ctx, obj.Type()).(goir.FunctionType)
-	} else {
+	if data.isGeneric {
 		b.genericFuncs[data.symbol] = data
 	}
-
-	// NOTE: Init functions do not need to be tracked as they will ONLY be called by the runtime.
-	if !(obj.Name() == "init" && signature.Recv() == nil) {
+	if !isInit {
 		b.funcDeclData[symbol] = data
 	}
-
-	// Remove this entry in the un-generated job map.
 	delete(b.ungeneratedFuncs, symbol)
+	b.funcDeclDataMutex.Unlock()
+
+	if !data.isGeneric {
+		data.mlirType = b.GetType(ctx, obj.Type()).(goir.FunctionType)
+	}
 
 	return data
 }
