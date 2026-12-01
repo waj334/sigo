@@ -33,7 +33,7 @@ chan/perm.go	errorcheck	pass	done
 chan/powser1.go	run	xfail	qemu_run	qemu_run: timeout after 45s
 chan/powser2.go	run	pass	done	
 chan/select.go	run	pass	done	
-chan/select2.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+chan/select2.go	run	pass	done	
 chan/select3.go	run	pass	done	
 chan/select4.go	run	pass	done	
 chan/select5.go	runoutput	skip	skip	skip: meta_output

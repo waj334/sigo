@@ -1461,26 +1461,46 @@ struct ChanRangeOpLowering : public ConvertOpToLLVMPattern<ChanRangeOp>
       }
     }
 
+    const auto& dataLayout = goConverter(typeConverter).getMLIRDataLayout();
+    const auto elemSize = dataLayout.getTypeSize(elementType).getFixedValue();
+    const bool needValue =
+      elemSize > 0 && bodyBlock->getNumArguments() > 0 && !bodyBlock->getArgument(0).use_empty();
+
+    mlir::Value recvValuePtr;
+    if (needValue)
+    {
+      mlir::OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPointToStart(&op->getParentRegion()->front());
+      const mlir::Value oneValue =
+        mlir::LLVM::ConstantOp::create(rewriter, loc, rewriter.getI64Type(), 1);
+      recvValuePtr = mlir::LLVM::AllocaOp::create(rewriter, loc, ptrType, elementType, oneValue);
+    }
+    else
+    {
+      recvValuePtr = mlir::LLVM::ZeroOp::create(rewriter, loc, ptrType);
+    }
+
     // Replace the range op with the respective runtime call.
     auto results = createRuntimeCall(
-      rewriter, loc, "channelRange", typeConverter, { adaptor.getChannel() });
+      rewriter, loc, "channelRange", typeConverter, { adaptor.getChannel(), recvValuePtr });
     rewriter.eraseOp(op);
 
-    mlir::Value addrVal = results[0];
-    mlir::Value okValue = results[1];
+    mlir::Value okValue = results[0];
 
     // Build the load block.
     mlir::Block* loadBlock;
     {
       mlir::OpBuilder::InsertionGuard guard(rewriter);
-      loadBlock = rewriter.createBlock(
-        block->getParent(),
-        std::next(block->getIterator()),
-        mlir::SmallVector<mlir::Type>{ ptrType },
-        mlir::SmallVector<mlir::Location>{ loc });
-      Value value =
-        mlir::LLVM::LoadOp::create(rewriter, loc, elementType, loadBlock->getArgument(0));
-      mlir::LLVM::BrOp::create(rewriter, loc, SmallVector<mlir::Value>{ value }, bodyBlock);
+      loadBlock = rewriter.createBlock(block->getParent(), std::next(block->getIterator()));
+      SmallVector<mlir::Value> branchArgs;
+      if (bodyBlock->getNumArguments() > 0)
+      {
+        Value value = needValue
+                        ? Value(mlir::LLVM::LoadOp::create(rewriter, loc, elementType, recvValuePtr))
+                        : Value(mlir::LLVM::ZeroOp::create(rewriter, loc, elementType));
+        branchArgs.push_back(value);
+      }
+      mlir::LLVM::BrOp::create(rewriter, loc, branchArgs, bodyBlock);
     }
 
     // Conditionally branch to the load block if the range iteration was successful. Otherwise,
@@ -1490,7 +1510,7 @@ struct ChanRangeOpLowering : public ConvertOpToLLVMPattern<ChanRangeOp>
       loc,
       okValue,
       loadBlock,
-      SmallVector<mlir::Value>{ addrVal },
+      SmallVector<mlir::Value>{},
       exitBlock,
       SmallVector<mlir::Value>{});
 
@@ -1523,14 +1543,18 @@ struct ChanSelectOpLowering : ConvertOpToLLVMPattern<ChanSelectOp>
     mlir::Value chanArr;
     mlir::Value sendArr;
     mlir::Value readyArr;
+    mlir::Value waiterArr;
 
     {
       mlir::OpBuilder::InsertionGuard guard(rewriter);
       rewriter.setInsertionPointToStart(&op->getParentRegion()->front());
       arrSize = mlir::LLVM::ConstantOp::create(rewriter, loc, intType, op.getChannel().size());
+      const mlir::Value waiterWords =
+        mlir::LLVM::ConstantOp::create(rewriter, loc, intType, 1 + op.getChannel().size() * 4);
       chanArr = mlir::LLVM::AllocaOp::create(rewriter, loc, ptrType, chanType, arrSize);
       sendArr = mlir::LLVM::AllocaOp::create(rewriter, loc, ptrType, boolType, arrSize);
       readyArr = mlir::LLVM::AllocaOp::create(rewriter, loc, ptrType, intType, arrSize);
+      waiterArr = mlir::LLVM::AllocaOp::create(rewriter, loc, ptrType, ptrType, waiterWords);
     }
 
     for (size_t i = 0; i < op.getChannel().size(); ++i)
@@ -1573,7 +1597,7 @@ struct ChanSelectOpLowering : ConvertOpToLLVMPattern<ChanSelectOp>
       loc,
       "channelSelect",
       this->getTypeConverter(),
-      { chanArr, sendArr, readyArr, arrSize, hasDefault })[0];
+      { chanArr, sendArr, readyArr, waiterArr, arrSize, hasDefault })[0];
     rewriter.eraseOp(op);
 
     // Create a compare block for each case.
@@ -1695,9 +1719,27 @@ struct ChanRecvOpLowering : ConvertOpToLLVMPattern<ChanRecvOp>
     ConversionPatternRewriter& rewriter) const override
   {
     const auto loc = op.getLoc();
+    const auto ptrType = this->getPtrType();
     const auto chanType = mlir::cast<mlir::go::ChanType>(op.getChannel().getType());
     const auto elementType = this->getTypeConverter()->convertType(chanType.getElementType());
     const auto boolType = rewriter.getI1Type();
+    const auto& dataLayout = goConverter(this->getTypeConverter()).getMLIRDataLayout();
+    const auto elemSize = dataLayout.getTypeSize(elementType).getFixedValue();
+    const bool needValue = elemSize > 0 && !op.getResult().use_empty();
+
+    mlir::Value recvValuePtr;
+    if (needValue)
+    {
+      mlir::OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPointToStart(&op->getParentRegion()->front());
+      const mlir::Value oneValue =
+        mlir::LLVM::ConstantOp::create(rewriter, loc, rewriter.getI64Type(), 1);
+      recvValuePtr = mlir::LLVM::AllocaOp::create(rewriter, loc, ptrType, elementType, oneValue);
+    }
+    else
+    {
+      recvValuePtr = mlir::LLVM::ZeroOp::create(rewriter, loc, ptrType);
+    }
 
     // Both `v := <-ch` and `v, ok := <-ch` are blocking receives in Go.
     const mlir::Value blockValue = mlir::LLVM::ConstantOp::create(rewriter, loc, boolType, 1);
@@ -1708,11 +1750,24 @@ struct ChanRecvOpLowering : ConvertOpToLLVMPattern<ChanRecvOp>
       loc,
       "channelReceive",
       this->getTypeConverter(),
-      { adaptor.getChannel(), blockValue });
+      { adaptor.getChannel(), recvValuePtr, blockValue });
+    const mlir::Value okValue = runtimeCallResults[0];
 
-    // Only dereference runtimeCallResults[0] when ok (runtimeCallResults[1]) is true;
-    // when a channel is closed, channelReceive returns (nil, false) and Go requires
-    // the zero value of the element type.
+    if (!needValue)
+    {
+      const mlir::Value zero = mlir::LLVM::ZeroOp::create(rewriter, loc, elementType);
+      SmallVector<mlir::Value, 2> results{ zero };
+      if (op.getNumResults() == 2)
+      {
+        results.push_back(okValue);
+      }
+      rewriter.replaceOp(op, results);
+      return success();
+    }
+
+    // Only load from recvValuePtr when ok is true; when a channel is closed,
+    // channelReceive returns false and Go requires the zero value of the
+    // element type.
     mlir::Block* exitBlock = rewriter.splitBlock(op->getBlock(), std::next(op->getIterator()));
     exitBlock->addArgument(elementType, loc);
 
@@ -1721,7 +1776,7 @@ struct ChanRecvOpLowering : ConvertOpToLLVMPattern<ChanRecvOp>
       mlir::OpBuilder::InsertionGuard guard(rewriter);
       trueBlock = rewriter.createBlock(op->getParentRegion(), exitBlock->getIterator());
       const mlir::Value value =
-        mlir::LLVM::LoadOp::create(rewriter, loc, elementType, runtimeCallResults[0]);
+        mlir::LLVM::LoadOp::create(rewriter, loc, elementType, recvValuePtr);
       mlir::LLVM::BrOp::create(rewriter, loc, mlir::SmallVector<mlir::Value>{ value }, exitBlock);
     }
 
@@ -1736,14 +1791,14 @@ struct ChanRecvOpLowering : ConvertOpToLLVMPattern<ChanRecvOp>
     {
       mlir::OpBuilder::InsertionGuard guard(rewriter);
       rewriter.setInsertionPointAfter(op);
-      mlir::LLVM::CondBrOp::create(rewriter, loc, runtimeCallResults[1], trueBlock, falseBlock);
+      mlir::LLVM::CondBrOp::create(rewriter, loc, okValue, trueBlock, falseBlock);
     }
 
     SmallVector<mlir::Value, 4> results;
     results.push_back(exitBlock->getArgument(0));
     if (op.getNumResults() == 2)
     {
-      results.push_back(runtimeCallResults[1]);
+      results.push_back(okValue);
     }
 
     rewriter.replaceOp(op, results);

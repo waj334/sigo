@@ -137,7 +137,7 @@ func reflect_chanRecv(ch unsafe.Pointer, block bool) (unsafe.Pointer, bool) {
 			gosched()
 		}
 	}
-	return channelReceive(*(*_channel)(ch), block)
+	return channelReceiveReflect(*(*_channel)(ch), block)
 }
 
 //sigo:export reflect_chanClose runtime.reflect_chanClose
