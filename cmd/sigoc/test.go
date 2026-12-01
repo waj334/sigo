@@ -12,6 +12,7 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -770,6 +771,10 @@ func runTestCommand(cmd *cobra.Command, args []string) error {
 		cancel()
 
 		if runErr != nil {
+			var exitErr *exec.ExitError
+			if !errors.As(runErr, &exitErr) {
+				fmt.Fprintf(os.Stderr, "%v\n", runErr)
+			}
 			fmt.Printf("FAIL\t%s\t%.3fs\n", label, elapsed)
 			anyFailed = true
 		} else if !testOpts.dryRun {

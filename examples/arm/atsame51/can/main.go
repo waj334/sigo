@@ -3,12 +3,12 @@
 package main
 
 import (
-	"peripheral/can"
-	"peripheral/pin"
-	"peripheral/uart"
-	"runtime/arm/cortexm/sam/atsamx5x"
-	"runtime/arm/cortexm/sam/atsamx5x/support/gclk"
-	"runtime/arm/cortexm/sam/atsamx5x/support/mclk"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x/hal/can"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x/hal/pin"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x/hal/uart"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x/reg/gclk"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x/reg/mclk"
 )
 
 var (
@@ -18,26 +18,21 @@ var (
 )
 
 func main() {
-	// Initialize the clock system
 	atsamx5x.DefaultClocks()
 
-	// Enable CAN0 in MCLK.
 	mclk.Mclk.Ahbmask.SetCan0(true)
 	for !mclk.Mclk.Intflag.GetCkrdy() {
 	}
 
-	// Configure the CAN0 peripheral clock to use GCLK1 (60MHz).
 	gclk.Gclk.Pchctrl[atsamx5x.GCLK_CAN0].SetChen(false)
 	for gclk.Gclk.Pchctrl[atsamx5x.GCLK_CAN0].GetChen() {
 	}
-
-	gclk.Gclk.Pchctrl[atsamx5x.GCLK_CAN0].SetGen(gclk.PchctrlGenGclk1)
+	gclk.Gclk.Pchctrl[atsamx5x.GCLK_CAN0].SetGen(gclk.RegisterPchctrlFieldGenEnumGclk1)
 	gclk.Gclk.Pchctrl[atsamx5x.GCLK_CAN0].SetChen(true)
 	for !gclk.Gclk.Pchctrl[atsamx5x.GCLK_CAN0].GetChen() {
 	}
 
-	// Configure UART
-	UART.Configure(uart.Config{
+	if err := UART.Configure(uart.Config{
 		TXD:             pin.PB02,
 		RXD:             pin.PB03,
 		FrameFormat:     uart.UsartFrame,
@@ -46,9 +41,10 @@ func main() {
 		NumStopBits:     1,
 		ReceiveEnabled:  true,
 		TransmitEnabled: true,
-	})
+	}); err != nil {
+		panic(err)
+	}
 
-	// Configure CAN0 for use with a 60MHz clock (GCLK1).
 	if err := CAN.Configure(can.Config{
 		TX:             pin.PA24,
 		RX:             pin.PA23,
@@ -94,7 +90,6 @@ func main() {
 				UART.WriteString(err.Error())
 				UART.WriteString("\r\n")
 			} else {
-				// Echo the received frame.
 				if err = CAN.SendFrame(frame); err != nil {
 					UART.WriteString(err.Error())
 					UART.WriteString("\r\n")
@@ -107,6 +102,5 @@ func main() {
 		panic(err)
 	}
 
-	for {
-	}
+	select {}
 }

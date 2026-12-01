@@ -132,9 +132,13 @@ func main() {
 
 		instances := peripheralInstances[def.GetName()]
 		groups := peripheralGroups[def.GetName()]
-		_, err = generatePeripheralType(file, def, instances, groups, requiredTags, optionalTags)
+		n, err := generatePeripheralType(file, def, instances, groups, requiredTags, optionalTags)
+		file.Close()
 		if err != nil {
 			log.Fatalln(err)
+		}
+		if n == 0 {
+			_ = os.RemoveAll(filepath.Dir(filename))
 		}
 	}
 

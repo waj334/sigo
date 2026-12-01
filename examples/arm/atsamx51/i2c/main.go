@@ -3,11 +3,12 @@
 package main
 
 import (
-	"peripheral/i2c"
-	"peripheral/pin"
-	"peripheral/uart"
-	"runtime/arm/cortexm/sam/atsamx5x"
 	"time"
+
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x/hal/i2c"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x/hal/pin"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x/hal/uart"
 )
 
 var (
@@ -16,11 +17,9 @@ var (
 )
 
 func main() {
-	// Initialize the clock system.
 	atsamx5x.DefaultClocks()
 
-	// Configure UART
-	UART.Configure(uart.Config{
+	if err := UART.Configure(uart.Config{
 		TXD:             pin.PB02,
 		RXD:             pin.PB03,
 		FrameFormat:     uart.UsartFrame,
@@ -29,23 +28,23 @@ func main() {
 		NumStopBits:     1,
 		ReceiveEnabled:  true,
 		TransmitEnabled: true,
-	})
+	}); err != nil {
+		panic(err)
+	}
 
-	// Configure the I2C host
 	if err := I2C.Configure(i2c.Config{
 		SDA:          pin.PB08,
 		SCL:          pin.PB09,
 		ClockSpeedHz: 1_000_000,
 		MasterCode:   i2c.MasterCode1,
-		Speed:        i2c.StandardAndFastMode,
+		Speed:        i2c.FastMode,
 	}); err != nil {
 		UART.WriteString(err.Error())
 		UART.WriteString("\r\n")
 		panic(err)
 	}
 
-	// ATECC608x address is pre-shifted. Undo that
-	address := uint16(0xC0 >> 1)
+	const address uint16 = 0xC0
 
 	// ATECC608x wake sequence
 	for {
@@ -58,7 +57,7 @@ func main() {
 		wake := make([]byte, 4)
 		if _, err := I2C.ReadAddress(address, wake); err != nil {
 			UART.WriteString(err.Error())
-			UART.WriteString("r\\n")
+			UART.WriteString("\r\n")
 			continue
 		}
 

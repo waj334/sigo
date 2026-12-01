@@ -3,18 +3,17 @@
 package main
 
 import (
-	"peripheral/pin"
-	"peripheral/rtc"
-	"peripheral/uart"
 	"time"
 
-	mcu "runtime/arm/cortexm/sam/samx51"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x/hal/pin"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x/hal/rtc"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x/hal/uart"
 )
 
 //sigo:export nanotime runtime.nanotime
 func nanotime() uint64 {
-	// The runtime and time package will use the RTC as its time source.
-	return RTC.Now()
+	return RTC.ElapsedNanoseconds()
 }
 
 var (
@@ -24,13 +23,11 @@ var (
 )
 
 func init() {
-	rtc.SOURCE_CLK_FREQUENCY = 32_768 // Hz
+	rtc.SOURCE_CLK_FREQUENCY = 32_768
 
-	// Initialize the clock system.
-	mcu.DefaultClocks()
+	atsamx5x.DefaultClocks()
 
-	// Configure UART.
-	UART.Configure(uart.Config{
+	if err := UART.Configure(uart.Config{
 		TXD:             pin.PB02,
 		RXD:             pin.PB03,
 		FrameFormat:     uart.UsartFrame,
@@ -39,9 +36,10 @@ func init() {
 		NumStopBits:     1,
 		ReceiveEnabled:  true,
 		TransmitEnabled: true,
-	})
+	}); err != nil {
+		panic(err)
+	}
 
-	// Configure the realtime clock.
 	if err := RTC.Configure(rtc.Config{
 		Prescaler:    rtc.DIV1,
 		ClearOnMatch: false,
@@ -53,26 +51,17 @@ func init() {
 		panic(err)
 	}
 
-	// Set up the LED.
-	LED.SetDirection(pin.Output)
+	LED.SetMode(pin.Output)
 	LED.Set(true)
 }
 
 func main() {
-	// Block forever.
 	select {}
 }
 
 func blink() {
-	// Get the current compare values.
 	cmp := RTC.CompareValue()
-
-	// Set the first value to now + 500ms.
 	cmp[0] = RTC.Value() + RTC.Ticks(time.Millisecond*500)
-
-	// Apply the new compare value.
 	RTC.SetCompareValue(cmp)
-
-	// Toggle the LED.
 	LED.Toggle()
 }

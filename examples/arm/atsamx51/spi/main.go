@@ -3,10 +3,10 @@
 package main
 
 import (
-	"peripheral/pin"
-	"peripheral/spi"
-	"peripheral/uart"
-	mcu "runtime/arm/cortexm/sam/samx51"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x/hal/pin"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x/hal/spi"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x/hal/uart"
 )
 
 var (
@@ -15,11 +15,9 @@ var (
 )
 
 func main() {
-	// Initialize the clock system
-	mcu.DefaultClocks()
+	atsamx5x.DefaultClocks()
 
-	// Configure UART
-	UART.Configure(uart.Config{
+	if err := UART.Configure(uart.Config{
 		TXD:             pin.PB02,
 		RXD:             pin.PB03,
 		FrameFormat:     uart.UsartFrame,
@@ -28,9 +26,10 @@ func main() {
 		NumStopBits:     1,
 		ReceiveEnabled:  true,
 		TransmitEnabled: true,
-	})
+	}); err != nil {
+		panic(err)
+	}
 
-	// Configure SPI
 	if err := SPI.Configure(spi.Config{
 		DI:             pin.PA04,
 		DO:             pin.PA07,

@@ -1,17 +1,141 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"go/format"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"pkg.si-go.dev/sigo/llvm/tablegen"
 )
 
+type structMemberItem struct {
+	offset     int64
+	isSubgroup bool
+	rec        *tablegen.Record
+}
+
+func emitPeripheralBody(builder *strings.Builder, peripheralType *tablegen.Record) ([]*tablegen.Record, error) {
+	registers := peripheralType.GetValueAsListOfDefs(constPeripheralTypeFieldRegisters)
+	var subgroups []*tablegen.Record
+	if peripheralType.HasValue(constPeripheralTypeFieldSubgroups) {
+		subgroups = peripheralType.GetValueAsListOfDefs(constPeripheralTypeFieldSubgroups)
+	}
+
+	items := make([]structMemberItem, 0, len(registers)+len(subgroups))
+	for _, r := range registers {
+		items = append(items, structMemberItem{
+			offset: r.GetValueAsInt(constRangeFieldOffset),
+			rec:    r,
+		})
+	}
+	for _, sg := range subgroups {
+		items = append(items, structMemberItem{
+			offset:     sg.GetValueAsInt(constPeripheralSubgroupFieldOffset),
+			isSubgroup: true,
+			rec:        sg,
+		})
+	}
+	if len(subgroups) > 0 {
+		slices.SortStableFunc(items, func(a, b structMemberItem) int {
+			return cmp.Compare(a.offset, b.offset)
+		})
+	}
+
+	position := int64(0)
+	var allRegisters []*tablegen.Record
+	var subTypes []*tablegen.Record
+
+	for _, item := range items {
+		if item.offset > position {
+			fmt.Fprintf(builder, "_ [%d]byte\n", item.offset-position)
+		}
+
+		if !item.isSubgroup {
+			register := item.rec
+			count := register.GetValueAsInt(constRegisterFieldCount)
+			width := (register.GetValueAsInt(constRangeFieldWidth) / 8) * count
+			fieldName := formatRegisterFieldName(register)
+			typeName := formatRegisterTypeName(register)
+			if count > 1 {
+				fmt.Fprintf(builder, "%s [%d]%s\n", fieldName, count, typeName)
+			} else {
+				fmt.Fprintf(builder, "%s %s\n", fieldName, typeName)
+			}
+			position = item.offset + width
+			allRegisters = append(allRegisters, register)
+		} else {
+			sg := item.rec
+			sgName := sg.GetValueAsString(constObjectFieldName)
+			sgCount := sg.GetValueAsInt(constPeripheralSubgroupFieldCount)
+			sgStride := sg.GetValueAsInt(constPeripheralSubgroupFieldStride)
+			sgType := sg.GetValueAsDef(constPeripheralSubgroupFieldType)
+			subStructName := "_sub" + formatGoIdentifier(formatCamelCase(strings.Split(sgName, "_")...), true)
+			fieldName := formatGoIdentifier(formatCamelCase(strings.Split(sgName, "_")...), true)
+
+			elemSize := sgStride
+			if elemSize <= 0 && sgType.HasValue(constPeripheralTypeFieldSize) {
+				elemSize = sgType.GetValueAsInt(constPeripheralTypeFieldSize)
+			}
+			if elemSize <= 0 {
+				for _, r := range sgType.GetValueAsListOfDefs(constPeripheralTypeFieldRegisters) {
+					end := r.GetValueAsInt(constRangeFieldOffset) + (r.GetValueAsInt(constRangeFieldWidth)/8)*r.GetValueAsInt(constRegisterFieldCount)
+					if end > elemSize {
+						elemSize = end
+					}
+				}
+			}
+
+			if sgCount > 1 {
+				fmt.Fprintf(builder, "%s [%d]%s\n", fieldName, sgCount, subStructName)
+			} else {
+				fmt.Fprintf(builder, "%s %s\n", fieldName, subStructName)
+			}
+			position = item.offset + elemSize*sgCount
+			subTypes = append(subTypes, sg)
+		}
+	}
+
+	if peripheralType.HasValue(constPeripheralTypeFieldSize) {
+		declaredSize := peripheralType.GetValueAsInt(constPeripheralTypeFieldSize)
+		if declaredSize > position {
+			fmt.Fprintf(builder, "_ [%d]byte\n", declaredSize-position)
+		}
+	}
+
+	fmt.Fprintf(builder, "}\n\n")
+
+	// Emit nested subgroup struct types and collect their registers.
+	emittedSubStructs := map[string]bool{}
+	for _, sg := range subTypes {
+		sgName := sg.GetValueAsString(constObjectFieldName)
+		subStructName := "_sub" + formatGoIdentifier(formatCamelCase(strings.Split(sgName, "_")...), true)
+		if emittedSubStructs[subStructName] {
+			continue
+		}
+		emittedSubStructs[subStructName] = true
+		sgType := sg.GetValueAsDef(constPeripheralSubgroupFieldType)
+		fmt.Fprintf(builder, "type %s struct {\n", subStructName)
+		subRegs, err := emitPeripheralBody(builder, sgType)
+		if err != nil {
+			return nil, err
+		}
+		allRegisters = append(allRegisters, subRegs...)
+	}
+
+	return allRegisters, nil
+}
+
 func generatePeripheralType(out io.Writer, peripheralType *tablegen.Record, instances []*tablegen.Record, groups []*tablegen.Record, requiredTags []string, optionalTags []string) (int, error) {
-	if len(instances) == 0 {
+	registers := peripheralType.GetValueAsListOfDefs(constPeripheralTypeFieldRegisters)
+	var subgroups []*tablegen.Record
+	if peripheralType.HasValue(constPeripheralTypeFieldSubgroups) {
+		subgroups = peripheralType.GetValueAsListOfDefs(constPeripheralTypeFieldSubgroups)
+	}
+	if len(instances) == 0 && len(registers) == 0 && len(subgroups) == 0 {
 		return 0, nil
 	}
 
@@ -20,49 +144,63 @@ func generatePeripheralType(out io.Writer, peripheralType *tablegen.Record, inst
 	peripheralName := peripheralType.GetValueAsString(constObjectFieldName)
 	peripheralCount := peripheralType.GetValueAsInt(constPeripheralTypeFieldCount)
 
-	packageName := strings.ToLower(formatGoIdentifier(strings.ToLower(peripheralName), true))
-	className := "_" + formatGoIdentifier(strings.ToLower(peripheralName), false)
-	regsClassName := "_regs" + formatGoIdentifier(strings.ToLower(peripheralName), true)
+	packageName := strings.ToLower(formatGoIdentifier(strings.ToLower(sanitizeName(peripheralName, peripheralName)), true))
+	cleanCamel := formatCamelCase(strings.Split(sanitizeName(peripheralName, peripheralName), "_")...)
+	className := "_" + formatGoIdentifier(cleanCamel, false)
+	regsClassName := "_regs" + formatGoIdentifier(cleanCamel, true)
 
 	if len(requiredTags) > 0 || len(optionalTags) > 0 {
 		fmt.Fprintf(&builder, "//go:build %s\n\n", tagsString(requiredTags, optionalTags))
 	}
 
 	fmt.Fprintf(&builder, "package %s\n\n", packageName)
-	fmt.Fprintf(&builder, "import (\n")
-	fmt.Fprintf(&builder, "\"unsafe\"\n")
-	fmt.Fprintf(&builder, "\"volatile\"\n")
-	fmt.Fprintf(&builder, ")\n")
-	fmt.Fprintf(&builder, "\n")
-	fmt.Fprintf(&builder, "var (\n")
-	for _, instance := range instances {
-		instanceName := instance.GetValueAsString(constObjectFieldName)
-		varName := formatGoIdentifier(strings.ToLower(instanceName), true)
-		baseAddress := instance.GetValueAsInt(constPeripheralInstanceFieldBase)
-
-		fmt.Fprintf(&builder, "%s = (*%s)(unsafe.Pointer(uintptr(%#x)))\n", varName, className, baseAddress)
-	}
-
-	if len(groups) > 0 {
-		fmt.Fprintf(&builder, "\n")
-		for _, group := range groups {
-			varName := formatGoIdentifier(group.GetValueAsString(constObjectFieldName), true)
-			members := group.GetValueAsListOfDefs(constPeripheralGroupFieldInstances)
-			fmt.Fprintf(&builder, "%s = [%d]*%s{\n", varName, len(members), className)
-			for _, member := range members {
-				instanceName := member.GetValueAsString(constObjectFieldName)
-				memberVarName := formatGoIdentifier(strings.ToLower(instanceName), true)
-				fmt.Fprintf(&builder, "%s,\n", memberVarName)
-			}
-			fmt.Fprintf(&builder, "}\n")
+	needUnsafe := len(instances) > 0
+	needVolatile := len(registers) > 0 || len(subgroups) > 0
+	if needUnsafe || needVolatile {
+		fmt.Fprintf(&builder, "import (\n")
+		if needUnsafe {
+			fmt.Fprintf(&builder, "\"unsafe\"\n")
 		}
+		if needVolatile {
+			fmt.Fprintf(&builder, "\"volatile\"\n")
+		}
+		fmt.Fprintf(&builder, ")\n\n")
 	}
-	fmt.Fprintf(&builder, ")\n")
-	fmt.Fprintf(&builder, "\n")
+
+	if len(instances) > 0 {
+		fmt.Fprintf(&builder, "var (\n")
+		for _, instance := range instances {
+			instanceName := instance.GetValueAsString(constObjectFieldName)
+			varName := formatGoIdentifier(formatCamelCase(strings.Split(sanitizeName(instanceName, instanceName), "_")...), true)
+			baseAddress := instance.GetValueAsInt(constPeripheralInstanceFieldBase)
+
+			fmt.Fprintf(&builder, "%s = (*%s)(unsafe.Pointer(uintptr(%#x)))\n", varName, className, baseAddress)
+		}
+
+		if len(groups) > 0 {
+			fmt.Fprintf(&builder, "\n")
+			for _, group := range groups {
+				varName := formatGoIdentifier(group.GetValueAsString(constObjectFieldName), true)
+				members := group.GetValueAsListOfDefs(constPeripheralGroupFieldInstances)
+				fmt.Fprintf(&builder, "%s = [%d]*%s{\n", varName, len(members), className)
+				for _, member := range members {
+					instanceName := member.GetValueAsString(constObjectFieldName)
+					memberVarName := formatGoIdentifier(formatCamelCase(strings.Split(sanitizeName(instanceName, instanceName), "_")...), true)
+					fmt.Fprintf(&builder, "%s,\n", memberVarName)
+				}
+				fmt.Fprintf(&builder, "}\n")
+			}
+		}
+		fmt.Fprintf(&builder, ")\n\n")
+	}
+
+	if len(instances) == 0 {
+		fmt.Fprintf(&builder, "type PeripheralType = %s\n\n", className)
+	}
 	fmt.Fprintf(&builder, "type %s struct {\n", className)
 
 	if peripheralCount > 1 {
-		memberName := formatGoIdentifier(peripheralName, true)
+		memberName := formatGoIdentifier(cleanCamel, true)
 		arrayLabel := peripheralType.GetValueAsString(constPeripheralTypeArrayLabel)
 		if len(arrayLabel) == 0 {
 			arrayLabel = memberName
@@ -74,37 +212,19 @@ func generatePeripheralType(out io.Writer, peripheralType *tablegen.Record, inst
 		fmt.Fprintf(&builder, "type %s struct {\n", regsClassName)
 	}
 
-	// Generate struct members.
-	position := int64(0)
-	registers := peripheralType.GetValueAsListOfDefs(constPeripheralTypeFieldRegisters)
-	for _, register := range registers {
-		offset := register.GetValueAsInt(constRangeFieldOffset)
-		count := register.GetValueAsInt(constRegisterFieldCount)
-		width := (register.GetValueAsInt(constRangeFieldWidth) / 8) * count
-
-		// Insert padding if currentOffset < register's offset
-		if offset > position {
-			padding := offset - position
-			fmt.Fprintf(&builder, "_ [%d]byte\n", padding)
-		}
-
-		fieldName := formatRegisterFieldName(register)
-		typeName := formatRegisterTypeName(register)
-
-		if count > 1 {
-			fmt.Fprintf(&builder, "%s [%d]%s\n", fieldName, count, typeName)
-		} else {
-			fmt.Fprintf(&builder, "%s %s\n", fieldName, typeName)
-		}
-
-		// Update position.
-		position = offset + width
+	allRegisters, err := emitPeripheralBody(&builder, peripheralType)
+	if err != nil {
+		return 0, err
 	}
 
-	fmt.Fprintf(&builder, "}\n\n")
-
-	// Generate register types.
-	for _, register := range registers {
+	// Generate register types (deduplicated by register type name).
+	emittedRegTypes := map[string]bool{}
+	for _, register := range allRegisters {
+		rtName := formatRegisterTypeName(register)
+		if emittedRegTypes[rtName] {
+			continue
+		}
+		emittedRegTypes[rtName] = true
 		_, err := generateRegister(&builder, register)
 		if err != nil {
 			return 0, err
@@ -186,7 +306,11 @@ func generateRegister(out io.Writer, register *tablegen.Record) (int, error) {
 		mask := ((1 << fieldWidth) - 1) << fieldOffset
 
 		if len(fieldEnums) > 0 {
-			fmt.Fprintf(&builder, "type %s %s\n\n", fieldEnumType, fieldUnderlyingType)
+			enumUnderlying := fieldUnderlyingType
+			if fieldWidth == 1 {
+				enumUnderlying = "bool"
+			}
+			fmt.Fprintf(&builder, "type %s %s\n\n", fieldEnumType, enumUnderlying)
 		}
 
 		fmt.Fprintf(&builder, "const (\n")
@@ -235,7 +359,11 @@ func generateRegister(out io.Writer, register *tablegen.Record) (int, error) {
 			}
 
 			if fieldWidth == 1 {
-				fmt.Fprintf(&builder, "func (r *%s) Get%s() bool {\n", registerTypeName, fieldName)
+				retType := "bool"
+				if len(fieldEnums) > 0 {
+					retType = paramType
+				}
+				fmt.Fprintf(&builder, "func (r *%s) Get%s() %s {\n", registerTypeName, fieldName, retType)
 				fmt.Fprintf(&builder, "return (%s&%s) != 0\n", load, constMask)
 				fmt.Fprintf(&builder, "}\n\n")
 			} else {

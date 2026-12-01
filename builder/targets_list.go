@@ -47,6 +47,9 @@ func locateChipRoots(moduleDir string, env Env) []string {
 
 	if moduleDir != "" {
 		add(moduleDir)
+		for _, rep := range readReplacedDirs(moduleDir) {
+			add(rep)
+		}
 	}
 	if chipEnv := os.Getenv("SIGO_CHIP_DIR"); chipEnv != "" {
 		add(chipEnv)
@@ -76,6 +79,96 @@ func readModuleName(goModDir string) string {
 		}
 	}
 	return ""
+}
+
+func readReplacedDirs(goModDir string) []string {
+	b, err := os.ReadFile(filepath.Join(goModDir, "go.mod"))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if idx := strings.Index(line, "//"); idx >= 0 {
+			line = strings.TrimSpace(line[:idx])
+		}
+		_, rhs, ok := strings.Cut(line, "=>")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(rhs)
+		if len(fields) != 1 {
+			continue
+		}
+		p := fields[0]
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(goModDir, p)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func inferBootstrapTagsForCPU(moduleDir string, env Env, cpu string) ([]string, string) {
+	cpuLower := strings.ToLower(strings.TrimSpace(cpu))
+	if cpuLower == "" {
+		return nil, ""
+	}
+	roots := locateChipRoots(moduleDir, env)
+	var extraTags []string
+	var archName string
+	seenTag := map[string]bool{}
+	addTag := func(t string) {
+		t = strings.ToLower(strings.TrimSpace(t))
+		if t != "" && !seenTag[t] {
+			seenTag[t] = true
+			extraTags = append(extraTags, t)
+		}
+	}
+
+	for _, root := range roots {
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				name := d.Name()
+				if strings.HasPrefix(name, ".") || name == "thirdparty" || name == "build" || name == "vendor" || name == "reg" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.Name() != "platform.td" {
+				return nil
+			}
+			rk := tablegen.NewRecordKeeper()
+			if !tablegen.ParseTableGenFile(path, rk, []string{root, filepath.Dir(path)}) {
+				return nil
+			}
+			for _, series := range rk.GetDerivedRecords("Series") {
+				for _, variant := range series.GetValueAsListOfDefs("variants") {
+					if strings.ToLower(variant.GetValueAsString("name")) != cpuLower {
+						continue
+					}
+					addTag(series.GetValueAsString("name"))
+					for _, vt := range variant.GetValueAsListOfStrings("tags") {
+						addTag(vt)
+					}
+					if arch := series.GetValueAsDef("arch"); arch != nil {
+						if archName == "" {
+							archName = arch.GetValueAsString("arch")
+						}
+						addTag(archName)
+						for _, at := range arch.GetValueAsListOfStrings("tags") {
+							addTag(at)
+						}
+					}
+				}
+			}
+			return nil
+		})
+	}
+	return extraTags, archName
 }
 
 func sumMemoryKind(memories []elfimg.MemoryRegion, nonVolatile bool) uint64 {

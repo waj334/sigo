@@ -3,13 +3,13 @@
 package main
 
 import (
-	"runtime/arm/cortexm"
-	"runtime/arm/cortexm/sam/atsamx5x"
 	"time"
+
+	"pkg.si-go.dev/chip/arm/cortexm"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x"
 )
 
 func main() {
-	// Initialize the clock system.
 	atsamx5x.DefaultClocks()
 
 	cortexm.Semihosting.WriteString("Hello World\n")
@@ -21,8 +21,7 @@ func main() {
 		}
 
 		if count > 0 {
-			// Echo back the input.
-			cortexm.Semihosting.Write(input[:count+1])
+			cortexm.Semihosting.Write(input[:count])
 			time.Sleep(time.Second)
 		}
 	}

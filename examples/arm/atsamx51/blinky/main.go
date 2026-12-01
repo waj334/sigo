@@ -3,9 +3,10 @@
 package main
 
 import (
-	"peripheral/pin"
-	"runtime/arm/cortexm/sam/atsamx5x"
 	"time"
+
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamx5x/hal/pin"
 )
 
 var (
@@ -13,14 +14,11 @@ var (
 )
 
 func main() {
-	// Initialize the clock system.
 	atsamx5x.DefaultClocks()
 
-	// Set up the LED.
-	LED.SetDirection(pin.Output)
+	LED.SetMode(pin.Output)
 	LED.Set(true)
 
-	// Blink forever.
 	for {
 		time.Sleep(time.Millisecond * 500)
 		LED.Toggle()

@@ -151,6 +151,37 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 
 	allPkgs := collectAllPackages(pkgs)
 
+	hasPlatformTD := func(list []*packages.Package) bool {
+		for _, pkg := range list {
+			if _, sErr := os.Stat(filepath.Join(pkg.Dir, "platform.td")); sErr == nil {
+				return true
+			}
+		}
+		return false
+	}
+
+	// If root package files are gated on series/architecture build tags (e.g.
+	// //go:build atsamd21), infer bootstrap tags from --cpu and reload imports.
+	if !hasPlatformTD(allPkgs) && options.Cpu != "" {
+		if extraTags, inferredArch := inferBootstrapTagsForCPU(moduleDir, options.Environment, options.Cpu); len(extraTags) > 0 {
+			initTags = append(initTags, extraTags...)
+			retryEnv := make(Env, len(options.Environment)+2)
+			for k, v := range options.Environment {
+				retryEnv[k] = v
+			}
+			if ga := goarch(inferredArch); ga != "" {
+				retryEnv["GOARCH"] = ga
+				retryEnv["GOOS"] = "linux"
+			}
+			importCfg.BuildFlags = []string{"-tags=" + strings.Join(initTags, ",")}
+			importCfg.Env = retryEnv.List()
+			if retryPkgs, rErr := packages.Load(importCfg, packageDir); rErr == nil && len(retryPkgs) > 0 {
+				pkgs = retryPkgs
+				allPkgs = collectAllPackages(pkgs)
+			}
+		}
+	}
+
 	// Find the platform TableGen file.
 	platformFound := false
 	tags := append([]string{"baremetal"}, options.BuildTags...)
@@ -988,7 +1019,7 @@ func dumpMLIRModuleToFile(module mlir.Module, filename string) error {
 // correspond to Go's architecture identifiers.
 func goarch(arch string) string {
 	switch strings.ToLower(arch) {
-	case "arm", "thumb2":
+	case "arm", "thumb", "thumb2":
 		return "arm"
 	case "riscv64":
 		return "riscv64"

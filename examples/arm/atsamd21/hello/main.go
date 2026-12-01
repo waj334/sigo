@@ -5,10 +5,9 @@ package main
 import (
 	"time"
 
-	"peripheral/pin"
-	"peripheral/uart"
-
-	"runtime/arm/cortexm/sam/atsamd21"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamd21"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamd21/hal/pin"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamd21/hal/uart"
 )
 
 var (
@@ -17,7 +16,7 @@ var (
 
 func main() {
 	atsamd21.DefaultClocks()
-	UART.Configure(uart.Config{
+	if err := UART.Configure(uart.Config{
 		TXD:             pin.PB22,
 		RXD:             pin.PB23,
 		FrameFormat:     uart.UsartFrame,
@@ -26,7 +25,9 @@ func main() {
 		NumStopBits:     1,
 		ReceiveEnabled:  true,
 		TransmitEnabled: true,
-	})
+	}); err != nil {
+		panic(err)
+	}
 
 	for {
 		UART.WriteString("hello\n")

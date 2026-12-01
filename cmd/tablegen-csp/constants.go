@@ -7,9 +7,16 @@ const (
 
 	constRecordPeripheralType           = "PeripheralType"
 	constPeripheralTypeFieldRegisters   = "registers"
+	constPeripheralTypeFieldSubgroups   = "subgroups"
 	constPeripheralTypeFieldAccessWidth = "accessWidth"
 	constPeripheralTypeFieldCount       = "count"
+	constPeripheralTypeFieldSize        = "size"
 	constPeripheralTypeArrayLabel       = "arrayLabel"
+
+	constPeripheralSubgroupFieldOffset = "offset"
+	constPeripheralSubgroupFieldCount  = "count"
+	constPeripheralSubgroupFieldStride = "stride"
+	constPeripheralSubgroupFieldType   = "type"
 
 	constRecordPeripheralGroup         = "PeripheralGroup"
 	constPeripheralGroupFieldInstances = "instances"

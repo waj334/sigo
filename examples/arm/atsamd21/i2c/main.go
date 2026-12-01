@@ -5,11 +5,10 @@ package main
 import (
 	"time"
 
-	"peripheral/i2c"
-	"peripheral/pin"
-	"peripheral/uart"
-
-	"runtime/arm/cortexm/sam/atsamd21"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamd21"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamd21/hal/i2c"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamd21/hal/pin"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamd21/hal/uart"
 )
 
 var (
@@ -18,11 +17,9 @@ var (
 )
 
 func main() {
-	// Initialize the clock system
 	atsamd21.DefaultClocks()
 
-	// Configure UART
-	UART.Configure(uart.Config{
+	if err := UART.Configure(uart.Config{
 		TXD:             pin.PB22,
 		RXD:             pin.PB23,
 		FrameFormat:     uart.UsartFrame,
@@ -31,9 +28,10 @@ func main() {
 		NumStopBits:     1,
 		ReceiveEnabled:  true,
 		TransmitEnabled: true,
-	})
+	}); err != nil {
+		panic(err)
+	}
 
-	// Configure the I2C host
 	if err := I2C.Configure(i2c.Config{
 		SDA:          pin.PA22,
 		SCL:          pin.PA23,
@@ -45,7 +43,7 @@ func main() {
 		panic(err)
 	}
 
-	addr := uint16(0xC0 >> 1)
+	const addr uint16 = 0xC0
 
 	// ATECC608x wake sequence
 	for {

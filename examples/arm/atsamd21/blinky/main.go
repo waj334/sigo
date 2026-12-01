@@ -5,9 +5,8 @@ package main
 import (
 	"time"
 
-	"peripheral/pin"
-
-	"runtime/arm/cortexm/sam/atsamd21"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamd21"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/mcp/atsamd21/hal/pin"
 )
 
 var (
@@ -17,7 +16,7 @@ var (
 func main() {
 	atsamd21.DefaultClocks()
 
-	LED.SetDirection(pin.Output)
+	LED.SetMode(pin.Output)
 	LED.Set(true)
 
 	blinkChan := make(chan struct{})
