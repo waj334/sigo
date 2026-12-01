@@ -2,11 +2,23 @@ package net
 
 import (
 	"fmt"
+	"unsafe"
 )
 
 type RxFrame struct {
-	Data    []byte
-	Release func()
+	Data         []byte
+	ReleaseFn    func(owner, slot unsafe.Pointer, gen uint32)
+	ReleaseOwner unsafe.Pointer
+	ReleaseSlot  unsafe.Pointer
+	ReleaseGen   uint32
+}
+
+// Release returns the underlying receive buffer to the driver. A zero RxFrame
+// is valid and Release is a no-op on it.
+func (f RxFrame) Release() {
+	if f.ReleaseFn != nil {
+		f.ReleaseFn(f.ReleaseOwner, f.ReleaseSlot, f.ReleaseGen)
+	}
 }
 
 // NetDevice is the interface a network driver must implement to integrate

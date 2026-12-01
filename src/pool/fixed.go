@@ -168,6 +168,20 @@ func (p *FixedPool[C]) Put(b []byte) {
 	}
 }
 
+// PutSlot returns the slot starting at slotPtr to the pool. slotPtr must be
+// the base address of a slot previously obtained from Get on the same pool.
+func (p *FixedPool[C]) PutSlot(slotPtr unsafe.Pointer) {
+	if slotPtr == nil {
+		return
+	}
+	p.Put(unsafe.Slice((*byte)(slotPtr), p.slotSize))
+}
+
+// SlotIndex returns the zero-based index of the slot starting at slotPtr.
+func (p *FixedPool[C]) SlotIndex(slotPtr unsafe.Pointer) uintptr {
+	return (uintptr(slotPtr) - uintptr(p.base)) / p.slotSize
+}
+
 // PrepareTx performs cache maintenance required before a DMA engine reads
 // from b. For cacheable buffers, this writes back any dirty cache lines.
 // No-op when C is runtime.NoCache.

@@ -14,11 +14,8 @@ type sleepEntry struct {
 var sleepQueue *sleepEntry
 
 func sleep(d uint64) {
-	// Allocate before disabling interrupts: allocation may park on the
-	// allocator lock, which briefly re-enables interrupts.
-	entry := &sleepEntry{}
-
 	state := DisableInterrupts()
+	entry := (*sleepEntry)(getgSleepEntry())
 	sleepOn(entry, d, state)
 }
 

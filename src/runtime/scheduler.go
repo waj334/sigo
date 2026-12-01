@@ -23,6 +23,12 @@ type _func struct {
 	stackSize uintptr
 }
 
+type goroutineSleepEntry struct {
+	g        unsafe.Pointer
+	deadline uint64
+	next     unsafe.Pointer
+}
+
 type goroutine struct {
 	stackTop    unsafe.Pointer
 	__func      _func
@@ -37,8 +43,9 @@ type goroutine struct {
 	panics      *_panicFrame
 	chacha8     chacha8rand.State
 
-	waitNext *goroutine
-	waitAddr unsafe.Pointer
+	waitNext   *goroutine
+	waitAddr   unsafe.Pointer
+	sleepEntry goroutineSleepEntry
 }
 
 //sigo:extern goroutineStackSize runtime._goroutineStackSize
@@ -410,6 +417,17 @@ func getg() *goroutine {
 //go:export getgPtr runtime.getgPtr
 func getgPtr() unsafe.Pointer {
 	return unsafe.Pointer(currentGoroutine)
+}
+
+// getgSleepEntry returns the current goroutine's embedded sleep-queue entry so
+// package time can park on sleepQueue without allocating per sleep call.
+//
+//go:export getgSleepEntry runtime.getgSleepEntry
+func getgSleepEntry() unsafe.Pointer {
+	if currentGoroutine == nil {
+		return nil
+	}
+	return unsafe.Pointer(&currentGoroutine.sleepEntry)
 }
 
 // unlinkGoroutine removes g from the runnable ring.

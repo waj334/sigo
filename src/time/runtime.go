@@ -17,6 +17,9 @@ func goready(ptr unsafe.Pointer) bool
 //sigo:extern runtime.getgPtr
 func getg() unsafe.Pointer
 
+//sigo:extern runtime.getgSleepEntry
+func getgSleepEntry() unsafe.Pointer
+
 //sigo:extern runtime.DisableInterrupts
 func DisableInterrupts() uint32
 

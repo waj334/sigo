@@ -165,9 +165,9 @@ func timerLoop() {
 	timerGPtr = getg()
 
 	// Reused across iterations; sleepOn guarantees it is off the sleep queue
-	// before returning. Preallocated so the park decision below never
-	// allocates (allocation can park and re-enable interrupts).
-	entry := &sleepEntry{}
+	// before returning. Uses the goroutine's embedded sleep entry so neither
+	// timerLoop startup nor parking allocates.
+	entry := (*sleepEntry)(getgSleepEntry())
 
 	for {
 		// Check for pending wake request before doing any work.
