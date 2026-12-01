@@ -9,9 +9,8 @@ import (
 var sigoCmd = &cobra.Command{
 	Use:     "sigoc",
 	Version: version.Full(),
-	Short:   "Sigo is an implementation of the Go language compiler for embedded systems!",
-	Long: `Sigo is an implementation of the Go language compiler and Go runtime for embedded systems based on the AVR, 
-				ARM Cortex-M, Xtensa or RISCV MCU architectures!`,
+	Short:   "SiGo is a Go compiler and runtime for ARM Cortex-M embedded systems",
+	Long:    "SiGo is a Go language compiler and runtime for bare-metal ARM Cortex-M microcontrollers (ARMv6-M, ARMv7-M, ARMv7E-M, and ARMv8-M).",
 }
 
 func init() {

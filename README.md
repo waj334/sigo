@@ -6,11 +6,10 @@ A Go compiler and language implementation for embedded systems.
 
 ## Supported architectures
 
-- ARM Cortex-M0+
-- ARM Cortex-M4
-- ARM Cortex-M7
-
-More to come.
+- **ARM Cortex-M0 / M0+** (`armv6m`)
+- **ARM Cortex-M3** (`armv7m`)
+- **ARM Cortex-M4 / M7** (`armv7em`, `softfp` and `hardfp`)
+- **ARM Cortex-M23 / M33** (`armv8m.base`, `armv8m.main`)
 
 ## Prerequisites
 
@@ -118,7 +117,7 @@ If these are omitted, CMake picks the host system default.
 
 ### Sysroot toolchain
 
-The sysroots are cross-compiled to bare-metal ARM/RISC-V targets, so they need a clang (GCC isn't a cross-compiler in the same way). By default, the sysroot build follows `CC` if it's clang-flavored, otherwise it falls back to `which clang`. You can override independently:
+The sysroots are cross-compiled to bare-metal ARM Cortex-M targets, so they need a clang (GCC isn't a cross-compiler in the same way). By default, the sysroot build follows `CC` if it's clang-flavored, otherwise it falls back to `which clang`. You can override independently:
 
 ```sh
 make SYSROOT_CC=clang-20 SYSROOT_CXX=clang++-20 SYSROOT_LD=lld-20 sysroots
