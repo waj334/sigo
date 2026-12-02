@@ -4,6 +4,8 @@
 
 #include <mlir/Dialect/LLVMIR/LLVMDialect.h>
 
+#include "Go/IR/GoAttrs.h"
+#include "Go/Transforms/BaseAttachDebugInfoPass.h"
 #include "Go/Transforms/Passes.h"
 
 namespace mlir::go
@@ -51,9 +53,35 @@ struct AttachDebugInfoToLLVMFuncPass final
     if (op.getBody().empty())
       return;
 
-    // Skip functions that already have debug info (e.g. GoIR-derived).
-    if (op.getLoc()->findInstanceOf<FusedLocWith<LLVM::DISubprogramAttr>>())
+    // GoIR-derived functions already have a DISubprogramAttr; attach DILexicalBlockAttr
+    // scopes onto any operations inside the function body that carry Go lexical ScopeAttr
+    // metadata so LLVM's LexicalScopes pass retains block-scoped variables and constants.
+    if (const auto locSubprogram =
+          op.getLoc()->findInstanceOf<FusedLocWith<LLVM::DISubprogramAttr>>())
+    {
+      const auto subprogramAttr = locSubprogram.getMetadata();
+      const auto subprogramFile = subprogramAttr.getFile();
+      op.getBody().walk(
+        [&](Operation* childOp)
+        {
+          if (childOp == op.getOperation() ||
+              childOp->getLoc()->findInstanceOf<FusedLocWith<LLVM::DIScopeAttr>>())
+          {
+            return;
+          }
+          if (const auto locScope =
+                childOp->getLoc()->findInstanceOf<FusedLocWith<mlir::go::ScopeAttr>>())
+          {
+            const auto lexicalScope = BaseAttachDebugInfoPass::resolveLexicalScope(
+              locScope.getMetadata(), subprogramAttr, subprogramFile);
+            if (lexicalScope && lexicalScope != subprogramAttr)
+            {
+              childOp->setLoc(FusedLoc::get(context, { childOp->getLoc() }, lexicalScope));
+            }
+          }
+        });
       return;
+    }
 
     // Need a FileLineColLoc to create debug info from.
     auto fileLoc = extractFileLoc(op.getLoc());

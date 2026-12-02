@@ -46,6 +46,7 @@ type Builder struct {
 	compileUnits map[*token.File]mlir.LLVMDICompileUnitAttr
 	symbols      mlir.SymbolTable
 	declInfo     map[ast.Decl]*types.Info
+	layoutConsts map[*types.Const]bool
 
 	// Thread-unsafe structures:
 	funcDeclDataMutex sync.RWMutex
@@ -171,6 +172,7 @@ func NewBuilder(config Config) *Builder {
 		activeDeferredPtrs: map[string]bool{},
 		resolvedPaths:      map[string]string{},
 		valueCache:         map[types.Object]Value{},
+		layoutConsts:       map[*types.Const]bool{},
 		ctx:                config.Ctx,
 		program:            config.Program,
 		symbols:            mlir.NewSymbolTable(config.Module.Operation()),
@@ -336,6 +338,11 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 			}
 		}
 	}
+
+	// Pre-index constants whose values depend (directly or transitively) on
+	// unsafe.Sizeof, unsafe.Alignof, or unsafe.Offsetof so neither SSA codegen
+	// nor debug info uses go/types' StdSizes-folded values.
+	b.indexLayoutConsts(pkgs)
 
 	// Populate un-generated functions list first so global initializers can add work to the initial job queue.
 	for _, pkg := range pkgs {

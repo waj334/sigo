@@ -4,35 +4,204 @@ import (
 	"context"
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
+	"math"
 
+	"golang.org/x/tools/go/packages"
 	"pkg.si-go.dev/go-mlir/mlir"
 	"pkg.si-go.dev/sigo/goir/binding/goir"
 )
 
-// rebindIota walks the expression AST, finds all *ast.Ident nodes named "iota",
-// and temporarily updates their types.Info.Uses entry to reflect the given spec index.
-// Returns a map of original bindings for restoration.
-func rebindIota(info *types.Info, expr ast.Expr, specIdx int) map[*ast.Ident]types.Object {
-	saved := make(map[*ast.Ident]types.Object)
+type iotaOverrideKey struct{}
+
+func withIotaOverride(ctx context.Context, specIdx int) context.Context {
+	return context.WithValue(ctx, iotaOverrideKey{}, specIdx)
+}
+
+func currentIotaOverride(ctx context.Context) (int, bool) {
+	v, ok := ctx.Value(iotaOverrideKey{}).(int)
+	return v, ok
+}
+
+func isUnsafeLayoutCall(info *types.Info, call *ast.CallExpr) bool {
+	if info == nil || call == nil {
+		return false
+	}
+	var obj types.Object
+	switch fn := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		obj = info.Uses[fn]
+	case *ast.SelectorExpr:
+		obj = info.Uses[fn.Sel]
+	}
+	if obj == nil || obj.Pkg() != types.Unsafe {
+		return false
+	}
+	switch obj.Name() {
+	case "Sizeof", "Alignof", "Offsetof":
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *Builder) indexLayoutConsts(pkgs []*packages.Package) {
+	type constEntry struct {
+		expr ast.Expr
+		info *types.Info
+	}
+	entries := make(map[*types.Const]constEntry)
+
+	for _, pkg := range pkgs {
+		info := pkg.TypesInfo
+		if info == nil {
+			continue
+		}
+		for _, file := range pkg.Syntax {
+			ast.Inspect(file, func(n ast.Node) bool {
+				genDecl, ok := n.(*ast.GenDecl)
+				if !ok || genDecl.Tok != token.CONST {
+					return true
+				}
+				var prevValues []ast.Expr
+				for _, spec := range genDecl.Specs {
+					vspec, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					if vspec.Values != nil {
+						prevValues = vspec.Values
+					}
+					for i, ident := range vspec.Names {
+						if ident.Name == "_" {
+							continue
+						}
+						cobj, ok := info.Defs[ident].(*types.Const)
+						if !ok || cobj == nil {
+							continue
+						}
+						var initExpr ast.Expr
+						if i < len(vspec.Values) {
+							initExpr = vspec.Values[i]
+						} else if i < len(prevValues) {
+							initExpr = prevValues[i]
+						}
+						if initExpr != nil {
+							entries[cobj] = constEntry{expr: initExpr, info: info}
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+
+	const (
+		stateUnvisited uint8 = iota
+		stateVisiting
+		stateClean
+		stateLayout
+	)
+	states := make(map[*types.Const]uint8, len(entries))
+
+	var checkConst func(c *types.Const) bool
+	var checkExpr func(info *types.Info, expr ast.Expr) bool
+
+	checkExpr = func(info *types.Info, expr ast.Expr) bool {
+		if info == nil || expr == nil {
+			return false
+		}
+		found := false
+		ast.Inspect(expr, func(n ast.Node) bool {
+			if found || n == nil {
+				return false
+			}
+			switch node := n.(type) {
+			case *ast.CallExpr:
+				if isUnsafeLayoutCall(info, node) {
+					found = true
+					return false
+				}
+			case *ast.Ident:
+				if cobj, ok := info.Uses[node].(*types.Const); ok && cobj != nil {
+					if checkConst(cobj) {
+						found = true
+						return false
+					}
+				}
+			case *ast.SelectorExpr:
+				if cobj, ok := info.Uses[node.Sel].(*types.Const); ok && cobj != nil {
+					if checkConst(cobj) {
+						found = true
+						return false
+					}
+				}
+			}
+			return true
+		})
+		return found
+	}
+
+	checkConst = func(c *types.Const) bool {
+		switch states[c] {
+		case stateLayout:
+			return true
+		case stateClean, stateVisiting:
+			return false
+		}
+		states[c] = stateVisiting
+		entry, ok := entries[c]
+		if ok && checkExpr(entry.info, entry.expr) {
+			states[c] = stateLayout
+			b.layoutConsts[c] = true
+			return true
+		}
+		states[c] = stateClean
+		return false
+	}
+
+	for c := range entries {
+		checkConst(c)
+	}
+}
+
+func (b *Builder) constUsesLayout(c *types.Const) bool {
+	if b == nil || c == nil {
+		return false
+	}
+	return b.layoutConsts[c]
+}
+
+func (b *Builder) exprUsesLayoutConst(info *types.Info, expr ast.Expr) bool {
+	if b == nil || info == nil || expr == nil {
+		return false
+	}
+	found := false
 	ast.Inspect(expr, func(n ast.Node) bool {
-		if ident, ok := n.(*ast.Ident); ok && ident.Name == "iota" {
-			saved[ident] = info.Uses[ident]
-			info.Uses[ident] = types.NewConst(
-				ident.Pos(), nil, "iota",
-				types.Typ[types.UntypedInt],
-				constant.MakeInt64(int64(specIdx)),
-			)
+		if found || n == nil {
+			return false
+		}
+		switch node := n.(type) {
+		case *ast.CallExpr:
+			if isUnsafeLayoutCall(info, node) {
+				found = true
+				return false
+			}
+		case *ast.Ident:
+			if cobj, ok := info.Uses[node].(*types.Const); ok && b.constUsesLayout(cobj) {
+				found = true
+				return false
+			}
+		case *ast.SelectorExpr:
+			if cobj, ok := info.Uses[node.Sel].(*types.Const); ok && b.constUsesLayout(cobj) {
+				found = true
+				return false
+			}
 		}
 		return true
 	})
-	return saved
-}
-
-func restoreIota(info *types.Info, saved map[*ast.Ident]types.Object) {
-	for ident, obj := range saved {
-		info.Uses[ident] = obj
-	}
+	return found
 }
 
 func (b *Builder) emitConstantDecl(ctx context.Context, decl *ast.GenDecl) {
@@ -43,46 +212,100 @@ func (b *Builder) emitConstantDecl(ctx context.Context, decl *ast.GenDecl) {
 			prevValues = valueSpec.Values
 		}
 		for i, ident := range valueSpec.Names {
+			if ident.Name == "_" {
+				continue
+			}
 			location := b.location(ctx, ident.Pos())
 			obj := b.objectOf(ctx, ident).(*types.Const)
 			symbolName := qualifiedName(obj.Name(), obj.Pkg())
-			constT := b.typeOf(ctx, ident)
+			constT := resolveType(ctx, b.typeOf(ctx, ident))
 			T := b.GetStoredType(ctx, constT)
 
-			fromObj := func(obj *types.Const) mlir.AttributeLike {
+			fromObj := func(obj *types.Const) (mlir.AttributeLike, bool, bool) {
 				litType := types.Unalias(constT).Underlying().(*types.Basic)
+				val := obj.Val()
+				if val == nil || val.Kind() == constant.Unknown {
+					return nil, false, false
+				}
 				switch litType.Kind() {
 				case types.Bool, types.UntypedBool:
-					return b.boolAttr(constant.BoolVal(obj.Val()))
+					return b.boolAttr(constant.BoolVal(val)), true, false
 				case types.Complex64:
-					realValue, _ := constant.Float32Val(constant.Real(obj.Val()))
-					imagValue, _ := constant.Float32Val(constant.Imag(obj.Val()))
-					return goir.NewComplexAttr(b.ctx, b.c64, float64(realValue), float64(imagValue))
+					cval := constant.ToComplex(val)
+					realValue, _ := constant.Float32Val(constant.Real(cval))
+					imagValue, _ := constant.Float32Val(constant.Imag(cval))
+					fits := !math.IsInf(float64(realValue), 0) && !math.IsInf(float64(imagValue), 0)
+					return goir.NewComplexAttr(b.ctx, b.c64, float64(realValue), float64(imagValue)), fits, false
 				case types.Complex128, types.UntypedComplex:
-					realValue, _ := constant.Float64Val(constant.Real(obj.Val()))
-					imagValue, _ := constant.Float64Val(constant.Imag(obj.Val()))
-					return goir.NewComplexAttr(b.ctx, b.c128, realValue, imagValue)
+					cval := constant.ToComplex(val)
+					realValue, _ := constant.Float64Val(constant.Real(cval))
+					imagValue, _ := constant.Float64Val(constant.Imag(cval))
+					fits := !math.IsInf(realValue, 0) && !math.IsInf(imagValue, 0)
+					return goir.NewComplexAttr(b.ctx, b.c128, realValue, imagValue), fits, false
 				case types.Float32:
-					k, _ := constant.Float32Val(obj.Val())
-					return mlir.NewFloatAttr(b.ctx, b.f32, float64(k))
+					k, _ := constant.Float32Val(constant.ToFloat(val))
+					return mlir.NewFloatAttr(b.ctx, b.f32, float64(k)), !math.IsInf(float64(k), 0), false
 				case types.Float64, types.UntypedFloat:
-					k, _ := constant.Float64Val(obj.Val())
-					return mlir.NewFloatAttr(b.ctx, b.f64, k)
-				case types.Int, types.Int8, types.Int16, types.Int32, types.Int64, types.UntypedInt, types.UntypedRune:
-					constVal, _ := constant.Int64Val(obj.Val())
-					return b.intAttr(constVal)
-				case types.Uint, types.Uint8, types.Uint16, types.Uint32, types.Uint64, types.Uintptr:
-					constVal, _ := constant.Uint64Val(obj.Val())
-					return b.intAttr(int64(constVal))
+					k, _ := constant.Float64Val(constant.ToFloat(val))
+					return mlir.NewFloatAttr(b.ctx, b.f64, k), !math.IsInf(k, 0), false
+				case types.Int, types.Int8, types.Int16, types.Int32, types.Int64:
+					constVal, _ := constant.Int64Val(constant.ToInt(val))
+					return b.intAttr(constVal), true, false
+				case types.UntypedInt, types.UntypedRune:
+					ival := constant.ToInt(val)
+					if constVal, exact := constant.Int64Val(ival); exact {
+						return b.intAttr(constVal), true, false
+					}
+					if uVal, exact := constant.Uint64Val(ival); exact {
+						return b.intAttr(int64(uVal)), true, true
+					}
+					return b.intAttr(0), false, false
+				case types.Uint, types.Uint8, types.Uint16, types.Uint32, types.Uint64, types.Uintptr, types.UnsafePointer:
+					constVal, exact := constant.Uint64Val(constant.ToInt(val))
+					return b.intAttr(int64(constVal)), exact || litType.Kind() != types.UnsafePointer, false
 				case types.String, types.UntypedString:
-					return b.strAttr(constant.StringVal(obj.Val()))
+					return b.strAttr(constant.StringVal(val)), true, false
 				default:
 					panic("unreachable: " + litType.String())
 				}
 			}
 
+			isUnsafePtrConst := isBasicKind(types.Unalias(constT).Underlying(), types.UnsafePointer)
+			usesLayout := b.constUsesLayout(obj)
+
+			emitSpecExpr := func(ctx context.Context) mlir.Value {
+				var result mlir.Value
+				if valueSpec.Values != nil {
+					result = b.emitExpr(ctx, valueSpec.Values[i])[0].AsValue()
+				} else if prevValues != nil && i < len(prevValues) {
+					iotaCtx := withIotaOverride(ctx, specIdx)
+					result = b.emitExpr(iotaCtx, prevValues[i])[0].AsValue()
+				} else {
+					constOp := goir.NewConstantOperation(b.ctx, b.intAttr(0), nil, T, location)
+					appendOperation(ctx, constOp)
+					result = resultOf(constOp).AsValue()
+				}
+				if !result.Type().Equal(T) {
+					var srcType types.Type
+					if goir.TypeIsUntyped(result.Type()) {
+						srcType = types.Typ[types.UntypedInt]
+					} else {
+						srcType = types.Unalias(constT).Underlying()
+					}
+					result = b.emitTypeConversion(ctx, result, srcType, constT, location)
+				}
+				return result
+			}
+
 			// Is this constant at the global scope?
 			if obj.Parent() == obj.Pkg().Scope() {
+				var attrVal mlir.AttributeLike
+				fitsDebug := true
+				isUnsignedUntyped := false
+				if !usesLayout {
+					attrVal, fitsDebug, isUnsignedUntyped = fromObj(obj)
+				}
+
 				// Generate the constant body.
 				body := mlir.NewBlock(nil, nil)
 				{ // Start constant body block.
@@ -90,40 +313,23 @@ func (b *Builder) emitConstantDecl(ctx context.Context, decl *ast.GenDecl) {
 					setCurrentBlock(ctx, body)
 
 					var result mlir.Value
-					if obj.Val() != nil && obj.Val().Kind() != constant.Unknown {
-						value := fromObj(obj)
-						constOp := goir.NewConstantOperation(b.ctx, value, nil, T, location)
+					if !usesLayout && isUnsafePtrConst && obj.Val() != nil && obj.Val().Kind() != constant.Unknown {
+						result = b.emitConstantValue(ctx, obj.Val(), constT, location)
+					} else if !usesLayout && attrVal != nil {
+						constOp := goir.NewConstantOperation(b.ctx, attrVal, nil, T, location)
 						appendOperation(ctx, constOp)
 						result = resultOf(constOp).AsValue()
-					} else if valueSpec.Values != nil {
-						result = b.emitExpr(ctx, valueSpec.Values[i])[0].AsValue()
-					} else if prevValues != nil && i < len(prevValues) {
-						// Carry forward the expression from the previous explicit spec.
-						// Temporarily rebind iota references to the current spec index.
-						info := currentInfo(ctx)
-						saved := rebindIota(info, prevValues[i], specIdx)
-						result = b.emitExpr(ctx, prevValues[i])[0].AsValue()
-						restoreIota(info, saved)
-					} else {
-						value := fromObj(obj)
-						constOp := goir.NewConstantOperation(b.ctx, value, nil, T, location)
-						appendOperation(ctx, constOp)
-						result = resultOf(constOp).AsValue()
-					}
-
-					// Ensure the result has the declared constant type.
-					// Go's type checker may collapse type conversions,
-					// but the MLIR value may still be untyped. Emit a proper
-					// type conversion so width mismatches produce
-					// itrunc/sext/zext ops.
-					if !result.Type().Equal(T) {
-						var srcType types.Type
-						if goir.TypeIsUntyped(result.Type()) {
-							srcType = types.Typ[types.UntypedInt]
-						} else {
-							srcType = types.Unalias(constT).Underlying()
+						if !result.Type().Equal(T) {
+							var srcType types.Type
+							if goir.TypeIsUntyped(result.Type()) {
+								srcType = types.Typ[types.UntypedInt]
+							} else {
+								srcType = types.Unalias(constT).Underlying()
+							}
+							result = b.emitTypeConversion(ctx, result, srcType, constT, location)
 						}
-						result = b.emitTypeConversion(ctx, result, srcType, constT, location)
+					} else {
+						result = emitSpecExpr(ctx)
 					}
 
 					// Create the yield operation.
@@ -131,10 +337,34 @@ func (b *Builder) emitConstantDecl(ctx context.Context, decl *ast.GenDecl) {
 					appendOperation(ctx, yieldOp)
 				} // End of constant body block.
 
+				declLoc := location
+				if file := b.config.Fset.File(obj.Pos()); file != nil {
+					if compileUnitAttr, ok := b.compileUnits[file]; ok {
+						declLoc = mlir.NewFusedLoc(b.ctx, []mlir.LocationLike{location}, compileUnitAttr)
+					}
+				}
+
 				// Emit a global constant that will be referred to later when used.
-				// NOTE: value is nil if the constant value was NOT a literal value.
-				constOp := goir.NewGlobalConstantOperation(b.ctx, nil, b.strAttr(symbolName), location)
+				// NOTE: attrVal is passed as value only when unsafe.Pointer body uses IntToPtrOp
+				// and was not derived from unsafe.Sizeof/Alignof/Offsetof.
+				var headerAttr mlir.AttributeLike
+				if !usesLayout && isUnsafePtrConst && fitsDebug {
+					headerAttr = attrVal
+				}
+				constOp := goir.NewGlobalConstantOperation(b.ctx, nil, b.strAttr(symbolName), declLoc)
 				goir.GlobalConstantOperationAddBody(constOp, body)
+				if headerAttr != nil {
+					constOp.SetAttributeByName("go.debug_value", headerAttr)
+				}
+				if obj.Exported() {
+					constOp.SetAttributeByName("go.exported", mlir.NewUnitAttr(b.ctx))
+				}
+				if isUnsignedUntyped {
+					constOp.SetAttributeByName("go.unsigned", mlir.NewUnitAttr(b.ctx))
+				}
+				if !fitsDebug {
+					constOp.SetAttributeByName("go.no_debug", mlir.NewUnitAttr(b.ctx))
+				}
 
 				appendOperation(ctx, constOp)
 
@@ -148,10 +378,68 @@ func (b *Builder) emitConstantDecl(ctx context.Context, decl *ast.GenDecl) {
 					T: T,
 					b: b,
 				})
-			} else {
-				value := fromObj(obj)
+			} else if usesLayout {
+				declBody := mlir.NewBlock(nil, nil)
+				{
+					bodyCtx := newContextWithCurrentBlock(ctx)
+					setCurrentBlock(bodyCtx, declBody)
+					res := emitSpecExpr(bodyCtx)
+					yieldOp := goir.NewYieldOperation(b.ctx, res, location)
+					appendOperation(bodyCtx, yieldOp)
+				}
+				declOp := goir.NewConstantDeclOperation(b.ctx, b.strAttr(obj.Name()), T, nil, location)
+				goir.ConstantDeclOperationAddBody(declOp, declBody)
+				appendOperation(ctx, declOp)
+
+				var capturedExpr ast.Expr
+				useIota := false
+				capturedSpecIdx := specIdx
+				if valueSpec.Values != nil {
+					capturedExpr = valueSpec.Values[i]
+				} else if prevValues != nil && i < len(prevValues) {
+					capturedExpr = prevValues[i]
+					useIota = true
+				}
+				capturedInfo := currentInfo(ctx)
+
 				b.setAddr(ctx, ident, ConstantValue{
 					Emitter: func(ctx context.Context, location mlir.LocationLike) (mlir.Value, types.Type) {
+						evalCtx := ctx
+						if capturedInfo != nil {
+							evalCtx = newContextWithInfo(evalCtx, capturedInfo)
+						}
+						if useIota {
+							evalCtx = withIotaOverride(evalCtx, capturedSpecIdx)
+						}
+						res := b.emitExpr(evalCtx, capturedExpr)[0].AsValue()
+						if !res.Type().Equal(T) {
+							var srcType types.Type
+							if goir.TypeIsUntyped(res.Type()) {
+								srcType = types.Typ[types.UntypedInt]
+							} else {
+								srcType = types.Unalias(constT).Underlying()
+							}
+							res = b.emitTypeConversion(evalCtx, res, srcType, constT, location)
+						}
+						return res, constT
+					},
+					T: T,
+					b: b,
+				})
+			} else {
+				value, fitsDebug, isUnsignedUntyped := fromObj(obj)
+				if fitsDebug && value != nil {
+					declOp := goir.NewConstantDeclOperation(b.ctx, b.strAttr(obj.Name()), T, value, location)
+					if isUnsignedUntyped {
+						declOp.SetAttributeByName("go.unsigned", mlir.NewUnitAttr(b.ctx))
+					}
+					appendOperation(ctx, declOp)
+				}
+				b.setAddr(ctx, ident, ConstantValue{
+					Emitter: func(ctx context.Context, location mlir.LocationLike) (mlir.Value, types.Type) {
+						if isUnsafePtrConst {
+							return b.emitConstantValue(ctx, obj.Val(), constT, location), constT
+						}
 						// Create a local constant.
 						constRefOp := goir.NewConstantOperation(b.ctx, value, nil, T, location)
 						appendOperation(ctx, constRefOp)

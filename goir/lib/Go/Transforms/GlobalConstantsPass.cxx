@@ -162,7 +162,7 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
           continue;
         }
 
-        bool isConstInit = isa<ZeroOp>(valDefOp);
+        bool isConstInit = isa<ZeroOp>(valDefOp) || isa<LiteralOp>(valDefOp);
         if (auto constOp = dyn_cast<ConstantOp>(valDefOp))
         {
           isConstInit =
@@ -222,72 +222,49 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
       }
     }
 
-    // Now all global constants can be removed.
+    // Collect debug metadata from package-level constant declarations before erasing them.
+    SmallVector<mlir::Attribute> scalarConstDebugExprs;
+    llvm::StringMap<SmallVector<mlir::Attribute>> stringConstDebugExprs;
     module.walk(
       [&](GlobalConstantOp op)
       {
-        if (const auto fusedLoc = op.getLoc()->findInstanceOf<mlir::FusedLoc>())
+        if (
+          const auto fusedLoc =
+            op.getLoc()->findInstanceOf<mlir::FusedLocWith<mlir::LLVM::DIGlobalVariableExpressionAttr>>())
         {
-          if (
-            const auto diGlobalExprAttr =
-              mlir::dyn_cast_or_null<mlir::LLVM::DIGlobalVariableExpressionAttr>(
-                fusedLoc.getMetadata()))
+          const auto diGlobalExprAttr = fusedLoc.getMetadata();
+          if (const auto strAttr = op->getAttrOfType<mlir::StringAttr>("go.const_string_value"))
           {
-            mlir::OpBuilder::InsertionGuard guard(builder);
-            builder.setInsertionPointToStart(module.getBody());
-
-            mlir::Type elementT;
-
-            if (op.getValue())
-            {
-              elementT = mlir::TypeSwitch<mlir::Attribute, mlir::Type>(*op.getValue())
-                           .Case([&](const mlir::go::ComplexNumberAttr attr)
-                                 { return mlir::ComplexType::get(attr.getImag().getType()); })
-                           .Case([&](const mlir::FloatAttr attr) { return attr.getType(); })
-                           .Case(
-                             [&](const mlir::IntegerAttr attr) -> mlir::Type
-                             {
-                               if (mlir::cast<mlir::IntegerType>(attr.getType()).getWidth() == 1)
-                               {
-                                 return mlir::go::BooleanType::get(&getContext());
-                               }
-                               return mlir::go::IntegerType::get(
-                                 &getContext(), mlir::go::IntegerType::Signed);
-                             })
-                           .Case([&](const mlir::StringAttr)
-                                 { return mlir::go::StringType::get(&getContext()); });
-            }
-
-            if (elementT)
-            {
-              auto resultType = converter.convertType(elementT);
-
-              auto globalOp = mlir::LLVM::GlobalOp::create(builder, 
-                op.getLoc(),
-                resultType,
-                true,
-                mlir::LLVM::Linkage::Internal,
-                op.getSymName(),
-                Attribute());
-
-              globalOp.setDbgExprsAttr(
-                mlir::ArrayAttr::get(
-                  module->getContext(), SmallVector<mlir::Attribute>{ diGlobalExprAttr }));
-
-              {
-                mlir::OpBuilder::InsertionGuard initGuard(builder);
-                auto initBlock = builder.createBlock(&globalOp.getInitializerRegion());
-                builder.setInsertionPointToStart(initBlock);
-                mlir::Value undefValue =
-                  mlir::LLVM::UndefOp::create(builder, op.getLoc(), resultType);
-                mlir::LLVM::ReturnOp::create(builder, op.getLoc(), undefValue);
-              }
-            }
+            stringConstDebugExprs[strAttr.getValue()].push_back(diGlobalExprAttr);
+          }
+          else
+          {
+            scalarConstDebugExprs.push_back(diGlobalExprAttr);
           }
         }
-
         op.erase();
       });
+
+    if (!scalarConstDebugExprs.empty() && !module.lookupSymbol("__go_debug_constants"))
+    {
+      mlir::OpBuilder::InsertionGuard guard(builder);
+      builder.setInsertionPointToStart(&module.getBodyRegion().front());
+      mlir::LLVM::GlobalOp::create(
+        builder,
+        module.getLoc(),
+        builder.getI8Type(),
+        /*isConstant=*/true,
+        mlir::LLVM::Linkage::External,
+        "__go_debug_constants",
+        Attribute(),
+        /*alignment=*/0,
+        /*addrSpace=*/0,
+        /*dsoLocal=*/false,
+        /*thread_local_=*/false,
+        /*comdat=*/mlir::SymbolRefAttr(),
+        /*attrs=*/llvm::ArrayRef<mlir::NamedAttribute>(),
+        /*dbgExprs=*/scalarConstDebugExprs);
+    }
 
     // Collect the values that globals will be created from.
     llvm::StringMap<mlir::Location> globalStringMap;
@@ -333,6 +310,11 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
         mlir::LLVM::GlobalOp globalGoStrOp;
         globalGoStrOp = mlir::LLVM::GlobalOp::create(builder, 
           loc, _stringType, true, mlir::LLVM::Linkage::External, name, Attribute(), 0);
+        if (const auto dbgIt = stringConstDebugExprs.find(str); dbgIt != stringConstDebugExprs.end())
+        {
+          globalGoStrOp.setDbgExprsAttr(
+            mlir::ArrayAttr::get(&getContext(), dbgIt->second));
+        }
 
         // Init block
         {

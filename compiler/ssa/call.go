@@ -443,7 +443,7 @@ func (b *Builder) emitCallExpr(ctx context.Context, expr *ast.CallExpr) []mlir.V
 		// A constant operand converted to a type parameter (T(0) with T
 		// ~float64) is not a constant expression: emit the constant directly
 		// in the concrete destination type.
-		if argTV := info.Types[expr.Args[0]]; argTV.Value != nil {
+		if argTV := info.Types[expr.Args[0]]; argTV.Value != nil && !b.exprUsesLayoutConst(info, expr.Args[0]) {
 			concreteDest := destType
 			if typeMap := currentTypeMap(ctx); typeMap != nil && containsTypeParam(concreteDest) {
 				concreteDest = resolveTypeInTypeMap(concreteDest, typeMap)

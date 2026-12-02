@@ -90,17 +90,26 @@ struct ValueNormalizationPass : public BaseT
     // Set up the rewriter so the operations can be replaced.
     mlir::IRRewriter rewriter(&this->getContext());
 
-    // Inline global constant references before inferring untyped types.
-    parentOp->walk(
-      [&](mlir::go::ConstantOp constantRefOp)
+    // Inline global constant references (including transitive chains) before inferring untyped types.
+    for (unsigned depth = 0; depth < 64; ++depth)
+    {
+      mlir::SmallVector<mlir::go::ConstantOp> refOps;
+      parentOp->walk(
+        [&](mlir::go::ConstantOp constantRefOp)
+        {
+          if (constantRefOp.getSymRef())
+          {
+            refOps.push_back(constantRefOp);
+          }
+        });
+      if (refOps.empty())
+      {
+        break;
+      }
+
+      for (mlir::go::ConstantOp constantRefOp : refOps)
       {
         const auto loc = constantRefOp->getLoc();
-        if (!constantRefOp.getSymRef())
-        {
-          // Skip constants that don't have any symbol reference.
-          return mlir::WalkResult::skip();
-        }
-
         auto gcIt = symIndex->globalConstants.find(*constantRefOp.getSymRef());
         auto globalConstantOp =
           gcIt != symIndex->globalConstants.end() ? gcIt->second : mlir::go::GlobalConstantOp();
@@ -109,26 +118,21 @@ struct ValueNormalizationPass : public BaseT
           constantRefOp->emitOpError()
             << "no global constant found with symbol \"" << *constantRefOp.getSymRef() << "\"";
           this->signalPassFailure();
-          return mlir::WalkResult::interrupt();
+          return;
         }
 
         mlir::Value replacementValue;
 
         if (globalConstantOp.getValue())
         {
-          // The global constant has a direct value attribute. Create a new
-          // constant operation with that value at the reference site.
           rewriter.setInsertionPoint(constantRefOp);
-          auto newConstOp = mlir::go::ConstantOp::create(rewriter, 
-            loc, constantRefOp.getType(), *globalConstantOp.getValue(), mlir::StringAttr());
+          auto newConstOp = mlir::go::ConstantOp::create(
+            rewriter, loc, constantRefOp.getType(), *globalConstantOp.getValue(), mlir::StringAttr());
           replacementValue = newConstOp.getResult();
         }
         else
         {
-          // The global constant has a body region. Inline it at the reference
-          // site.
           auto& constantRegion = globalConstantOp.getBody();
-
           mlir::IRMapping mapping;
 
           rewriter.setInsertionPoint(constantRefOp);
@@ -143,21 +147,24 @@ struct ValueNormalizationPass : public BaseT
             const auto newOp = rewriter.clone(op, mapping);
             newOp->setLoc(loc);
           }
+          if (replacementValue && replacementValue.getType() != constantRefOp.getType())
+          {
+            replacementValue =
+              mlir::go::BitcastOp::create(rewriter, loc, constantRefOp.getType(), replacementValue)
+                .getResult();
+          }
         }
 
         if (!replacementValue)
         {
           globalConstantOp->emitOpError() << "global does not yield a value";
           this->signalPassFailure();
-          return mlir::WalkResult::interrupt();
+          return;
         }
 
-        // Replace the original constant with the resolved value.
         rewriter.replaceOp(constantRefOp, replacementValue);
-
-        // Continue...
-        return mlir::WalkResult::advance();
-      });
+      }
+    }
 
     // Visit all operations in the function in reverse order.
     mlir::DenseSet<mlir::Operation*> erasureSet;

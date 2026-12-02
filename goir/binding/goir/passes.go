@@ -18,6 +18,14 @@ func NewAttachDebugInfoToAllocaPass() mlir.Pass {
 	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoAttachDebugInfoToAllocaPass().ptr))
 }
 
+func NewAttachDebugInfoToConstantPass() mlir.Pass {
+	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoAttachDebugInfoToConstantPass().ptr))
+}
+
+func NewAttachDebugInfoToLocalConstantPass() mlir.Pass {
+	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoAttachDebugInfoToLocalConstantPass().ptr))
+}
+
 func NewAttachDebugInfoToFuncPass() mlir.Pass {
 	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoAttachDebugInfoToFuncPass().ptr))
 }

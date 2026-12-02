@@ -361,6 +361,14 @@ func GlobalConstantOperationAddBody(op mlir.Operation, body mlir.Block) {
 	C.mlirGoGlobalConstantOperationAddBody(unwrapOperation(op), unwrapBlock(body))
 }
 
+func NewConstantDeclOperation(ctx mlir.Context, name mlir.AttributeLike, constType mlir.TypeLike, value mlir.AttributeLike, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateConstantDeclOperation(unwrapContext(ctx), unwrapAttribute(name), unwrapType(constType), unwrapAttribute(value), unwrapLocation(location)))
+}
+
+func ConstantDeclOperationAddBody(op mlir.Operation, body mlir.Block) {
+	C.mlirGoConstantDeclOperationAddBody(unwrapOperation(op), unwrapBlock(body))
+}
+
 //===----------------------------------------------------------------------===//
 // Casting Operations
 //===----------------------------------------------------------------------===//

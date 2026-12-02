@@ -11,6 +11,22 @@ def AttachDebugInfoToAllocaPass : Pass<"attach-debug-info-to-alloca-pass", "::ml
     let dependentDialects = ["mlir::go::GoDialect", "mlir::LLVM::LLVMDialect"];
 }
 
+def AttachDebugInfoToConstantPass : Pass<"attach-debug-info-to-constant-pass", "::mlir::ModuleOp"> {
+    let summary = "Generates debug information describing package-level constants.";
+    let description = [{
+        Generates debug information describing package-level constant declarations.
+    }];
+    let dependentDialects = ["mlir::go::GoDialect", "mlir::LLVM::LLVMDialect"];
+}
+
+def AttachDebugInfoToLocalConstantPass : Pass<"attach-debug-info-to-local-constant-pass", "::mlir::go::ConstantDeclOp"> {
+    let summary = "Generates debug information describing function-local constants.";
+    let description = [{
+        Generates debug information describing function-local constant declarations.
+    }];
+    let dependentDialects = ["mlir::go::GoDialect", "mlir::LLVM::LLVMDialect"];
+}
+
 def AttachDebugInfoToFuncPass : Pass<"attach-debug-info-to-func-pass", "::mlir::go::FuncOp"> {
     let summary = "Generates debug information describing functions.";
     let description = [{

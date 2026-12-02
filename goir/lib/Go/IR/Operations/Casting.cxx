@@ -1,3 +1,4 @@
+#include <llvm/ADT/APSInt.h>
 #include <llvm/ADT/StringSwitch.h>
 #include <llvm/ADT/TypeSwitch.h>
 
@@ -44,7 +45,7 @@ OpFoldResult BitcastOp::fold(FoldAdaptor adaptor)
   // the replacement ConstantOp.
   if (const auto intAttr = mlir::dyn_cast<mlir::IntegerAttr>(srcAttr))
   {
-    const auto resultType = mlir::dyn_cast<mlir::go::IntegerType>(getType());
+    const auto resultType = mlir::go::dyn_cast<mlir::go::IntegerType>(getType());
     if (!resultType)
     {
       return srcAttr; // noninteger result, pass through as before
@@ -102,56 +103,219 @@ OpFoldResult BitcastOp::fold(FoldAdaptor adaptor)
   return { srcType };
 }
 
+static std::optional<size_t> getTargetIntBitWidth(mlir::Operation* op, mlir::Type type)
+{
+  if (const auto resultType = mlir::go::dyn_cast<mlir::go::IntegerType>(type))
+  {
+    if (const auto width = resultType.getWidth(); width.has_value())
+    {
+      return *width;
+    }
+    if (!op->getParentOp())
+    {
+      return std::nullopt;
+    }
+    const auto dataLayout = mlir::DataLayout::closest(op);
+    return dataLayout.getTypeSizeInBits(resultType);
+  }
+  if (mlir::isa<mlir::go::UntypedType>(mlir::go::baseType(type)))
+  {
+    return size_t{ 64 };
+  }
+  return std::nullopt;
+}
+
+static mlir::Attribute getOperandOrFoldAttr(mlir::Value val, mlir::Attribute adaptorAttr)
+{
+  if (adaptorAttr)
+  {
+    return adaptorAttr;
+  }
+  mlir::SmallVector<mlir::OpFoldResult, 4> results;
+  if (auto definingOp = val.getDefiningOp();
+      definingOp && succeeded(definingOp->fold(results)) && !results.empty())
+  {
+    return mlir::dyn_cast<mlir::Attribute>(results.front());
+  }
+  return {};
+}
+
 OpFoldResult IntTruncateOp::fold(FoldAdaptor adaptor)
 {
-  // Try to get the source attribute directly or by folding.
-  mlir::Attribute srcAttr = adaptor.getValue();
-  if (!srcAttr)
+  const auto intAttr =
+    mlir::dyn_cast_or_null<mlir::IntegerAttr>(getOperandOrFoldAttr(getValue(), adaptor.getValue()));
+  if (!intAttr)
   {
-    mlir::SmallVector<OpFoldResult, 4> results;
-    if (auto definingOp = getValue().getDefiningOp();
-        definingOp && succeeded(definingOp->fold(results)) && !results.empty())
-      srcAttr = mlir::dyn_cast<mlir::Attribute>(results.front());
+    return {};
   }
-
-  if (auto intAttr = mlir::dyn_cast_or_null<mlir::IntegerAttr>(srcAttr))
-    return intAttr;
-
-  return {};
+  if (const auto targetWidth = getTargetIntBitWidth(this->getOperation(), getType()))
+  {
+    auto apVal = intAttr.getValue().zextOrTrunc(*targetWidth);
+    return mlir::IntegerAttr::get(mlir::IntegerType::get(this->getContext(), *targetWidth), apVal);
+  }
+  return intAttr;
 }
 
 OpFoldResult SignedExtendOp::fold(FoldAdaptor adaptor)
 {
-  mlir::Attribute srcAttr = adaptor.getValue();
-  if (!srcAttr)
+  const auto intAttr =
+    mlir::dyn_cast_or_null<mlir::IntegerAttr>(getOperandOrFoldAttr(getValue(), adaptor.getValue()));
+  if (!intAttr)
   {
-    mlir::SmallVector<OpFoldResult, 4> results;
-    if (auto definingOp = getValue().getDefiningOp();
-        definingOp && succeeded(definingOp->fold(results)) && !results.empty())
-      srcAttr = mlir::dyn_cast<mlir::Attribute>(results.front());
+    return {};
   }
-
-  if (auto intAttr = mlir::dyn_cast_or_null<mlir::IntegerAttr>(srcAttr))
-    return intAttr;
-
-  return {};
+  if (const auto targetWidth = getTargetIntBitWidth(this->getOperation(), getType()))
+  {
+    auto srcVal = intAttr.getValue();
+    if (const auto srcWidth = getTargetIntBitWidth(this->getOperation(), getValue().getType());
+        srcWidth && srcVal.getBitWidth() != *srcWidth)
+    {
+      srcVal = srcVal.sextOrTrunc(*srcWidth);
+    }
+    auto apVal = srcVal.sextOrTrunc(*targetWidth);
+    return mlir::IntegerAttr::get(mlir::IntegerType::get(this->getContext(), *targetWidth), apVal);
+  }
+  return intAttr;
 }
 
 OpFoldResult ZeroExtendOp::fold(FoldAdaptor adaptor)
 {
-  mlir::Attribute srcAttr = adaptor.getValue();
-  if (!srcAttr)
+  const auto intAttr =
+    mlir::dyn_cast_or_null<mlir::IntegerAttr>(getOperandOrFoldAttr(getValue(), adaptor.getValue()));
+  if (!intAttr)
   {
-    mlir::SmallVector<OpFoldResult, 4> results;
-    if (auto definingOp = getValue().getDefiningOp();
-        definingOp && succeeded(definingOp->fold(results)) && !results.empty())
-      srcAttr = mlir::dyn_cast<mlir::Attribute>(results.front());
+    return {};
   }
+  if (const auto targetWidth = getTargetIntBitWidth(this->getOperation(), getType()))
+  {
+    auto srcVal = intAttr.getValue();
+    if (const auto srcWidth = getTargetIntBitWidth(this->getOperation(), getValue().getType());
+        srcWidth && srcVal.getBitWidth() != *srcWidth)
+    {
+      srcVal = srcVal.zextOrTrunc(*srcWidth);
+    }
+    auto apVal = srcVal.zextOrTrunc(*targetWidth);
+    return mlir::IntegerAttr::get(mlir::IntegerType::get(this->getContext(), *targetWidth), apVal);
+  }
+  return intAttr;
+}
 
-  if (auto intAttr = mlir::dyn_cast_or_null<mlir::IntegerAttr>(srcAttr))
-    return intAttr;
+static mlir::FloatType resolveTargetFloatType(mlir::MLIRContext* ctx, mlir::Type type)
+{
+  mlir::Type base = mlir::go::baseType(type);
+  if (const auto untypedT = mlir::dyn_cast<mlir::go::UntypedType>(base))
+  {
+    base = untypedT.getDefaultType();
+  }
+  return mlir::dyn_cast<mlir::FloatType>(base);
+}
 
-  return {};
+OpFoldResult FloatTruncateOp::fold(FoldAdaptor adaptor)
+{
+  const auto floatAttr =
+    mlir::dyn_cast_or_null<mlir::FloatAttr>(getOperandOrFoldAttr(getValue(), adaptor.getValue()));
+  const auto targetFloatT = resolveTargetFloatType(this->getContext(), getType());
+  if (!floatAttr || !targetFloatT)
+  {
+    return {};
+  }
+  llvm::APFloat apf = floatAttr.getValue();
+  bool losesInfo = false;
+  apf.convert(targetFloatT.getFloatSemantics(), llvm::APFloat::rmNearestTiesToEven, &losesInfo);
+  return mlir::FloatAttr::get(targetFloatT, apf);
+}
+
+OpFoldResult FloatExtendOp::fold(FoldAdaptor adaptor)
+{
+  const auto floatAttr =
+    mlir::dyn_cast_or_null<mlir::FloatAttr>(getOperandOrFoldAttr(getValue(), adaptor.getValue()));
+  const auto targetFloatT = resolveTargetFloatType(this->getContext(), getType());
+  if (!floatAttr || !targetFloatT)
+  {
+    return {};
+  }
+  llvm::APFloat apf = floatAttr.getValue();
+  bool losesInfo = false;
+  apf.convert(targetFloatT.getFloatSemantics(), llvm::APFloat::rmNearestTiesToEven, &losesInfo);
+  return mlir::FloatAttr::get(targetFloatT, apf);
+}
+
+OpFoldResult UnsignedIntToFloatOp::fold(FoldAdaptor adaptor)
+{
+  const auto intAttr =
+    mlir::dyn_cast_or_null<mlir::IntegerAttr>(getOperandOrFoldAttr(getValue(), adaptor.getValue()));
+  const auto targetFloatT = resolveTargetFloatType(this->getContext(), getType());
+  if (!intAttr || !targetFloatT)
+  {
+    return {};
+  }
+  auto srcVal = intAttr.getValue();
+  if (const auto srcWidth = getTargetIntBitWidth(this->getOperation(), getValue().getType());
+      srcWidth && srcVal.getBitWidth() != *srcWidth)
+  {
+    srcVal = srcVal.zextOrTrunc(*srcWidth);
+  }
+  llvm::APFloat apf(targetFloatT.getFloatSemantics());
+  apf.convertFromAPInt(srcVal, /*IsSigned=*/false, llvm::APFloat::rmNearestTiesToEven);
+  return mlir::FloatAttr::get(targetFloatT, apf);
+}
+
+OpFoldResult SignedIntToFloatOp::fold(FoldAdaptor adaptor)
+{
+  const auto intAttr =
+    mlir::dyn_cast_or_null<mlir::IntegerAttr>(getOperandOrFoldAttr(getValue(), adaptor.getValue()));
+  const auto targetFloatT = resolveTargetFloatType(this->getContext(), getType());
+  if (!intAttr || !targetFloatT)
+  {
+    return {};
+  }
+  auto srcVal = intAttr.getValue();
+  if (const auto srcWidth = getTargetIntBitWidth(this->getOperation(), getValue().getType());
+      srcWidth && srcVal.getBitWidth() != *srcWidth)
+  {
+    srcVal = srcVal.sextOrTrunc(*srcWidth);
+  }
+  llvm::APFloat apf(targetFloatT.getFloatSemantics());
+  apf.convertFromAPInt(srcVal, /*IsSigned=*/true, llvm::APFloat::rmNearestTiesToEven);
+  return mlir::FloatAttr::get(targetFloatT, apf);
+}
+
+OpFoldResult FloatToUnsignedIntOp::fold(FoldAdaptor adaptor)
+{
+  const auto floatAttr =
+    mlir::dyn_cast_or_null<mlir::FloatAttr>(getOperandOrFoldAttr(getValue(), adaptor.getValue()));
+  const auto targetWidth = getTargetIntBitWidth(this->getOperation(), getType());
+  if (!floatAttr || !targetWidth)
+  {
+    return {};
+  }
+  llvm::APSInt res(static_cast<uint32_t>(*targetWidth), /*isUnsigned=*/true);
+  bool isExact = false;
+  if (floatAttr.getValue().convertToInteger(res, llvm::APFloat::rmTowardZero, &isExact) &
+      llvm::APFloat::opInvalidOp)
+  {
+    return {};
+  }
+  return mlir::IntegerAttr::get(mlir::IntegerType::get(this->getContext(), *targetWidth), res);
+}
+
+OpFoldResult FloatToSignedIntOp::fold(FoldAdaptor adaptor)
+{
+  const auto floatAttr =
+    mlir::dyn_cast_or_null<mlir::FloatAttr>(getOperandOrFoldAttr(getValue(), adaptor.getValue()));
+  const auto targetWidth = getTargetIntBitWidth(this->getOperation(), getType());
+  if (!floatAttr || !targetWidth)
+  {
+    return {};
+  }
+  llvm::APSInt res(static_cast<uint32_t>(*targetWidth), /*isUnsigned=*/false);
+  bool isExact = false;
+  if (floatAttr.getValue().convertToInteger(res, llvm::APFloat::rmTowardZero, &isExact) &
+      llvm::APFloat::opInvalidOp)
+  {
+    return {};
+  }
+  return mlir::IntegerAttr::get(mlir::IntegerType::get(this->getContext(), *targetWidth), res);
 }
 
 ::mlir::LogicalResult BitcastOp::verify()

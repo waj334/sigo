@@ -303,6 +303,8 @@ mlirGoOptimizeModule(MlirModule module, MlirStringRef name, MlirStringRef output
     nestedPM.addPass(mlir::go::createFuncPass());
     nestedPM.addPass(mlir::go::createAttachDebugInfoToFuncPass());
     nestedPM.addNestedPass<mlir::go::AllocaOp>(mlir::go::createAttachDebugInfoToAllocaPass());
+    nestedPM.addNestedPass<mlir::go::ConstantDeclOp>(
+      mlir::go::createAttachDebugInfoToLocalConstantPass());
   }
 
   {
@@ -316,6 +318,7 @@ mlirGoOptimizeModule(MlirModule module, MlirStringRef name, MlirStringRef output
   // ─────────────────────────────────────────────
   pm.addPass(mlir::go::createPreprocessingPass());
   pm.addPass(mlir::go::createCallPass());
+  pm.addPass(mlir::go::createAttachDebugInfoToConstantPass());
 
   // ─────────────────────────────────────────────
   // Phase 2: debug Passes

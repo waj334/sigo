@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"os"
@@ -465,7 +466,7 @@ func (b *Builder) emitBinaryExpression(ctx context.Context, expr *ast.BinaryExpr
 		info := currentInfo(ctx)
 		var X mlir.ValueLike
 		if isUntyped(lhsT) && !isUntyped(exprT) {
-			if tv, ok := info.Types[expr.X]; ok && tv.Value != nil {
+			if tv, ok := info.Types[expr.X]; ok && tv.Value != nil && !b.exprUsesLayoutConst(info, expr.X) {
 				X = b.emitConstantValue(ctx, tv.Value, exprT, location)
 				lhsT = exprT
 			}
@@ -476,7 +477,7 @@ func (b *Builder) emitBinaryExpression(ctx context.Context, expr *ast.BinaryExpr
 
 		var Y mlir.ValueLike
 		if isUntyped(rhsT) {
-			if tv, ok := info.Types[expr.Y]; ok && tv.Value != nil {
+			if tv, ok := info.Types[expr.Y]; ok && tv.Value != nil && !b.exprUsesLayoutConst(info, expr.Y) {
 				// Per Go spec, an untyped constant shift count is representable as uint.
 				Y = b.emitConstantValue(ctx, tv.Value, types.Typ[types.Uint], location)
 				rhsT = types.Typ[types.Uint]
@@ -721,13 +722,17 @@ func (b *Builder) emitExpr(ctx context.Context, expr ast.Expr) []mlir.ValueLike 
 	// Expressions the type checker folded to a constant (e.g. 1 << 3,
 	// "a" == "b", complex(1, 2), -1.0) are emitted from that value with
 	// their final type rather than re-evaluated from untyped operands.
-	if tv, ok := currentInfo(ctx).Types[expr]; ok && tv.Value != nil {
-		if _, isBasic := baseType(tv.Type).(*types.Basic); isBasic {
-			switch expr.(type) {
-			case *ast.BasicLit, *ast.Ident:
-				// Handled below, preserving their existing lowering.
-			default:
-				return []mlir.ValueLike{b.emitConstantValue(ctx, tv.Value, tv.Type, b.location(ctx, expr.Pos()))}
+	if info := currentInfo(ctx); info != nil {
+		if tv, ok := info.Types[expr]; ok && tv.Value != nil {
+			if _, isBasic := baseType(tv.Type).(*types.Basic); isBasic {
+				switch expr.(type) {
+				case *ast.BasicLit, *ast.Ident:
+					// Handled below, preserving their existing lowering.
+				default:
+					if !b.exprUsesLayoutConst(info, expr) {
+						return []mlir.ValueLike{b.emitConstantValue(ctx, tv.Value, tv.Type, b.location(ctx, expr.Pos()))}
+					}
+				}
 			}
 		}
 	}
@@ -844,23 +849,36 @@ func (b *Builder) emitIdent(ctx context.Context, expr *ast.Ident) []mlir.ValueLi
 	switch obj := obj.(type) {
 	case *types.Const:
 		T := obj.Type()
+		if obj.Parent() == types.Universe && expr.Name == "iota" {
+			if specIdx, ok := currentIotaOverride(ctx); ok {
+				if info := currentInfo(ctx); info != nil {
+					if tv, hasTV := info.Types[expr]; hasTV && tv.Type != nil {
+						T = tv.Type
+					}
+				}
+				return b.values(b.emitConstantValue(ctx, constant.MakeInt64(int64(specIdx)), T, location))
+			}
+		}
 		if obj.Parent() != types.Universe && obj.Parent() == obj.Pkg().Scope() {
 			// For untyped package-level constants used in a typed context, emit
 			// the constant value directly at the contextual type rather than
-			// referencing the global symbol. Without this, emitBinaryExpression
-			// sees lhsT as the typed contextual type (e.g. uint64) but the
-			// emitted value still carries the untyped MLIR type, causing a
-			// type mismatch in the arithmetic op (e.g. go.muli with float operand).
+			// referencing the global symbol — unless the constant depends on
+			// unsafe.Sizeof/Alignof/Offsetof, in which case go/types' folded
+			// obj.Val() may disagree with SiGo's target/runtime layout.
+			targetT := T
 			if isUntyped(T) {
 				info := currentInfo(ctx)
 				if tv, ok := info.Types[expr]; ok && tv.Type != nil && !isUntyped(tv.Type) {
-					val := b.emitConstantValue(ctx, obj.Val(), tv.Type, location)
-					return b.values(val)
+					if !b.constUsesLayout(obj) {
+						val := b.emitConstantValue(ctx, obj.Val(), tv.Type, location)
+						return b.values(val)
+					}
+					targetT = tv.Type
 				}
 			}
 			// Create a reference to the global constant.
 			symbolName := qualifiedName(obj.Name(), obj.Pkg())
-			constRefOp := goir.NewConstantOperation(b.ctx, nil, b.strAttr(symbolName), b.GetType(ctx, T), location)
+			constRefOp := goir.NewConstantOperation(b.ctx, nil, b.strAttr(symbolName), b.GetStoredType(ctx, targetT), location)
 			appendOperation(ctx, constRefOp)
 			return resultsOf(constRefOp)
 		} else {
@@ -871,6 +889,14 @@ func (b *Builder) emitIdent(ctx context.Context, expr *ast.Ident) []mlir.ValueLi
 			info := currentInfo(ctx)
 			if tv, ok := info.Types[expr]; ok && tv.Type != nil {
 				T = tv.Type
+			}
+			if b.constUsesLayout(obj) {
+				val := b.valueOf(ctx, expr).Load(ctx, location)
+				targetStored := b.GetStoredType(ctx, T)
+				if !val.Type().Equal(targetStored) {
+					val = b.emitTypeConversion(ctx, val, obj.Type(), T, location)
+				}
+				return b.values(val)
 			}
 			val := b.emitConstantValue(ctx, obj.Val(), T, location)
 			return b.values(val)
@@ -1339,6 +1365,21 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 			}
 			symbol := b.resolveSymbol(qualifiedFuncName(obj))
 			return b.values(b.emitFuncReferenceValue(ctx, symbol, obj.Signature(), location))
+		case *types.Const:
+			T := obj.Type()
+			if tv, ok := info.Types[expr]; ok && tv.Type != nil {
+				T = tv.Type
+			}
+			if !b.constUsesLayout(obj) {
+				return b.values(b.emitConstantValue(ctx, obj.Val(), T, location))
+			}
+			value := b.valueOf(ctx, expr.Sel)
+			val := value.Load(ctx, location)
+			targetStored := b.GetStoredType(ctx, T)
+			if !val.Type().Equal(targetStored) {
+				val = b.emitTypeConversion(ctx, val, obj.Type(), T, location)
+			}
+			return b.values(val)
 		default:
 			value := b.valueOf(ctx, expr.Sel)
 			return b.values(value.Load(ctx, location))
@@ -1669,7 +1710,12 @@ func (b *Builder) emitSelectAddr(ctx context.Context, expr *ast.SelectorExpr) ml
 	// TODO: valueOf could probably handle all cases here, thus eliminating the nil check below.
 	if obj, ok := info.Uses[expr.Sel]; ok {
 		if constObj, ok := obj.(*types.Const); ok {
-			val := b.emitConstantValue(ctx, constObj.Val(), constObj.Type(), location)
+			var val mlir.Value
+			if b.constUsesLayout(constObj) {
+				val = b.valueOf(ctx, expr.Sel).Load(ctx, location)
+			} else {
+				val = b.emitConstantValue(ctx, constObj.Val(), constObj.Type(), location)
+			}
 			basePtr = b.makeCopyOf(ctx, val, constObj.Type(), location)
 		}
 	}

@@ -26,7 +26,6 @@ include "Go/IR/Operations/Map.td"
 include "Go/IR/Operations/Memory.td"
 include "Go/IR/Operations/Slice.td"
 include "Go/IR/Operations/String.td"
-include "Go/IR/Operations/Aggregate.td"
 include "Go/IR/Operations/UnaryOps.td"
 include "Go/IR/Operations/Value.td"
 

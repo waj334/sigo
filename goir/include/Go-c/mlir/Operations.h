@@ -465,6 +465,15 @@ extern "C"
 
   void mlirGoGlobalConstantOperationAddBody(const MlirOperation op, const MlirBlock body);
 
+  MlirOperation mlirGoCreateConstantDeclOperation(
+    const MlirContext context,
+    const MlirAttribute name,
+    const MlirType constType,
+    const MlirAttribute value,
+    const MlirLocation location);
+
+  void mlirGoConstantDeclOperationAddBody(const MlirOperation op, const MlirBlock body);
+
   //===----------------------------------------------------------------------===//
   // Casting Operations
   //===----------------------------------------------------------------------===//

@@ -164,6 +164,7 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<AddressOfOp>();
     target.addLegalOp<AddStrOp>();
     target.addLegalOp<AllocaOp>();
+    target.addLegalOp<ConstantDeclOp>();
     target.addLegalOp<AtomicAddIOp>();
     target.addLegalOp<AtomicCompareAndSwapIOp>();
     target.addLegalOp<AtomicSwapIOp>();

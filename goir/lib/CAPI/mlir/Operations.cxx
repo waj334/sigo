@@ -953,6 +953,37 @@ void mlirGoGlobalConstantOperationAddBody(const MlirOperation op, const MlirBloc
   _op.getBody().push_back(_body);
 }
 
+MlirOperation mlirGoCreateConstantDeclOperation(
+  const MlirContext context,
+  const MlirAttribute name,
+  const MlirType constType,
+  const MlirAttribute value,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _name = mlir::cast<mlir::StringAttr>(unwrap(name));
+  const auto _constType = mlir::TypeAttr::get(unwrap(constType));
+  const auto _location = unwrap(location);
+
+  mlir::Attribute _value;
+  if (!mlirAttributeIsNull(value))
+  {
+    _value = unwrap(value);
+  }
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op =
+    ::mlir::go::ConstantDeclOp::create(builder, _location, _name, _constType, _value);
+  return wrap(op);
+}
+
+void mlirGoConstantDeclOperationAddBody(const MlirOperation op, const MlirBlock body)
+{
+  auto _op = mlir::cast<mlir::go::ConstantDeclOp>(unwrap(op));
+  const auto _body = unwrap(body);
+  _op.getBody().push_back(_body);
+}
+
 //===----------------------------------------------------------------------===//
 // Casting Operations
 //===----------------------------------------------------------------------===//

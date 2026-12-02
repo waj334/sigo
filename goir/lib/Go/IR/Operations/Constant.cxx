@@ -18,7 +18,7 @@ OpFoldResult ConstantOp::fold(FoldAdaptor adaptor)
     {
       return attr;
     }
-    const auto resultType = mlir::dyn_cast<mlir::go::IntegerType>(getType());
+    const auto resultType = mlir::go::dyn_cast<mlir::go::IntegerType>(getType());
     if (!resultType)
     {
       return attr;

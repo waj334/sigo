@@ -80,12 +80,8 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 	offset := 0
 	switch name {
 	case "unsafe.Sizeof", "unsafe.Alignof", "unsafe.Offsetof":
-		var sizes types.Sizes = b.config.Sizes
-		if sizes == nil {
-			sizes = &types.StdSizes{WordSize: 8, MaxAlign: 8}
-		}
-		var resolveForSize func(t types.Type) types.Type
-		resolveForSize = func(t types.Type) types.Type {
+		resT := b.GetStoredType(ctx, b.typeOf(ctx, expr))
+		resolveArgType := func(t types.Type) types.Type {
 			t = resolveType(ctx, t)
 			if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(t) {
 				t = resolveTypeInTypeMap(t, tm)
@@ -93,65 +89,56 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 			if isUntyped(t) {
 				t = types.Default(t)
 			}
-			switch u := types.Unalias(t).(type) {
-			case *types.Named:
-				if containsTypeParam(u.Underlying()) {
-					return resolveForSize(u.Underlying())
-				}
-				return u
-			case *types.Array:
-				elem := resolveForSize(u.Elem())
-				if elem != u.Elem() {
-					return types.NewArray(elem, u.Len())
-				}
-				return u
-			case *types.Struct:
-				changed := false
-				fields := make([]*types.Var, u.NumFields())
-				tags := make([]string, u.NumFields())
-				for i := 0; i < u.NumFields(); i++ {
-					f := u.Field(i)
-					tags[i] = u.Tag(i)
-					ft := resolveForSize(f.Type())
-					if ft != f.Type() {
-						changed = true
-						fields[i] = types.NewField(f.Pos(), f.Pkg(), f.Name(), ft, f.Embedded())
-					} else {
-						fields[i] = f
-					}
-				}
-				if changed {
-					return types.NewStruct(fields, tags)
-				}
-				return u
-			default:
-				return u
-			}
+			return t
 		}
-		var val int64
 		switch name {
-		case "unsafe.Sizeof":
-			val = sizes.Sizeof(resolveForSize(b.typeOf(ctx, expr.Args[0])))
-		case "unsafe.Alignof":
-			val = sizes.Alignof(resolveForSize(b.typeOf(ctx, expr.Args[0])))
+		case "unsafe.Sizeof", "unsafe.Alignof":
+			argStoredT := b.GetStoredType(ctx, resolveArgType(b.typeOf(ctx, expr.Args[0])))
+			zeroOp := goir.NewZeroOperation(b.ctx, argStoredT, location)
+			appendOperation(ctx, zeroOp)
+			callOp := goir.NewBuiltInCallOperation(
+				b.ctx,
+				name,
+				[]mlir.TypeLike{resT},
+				[]mlir.ValueLike{resultOf(zeroOp)},
+				location,
+			)
+			appendOperation(ctx, callOp)
+			return resultsOf(callOp)
 		case "unsafe.Offsetof":
 			selExpr := ast.Unparen(expr.Args[0]).(*ast.SelectorExpr)
 			sel := currentInfo(ctx).Selections[selExpr]
-			curr := baseType(resolveForSize(sel.Recv()))
-			for _, idx := range sel.Index() {
-				if ptr, ok := curr.(*types.Pointer); ok {
-					curr = baseType(ptr.Elem())
+			curr := resolveArgType(sel.Recv())
+			var total mlir.Value
+			for i, idx := range sel.Index() {
+				if ptr, ok := baseType(curr).(*types.Pointer); ok {
+					curr = resolveArgType(ptr.Elem())
 				}
-				st := curr.(*types.Struct)
-				fields := make([]*types.Var, st.NumFields())
-				for i := 0; i < st.NumFields(); i++ {
-					fields[i] = st.Field(i)
+				structStoredT := b.GetStoredType(ctx, curr)
+				zeroOp := goir.NewZeroOperation(b.ctx, structStoredT, location)
+				appendOperation(ctx, zeroOp)
+				idxVal := b.emitConstInt(ctx, int64(idx), b.si, location)
+				callOp := goir.NewBuiltInCallOperation(
+					b.ctx,
+					"unsafe.Offsetof",
+					[]mlir.TypeLike{resT},
+					[]mlir.ValueLike{resultOf(zeroOp), idxVal},
+					location,
+				)
+				appendOperation(ctx, callOp)
+				stepVal := resultOf(callOp).AsValue()
+				if i == 0 {
+					total = stepVal
+				} else {
+					addOp := goir.NewAddIOperation(b.ctx, resT, total, stepVal, location)
+					appendOperation(ctx, addOp)
+					total = resultOf(addOp).AsValue()
 				}
-				val += sizes.Offsetsof(fields)[idx]
-				curr = baseType(resolveForSize(st.Field(idx).Type()))
+				st := baseType(curr).(*types.Struct)
+				curr = resolveArgType(st.Field(idx).Type())
 			}
+			return b.values(total)
 		}
-		return b.values(b.emitConstInt(ctx, val, b.GetStoredType(ctx, b.typeOf(ctx, expr)), location))
 	case "new":
 		info := currentInfo(ctx)
 		if tv, ok := info.Types[expr.Args[0]]; ok && !tv.IsType() {

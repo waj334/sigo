@@ -551,13 +551,13 @@ LogicalResult BuiltInCallOp::fold(FoldAdaptor adaptor, SmallVectorImpl<OpFoldRes
   if (callee == "unsafe.Offsetof")
   {
     const auto structType =
-      mlir::dyn_cast_or_null<GoStructType>(this->getCalleeOperands()[0].getType());
+      mlir::go::dyn_cast<GoStructType>(this->getCalleeOperands()[0].getType());
     if (!structType)
     {
       return failure();
     }
 
-    const auto index = mlir::dyn_cast_or_null<IntegerAttr>(adaptor.getCalleeOperands()[1]);
+    const auto index = getOrFold<IntegerAttr>(this, adaptor, 1).value_or(IntegerAttr());
     if (!index)
     {
       return failure();

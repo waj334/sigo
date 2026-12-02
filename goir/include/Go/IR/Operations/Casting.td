@@ -100,6 +100,7 @@ def FloatTruncateOp : Go_Op<"ftrunc", [Pure]> {
     let assemblyFormat = [{
         $value attr-dict-with-keyword `:` type($value) `to` type($result)
     }];
+    let hasFolder = 1;
 }
 
 //===----------------------------------------------------------------------===//
@@ -143,6 +144,7 @@ def FloatExtendOp : Go_Op<"fext", [Pure]> {
     let assemblyFormat = [{
         $value attr-dict-with-keyword `:` type($value) `to` type($result)
     }];
+    let hasFolder = 1;
 }
 
 //===----------------------------------------------------------------------===//
@@ -211,6 +213,7 @@ def FloatToUnsignedIntOp : Go_Op<"ftoui", [Pure, NoMemoryEffect]> {
     let assemblyFormat = [{
         $value attr-dict-with-keyword `:` type($value) `to` type($result)
     }];
+    let hasFolder = 1;
 }
 
 //===----------------------------------------------------------------------===//
@@ -233,6 +236,7 @@ def FloatToSignedIntOp : Go_Op<"ftosi", [Pure, NoMemoryEffect]> {
     let assemblyFormat = [{
         $value attr-dict-with-keyword `:` type($value) `to` type($result)
     }];
+    let hasFolder = 1;
 }
 
 //===----------------------------------------------------------------------===//
@@ -255,6 +259,7 @@ def UnsignedIntToFloatOp : Go_Op<"uitof", [Pure, NoMemoryEffect]> {
     let assemblyFormat = [{
         $value attr-dict-with-keyword `:` type($value) `to` type($result)
     }];
+    let hasFolder = 1;
 }
 
 //===----------------------------------------------------------------------===//
@@ -277,6 +282,7 @@ def SignedIntToFloatOp : Go_Op<"sitof", [Pure, NoMemoryEffect]> {
     let assemblyFormat = [{
         $value attr-dict-with-keyword `:` type($value) `to` type($result)
     }];
+    let hasFolder = 1;
 }
 
 //===----------------------------------------------------------------------===//

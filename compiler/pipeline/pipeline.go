@@ -42,6 +42,7 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 
 	pm.AddOwnedPass(goir.NewPreprocessingPass()).
 		AddOwnedPass(goir.NewCallPass()).
+		AddOwnedPass(goir.NewAttachDebugInfoToConstantPass()).
 		AddOwnedPass(goir.NewGlobalConstantsPass())
 
 	// Canonicalize functions and globals in parallel following NewGlobalConstantsPass
@@ -68,6 +69,8 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 		AddOwnedPass(goir.NewAttachDebugInfoToFuncPass())
 	goFuncPM.NestedUnder("go.alloca").
 		AddOwnedPass(goir.NewAttachDebugInfoToAllocaPass())
+	goFuncPM.NestedUnder("go.constant_decl").
+		AddOwnedPass(goir.NewAttachDebugInfoToLocalConstantPass())
 	goFuncPM.AddOwnedPass(mlir.NewTransformsCanonicalizer())
 
 	// Lower GoIR dialect to builtin dialects.

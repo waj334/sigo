@@ -50,6 +50,18 @@ struct BaseAttachDebugInfoPass
     const RuntimeTypeLookUp& runtimeTypes,
     const StringRef name = StringRef())
   {
+    if (const auto untypedT = mlir::dyn_cast<UntypedType>(type))
+    {
+      if (untypedT.getBasicKind().getValue() == UntypedBasicKind::Integer)
+      {
+        type = mlir::go::IntegerType::get(context, mlir::go::IntegerType::Signed, 64);
+      }
+      else
+      {
+        type = untypedT.getDefaultType();
+      }
+    }
+
     if (m_typeMap.lookup(type))
     {
       return m_typeMap[type];
@@ -546,6 +558,302 @@ struct BaseAttachDebugInfoPass
       m_idMap[type] = result;
     }
     return result;
+  }
+
+  static LLVM::DITypeAttr getConstDITypeAttr(MLIRContext* context, LLVM::DITypeAttr baseType)
+  {
+    if (!baseType)
+    {
+      return {};
+    }
+    if (const auto derived = mlir::dyn_cast<LLVM::DIDerivedTypeAttr>(baseType))
+    {
+      if (derived.getTag() == llvm::dwarf::DW_TAG_const_type)
+      {
+        return baseType;
+      }
+    }
+    return LLVM::DIDerivedTypeAttr::get(
+      context,
+      llvm::dwarf::DW_TAG_const_type,
+      StringAttr(),
+      LLVM::DIFileAttr(),
+      0,
+      LLVM::DIScopeAttr(),
+      baseType,
+      0,
+      0,
+      0,
+      std::nullopt,
+      LLVM::DIFlags::Zero,
+      LLVM::DINodeAttr());
+  }
+
+  static LLVM::DIScopeAttr resolveLexicalScope(
+    const mlir::go::ScopeAttr scopeAttr,
+    LLVM::DIScopeAttr rootScope,
+    const LLVM::DIFileAttr diFile)
+  {
+    if (!scopeAttr)
+    {
+      return rootScope;
+    }
+    LLVM::DIScopeAttr parent = rootScope;
+    if (const auto parentScopeAttr = scopeAttr.getParent())
+    {
+      parent = resolveLexicalScope(parentScopeAttr, rootScope, diFile);
+    }
+    if (const auto start = mlir::dyn_cast_or_null<mlir::FileLineColLoc>(scopeAttr.getStart()))
+    {
+      const auto startPath = std::filesystem::path(start.getFilename().str());
+      const auto blockFile = LLVM::DIFileAttr::get(
+        rootScope.getContext(),
+        startPath.filename().generic_string(),
+        startPath.parent_path().generic_string());
+      return LLVM::DILexicalBlockAttr::get(parent, blockFile, start.getLine(), start.getColumn());
+    }
+    return parent;
+  }
+
+  static LLVM::DIExpressionAttr buildConstantDIExpression(
+    MLIRContext* context,
+    Type goType,
+    Attribute valueAttr,
+    const DataLayout& dataLayout,
+    bool forceUnsigned = false)
+  {
+    if (!valueAttr)
+    {
+      return {};
+    }
+
+    Type underlying = baseType(goType);
+    if (const auto untypedT = mlir::dyn_cast<UntypedType>(underlying))
+    {
+      if (untypedT.getBasicKind().getValue() == UntypedBasicKind::Integer)
+      {
+        underlying = mlir::go::IntegerType::get(
+          context,
+          forceUnsigned ? mlir::go::IntegerType::Unsigned : mlir::go::IntegerType::Signed,
+          64);
+      }
+      else
+      {
+        underlying = untypedT.getDefaultType();
+      }
+    }
+
+    auto makeConstExpr = [&](unsigned dwarfOp, uint64_t rawVal) -> LLVM::DIExpressionAttr
+    {
+      SmallVector<LLVM::DIExpressionElemAttr, 2> ops{
+        LLVM::DIExpressionElemAttr::get(context, dwarfOp, ArrayRef<uint64_t>{ rawVal }),
+        LLVM::DIExpressionElemAttr::get(
+          context, llvm::dwarf::DW_OP_stack_value, ArrayRef<uint64_t>{})
+      };
+      return LLVM::DIExpressionAttr::get(context, ops);
+    };
+
+    if (const auto intAttr = mlir::dyn_cast<mlir::IntegerAttr>(valueAttr))
+    {
+      if (mlir::isa<BooleanType>(underlying))
+      {
+        const uint64_t bval = intAttr.getValue().isZero() ? 0 : 1;
+        return makeConstExpr(llvm::dwarf::DW_OP_constu, bval);
+      }
+
+      unsigned bitWidth = 64;
+      bool isSignedInt = false;
+      if (const auto goIntT = mlir::dyn_cast<mlir::go::IntegerType>(underlying))
+      {
+        bitWidth = goIntT.getWidth().value_or(dataLayout.getTypeSizeInBits(goIntT));
+        isSignedInt = goIntT.isSigned() && !forceUnsigned;
+      }
+      else if (mlir::isa<PointerType>(underlying))
+      {
+        bitWidth = dataLayout.getTypeSizeInBits(underlying);
+        isSignedInt = false;
+      }
+
+      if (bitWidth == 0 || bitWidth > 64)
+      {
+        return {};
+      }
+
+      llvm::APInt apVal = intAttr.getValue();
+      if (isSignedInt)
+      {
+        apVal = apVal.sextOrTrunc(bitWidth);
+        return makeConstExpr(
+          llvm::dwarf::DW_OP_consts, static_cast<uint64_t>(apVal.getSExtValue()));
+      }
+      apVal = apVal.zextOrTrunc(bitWidth);
+      return makeConstExpr(llvm::dwarf::DW_OP_constu, apVal.getZExtValue());
+    }
+
+    if (const auto floatAttr = mlir::dyn_cast<mlir::FloatAttr>(valueAttr))
+    {
+      llvm::APFloat apf = floatAttr.getValue();
+      bool losesInfo = false;
+      if (underlying.isF32())
+      {
+        apf.convert(llvm::APFloat::IEEEsingle(), llvm::APFloat::rmNearestTiesToEven, &losesInfo);
+      }
+      else
+      {
+        apf.convert(llvm::APFloat::IEEEdouble(), llvm::APFloat::rmNearestTiesToEven, &losesInfo);
+      }
+      return makeConstExpr(llvm::dwarf::DW_OP_constu, apf.bitcastToAPInt().getZExtValue());
+    }
+
+    if (const auto complexAttr = mlir::dyn_cast<mlir::go::ComplexNumberAttr>(valueAttr))
+    {
+      if (const auto complexT = mlir::dyn_cast<mlir::ComplexType>(underlying))
+      {
+        if (complexT.getElementType().isF32())
+        {
+          llvm::APFloat realF = complexAttr.getReal().getValue();
+          llvm::APFloat imagF = complexAttr.getImag().getValue();
+          bool losesInfo = false;
+          realF.convert(
+            llvm::APFloat::IEEEsingle(), llvm::APFloat::rmNearestTiesToEven, &losesInfo);
+          imagF.convert(
+            llvm::APFloat::IEEEsingle(), llvm::APFloat::rmNearestTiesToEven, &losesInfo);
+          const uint64_t realBits = realF.bitcastToAPInt().getZExtValue() & 0xFFFFFFFFULL;
+          const uint64_t imagBits = imagF.bitcastToAPInt().getZExtValue() & 0xFFFFFFFFULL;
+          return makeConstExpr(llvm::dwarf::DW_OP_constu, (imagBits << 32) | realBits);
+        }
+      }
+    }
+
+    return {};
+  }
+
+  static mlir::Attribute normalizeConstantAttrForType(
+    MLIRContext* context,
+    mlir::Attribute attr,
+    mlir::Type type,
+    const DataLayout& dataLayout)
+  {
+    if (!attr)
+    {
+      return {};
+    }
+    if (const auto intAttr = mlir::dyn_cast<mlir::IntegerAttr>(attr))
+    {
+      const Type underlying = baseType(type);
+      if (mlir::isa<BooleanType>(underlying))
+      {
+        return mlir::BoolAttr::get(context, !intAttr.getValue().isZero());
+      }
+      if (const auto goIntT = mlir::dyn_cast<mlir::go::IntegerType>(underlying))
+      {
+        const unsigned width = goIntT.getWidth().has_value()
+          ? *goIntT.getWidth()
+          : static_cast<unsigned>(dataLayout.getTypeSizeInBits(goIntT));
+        auto apVal = goIntT.isSigned() ? intAttr.getValue().sextOrTrunc(width)
+                                       : intAttr.getValue().zextOrTrunc(width);
+        return mlir::IntegerAttr::get(mlir::IntegerType::get(context, width), apVal);
+      }
+      if (mlir::isa<PointerType>(underlying))
+      {
+        const unsigned width = static_cast<unsigned>(dataLayout.getTypeSizeInBits(underlying));
+        auto apVal = intAttr.getValue().zextOrTrunc(width);
+        return mlir::IntegerAttr::get(mlir::IntegerType::get(context, width), apVal);
+      }
+    }
+    return attr;
+  }
+
+  static mlir::Attribute foldConstantValue(
+    ModuleOp module,
+    Value value,
+    const DataLayout& dataLayout,
+    llvm::SmallPtrSetImpl<Operation*>& activeGlobals)
+  {
+    if (!value)
+    {
+      return {};
+    }
+    Operation* defOp = value.getDefiningOp();
+    if (!defOp)
+    {
+      return {};
+    }
+    auto* context = module.getContext();
+
+    if (auto constOp = mlir::dyn_cast<ConstantOp>(defOp))
+    {
+      if (constOp.getValue())
+      {
+        return normalizeConstantAttrForType(context, *constOp.getValue(), constOp.getType(), dataLayout);
+      }
+      if (const auto sym = constOp.getSymRef())
+      {
+        if (auto refOp = mlir::dyn_cast_or_null<GlobalConstantOp>(module.lookupSymbol(*sym)))
+        {
+          if (!activeGlobals.insert(refOp.getOperation()).second)
+          {
+            return {};
+          }
+          mlir::Attribute folded;
+          if (refOp.getValue())
+          {
+            folded = *refOp.getValue();
+          }
+          else if (!refOp.getBody().empty())
+          {
+            if (auto yieldOp = mlir::dyn_cast<YieldOp>(refOp.getBody().front().getTerminator()))
+            {
+              folded = foldConstantValue(module, yieldOp.getOperand(), dataLayout, activeGlobals);
+            }
+          }
+          activeGlobals.erase(refOp.getOperation());
+          return normalizeConstantAttrForType(context, folded, constOp.getType(), dataLayout);
+        }
+        return {};
+      }
+      if (!constOp.getBody().empty())
+      {
+        if (auto yieldOp = mlir::dyn_cast<YieldOp>(constOp.getBody().front().getTerminator()))
+        {
+          const auto folded =
+            foldConstantValue(module, yieldOp.getOperand(), dataLayout, activeGlobals);
+          return normalizeConstantAttrForType(context, folded, constOp.getType(), dataLayout);
+        }
+      }
+      return {};
+    }
+
+    if (auto intToPtrOp = mlir::dyn_cast<IntToPtrOp>(defOp))
+    {
+      const auto folded =
+        foldConstantValue(module, intToPtrOp.getValue(), dataLayout, activeGlobals);
+      return normalizeConstantAttrForType(context, folded, intToPtrOp.getType(), dataLayout);
+    }
+
+    SmallVector<Attribute, 4> operandAttrs;
+    operandAttrs.reserve(defOp->getNumOperands());
+    for (Value operand : defOp->getOperands())
+    {
+      operandAttrs.push_back(foldConstantValue(module, operand, dataLayout, activeGlobals));
+    }
+
+    SmallVector<OpFoldResult, 4> foldResults;
+    if (succeeded(defOp->fold(operandAttrs, foldResults)) && !foldResults.empty())
+    {
+      const auto folded = mlir::dyn_cast_or_null<mlir::Attribute>(foldResults.front());
+      return normalizeConstantAttrForType(context, folded, value.getType(), dataLayout);
+    }
+    return {};
+  }
+
+  static mlir::Attribute foldConstantValue(
+    ModuleOp module,
+    Value value,
+    const DataLayout& dataLayout)
+  {
+    llvm::SmallPtrSet<Operation*, 8> activeGlobals;
+    return foldConstantValue(module, value, dataLayout, activeGlobals);
   }
 };
 

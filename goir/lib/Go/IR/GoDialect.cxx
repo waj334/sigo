@@ -248,12 +248,12 @@ GoDialect::materializeConstant(OpBuilder& builder, Attribute value, Type type, L
   // Materialization only receives concrete attribute values (never sym_ref),
   // so it is safe to create the direct-value form of ConstantOp here.
   // The ConstantLike concern only applies to the sym_ref form.
-  if (mlir::isa<mlir::IntegerAttr>(value) && mlir::isa<mlir::go::IntegerType>(type))
+  if (mlir::isa<mlir::IntegerAttr>(value) && mlir::go::isa<mlir::go::IntegerType>(type))
   {
     // Normalize the IntegerAttr to the GoIR integer type width before
     // creating the op, since fold results carry builtin i32/i64 attrs.
     const auto intAttr = mlir::cast<mlir::IntegerAttr>(value);
-    const auto goIntType = mlir::cast<mlir::go::IntegerType>(type);
+    const auto goIntType = mlir::go::cast<mlir::go::IntegerType>(type);
     size_t targetWidth;
     if (const auto width = goIntType.getWidth(); width.has_value())
     {
@@ -269,11 +269,15 @@ GoDialect::materializeConstant(OpBuilder& builder, Attribute value, Type type, L
       mlir::IntegerAttr::get(mlir::IntegerType::get(builder.getContext(), targetWidth), apval);
     return LiteralOp::create(builder, loc, type, normalizedAttr);
   }
-  else if (mlir::isa<mlir::FloatAttr>(value))
+  else if (mlir::isa<mlir::BoolAttr>(value))
   {
     return LiteralOp::create(builder, loc, type, value);
   }
-  else if (mlir::isa<mlir::BoolAttr>(value))
+  else if (mlir::isa<mlir::IntegerAttr>(value) && mlir::isa<mlir::go::UntypedType>(type))
+  {
+    return LiteralOp::create(builder, loc, type, value);
+  }
+  else if (mlir::isa<mlir::FloatAttr>(value))
   {
     return LiteralOp::create(builder, loc, type, value);
   }

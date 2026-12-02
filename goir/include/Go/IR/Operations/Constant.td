@@ -65,6 +65,18 @@ def GlobalConstantOp : Go_Op<"constant_global", [Symbol]> {
     }];
 }
 
+def ConstantDeclOp : Go_Op<"constant_decl", [IsolatedFromAbove]> {
+    let summary = "Function-local constant declaration for debug metadata";
+    let arguments = (ins
+        StrAttr:$name,
+        TypeAttr:$const_type,
+        OptionalAttr<Go_CanBeConstant>:$value);
+    let regions = (region MaxSizedRegion<1>:$body);
+    let assemblyFormat = [{
+        $name ( `(` $value^ `)` )? `:` $const_type ( $body^ )? attr-dict
+    }];
+}
+
 def LiteralOp : Go_Op<"literal", [Pure, ConstantLike]> {
   let summary = "Materialized literal constant (fold/canonicalization only)";
   let arguments = (ins AnyAttr:$value);

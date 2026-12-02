@@ -127,7 +127,7 @@ def GetElementPointerOp : Go_Op<"gep", [NoMemoryEffect]> {
 //===----------------------------------------------------------------------===//
 
 def YieldOp : Go_Op<"yield", [Pure, ReturnLike, Terminator,
-            ParentOneOf<["GlobalOp", "ConstantOp", "GlobalConstantOp"]>,
+            ParentOneOf<["GlobalOp", "ConstantOp", "GlobalConstantOp", "ConstantDeclOp"]>,
             DeclareOpInterfaceMethods<UntypedTypeResolverInterface, ["resolveOperandTypes", "resolveResultTypes"]>
         ]> {
     let arguments = (ins Go_Type:$initializerValue);

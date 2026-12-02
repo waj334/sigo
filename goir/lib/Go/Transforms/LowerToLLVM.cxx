@@ -1,6 +1,7 @@
 
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/ADT/TypeSwitch.h>
+#include <llvm/BinaryFormat/Dwarf.h>
 
 #include <mlir/Conversion/LLVMCommon/Pattern.h>
 #include <mlir/Dialect/DLTI/DLTI.h>
@@ -1232,7 +1233,17 @@ struct BuiltInCallOpLowering : ConvertOpToLLVMPattern<BuiltInCallOp>
     }
     else if (callee == "unsafe.Offsetof")
     {
-      // TODO: The SSA generator needs to provide the indices into the struct.
+      const auto structType = mlir::go::dyn_cast<GoStructType>(op.getOperand(0).getType());
+      int64_t idx = 0;
+      if (auto constOp = operands[1].getDefiningOp<mlir::LLVM::ConstantOp>())
+      {
+        if (auto intAttr = mlir::dyn_cast<mlir::IntegerAttr>(constOp.getValue()))
+        {
+          idx = intAttr.getInt();
+        }
+      }
+      const auto value = structType.getFieldOffset(dataLayout, idx);
+      rewriter.replaceOpWithNewOp<mlir::LLVM::ConstantOp>(op, resultTypes[0], value);
     }
     else if (callee == "unsafe.Sizeof")
     {
@@ -1803,6 +1814,176 @@ struct ChanRecvOpLowering : ConvertOpToLLVMPattern<ChanRecvOp>
 
     rewriter.replaceOp(op, results);
 
+    return success();
+  }
+};
+
+struct ConstantDeclOpLowering : ConvertOpToLLVMPattern<ConstantDeclOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    ConstantDeclOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    const auto loc = op.getLoc();
+    const auto fusedLoc =
+      loc->findInstanceOf<mlir::FusedLocWith<mlir::LLVM::DILocalVariableAttr>>();
+    if (!fusedLoc)
+    {
+      rewriter.eraseOp(op);
+      return success();
+    }
+
+    auto* ctx = rewriter.getContext();
+    const auto localVarAttr = fusedLoc.getMetadata();
+    const auto emptyExpr =
+      mlir::LLVM::DIExpressionAttr::get(ctx, ArrayRef<mlir::LLVM::DIExpressionElemAttr>{});
+
+    auto makeFragExpr = [&](uint64_t offsetBits, uint64_t sizeBits) -> mlir::LLVM::DIExpressionAttr
+    {
+      SmallVector<mlir::LLVM::DIExpressionElemAttr, 1> ops{
+        mlir::LLVM::DIExpressionElemAttr::get(
+          ctx, llvm::dwarf::DW_OP_LLVM_fragment, ArrayRef<uint64_t>{ offsetBits, sizeBits })
+      };
+      return mlir::LLVM::DIExpressionAttr::get(ctx, ops);
+    };
+
+    mlir::Type goType = go::baseType(op.getConstType());
+    if (const auto untypedT = mlir::dyn_cast<UntypedType>(goType))
+    {
+      if (untypedT.getBasicKind().getValue() == UntypedBasicKind::Integer)
+      {
+        goType = mlir::go::IntegerType::get(
+          ctx,
+          op->hasAttr("go.unsigned") ? mlir::go::IntegerType::Unsigned
+                                     : mlir::go::IntegerType::Signed,
+          64);
+      }
+      else
+      {
+        goType = untypedT.getDefaultType();
+      }
+    }
+
+    if (!op.getValue())
+    {
+      rewriter.eraseOp(op);
+      return success();
+    }
+    const auto valAttr = *op.getValue();
+    if (const auto intAttr = mlir::dyn_cast<mlir::IntegerAttr>(valAttr))
+    {
+      if (mlir::isa<BooleanType>(goType))
+      {
+        const auto i8T = rewriter.getI8Type();
+        const uint64_t bval = intAttr.getValue().isZero() ? 0 : 1;
+        const mlir::Value cval =
+          mlir::LLVM::ConstantOp::create(rewriter, fusedLoc, i8T, rewriter.getI8IntegerAttr(bval));
+        mlir::LLVM::DbgValueOp::create(rewriter, fusedLoc, cval, localVarAttr, emptyExpr);
+      }
+      else
+      {
+        unsigned bitWidth = 64;
+        bool isSignedInt = false;
+        if (const auto goIntT = mlir::dyn_cast<mlir::go::IntegerType>(goType))
+        {
+          const auto llvmT = mlir::cast<mlir::IntegerType>(this->getTypeConverter()->convertType(goIntT));
+          bitWidth = llvmT.getWidth();
+          isSignedInt = goIntT.isSigned() && !op->hasAttr("go.unsigned");
+        }
+        else if (mlir::isa<PointerType>(goType))
+        {
+          bitWidth = this->getTypeConverter()->getPointerBitwidth();
+        }
+        const auto llvmIntT = mlir::IntegerType::get(ctx, bitWidth);
+        llvm::APInt apVal = isSignedInt ? intAttr.getValue().sextOrTrunc(bitWidth)
+                                        : intAttr.getValue().zextOrTrunc(bitWidth);
+        const mlir::Value cval = mlir::LLVM::ConstantOp::create(
+          rewriter, fusedLoc, llvmIntT, mlir::IntegerAttr::get(llvmIntT, apVal));
+        mlir::LLVM::DbgValueOp::create(rewriter, fusedLoc, cval, localVarAttr, emptyExpr);
+      }
+    }
+    else if (const auto floatAttr = mlir::dyn_cast<mlir::FloatAttr>(valAttr))
+    {
+      const mlir::Type floatT = goType.isF32() ? static_cast<mlir::Type>(rewriter.getF32Type())
+                                               : static_cast<mlir::Type>(rewriter.getF64Type());
+      llvm::APFloat apf = floatAttr.getValue();
+      bool losesInfo = false;
+      apf.convert(
+        goType.isF32() ? llvm::APFloat::IEEEsingle() : llvm::APFloat::IEEEdouble(),
+        llvm::APFloat::rmNearestTiesToEven,
+        &losesInfo);
+      const mlir::Value cval = mlir::LLVM::ConstantOp::create(
+        rewriter, fusedLoc, floatT, mlir::FloatAttr::get(floatT, apf));
+      mlir::LLVM::DbgValueOp::create(rewriter, fusedLoc, cval, localVarAttr, emptyExpr);
+    }
+    else if (const auto complexAttr = mlir::dyn_cast<ComplexNumberAttr>(valAttr))
+    {
+      bool isC64 = false;
+      if (const auto complexT = mlir::dyn_cast<mlir::ComplexType>(goType))
+      {
+        isC64 = complexT.getElementType().isF32();
+      }
+      const mlir::Type elemT = isC64 ? static_cast<mlir::Type>(rewriter.getF32Type())
+                                     : static_cast<mlir::Type>(rewriter.getF64Type());
+      const uint64_t elemBits = isC64 ? 32 : 64;
+      llvm::APFloat realF = complexAttr.getReal().getValue();
+      llvm::APFloat imagF = complexAttr.getImag().getValue();
+      bool losesInfo = false;
+      realF.convert(
+        isC64 ? llvm::APFloat::IEEEsingle() : llvm::APFloat::IEEEdouble(),
+        llvm::APFloat::rmNearestTiesToEven,
+        &losesInfo);
+      imagF.convert(
+        isC64 ? llvm::APFloat::IEEEsingle() : llvm::APFloat::IEEEdouble(),
+        llvm::APFloat::rmNearestTiesToEven,
+        &losesInfo);
+      const mlir::Value realV = mlir::LLVM::ConstantOp::create(
+        rewriter, fusedLoc, elemT, mlir::FloatAttr::get(elemT, realF));
+      const mlir::Value imagV = mlir::LLVM::ConstantOp::create(
+        rewriter, fusedLoc, elemT, mlir::FloatAttr::get(elemT, imagF));
+      mlir::LLVM::DbgValueOp::create(
+        rewriter, fusedLoc, realV, localVarAttr, makeFragExpr(0, elemBits));
+      mlir::LLVM::DbgValueOp::create(
+        rewriter, fusedLoc, imagV, localVarAttr, makeFragExpr(elemBits, elemBits));
+    }
+    else if (const auto strAttr = mlir::dyn_cast<mlir::StringAttr>(valAttr))
+    {
+      const auto ptrBits = this->getTypeConverter()->getPointerBitwidth();
+      const auto intT = this->getIndexType();
+      const auto intBits = intT.getIntOrFloatBitWidth();
+      const auto ptrT = this->getPtrType();
+      const llvm::StringRef str = strAttr.getValue();
+      if (str.empty())
+      {
+        const mlir::Value nullPtr = mlir::LLVM::ZeroOp::create(rewriter, fusedLoc, ptrT);
+        const mlir::Value zeroLen = mlir::LLVM::ConstantOp::create(
+          rewriter, fusedLoc, intT, rewriter.getIntegerAttr(intT, 0));
+        mlir::LLVM::DbgValueOp::create(
+          rewriter, fusedLoc, nullPtr, localVarAttr, makeFragExpr(0, ptrBits));
+        mlir::LLVM::DbgValueOp::create(
+          rewriter, fusedLoc, zeroLen, localVarAttr, makeFragExpr(ptrBits, intBits));
+      }
+      else if (auto module = op->getParentOfType<mlir::ModuleOp>())
+      {
+        const std::string cstrName = "cstr_" + std::to_string(hash_value(str));
+        if (module.lookupSymbol(cstrName))
+        {
+          const mlir::Value strPtr =
+            mlir::LLVM::AddressOfOp::create(rewriter, fusedLoc, ptrT, cstrName);
+          const mlir::Value lenVal = mlir::LLVM::ConstantOp::create(
+            rewriter, fusedLoc, intT, rewriter.getIntegerAttr(intT, str.size()));
+          mlir::LLVM::DbgValueOp::create(
+            rewriter, fusedLoc, strPtr, localVarAttr, makeFragExpr(0, ptrBits));
+          mlir::LLVM::DbgValueOp::create(
+            rewriter, fusedLoc, lenVal, localVarAttr, makeFragExpr(ptrBits, intBits));
+        }
+      }
+    }
+
+    rewriter.eraseOp(op);
     return success();
   }
 };
@@ -4377,6 +4558,7 @@ void populateGoToLLVMConversionPatterns(
       transforms::LLVM::ChanSelectOpLowering,
       transforms::LLVM::ChanSendOpLowering,
       transforms::LLVM::ChanRecvOpLowering,
+      transforms::LLVM::ConstantDeclOpLowering,
       transforms::LLVM::ConstantOpLowering,
       transforms::LLVM::CmpInterfaceOpLowering,
       transforms::LLVM::CmpNilOpLowering,
