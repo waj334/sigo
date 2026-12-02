@@ -10,56 +10,92 @@ ifeq ($(SIGO_BUILD_RELEASE),0)
     CGO_LDFLAGS += -g
 else
     CMAKE_BUILD_TYPE := Release
-    CGO_CFLAGS  += -Oz
+    CGO_CFLAGS  += -Oz -DNDEBUG
 endif
 
 # ----------------------------------------------------------------------------
-# Linker selection
+# Paths & Cross-Compilation Plumbing
 #
-# Default is plain `ld`. Override for faster links:
-#   make LD=lld build-llvm        # ~10-20x faster than GNU ld for LLVM
-#   make LD=mold build-llvm       # often another 2-3x faster than lld
-#
-# Applies to LLVM and GoIR CMake builds and to the final sigoc link.
+# LLVM lives at a fixed, mode-independent location (always Release) for native
+# builds, and under build/cross/<target>/ when TARGET != <host-os>-<host-arch>.
 # ----------------------------------------------------------------------------
-LD ?= ld
+LLVM_SRC_DIR := $(ROOT_DIR)/thirdparty/llvm-project
 
-ifneq ($(LD),ld)
-	APP_LDFLAGS += -fuse-ld=$(patsubst ld.%,%,$(LD))
-endif
+include $(ROOT_DIR)/cross.mk
 
-# ----------------------------------------------------------------------------
-# Platform
-# ----------------------------------------------------------------------------
-ifeq ($(OS),Windows_NT)
-    EXECUTABLE_POSTFIX := .exe
-    APP_LDFLAGS += -lole32 -luuid -lpsapi -lshell32 -ladvapi32 -lntdll
-    CMAKE_CXX_FLAGS += -pthread -femulated-tls
-    CMAKE_CXX_STANDARD_LIBRARIES += -lpthread
-    CLANG_TARGET := x86_64-pc-windows-gnu
-    CC  ?= clang
-    CXX ?= clang++
-    # NOTE: ld should be replaced with ld.lld directly on Windows since Go is dumb.
-else
-    APP_LDFLAGS += -lrt -ldl -lpthread -lm -lz -ltinfo -lzstd
-endif
-
-# ----------------------------------------------------------------------------
-# Paths
-#
-# LLVM lives at a fixed, mode-independent location (always Release).
-# GoIR + sigo install vary by build mode.
-# ----------------------------------------------------------------------------
-LLVM_SRC_DIR     := $(ROOT_DIR)/thirdparty/llvm-project
-GOIR_INSTALL_DIR := $(ROOT_DIR)/build/$(CMAKE_BUILD_TYPE)/install
+GOIR_INSTALL_DIR ?= $(ROOT_DIR)/build/$(CMAKE_BUILD_TYPE)/install
 INSTALL_DIR      := $(GOIR_INSTALL_DIR)  # alias for sigo-side reference
-BINDIR           := ./bin
-ABS_BINDIR       := $(ROOT_DIR)/bin
+BINDIR           ?= ./bin
+ABS_BINDIR       ?= $(ROOT_DIR)/bin
 
 # Tell llvm.mk where to find LLVM. This must come before the include.
 LLVM_PREFIX     ?= $(ROOT_DIR)/build/llvm/install
-LLVM_CONFIG		?= $(LLVM_PREFIX)/bin/llvm-config
+LLVM_CONFIG     ?= $(LLVM_PREFIX)/bin/llvm-config
 LLVM_COMPONENTS ?= all ARM AVR RISCV passes
+
+# ----------------------------------------------------------------------------
+# Linker & Target Platform Selection
+#
+# Default host linker is plain `ld`. Override for faster links:
+#   make LD=lld build-llvm        # ~10-20x faster than GNU ld for LLVM
+#   make LD=mold build-llvm       # often another 2-3x faster than lld
+# ----------------------------------------------------------------------------
+LD ?= ld
+
+ifeq ($(TARGET_OS),windows)
+    EXECUTABLE_POSTFIX := .exe
+    LD_GROUP_START     := -Wl,--start-group
+    LD_GROUP_END       := -Wl,--end-group
+    LD_GC_SECTIONS     := -Wl,--gc-sections
+    ifeq ($(IS_CROSS),1)
+        LLVM_CXX_STDLIB := -Wl,-Bstatic -lc++ -lunwind -lpthread -Wl,-Bdynamic
+        APP_LDFLAGS     += -fuse-ld=lld \
+                           -lpsapi -lshell32 -lole32 -luuid -ladvapi32 -lws2_32 -lntdll -lbcrypt
+    else
+        LLVM_CXX_STDLIB := -lstdc++
+        ifneq ($(LD),ld)
+            APP_LDFLAGS += -fuse-ld=$(patsubst ld.%,%,$(LD))
+        endif
+        APP_LDFLAGS     += -lole32 -luuid -lpsapi -lshell32 -ladvapi32 -lws2_32 -lntdll
+        CMAKE_CXX_FLAGS += -pthread -femulated-tls
+        CMAKE_CXX_STANDARD_LIBRARIES += -lpthread
+        CLANG_TARGET    := x86_64-pc-windows-gnu
+        CC              ?= clang
+        CXX             ?= clang++
+    endif
+else ifeq ($(TARGET_OS),darwin)
+    EXECUTABLE_POSTFIX :=
+    LD_GROUP_START     :=
+    LD_GROUP_END       :=
+    LD_GC_SECTIONS     := -Wl,-dead_strip
+    LLVM_CXX_STDLIB    := -lc++
+    ifeq ($(IS_CROSS),1)
+        APP_LDFLAGS += -ldl -lpthread -lm
+    else
+        ifneq ($(LD),ld)
+            APP_LDFLAGS += -fuse-ld=$(patsubst ld.%,%,$(LD))
+        endif
+        APP_LDFLAGS += -ldl -lpthread -lm -lz
+    endif
+else
+    EXECUTABLE_POSTFIX :=
+    LD_GROUP_START     := -Wl,--start-group
+    LD_GROUP_END       := -Wl,--end-group
+    LD_GC_SECTIONS     := -Wl,--gc-sections
+    LLVM_CXX_STDLIB    := -lstdc++
+    ifneq ($(LD),ld)
+        APP_LDFLAGS += -fuse-ld=$(patsubst ld.%,%,$(LD))
+    endif
+    APP_LDFLAGS += -lrt -ldl -lpthread -lm -lz -ltinfo -lzstd
+endif
+
+ifeq ($(IS_CROSS),1)
+    GO_CGO_ENV  := CGO_ENABLED=1 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) CC="$(TARGET_CC)" CXX="$(TARGET_CXX)"
+    GO_PURE_ENV := CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH)
+else
+    GO_CGO_ENV  :=
+    GO_PURE_ENV :=
+endif
 
 # ----------------------------------------------------------------------------
 # Targets to build into LLVM (LLVM_TARGETS_TO_BUILD)
@@ -74,14 +110,18 @@ CMAKE_LLVM_COMPONENTS := $(subst $(space),;,$(strip $(LLVM_BUILD_COMPONENTS)))
 # Pull in toolchain plumbing
 #
 # *-build.mk files are always included (they only define targets).
-# llvm.mk + mlir.mk derive flags from llvm-config and are only included once
-# LLVM is actually installed — otherwise their flag derivation would error
-# out before LLVM gets a chance to be built.
+# llvm.mk + mlir.mk derive flags and are only included once LLVM is installed.
 # ----------------------------------------------------------------------------
 include $(ROOT_DIR)/llvm-build.mk
 include $(ROOT_DIR)/goir-build.mk
 
-ifneq ($(wildcard $(LLVM_CONFIG)$(EXECUTABLE_POSTFIX)),)
+ifeq ($(IS_CROSS),1)
+    _LLVM_READY_SENTINEL := $(and $(wildcard $(HOST_LLVM_CONFIG)),$(wildcard $(LLVM_INSTALL_DIR)/lib/cmake/mlir/MLIRConfig.cmake))
+else
+    _LLVM_READY_SENTINEL := $(wildcard $(LLVM_CONFIG)$(EXECUTABLE_POSTFIX))
+endif
+
+ifneq ($(_LLVM_READY_SENTINEL),)
     include $(ROOT_DIR)/llvm.mk
     include $(ROOT_DIR)/mlir.mk
     HAVE_LLVM := 1
@@ -96,13 +136,13 @@ reconfigure: reconfigure-llvm reconfigure-goir
 # Compose final CGo flags
 # ----------------------------------------------------------------------------
 ifdef HAVE_LLVM
-    CGO_CFLAGS += -fPIC -ffunction-sections -fdata-sections \
+    CGO_CFLAGS += $(if $(filter windows,$(TARGET_OS)),,-fPIC) -ffunction-sections -fdata-sections \
                   $(LLVM_CFLAGS) $(MLIR_CFLAGS)
 
     # GoIR + MLIR + LLVM, in dep order. GoIR depends on MLIR which depends
     # on LLVM, so listing them in that order keeps each --start/--end-group
     # resolution localized.
-    CGO_LDFLAGS += -Wl,--gc-sections \
+    CGO_LDFLAGS += $(LD_GC_SECTIONS) \
                    $(MLIR_LDFLAGS) \
                    $(LLVM_LDFLAGS) \
                    $(APP_LDFLAGS)
@@ -117,16 +157,35 @@ endif
 # Sources
 # ----------------------------------------------------------------------------
 GO_BUILDER_SRCS      		:= $(wildcard $(ROOT_DIR)/builder/*.go)
+GO_PROGRAMMER_SRCS   		:= $(wildcard $(ROOT_DIR)/programmer/*.go) \
+							   $(wildcard $(ROOT_DIR)/programmer/*/*.go)
+GO_INTERNAL_SRCS     		:= $(wildcard $(ROOT_DIR)/internal/goroot/*.go) \
+							   $(wildcard $(ROOT_DIR)/internal/version/*.go)
+GO_GOIR_BINDING_SRCS 		:= $(wildcard $(ROOT_DIR)/goir/binding/goir/*.go)
 GO_COMPILER_SSA_SRCS 		:= $(wildcard $(ROOT_DIR)/compiler/ssa/*.go) \
 							   $(wildcard $(ROOT_DIR)/compiler/ssa/langtest/*.go) \
 							   $(wildcard $(ROOT_DIR)/compiler/pipeline/*.go) \
 							   $(wildcard $(ROOT_DIR)/compiler/check/*.go) \
 							   $(wildcard $(ROOT_DIR)/compiler/diag/*.go) \
-							   $(wildcard $(ROOT_DIR)/internal/goroot/*.go)
+							   $(GO_INTERNAL_SRCS) \
+							   $(GO_GOIR_BINDING_SRCS)
 GO_CMD_SIGOC_SRCS    		:= $(wildcard $(ROOT_DIR)/cmd/sigoc/*.go)
-GO_SRCS 					:= $(GO_BUILDER_SRCS) $(GO_COMPILER_SSA_SRCS) $(GO_CMD_SIGOC_SRCS)
+GO_SRCS 					:= $(GO_BUILDER_SRCS) $(GO_PROGRAMMER_SRCS) $(GO_COMPILER_SSA_SRCS) $(GO_CMD_SIGOC_SRCS)
 
+GO_CMD_TBDEF_GEN_SRCS       := $(wildcard $(ROOT_DIR)/cmd/tbdef-gen/*.go) \
+							   $(wildcard $(ROOT_DIR)/cmd/tbdef-gen/*/*.go)
 GO_CMD_TABLEGEN_CSP_SRCS    := $(wildcard $(ROOT_DIR)/cmd/tablegen-csp/*.go)
+GO_LLVM_TABLEGEN_SRCS       := $(wildcard $(ROOT_DIR)/llvm/tablegen/*.go) \
+							   $(wildcard $(ROOT_DIR)/llvm/tablegen/*.cxx) \
+							   $(wildcard $(ROOT_DIR)/llvm/tablegen/*.h)
+
+TABLEGEN_CSP_LDFLAGS        := $(LD_GC_SECTIONS) \
+							   -L$(LLVM_PREFIX)/lib \
+							   $(LD_GROUP_START) \
+							   -lLLVMTableGen -lLLVMSupport -lLLVMDemangle \
+							   $(LD_GROUP_END) \
+							   $(LLVM_CXX_STDLIB) \
+							   $(APP_LDFLAGS)
 
 TARGETS_DEVICE_SRCS += $(wildcard $(ROOT_DIR)/targets/device/*.go)
 TARGETS_DEVICE_SRCS += $(wildcard $(ROOT_DIR)/targets/device/importer/*.go)
@@ -134,11 +193,10 @@ TARGETS_DEVICE_SRCS += $(wildcard $(ROOT_DIR)/targets/device/importer/atdf/*.go)
 TARGETS_DEVICE_SRCS += $(wildcard $(ROOT_DIR)/targets/device/importer/svd/*.go)
 TARGETS_DEVICE_SRCS += $(wildcard $(ROOT_DIR)/targets/device/svd/*.go)
 
-_GOIR_LIBS    := $(wildcard $(GOIR_INSTALL_DIR)/lib/*.a)
 _GOIR_LDFLAGS := -L$(GOIR_INSTALL_DIR)/lib \
-				 -Wl,--start-group \
-                 $(sort $(patsubst lib%.a,-l%,$(notdir $(_GOIR_LIBS)))) \
-                 -Wl,--end-group
+				 $(LD_GROUP_START) \
+                 -lCGoIR -lGoIR \
+                 $(LD_GROUP_END)
 
 CGO_CFLAGS    += -I$(GOIR_INSTALL_DIR)/include
 CGO_CXXFLAGS  += -I$(GOIR_INSTALL_DIR)/include
@@ -183,7 +241,11 @@ endef
 # ----------------------------------------------------------------------------
 # Top-level targets
 # ----------------------------------------------------------------------------
-.PHONY: all sigo debug release env clean clean-sigo \
+.PHONY: all sigo debug release release-bin stage-release dist env \
+        release-windows-amd64 release-windows-arm64 release-windows \
+        release-darwin-arm64 release-darwin-amd64 release-darwin release-macos \
+        release-all \
+        clean clean-sigo clean-release \
         ssa_test build-tests run-tests test clean-tests \
         test-lang test-lang-typecheck test-lang-ssa test-lang-lower test-lang-run \
         test-lang-update test-lang-run-update
@@ -191,9 +253,9 @@ endef
 all: sigo
 
 env:
-	@CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" go env
+	@$(GO_CGO_ENV) CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" go env
 
-clean: clean-sigo clean-tests clean-sysroots clean-goir clean-llvm
+clean: clean-sigo clean-release clean-cross clean-tests clean-sysroots clean-goir clean-llvm
 
 # ----------------------------------------------------------------------------
 # sigoc
@@ -205,13 +267,22 @@ SIGO_VERSION_LDFLAGS := -X pkg.si-go.dev/sigo/internal/version.Version=$(SIGO_VE
 	-X pkg.si-go.dev/sigo/internal/version.Commit=$(SIGO_COMMIT) \
 	-X pkg.si-go.dev/sigo/internal/version.BuildDate=$(SIGO_BUILD_DATE)
 
-$(SIGO_EXE): install-goir sysroots $(GO_SRCS) $(_GOIR_LIBS)
+_MODE_STAMP_DIR := $(if $(filter 1,$(IS_CROSS)),$(CROSS_ROOT),$(ROOT_DIR)/build)
+_MODE_STAMP     := $(_MODE_STAMP_DIR)/.sigo-mode-$(CMAKE_BUILD_TYPE)
+
+$(_MODE_STAMP):
+	@mkdir -p $(dir $@)
+	@rm -f $(_MODE_STAMP_DIR)/.sigo-mode-*
+	@touch $@
+
+$(SIGO_EXE): install-goir sysroots $(_MODE_STAMP) $(GO_SRCS)
+	@mkdir -p $(BINDIR)
 	rm -f $(SIGO_EXE)
 ifeq ($(SIGO_BUILD_RELEASE),1)
-	CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" \
-		go build -o $(SIGO_EXE) -ldflags="-linkmode external $(SIGO_VERSION_LDFLAGS)" $(ROOT_DIR)/cmd/sigoc
+	$(GO_CGO_ENV) CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" \
+		go build -trimpath -o $(SIGO_EXE) -ldflags="-s -w -linkmode external $(SIGO_VERSION_LDFLAGS)" $(ROOT_DIR)/cmd/sigoc
 else
-	CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" \
+	$(GO_CGO_ENV) CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" \
 		go build -o $(SIGO_EXE) -gcflags "all=-N -l" -ldflags="-linkmode external $(SIGO_VERSION_LDFLAGS)" $(ROOT_DIR)/cmd/sigoc
 endif
 
@@ -220,15 +291,122 @@ sigo: $(SIGO_EXE)
 debug: sigo
 	dlv --listen=:2346 --headless=true --api-version=2 --accept-multiclient exec $(SIGO_EXE) -- $(args)
 
-release: sigo
-
 clean-sigo:
-	rm -f $(SIGO_EXE)
+	rm -f $(SIGO_EXE) $(TBDEF_GEN_EXE) $(TABLEGEN_CSP_EXE) $(_MODE_STAMP_DIR)/.sigo-mode-*
+
+# ----------------------------------------------------------------------------
+# Release build & distribution packaging
+#
+#   make release-bin                          # build optimized, stripped bin/{sigoc,tbdef-gen,tablegen-csp}
+#   make release                              # build release-bin + package dist/ archive + .sha256
+#   make release-windows                      # cross-build windows-amd64 + windows-arm64 (.zip)
+#   make release-darwin                       # cross-build darwin-arm64 + darwin-amd64 (.tar.gz)
+#   make release-all                          # build host + Windows + macOS release archives
+#   make release SIGO_VERSION=v0.1.0          # override version tag
+#   make release RELEASE_ARCHIVE_FMT=zip      # package as .zip (tar.gz, tar.xz, tar.zst, zip)
+#   make release RELEASE_KEEP_STAGE=1         # retain unpacked staging tree in dist/
+# ----------------------------------------------------------------------------
+DIST_DIR           ?= $(ROOT_DIR)/dist
+RELEASE_OS         ?= $(TARGET_OS)
+RELEASE_ARCH       ?= $(TARGET_ARCH)
+ifeq ($(SIGO_VERSION),dev)
+    RELEASE_VERSION ?= $(if $(SIGO_COMMIT),dev-$(SIGO_COMMIT),dev)
+else
+    RELEASE_VERSION ?= $(SIGO_VERSION)
+endif
+ifeq ($(TARGET_OS),windows)
+    RELEASE_ARCHIVE_FMT ?= zip
+else
+    RELEASE_ARCHIVE_FMT ?= tar.gz
+endif
+RELEASE_NAME       ?= sigo-$(RELEASE_VERSION)-$(RELEASE_OS)-$(RELEASE_ARCH)
+RELEASE_STAGE_DIR  := $(DIST_DIR)/$(RELEASE_NAME)
+RELEASE_ARCHIVE    := $(DIST_DIR)/$(RELEASE_NAME).$(RELEASE_ARCHIVE_FMT)
+RELEASE_KEEP_STAGE ?= 0
+
+ifeq ($(SIGO_BUILD_RELEASE)_$(HAVE_LLVM),1_1)
+release-bin: sigo tbdef-gen tablegen-csp
+else
+release-bin: install-llvm
+	+$(MAKE) TARGET="$(TARGET)" SIGO_BUILD_RELEASE=1 sigo tbdef-gen tablegen-csp
+endif
+
+stage-release: release-bin
+	@echo "---- Staging release $(RELEASE_NAME) ----"
+	@rm -rf "$(RELEASE_STAGE_DIR)"
+	@mkdir -p "$(RELEASE_STAGE_DIR)/bin"
+	@install -m 0755 "$(SIGO_EXE)" "$(RELEASE_STAGE_DIR)/bin/sigoc$(EXECUTABLE_POSTFIX)"
+	@install -m 0755 "$(TBDEF_GEN_EXE)" "$(RELEASE_STAGE_DIR)/bin/tbdef-gen$(EXECUTABLE_POSTFIX)"
+	@install -m 0755 "$(TABLEGEN_CSP_EXE)" "$(RELEASE_STAGE_DIR)/bin/tablegen-csp$(EXECUTABLE_POSTFIX)"
+	@tar -C "$(ROOT_DIR)" --exclude='.git*' -cf - \
+		src docs examples README.md LICENSE gdb.py rtos.js \
+		| tar -C "$(RELEASE_STAGE_DIR)" -xf -
+	@rm -rf "$(RELEASE_STAGE_DIR)"/src/runtime/arm/cortexm/*/chip
+	@mkdir -p "$(RELEASE_STAGE_DIR)/sysroots"
+	@tar -C "$(SYSROOT_OUT)" -h --exclude='clang-resource-dir' -cf - . \
+		| tar -C "$(RELEASE_STAGE_DIR)/sysroots" -xf -
+
+release: stage-release
+	@echo "---- Packaging $(RELEASE_ARCHIVE) ----"
+	@rm -f "$(RELEASE_ARCHIVE)" "$(RELEASE_ARCHIVE).sha256"
+ifeq ($(RELEASE_ARCHIVE_FMT),tar.gz)
+	@tar -C "$(DIST_DIR)" -czf "$(RELEASE_ARCHIVE)" "$(RELEASE_NAME)"
+else ifeq ($(RELEASE_ARCHIVE_FMT),tar.xz)
+	@tar -C "$(DIST_DIR)" -cJf "$(RELEASE_ARCHIVE)" "$(RELEASE_NAME)"
+else ifeq ($(RELEASE_ARCHIVE_FMT),tar.zst)
+	@tar -C "$(DIST_DIR)" --zstd -cf "$(RELEASE_ARCHIVE)" "$(RELEASE_NAME)"
+else ifeq ($(RELEASE_ARCHIVE_FMT),zip)
+	@if command -v zip >/dev/null 2>&1; then \
+		(cd "$(DIST_DIR)" && zip -qr "$(notdir $(RELEASE_ARCHIVE))" "$(RELEASE_NAME)"); \
+	else \
+		(cd "$(DIST_DIR)" && python3 -m zipfile -c "$(notdir $(RELEASE_ARCHIVE))" "$(RELEASE_NAME)"); \
+	fi
+else
+	$(error Unsupported RELEASE_ARCHIVE_FMT '$(RELEASE_ARCHIVE_FMT)' (expected tar.gz, tar.xz, tar.zst, or zip))
+endif
+	@cd "$(DIST_DIR)" && ( \
+		if command -v sha256sum >/dev/null 2>&1; then \
+			sha256sum "$(notdir $(RELEASE_ARCHIVE))" > "$(notdir $(RELEASE_ARCHIVE)).sha256"; \
+		elif command -v shasum >/dev/null 2>&1; then \
+			shasum -a 256 "$(notdir $(RELEASE_ARCHIVE))" > "$(notdir $(RELEASE_ARCHIVE)).sha256"; \
+		fi \
+	)
+ifeq ($(RELEASE_KEEP_STAGE),0)
+	@rm -rf "$(RELEASE_STAGE_DIR)"
+endif
+	@echo "---- Release ready ----"
+	@ls -lh "$(RELEASE_ARCHIVE)"
+	@if [ -f "$(RELEASE_ARCHIVE).sha256" ]; then cat "$(RELEASE_ARCHIVE).sha256"; fi
+
+dist: release
+
+release-windows-amd64: sysroots $(HOST_LLVM_CONFIG) toolchain-windows
+	+$(MAKE) TARGET=windows-amd64 release
+
+release-windows-arm64: sysroots $(HOST_LLVM_CONFIG) toolchain-windows
+	+$(MAKE) TARGET=windows-arm64 release
+
+release-windows: release-windows-amd64 release-windows-arm64
+
+release-darwin-arm64: sysroots $(HOST_LLVM_CONFIG) toolchain-macos
+	+$(MAKE) TARGET=darwin-arm64 release
+
+release-darwin-amd64: sysroots $(HOST_LLVM_CONFIG) toolchain-macos
+	+$(MAKE) TARGET=darwin-amd64 release
+
+release-darwin: release-darwin-arm64 release-darwin-amd64
+
+release-macos: release-darwin
+
+release-all: release release-windows release-darwin
+
+clean-release:
+	rm -rf "$(DIST_DIR)" "$(ROOT_DIR)/build/Release"
 
 # ----------------------------------------------------------------------------
 # Tests
 # ----------------------------------------------------------------------------
-$(SSA_TEST_EXE): $(GO_COMPILER_SSA_SRCS) $(_GOIR_LIBS)
+$(SSA_TEST_EXE): install-goir $(GO_COMPILER_SSA_SRCS)
 	$(call build-test, $@, ./compiler/ssa)
 
 ssa_test: $(SSA_TEST_EXE)
@@ -309,11 +487,13 @@ clean-tests:
 # ----------------------------------------------------------------------------
 .PHONY: tbdef-gen tablegen-csp
 
-$(TBDEF_GEN_EXE): $(wildcard $(ROOT_DIR)/cmd/tbdef-gen/*.go) $(TARGETS_DEVICE_SRCS)
+$(TBDEF_GEN_EXE): $(_MODE_STAMP) $(GO_CMD_TBDEF_GEN_SRCS) $(TARGETS_DEVICE_SRCS)
+	@mkdir -p $(BINDIR)
+	rm -f $(TBDEF_GEN_EXE)
 ifeq ($(SIGO_BUILD_RELEASE),1)
-	go build -o $(TBDEF_GEN_EXE) $(ROOT_DIR)/cmd/tbdef-gen
+	$(GO_PURE_ENV) go build -trimpath -ldflags="-s -w" -o $(TBDEF_GEN_EXE) $(ROOT_DIR)/cmd/tbdef-gen
 else
-	go build -o $(TBDEF_GEN_EXE) -gcflags "all=-N -l" $(ROOT_DIR)/cmd/tbdef-gen
+	$(GO_PURE_ENV) go build -o $(TBDEF_GEN_EXE) -gcflags "all=-N -l" $(ROOT_DIR)/cmd/tbdef-gen
 endif
 
 tbdef-gen: $(TBDEF_GEN_EXE)
@@ -321,13 +501,14 @@ ifeq ($(DEBUG),1)
 	dlv --listen=:2346 --headless=true --api-version=2 --accept-multiclient exec $(TBDEF_GEN_EXE) -- $(args)
 endif
 
-$(TABLEGEN_CSP_EXE): $(GO_SRCS) $(_GOIR_LIBS) $(GO_CMD_TABLEGEN_CSP_SRCS)
+$(TABLEGEN_CSP_EXE): install-llvm $(_MODE_STAMP) $(GO_CMD_TABLEGEN_CSP_SRCS) $(GO_LLVM_TABLEGEN_SRCS)
+	@mkdir -p $(BINDIR)
 	rm -f $(TABLEGEN_CSP_EXE)
 ifeq ($(SIGO_BUILD_RELEASE),1)
-	CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" \
-		go build -o $(TABLEGEN_CSP_EXE) -ldflags="-linkmode external" $(ROOT_DIR)/cmd/tablegen-csp
+	$(GO_CGO_ENV) CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="$(TABLEGEN_CSP_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" \
+		go build -trimpath -o $(TABLEGEN_CSP_EXE) -ldflags="-s -w -linkmode external" $(ROOT_DIR)/cmd/tablegen-csp
 else
-	CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" \
+	$(GO_CGO_ENV) CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="-g $(TABLEGEN_CSP_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" \
 		go build -o $(TABLEGEN_CSP_EXE) -gcflags "all=-N -l" -ldflags="-linkmode external" $(ROOT_DIR)/cmd/tablegen-csp
 endif
 

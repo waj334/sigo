@@ -52,14 +52,15 @@ $(warning No MLIR libraries found matching $(LLVM_LIBDIR)/$(MLIR_LIB_PATTERN))
 endif
 
 MLIR_CFLAGS := \
+	-I$(LLVM_INCLUDEDIR) \
 	$(_MLIR_SRC_INCLUDE) \
 	$(_MLIR_BUILD_INCLUDE)
 
 MLIR_LDFLAGS := \
 	-L$(LLVM_LIBDIR) \
-	-Wl,--start-group \
+	$(LD_GROUP_START) \
 	$(_MLIR_LIBS) \
-	-Wl,--end-group
+	$(LD_GROUP_END)
 
 .PHONY: print-mlir
 print-mlir:

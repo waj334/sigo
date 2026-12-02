@@ -40,41 +40,48 @@
 ifndef LLVM_BUILD_MK_INCLUDED
 LLVM_BUILD_MK_INCLUDED := 1
 
-# LLVM is its own world: always Release, fixed location.
+# LLVM is its own world: always Release, fixed location (unless overridden by cross.mk).
 LLVM_CMAKE_BUILD_TYPE        ?= Release
 LLVM_ENABLE_ASSERTIONS       ?= ON
 LLVM_ENABLE_EXPENSIVE_CHECKS ?= OFF
+LLVM_INSTALL_UTILS           ?= ON
+LLVM_EXTRA_CMAKE_ARGS        ?=
+LLVM_CONFIGURE_DEPS          ?=
 
-LLVM_INSTALL_DIR := $(ROOT_DIR)/build/llvm/install
-LLVM_BUILD_DIR   := $(ROOT_DIR)/build/llvm/llvm-build
+LLVM_INSTALL_DIR ?= $(ROOT_DIR)/build/llvm/install
+LLVM_BUILD_DIR   ?= $(ROOT_DIR)/build/llvm/llvm-build
 LLVM_CMAKE_CACHE := $(LLVM_BUILD_DIR)/CMakeCache.txt
+
+LLVM_CC  ?= $(CC)
+LLVM_CXX ?= $(CXX)
+LLVM_LD  ?= $(LD)
 
 # Compiler args
 _LLVM_CMAKE_COMPILER_ARGS :=
-ifneq ($(CC),)
-	_LLVM_CMAKE_COMPILER_ARGS += -DCMAKE_C_COMPILER=$(CC)
+ifneq ($(LLVM_CC),)
+	_LLVM_CMAKE_COMPILER_ARGS += -DCMAKE_C_COMPILER=$(LLVM_CC)
 endif
-ifneq ($(CXX),)
-	_LLVM_CMAKE_COMPILER_ARGS += -DCMAKE_CXX_COMPILER=$(CXX)
+ifneq ($(LLVM_CXX),)
+	_LLVM_CMAKE_COMPILER_ARGS += -DCMAKE_CXX_COMPILER=$(LLVM_CXX)
 endif
 ifneq ($(CLANG_TARGET),)
 	_LLVM_CMAKE_COMPILER_ARGS += -DCMAKE_C_COMPILER_TARGET=$(CLANG_TARGET) \
 	                             -DCMAKE_CXX_COMPILER_TARGET=$(CLANG_TARGET)
 endif
 
-# Linker selection — translate $(LD) into CMake's -DCMAKE_LINKER_TYPE
+# Linker selection — translate $(LLVM_LD) into CMake's -DCMAKE_LINKER_TYPE
 _LLVM_CMAKE_LINKER_ARGS := -DCMAKE_LINKER_TYPE=DEFAULT
-ifneq (,$(findstring gold,$(LD)))
+ifneq (,$(findstring gold,$(LLVM_LD)))
 	_LLVM_CMAKE_LINKER_ARGS := -DCMAKE_LINKER_TYPE=GOLD
-else ifneq (,$(findstring lld,$(LD)))
+else ifneq (,$(findstring lld,$(LLVM_LD)))
 	_LLVM_CMAKE_LINKER_ARGS := -DCMAKE_LINKER_TYPE=LLD
-else ifneq (,$(findstring mold,$(LD)))
+else ifneq (,$(findstring mold,$(LLVM_LD)))
 	_LLVM_CMAKE_LINKER_ARGS := -DCMAKE_LINKER_TYPE=MOLD
 endif
 
-$(LLVM_CMAKE_CACHE):
+$(LLVM_CMAKE_CACHE): $(LLVM_CONFIGURE_DEPS)
 	@mkdir -p $(LLVM_BUILD_DIR)
-	CC=$(CC) CXX=$(CXX) LD=$(LD) cmake -G "Ninja" -B $(LLVM_BUILD_DIR) $(LLVM_SRC_DIR)/llvm \
+	CC="$(LLVM_CC)" CXX="$(LLVM_CXX)" LD="$(LLVM_LD)" cmake -G "Ninja" -B $(LLVM_BUILD_DIR) $(LLVM_SRC_DIR)/llvm \
 		-DCMAKE_BUILD_TYPE=$(LLVM_CMAKE_BUILD_TYPE) \
 		$(_LLVM_CMAKE_COMPILER_ARGS) \
 		$(_LLVM_CMAKE_LINKER_ARGS) \
@@ -85,9 +92,10 @@ $(LLVM_CMAKE_CACHE):
 		-DLLVM_ENABLE_ASSERTIONS=$(LLVM_ENABLE_ASSERTIONS) \
 		-DLLVM_ENABLE_EXPENSIVE_CHECKS=$(LLVM_ENABLE_EXPENSIVE_CHECKS) \
 		-DLLVM_TARGETS_TO_BUILD="$(CMAKE_LLVM_COMPONENTS)" \
-		-DLLVM_INSTALL_UTILS=ON \
+		-DLLVM_INSTALL_UTILS=$(LLVM_INSTALL_UTILS) \
 		-DLLVM_INCLUDE_TESTS=OFF \
-		-DMLIR_INCLUDE_TESTS=OFF
+		-DMLIR_INCLUDE_TESTS=OFF \
+		$(LLVM_EXTRA_CMAKE_ARGS)
 
 .PHONY: configure-llvm build-llvm install-llvm reconfigure-llvm clean-llvm
 

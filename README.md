@@ -50,10 +50,11 @@ make CC=clang-20 CXX=clang++-20 LD=mold install-llvm   # mold, often even faster
 make sigo
 ```
 
-This builds GoIR, the sysroots (picolibc + compiler-rt + lwIP for each target architecture), and finally the `sigoc` binary at `./bin/sigoc`. A debug build is the default; for a release build:
+This builds GoIR, the sysroots (picolibc + compiler-rt + lwIP + Mbed TLS for each target architecture), and finally the `sigoc` binary at `./bin/sigoc`. A debug build is the default; for an optimized release binary or a self-contained release archive in `./dist/`:
 
 ```sh
-make SIGO_BUILD_RELEASE=1 sigo
+make release-bin            # build optimized, stripped ./bin/{sigoc,tbdef-gen,tablegen-csp}
+make release                # build release-bin and package dist/sigo-<ver>-<os>-<arch>.tar.gz + .sha256
 ```
 
 GoIR and sigoc are rebuilt in the same mode (Debug or Release), but LLVM is shared between them. Switching modes does not trigger an LLVM rebuild.
@@ -133,22 +134,54 @@ make LLVM_PREFIX=/usr/local sigo
 
 This skips `install-llvm` entirely. Run `make env` first to confirm what got resolved.
 
+## Cross-compiling releases (Windows & macOS)
+
+SiGo can cross-compile release archives (`sigoc`, `tbdef-gen`, and `tablegen-csp` bundled with the prebuilt ARM Cortex-M `sysroots/`) from Linux for **Windows** (`windows/amd64`, `windows/arm64`) and **macOS** (`darwin/arm64`, `darwin/amd64`) using Clang:
+
+- **Windows (`windows-amd64`, `windows-arm64`)**: Automatically downloads a prebuilt [`llvm-mingw`](https://github.com/mstorsjo/llvm-mingw) (Clang + `lld` + UCRT + `libc++`) toolchain into `build/toolchains/` on first use (override with `WINDOWS_TOOLCHAIN_DIR=/path/to/llvm-mingw`), statically linking `libc++`, `libunwind`, and `winpthreads` so the resulting `.exe` binaries have no external runtime DLL dependencies:
+  ```sh
+  make SIGO_VERSION=v0.1.0 release-windows-amd64
+  make SIGO_VERSION=v0.1.0 release-windows-arm64
+  make SIGO_VERSION=v0.1.0 release-windows          # builds both (.zip)
+  ```
+- **macOS (`darwin-arm64`, `darwin-amd64`)**: Automatically downloads `MacOSX15.4.sdk.tar.xz` into `build/toolchains/` on first use and wraps host Clang + `ld64.lld` (override with `MACOS_SDK=/path/to/MacOSX.sdk`, `MACOS_SDK_ARCHIVE=...`, `MACOS_SDK_VERSION=...`, or `MACOS_SDK_URL=...`):
+  ```sh
+  make SIGO_VERSION=v0.1.0 release-darwin-arm64
+  make SIGO_VERSION=v0.1.0 release-darwin-amd64
+  make SIGO_VERSION=v0.1.0 release-darwin           # builds both (.tar.gz)
+  ```
+
+Cross-build artifacts are isolated per target under `build/cross/<target>/` and `./bin/<target>/`, leaving your native host build untouched.
+
 ## Available targets
 
 ```
-install-llvm        Build and install LLVM (one-time)
-sigo                Build sigoc (default target)
-release             Same as `sigo` but for release builds
-sysroots            Build all sysroots (libc, compiler-rt, lwIP per target)
-test                Run SSA compiler tests
-env                 Print resolved build flags (useful for debugging)
-clean               Remove all build artifacts including LLVM
-clean-sigo          Remove only the sigoc binary
-clean-sysroots      Remove all sysroots
-clean-goir          Remove the GoIR build tree
-clean-llvm          Remove the LLVM build tree (forces a full rebuild)
-configure           Configure both LLVM and GoIR CMake builds
-reconfigure         Force re-configure (useful after toolchain changes)
+install-llvm            Build and install host LLVM (one-time)
+sigo                    Build sigoc in debug mode (default target)
+release-bin             Build optimized, stripped sigoc, tbdef-gen, and tablegen-csp
+release (dist)          Build release-bin and package a self-contained archive + .sha256 in dist/
+release-windows         Cross-build windows-amd64 and windows-arm64 .zip release archives
+release-windows-amd64   Cross-build windows-amd64 .zip release archive
+release-windows-arm64   Cross-build windows-arm64 .zip release archive
+release-darwin          Cross-build darwin-arm64 and darwin-amd64 .tar.gz release archives
+release-darwin-arm64    Cross-build darwin-arm64 .tar.gz release archive
+release-darwin-amd64    Cross-build darwin-amd64 .tar.gz release archive
+release-all             Build host, Windows, and macOS release archives
+toolchain-windows       Download/verify prebuilt llvm-mingw toolchain in build/toolchains/
+toolchain-macos         Extract/verify MacOSX.sdk and generate Darwin Clang wrappers
+sysroots                Build all sysroots (picolibc, compiler-rt, lwIP, Mbed TLS per target)
+test                    Run SSA compiler tests
+env                     Print resolved build flags (useful for debugging)
+clean                   Remove all build artifacts including LLVM, cross-builds, and dist/
+clean-sigo              Remove sigoc, tbdef-gen, and tablegen-csp binaries
+clean-release           Remove release GoIR build artifacts and dist/ archives
+clean-cross             Remove cross-compiled LLVM/GoIR trees and bin/<target>/ binaries
+clean-toolchains        Remove downloaded/extracted cross-toolchains in build/toolchains/
+clean-sysroots          Remove all sysroots
+clean-goir              Remove the GoIR build tree
+clean-llvm              Remove the LLVM build tree (forces a full rebuild)
+configure               Configure both LLVM and GoIR CMake builds
+reconfigure             Force re-configure (useful after toolchain changes)
 ```
 
 ## Related Projects

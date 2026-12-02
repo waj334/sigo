@@ -4,8 +4,18 @@ project(go-dialect LANGUAGES CXX C)
 set(CMAKE_BUILD_WITH_INSTALL_NAME_DIR ON)
 set(CMAKE_CXX_STANDARD 17)
 
+option(GOIR_BUILD_TOOLS "Build GoIR CLI tools (go-opt)" ON)
+option(GOIR_BUILD_TESTS "Build GoIR test targets" ON)
+
 # Find MLIR package
 find_package(MLIR REQUIRED CONFIG)
+
+if(GOIR_MLIR_TABLEGEN_EXE)
+    set(MLIR_TABLEGEN_EXE "${GOIR_MLIR_TABLEGEN_EXE}")
+endif()
+if(GOIR_LLVM_TABLEGEN_EXE)
+    set(LLVM_TABLEGEN_EXE "${GOIR_LLVM_TABLEGEN_EXE}")
+endif()
 
 set(LLVM_RUNTIME_OUTPUT_INTDIR ${CMAKE_BINARY_DIR}/bin)
 set(LLVM_LIBRARY_OUTPUT_INTDIR ${CMAKE_BINARY_DIR}/lib)
@@ -27,8 +37,12 @@ add_definitions(${LLVM_DEFINITIONS})
 
 add_subdirectory(include)
 add_subdirectory(lib)
-add_subdirectory(go-opt)
-add_subdirectory(test)
+if(GOIR_BUILD_TOOLS)
+    add_subdirectory(go-opt)
+endif()
+if(GOIR_BUILD_TESTS)
+    add_subdirectory(test)
+endif()
 
 # Install source headers (Go/ and Go-c/ trees).
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/

@@ -15,6 +15,9 @@
 # vendor/
 
 /build/
+/dist/
+go.work
+go.work.sum
 /.idea/
 /bin/
 /temp/

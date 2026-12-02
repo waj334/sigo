@@ -457,7 +457,11 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 	}
 	defer func() {
 		if serverCmd.Process != nil {
-			_ = serverCmd.Process.Signal(syscall.SIGTERM)
+			if serverCmd.Process.Signal(syscall.SIGTERM) != nil {
+				_ = serverCmd.Process.Kill()
+				_ = serverCmd.Wait()
+				return
+			}
 			done := make(chan struct{})
 			go func() {
 				_ = serverCmd.Wait()

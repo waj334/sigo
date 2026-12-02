@@ -38,51 +38,59 @@
 ifndef GOIR_BUILD_MK_INCLUDED
 GOIR_BUILD_MK_INCLUDED := 1
 
-GOIR_ROOT        := $(ROOT_DIR)/goir
-GOIR_BUILD_DIR   := $(ROOT_DIR)/build/$(CMAKE_BUILD_TYPE)/goir-build
-GOIR_CMAKE_CACHE := $(GOIR_BUILD_DIR)/CMakeCache.txt
-GOIR_LIB         := $(GOIR_INSTALL_DIR)/lib/libGoIR.a
+GOIR_ROOT             := $(ROOT_DIR)/goir
+GOIR_BUILD_DIR        ?= $(ROOT_DIR)/build/$(CMAKE_BUILD_TYPE)/goir-build
+GOIR_CMAKE_CACHE      := $(GOIR_BUILD_DIR)/CMakeCache.txt
+GOIR_LIB              := $(GOIR_INSTALL_DIR)/lib/libGoIR.a
+GOIR_EXTRA_CMAKE_ARGS ?=
+GOIR_CONFIGURE_DEPS   ?=
+
+GOIR_CC  ?= $(CC)
+GOIR_CXX ?= $(CXX)
+GOIR_LD  ?= $(LD)
 
 # Compiler args
 _GOIR_CMAKE_COMPILER_ARGS :=
-ifneq ($(CC),)
-	_GOIR_CMAKE_COMPILER_ARGS += -DCMAKE_C_COMPILER=$(CC)
+ifneq ($(GOIR_CC),)
+	_GOIR_CMAKE_COMPILER_ARGS += -DCMAKE_C_COMPILER=$(GOIR_CC)
 endif
-ifneq ($(CXX),)
-	_GOIR_CMAKE_COMPILER_ARGS += -DCMAKE_CXX_COMPILER=$(CXX)
+ifneq ($(GOIR_CXX),)
+	_GOIR_CMAKE_COMPILER_ARGS += -DCMAKE_CXX_COMPILER=$(GOIR_CXX)
 endif
 ifneq ($(CLANG_TARGET),)
 	_GOIR_CMAKE_COMPILER_ARGS += -DCMAKE_C_COMPILER_TARGET=$(CLANG_TARGET) \
 	                             -DCMAKE_CXX_COMPILER_TARGET=$(CLANG_TARGET)
 endif
 
-# Linker selection — translate $(LD) into CMake's -DCMAKE_LINKER_TYPE
+# Linker selection — translate $(GOIR_LD) into CMake's -DCMAKE_LINKER_TYPE
 _GOIR_CMAKE_LINKER_ARGS := -DCMAKE_LINKER_TYPE=DEFAULT
-ifneq (,$(findstring gold,$(LD)))
+ifneq (,$(findstring gold,$(GOIR_LD)))
 	_GOIR_CMAKE_LINKER_ARGS := -DCMAKE_LINKER_TYPE=GOLD
-else ifneq (,$(findstring lld,$(LD)))
+else ifneq (,$(findstring lld,$(GOIR_LD)))
 	_GOIR_CMAKE_LINKER_ARGS := -DCMAKE_LINKER_TYPE=LLD
-else ifneq (,$(findstring mold,$(LD)))
+else ifneq (,$(findstring mold,$(GOIR_LD)))
 	_GOIR_CMAKE_LINKER_ARGS := -DCMAKE_LINKER_TYPE=MOLD
 endif
 
-$(GOIR_CMAKE_CACHE):
+$(GOIR_CMAKE_CACHE): $(GOIR_CONFIGURE_DEPS)
 	@mkdir -p $(GOIR_BUILD_DIR)
-	CC=$(CC) CXX=$(CXX) LD=$(LD) cmake -G "Ninja" -B $(GOIR_BUILD_DIR) $(GOIR_ROOT) \
+	CC="$(GOIR_CC)" CXX="$(GOIR_CXX)" LD="$(GOIR_LD)" cmake -G "Ninja" -B $(GOIR_BUILD_DIR) $(GOIR_ROOT) \
 		-DCMAKE_BUILD_TYPE=$(CMAKE_BUILD_TYPE) \
 		$(_GOIR_CMAKE_COMPILER_ARGS) \
 		$(_GOIR_CMAKE_LINKER_ARGS) \
 		-DCMAKE_INSTALL_PREFIX=$(GOIR_INSTALL_DIR) \
 		-DCMAKE_CXX_FLAGS="$(CMAKE_CXX_FLAGS)" \
 		-DCMAKE_CXX_STANDARD_LIBRARIES="$(CMAKE_CXX_STANDARD_LIBRARIES)" \
-		-DCMAKE_PREFIX_PATH="$(LLVM_INSTALL_DIR)/lib/cmake;$(GOIR_INSTALL_DIR)/lib/cmake"
+		-DCMAKE_PREFIX_PATH="$(LLVM_INSTALL_DIR)/lib/cmake;$(GOIR_INSTALL_DIR)/lib/cmake" \
+		$(GOIR_EXTRA_CMAKE_ARGS)
 
 .PHONY: configure-goir build-goir install-goir reconfigure-goir clean-goir
 
 configure-goir: install-llvm $(GOIR_CMAKE_CACHE)
 
 $(GOIR_LIB): configure-goir
-	cmake --build $(GOIR_BUILD_DIR) $(if $(NUM_JOBS),-j$(NUM_JOBS))
+	PATH="$(if $(HOST_LLVM_NATIVE_TOOL_DIR),$(HOST_LLVM_NATIVE_TOOL_DIR):)$(PATH)" \
+		cmake --build $(GOIR_BUILD_DIR) $(if $(NUM_JOBS),-j$(NUM_JOBS))
 
 build-goir: $(GOIR_LIB)
 

@@ -34,7 +34,42 @@ LLVM_MK_INCLUDED := 1
 
 LLVM_COMPONENTS  ?= all ARM AVR RISCV passes
 LLVM_CXX_STDLIB  ?= -lstdc++
+LD_GROUP_START   ?= -Wl,--start-group
+LD_GROUP_END     ?= -Wl,--end-group
 
+# Optional source-tree headers (in-tree builds only)
+ifneq ($(LLVM_SRC_DIR),)
+ifneq ($(wildcard $(LLVM_SRC_DIR)/llvm/include),)
+	_LLVM_SRC_INCLUDE := -I$(LLVM_SRC_DIR)/llvm/include
+endif
+endif
+
+ifeq ($(IS_CROSS),1)
+    ifeq ($(wildcard $(HOST_LLVM_CONFIG)),)
+$(error Host llvm-config not found at '$(HOST_LLVM_CONFIG)'. Build host LLVM first with `make install-llvm`)
+    endif
+    _LLVM_VERSION   := $(shell $(HOST_LLVM_CONFIG) --version 2>/dev/null)
+    LLVM_INCLUDEDIR := $(LLVM_PREFIX)/include
+    LLVM_LIBDIR     := $(LLVM_PREFIX)/lib
+
+    _LLVM_ON_DISK_LIBS   := $(patsubst lib%.a,-l%,$(notdir $(wildcard $(LLVM_LIBDIR)/libLLVM*.a)))
+    _LLVM_COMPONENT_LIBS := $(filter $(_LLVM_ON_DISK_LIBS),$(shell $(HOST_LLVM_CONFIG) --libs $(LLVM_COMPONENTS)))
+
+    LLVM_CFLAGS := \
+    	-D_GNU_SOURCE \
+    	-D__STDC_CONSTANT_MACROS \
+    	-D__STDC_FORMAT_MACROS \
+    	-D__STDC_LIMIT_MACROS \
+    	$(_LLVM_SRC_INCLUDE) \
+    	-I$(LLVM_INCLUDEDIR)
+
+    LLVM_LDFLAGS := \
+    	-L$(LLVM_LIBDIR) \
+    	$(LD_GROUP_START) \
+    	$(_LLVM_COMPONENT_LIBS) \
+    	$(LD_GROUP_END) \
+    	$(LLVM_CXX_STDLIB)
+else
 ifneq ($(LLVM_CONFIG),)
     LLVM_CONFIG_EXECUTABLE := $(LLVM_CONFIG)
 else ifneq ($(LLVM_PREFIX),)
@@ -59,13 +94,6 @@ LLVM_PREFIX     ?= $(shell $(LLVM_CONFIG_EXECUTABLE) --prefix)
 LLVM_INCLUDEDIR := $(shell $(LLVM_CONFIG_EXECUTABLE) --includedir)
 LLVM_LIBDIR     := $(shell $(LLVM_CONFIG_EXECUTABLE) --libdir)
 
-# Optional source-tree headers (in-tree builds only)
-ifneq ($(LLVM_SRC_DIR),)
-ifneq ($(wildcard $(LLVM_SRC_DIR)/llvm/include),)
-	_LLVM_SRC_INCLUDE := -I$(LLVM_SRC_DIR)/llvm/include
-endif
-endif
-
 LLVM_CFLAGS := \
 	$(shell $(LLVM_CONFIG_EXECUTABLE) --cflags) \
 	$(_LLVM_SRC_INCLUDE) \
@@ -74,10 +102,11 @@ LLVM_CFLAGS := \
 # C++ runtime goes after --end-group; it's the bottom of the dep chain.
 LLVM_LDFLAGS := \
 	$(shell $(LLVM_CONFIG_EXECUTABLE) --ldflags) \
-	-Wl,--start-group \
+	$(LD_GROUP_START) \
 	$(shell $(LLVM_CONFIG_EXECUTABLE) --libs $(LLVM_COMPONENTS)) \
-	-Wl,--end-group \
+	$(LD_GROUP_END) \
 	$(LLVM_CXX_STDLIB)
+endif
 
 .PHONY: print-llvm
 print-llvm:
