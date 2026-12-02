@@ -377,48 +377,40 @@ func (b *Builder) emitInterfaceValue(ctx context.Context, T types.Type, valueTyp
 		addr = b.makeCopyOf(ctx, value, valueType, location)
 	}
 
-	// Generate methods for named types.
-	var namedType *types.Named
-	switch vt := types.Unalias(valueType).(type) {
-	case *types.Named:
-		namedType = vt
-	case *types.Pointer:
-		if nt, ok := types.Unalias(vt.Elem()).(*types.Named); ok {
-			namedType = nt
-		}
-	}
-
-	visited := map[*types.Named]bool{}
-	var generate func(ctx context.Context, namedType *types.Named)
-	generate = func(ctx context.Context, namedType *types.Named) {
-		if visited[namedType] {
+	// Generate methods for all named types reachable from valueType so reflection
+	// and interface dispatch on nested fields/elements find their method tables.
+	visited := map[types.Type]bool{}
+	var visitType func(ctx context.Context, t types.Type)
+	visitType = func(ctx context.Context, t types.Type) {
+		if t == nil {
 			return
 		}
-		visited[namedType] = true
+		t = types.Unalias(t)
+		if visited[t] {
+			return
+		}
+		visited[t] = true
 
-		// Queue the methods of this named type to be generated.
-		b.queueNamedTypeJobs(ctx, namedType)
-
-		// Examine the named type for any embedded types if it's a struct type.
-		if structType, ok := types.Unalias(namedType.Underlying()).(*types.Struct); ok {
-			for field := range structType.Fields() {
-				if field.Embedded() {
-					ft := types.Unalias(field.Type())
-					if ptr, ok := ft.(*types.Pointer); ok {
-						ft = types.Unalias(ptr.Elem())
-					}
-					if embeddedType, ok := ft.(*types.Named); ok {
-						// Generate the methods of the embedded named type.
-						generate(ctx, embeddedType)
-					}
-				}
+		switch ut := t.(type) {
+		case *types.Named:
+			b.queueNamedTypeJobs(ctx, ut)
+			visitType(ctx, ut.Underlying())
+		case *types.Pointer:
+			visitType(ctx, ut.Elem())
+		case *types.Slice:
+			visitType(ctx, ut.Elem())
+		case *types.Array:
+			visitType(ctx, ut.Elem())
+		case *types.Map:
+			visitType(ctx, ut.Key())
+			visitType(ctx, ut.Elem())
+		case *types.Struct:
+			for field := range ut.Fields() {
+				visitType(ctx, field.Type())
 			}
 		}
 	}
-
-	if namedType != nil {
-		generate(ctx, namedType)
-	}
+	visitType(ctx, valueType)
 
 	// Create the interface value.
 	interfaceT := b.GetType(ctx, T)

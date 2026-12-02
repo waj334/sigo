@@ -149,7 +149,7 @@ func (v Value) Set(x Value) {
 	if !v.CanSet() {
 		panic("reflect: Value.Set using value obtained using unexported field")
 	}
-	if v.typ != x.typ {
+	if !typesEqual(v.typ, x.typ) {
 		if v.Kind() != Interface || !typeImplements(x.typ, v.typ) {
 			panic("reflect: Value.Set using value of wrong type")
 		}

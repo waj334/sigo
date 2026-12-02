@@ -115,12 +115,97 @@ func interfaceTypeData(t *_type) *_interfaceData {
 	return (*_interfaceData)(t.data)
 }
 
+// typesEqual reports whether two runtime type descriptors represent the same
+// Go type, handling unnamed composite descriptors emitted separately across
+// functions or packages.
+func typesEqual(a, b *_type) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if len(a.name) > 0 || len(b.name) > 0 {
+		return len(a.name) > 0 && a.name == b.name && a.kind == b.kind
+	}
+	if a.kind != b.kind {
+		return false
+	}
+	switch Kind(a.kind) {
+	case Bool, Int, Int8, Int16, Int32, Int64,
+		Uint, Uint8, Uint16, Uint32, Uint64, Uintptr,
+		Float32, Float64, Complex64, Complex128, String, UnsafePointer:
+		return true
+	case Pointer, Slice:
+		return typesEqual((*_type)(a.data), (*_type)(b.data))
+	case Array:
+		aa := (*_arrayTypeData)(a.data)
+		ba := (*_arrayTypeData)(b.data)
+		return aa.length == ba.length && typesEqual(aa.elementType, ba.elementType)
+	case Map:
+		am := (*_mapTypeData)(a.data)
+		bm := (*_mapTypeData)(b.data)
+		return typesEqual(am.keyType, bm.keyType) && typesEqual(am.elementType, bm.elementType)
+	case Chan:
+		ac := (*_channelTypeData)(a.data)
+		bc := (*_channelTypeData)(b.data)
+		return ac.direction == bc.direction && typesEqual(ac.elementType, bc.elementType)
+	case Func:
+		as := (*_signatureTypeData)(a.data)
+		bs := (*_signatureTypeData)(b.data)
+		if as == nil || bs == nil {
+			return as == bs
+		}
+		if len(as.parameterTypes) != len(bs.parameterTypes) || len(as.returnTypes) != len(bs.returnTypes) {
+			return false
+		}
+		for i := range as.parameterTypes {
+			if !typesEqual(as.parameterTypes[i], bs.parameterTypes[i]) {
+				return false
+			}
+		}
+		for i := range as.returnTypes {
+			if !typesEqual(as.returnTypes[i], bs.returnTypes[i]) {
+				return false
+			}
+		}
+		return true
+	case Interface:
+		ai := interfaceTypeData(a)
+		bi := interfaceTypeData(b)
+		if len(ai.methods) != len(bi.methods) {
+			return false
+		}
+		for i := range ai.methods {
+			if ai.methods[i].id != bi.methods[i].id {
+				return false
+			}
+		}
+		return true
+	case Struct:
+		as := (*_structTypeData)(a.data)
+		bs := (*_structTypeData)(b.data)
+		if len(as.fields) != len(bs.fields) {
+			return false
+		}
+		for i := range as.fields {
+			af := &as.fields[i]
+			bf := &bs.fields[i]
+			if af.name != bf.name || af.tag != bf.tag || af.offset != bf.offset || !typesEqual(af.dataType, bf.dataType) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 func (t *_type) AssignableTo(u Type) bool {
 	if u == nil {
 		panic("reflect: nil type passed to Type.AssignableTo")
 	}
 	utype := toType(u)
-	if t == utype {
+	if typesEqual(t, utype) {
 		return true
 	}
 	if u.Kind() == Interface {
