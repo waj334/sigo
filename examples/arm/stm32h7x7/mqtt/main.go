@@ -6,6 +6,8 @@
 //   - Generic monomorphization over concrete *net.TCPConn and *mqtt.MemoryStorage
 //     (eliminating net.Conn and Storage interface calls)
 //   - Static .bss buffers and in-place Init() for zero runtime heap allocations
+//   - Zero-allocation JSON telemetry encoding and command decoding via
+//     encoding/json (json.Warmup, json.MarshalAppend, json.UnmarshalPtr)
 //   - Persistent MQTT 5.0 sessions (CleanStart: false, SessionExpiryInterval)
 //     with automatic QoS 1/2 transaction replay across reconnects via SetConn
 //   - Last Will and Testament (WillDelayInterval, retained offline status)
@@ -15,12 +17,14 @@
 //
 // Build (from examples/):
 //
-//	sigoc build --cpu stm32h747xi -O s ./arm/stm32h7x7/mqtt
+//	sigoc build --cpu stm32h747xi -Os ./arm/stm32h7x7/mqtt
 package main
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"net"
 	"net/mqtt"
 	"time"
@@ -41,6 +45,48 @@ const (
 	statusLED             = pin.PJ13
 )
 
+type telemetryMessage struct {
+	Seq uint32 `json:"seq"`
+	LED bool   `json:"led"`
+}
+
+type statusMessage struct {
+	Online bool `json:"online"`
+}
+
+type ledAction uint8
+
+const (
+	ledActionNone ledAction = iota
+	ledActionOn
+	ledActionOff
+	ledActionToggle
+)
+
+func (a *ledAction) UnmarshalText(text []byte) error {
+	switch {
+	case bytes.EqualFold(text, []byte("on")):
+		*a = ledActionOn
+	case bytes.EqualFold(text, []byte("off")):
+		*a = ledActionOff
+	case bytes.EqualFold(text, []byte("toggle")):
+		*a = ledActionToggle
+	default:
+		return errors.New("unknown LED action")
+	}
+	return nil
+}
+
+type ledCommand struct {
+	Action ledAction `json:"action"`
+	LED    bool      `json:"led"`
+}
+
+type commandAck struct {
+	OK  bool `json:"ok"`
+	LED bool `json:"led"`
+}
+
 var (
 	console = uart.UART1
 
@@ -60,9 +106,9 @@ var (
 	mqttClient   mqtt.Client[*net.TCPConn, *mqtt.MemoryStorage]
 
 	telemetryPayload [96]byte
-	willPayload      = []byte("offline")
-	onlinePayload    = []byte("online")
-	ackOkPayload     = []byte("ok")
+	willPayloadBuf   [32]byte
+	onlinePayloadBuf [32]byte
+	ackPayloadBuf    [48]byte
 )
 
 func main() {
@@ -82,6 +128,12 @@ func main() {
 		TransmitEnabled: true,
 	})
 	console.WriteString("MQTT 5.0 telemetry node starting\r\n")
+
+	// Pre-warm JSON codecs once at startup for zero steady-state allocations.
+	json.Warmup[telemetryMessage]()
+	json.Warmup[statusMessage]()
+	json.Warmup[ledCommand]()
+	json.Warmup[commandAck]()
 
 	// Register your board's Wi-Fi / Ethernet net.Device and start net.Poll()
 	// prior to dialing TCP:
@@ -104,6 +156,12 @@ func runSessionLoop() {
 	ctx := context.Background()
 	dialer := net.Dialer{Timeout: 10 * time.Second}
 	var seq uint32
+
+	offlineMsg := statusMessage{Online: false}
+	willPayload, _ := json.MarshalAppend(willPayloadBuf[:0], &offlineMsg)
+
+	onlineMsg := statusMessage{Online: true}
+	onlinePayload, _ := json.MarshalAppend(onlinePayloadBuf[:0], &onlineMsg)
 
 	for {
 		conn, err := dialer.DialTCP("tcp4", nil, &brokerAddr)
@@ -157,7 +215,7 @@ func runSessionLoop() {
 			}
 		}
 
-		// Publish retained birth status.
+		// Publish retained JSON birth status.
 		_, _ = mqttClient.PublishBytes(ctx, statusTopic, onlinePayload, mqtt.QoS1, true)
 
 		aliasEstablished := false
@@ -169,7 +227,16 @@ func runSessionLoop() {
 				sessionActive = false
 			default:
 				seq++
-				n := formatTelemetry(telemetryPayload[:], seq, !statusLED.Get())
+				telem := telemetryMessage{
+					Seq: seq,
+					LED: !statusLED.Get(),
+				}
+				payload, err := json.MarshalAppend(telemetryPayload[:0], &telem)
+				if err != nil {
+					console.WriteString("JSON marshal error: " + err.Error() + "\r\n")
+					time.Sleep(5 * time.Second)
+					continue
+				}
 
 				// Establish TopicAlias=1 on the first publish of this TCP connection;
 				// omit the topic string on subsequent publishes to save wire bytes.
@@ -177,16 +244,16 @@ func runSessionLoop() {
 				if !aliasEstablished {
 					topic = telemetryTopic
 				}
-				_, err := mqttClient.Publish(ctx, mqtt.Publish{
+				_, err = mqttClient.Publish(ctx, mqtt.Publish{
 					Topic:      topic,
 					TopicAlias: telemetryAlias,
-					Payload:    telemetryPayload[:n],
+					Payload:    payload,
 					QoS:        mqtt.QoS1,
 				})
 				if err != nil {
 					if err == mqtt.ErrTopicAliasInvalid {
 						// Broker advertised TopicAliasMaximum == 0; send full topic.
-						_, err = mqttClient.PublishBytes(ctx, telemetryTopic, telemetryPayload[:n], mqtt.QoS1, false)
+						_, err = mqttClient.PublishBytes(ctx, telemetryTopic, payload, mqtt.QoS1, false)
 					}
 					if err != nil {
 						console.WriteString("MQTT publish error: " + err.Error() + "\r\n")
@@ -213,57 +280,50 @@ func pollWorker(errCh chan<- error) {
 
 // onCommand runs synchronously inside Poll with a zero-copy view into rxBuf.
 func onCommand(msg *mqtt.Message) {
-	switch {
-	case bytes.HasSuffix(msg.TopicBytes, []byte("/led")):
-		switch {
-		case bytes.Equal(msg.Payload, []byte("on")):
-			statusLED.Low()
-		case bytes.Equal(msg.Payload, []byte("off")):
-			statusLED.High()
-		case bytes.Equal(msg.Payload, []byte("toggle")):
-			statusLED.Toggle()
+	ok := false
+	if bytes.HasSuffix(msg.TopicBytes, []byte("/led")) {
+		var cmd ledCommand
+		if err := json.UnmarshalPtr(msg.Payload, &cmd); err == nil {
+			ok = true
+			switch cmd.Action {
+			case ledActionOn:
+				statusLED.Low()
+			case ledActionOff:
+				statusLED.High()
+			case ledActionToggle:
+				statusLED.Toggle()
+			default:
+				statusLED.Set(!cmd.LED)
+			}
+		} else {
+			var act ledAction
+			if err := act.UnmarshalText(bytes.TrimSpace(msg.Payload)); err == nil {
+				ok = true
+				switch act {
+				case ledActionOn:
+					statusLED.Low()
+				case ledActionOff:
+					statusLED.High()
+				case ledActionToggle:
+					statusLED.Toggle()
+				}
+			}
 		}
 	}
 
-	// MQTT 5.0 Request/Response: reply if the publisher supplied a ResponseTopic.
+	// MQTT 5.0 Request/Response: reply with JSON status if ResponseTopic is set.
 	if len(msg.ResponseTopic) > 0 {
-		_, _ = mqttClient.Publish(context.Background(), mqtt.Publish{
-			Topic:           string(msg.ResponseTopic),
-			Payload:         ackOkPayload,
-			QoS:             mqtt.QoS0,
-			CorrelationData: msg.CorrelationData,
-		})
+		ack := commandAck{
+			OK:  ok,
+			LED: !statusLED.Get(),
+		}
+		if payload, err := json.MarshalAppend(ackPayloadBuf[:0], &ack); err == nil {
+			_, _ = mqttClient.Publish(context.Background(), mqtt.Publish{
+				Topic:           string(msg.ResponseTopic),
+				Payload:         payload,
+				QoS:             mqtt.QoS0,
+				CorrelationData: msg.CorrelationData,
+			})
+		}
 	}
-}
-
-// formatTelemetry writes `{"seq":<seq>,"led":<true|false>}` into dst without
-// heap allocations.
-func formatTelemetry(dst []byte, seq uint32, ledOn bool) int {
-	n := copy(dst, `{"seq":`)
-	n += appendUint32(dst[n:], seq)
-	if ledOn {
-		n += copy(dst[n:], `,"led":true}`)
-	} else {
-		n += copy(dst[n:], `,"led":false}`)
-	}
-	return n
-}
-
-func appendUint32(dst []byte, v uint32) int {
-	if v == 0 {
-		dst[0] = '0'
-		return 1
-	}
-	var tmp [10]byte
-	i := len(tmp)
-	for v > 0 {
-		i--
-		tmp[i] = byte('0' + (v % 10))
-		v /= 10
-	}
-	n := len(tmp) - i
-	for j := 0; j < n; j++ {
-		dst[j] = tmp[i+j]
-	}
-	return n
 }
