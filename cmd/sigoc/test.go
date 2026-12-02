@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/mod/modfile"
 
 	"pkg.si-go.dev/sigo/builder"
 	"pkg.si-go.dev/sigo/programmer"
@@ -351,29 +352,177 @@ func rewritePackageOrMainFile(srcPath, dstPath, newPkgName string, renameMain bo
 	return os.WriteFile(dstPath, buf.Bytes(), 0o644)
 }
 
-func stageTestModule(stageRoot, origModRoot string, pkg *discoveredTestPkg, cpu string, env builder.Env) (string, string, error) {
+func canonicalDir(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		abs = filepath.Clean(p)
+	}
+	if resolved, rErr := filepath.EvalSymlinks(abs); rErr == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(abs)
+}
+
+func readModPathFromFile(goModPath string) string {
+	b, err := os.ReadFile(goModPath)
+	if err != nil {
+		return ""
+	}
+	return modfile.ModulePath(b)
+}
+
+func stageTestGoWork(workDir, stageRoot, origModRoot, modName, srcWorkPath, fallbackChipDir string) (string, error) {
+	rawWork, err := os.ReadFile(srcWorkPath)
+	if err != nil {
+		return "", err
+	}
+	wf, err := modfile.ParseWork(srcWorkPath, rawWork, nil)
+	if err != nil {
+		return "", fmt.Errorf("parsing %s: %w", srcWorkPath, err)
+	}
+
+	srcWorkDir := filepath.Dir(srcWorkPath)
+	origModCanon := ""
+	if origModRoot != "" {
+		origModCanon = canonicalDir(origModRoot)
+	}
+
+	type resolvedUse struct {
+		path    string
+		modPath string
+	}
+	var uses []resolvedUse
+	mappedStageRoot := false
+	workHasChip := false
+
+	for _, u := range wf.Use {
+		if u.Path == "" {
+			continue
+		}
+		absUse := u.Path
+		if !filepath.IsAbs(absUse) {
+			absUse = filepath.Join(srcWorkDir, absUse)
+		}
+		absUse = filepath.Clean(absUse)
+
+		modPath := u.ModulePath
+		if modPath == "" {
+			modPath = readModPathFromFile(filepath.Join(absUse, "go.mod"))
+		}
+		if modPath == "pkg.si-go.dev/chip" {
+			workHasChip = true
+		}
+
+		if origModCanon != "" && canonicalDir(absUse) == origModCanon {
+			uses = append(uses, resolvedUse{path: stageRoot, modPath: modName})
+			mappedStageRoot = true
+		} else {
+			uses = append(uses, resolvedUse{path: absUse, modPath: modPath})
+		}
+	}
+
+	for _, r := range wf.Replace {
+		if r.Old.Path == "pkg.si-go.dev/chip" {
+			workHasChip = true
+		}
+	}
+
+	for _, u := range append([]*modfile.Use(nil), wf.Use...) {
+		_ = wf.DropUse(u.Path)
+	}
+	for _, u := range uses {
+		wf.AddNewUse(u.path, u.modPath)
+	}
+	if !mappedStageRoot {
+		wf.AddNewUse(stageRoot, modName)
+	}
+	if fallbackChipDir != "" && !workHasChip {
+		wf.AddNewUse(filepath.Clean(fallbackChipDir), "pkg.si-go.dev/chip")
+	}
+
+	for _, r := range append([]*modfile.Replace(nil), wf.Replace...) {
+		if r.New.Version != "" || r.New.Path == "" {
+			continue
+		}
+		absRep := r.New.Path
+		if !filepath.IsAbs(absRep) {
+			absRep = filepath.Join(srcWorkDir, absRep)
+		}
+		absRep = filepath.Clean(absRep)
+		if origModCanon != "" && canonicalDir(absRep) == origModCanon {
+			absRep = stageRoot
+		}
+		if err := wf.AddReplace(r.Old.Path, r.Old.Version, absRep, ""); err != nil {
+			return "", err
+		}
+	}
+
+	wf.Cleanup()
+	dstWork := filepath.Join(workDir, "go.work")
+	if err := os.WriteFile(dstWork, modfile.Format(wf.Syntax), 0o644); err != nil {
+		return "", err
+	}
+
+	// Synthesize go.work.sum from any existing go.work.sum plus the go.sum files
+	// of workspace modules so `go list` succeeds even before `go work sync`.
+	var sumBuf bytes.Buffer
+	seenSum := map[string]struct{}{}
+	appendSums := func(sumPath string) {
+		b, sErr := os.ReadFile(sumPath)
+		if sErr != nil {
+			return
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			if _, dup := seenSum[line]; !dup {
+				seenSum[line] = struct{}{}
+				sumBuf.WriteString(line)
+				sumBuf.WriteByte('\n')
+			}
+		}
+	}
+	appendSums(filepath.Join(srcWorkDir, "go.work.sum"))
+	if origModRoot != "" {
+		appendSums(filepath.Join(origModRoot, "go.sum"))
+	}
+	for _, u := range uses {
+		if u.path != stageRoot {
+			appendSums(filepath.Join(u.path, "go.sum"))
+		}
+	}
+	if sumBuf.Len() > 0 {
+		_ = os.WriteFile(filepath.Join(workDir, "go.work.sum"), sumBuf.Bytes(), 0o644)
+	}
+	return dstWork, nil
+}
+
+func stageTestModule(stageRoot, origModRoot string, pkg *discoveredTestPkg, cpu string, env builder.Env) (string, string, string, error) {
 	var modName string
 	var goModContent string
 
 	if origModRoot != "" {
 		rawMod, err := os.ReadFile(filepath.Join(origModRoot, "go.mod"))
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 		goModContent = string(rawMod)
-		for _, line := range strings.Split(goModContent, "\n") {
-			t := strings.TrimSpace(line)
-			if strings.HasPrefix(t, "module ") {
-				modName = strings.TrimSpace(strings.TrimPrefix(t, "module "))
-				break
-			}
-		}
+		modName = modfile.ModulePath(rawMod)
 	} else {
 		modName = "sigotestmod"
 		goModContent = "module sigotestmod\n\ngo 1.24\n"
 	}
 
+	searchStart := origModRoot
+	if searchStart == "" {
+		searchStart = pkg.absDir
+	}
+	srcWorkPath := builder.FindGoWorkFile(searchStart, env)
+
 	// Ensure QEMU platform package is resolvable when targeting mps2an500.
+	var fallbackChipDir string
 	if strings.EqualFold(cpu, defaultTestQEMUCPU) && !strings.Contains(goModContent, "pkg.si-go.dev/chip") {
 		chipDir := os.Getenv("SIGO_CHIP_DIR")
 		if chipDir == "" {
@@ -383,18 +532,28 @@ func stageTestModule(stageRoot, origModRoot string, pkg *discoveredTestPkg, cpu 
 				chipDir = cand
 			}
 		}
+		fallbackChipDir = chipDir
 		goModContent += "\nrequire pkg.si-go.dev/chip v0.0.0\n"
-		if chipDir != "" {
+		if srcWorkPath == "" && chipDir != "" {
 			goModContent += fmt.Sprintf("\nreplace pkg.si-go.dev/chip => %s\n", chipDir)
 		}
 	}
 
 	if err := os.WriteFile(filepath.Join(stageRoot, "go.mod"), []byte(goModContent), 0o644); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if origModRoot != "" {
 		if sumBytes, sErr := os.ReadFile(filepath.Join(origModRoot, "go.sum")); sErr == nil {
 			_ = os.WriteFile(filepath.Join(stageRoot, "go.sum"), sumBytes, 0o644)
+		}
+	}
+
+	var stagedWorkPath string
+	if srcWorkPath != "" {
+		var wErr error
+		stagedWorkPath, wErr = stageTestGoWork(filepath.Dir(stageRoot), stageRoot, origModRoot, modName, srcWorkPath, fallbackChipDir)
+		if wErr != nil {
+			return "", "", "", wErr
 		}
 	}
 
@@ -406,15 +565,19 @@ func stageTestModule(stageRoot, origModRoot string, pkg *discoveredTestPkg, cpu 
 	}
 	stagePkgDir := filepath.Join(stageRoot, relPkg)
 	if err := os.MkdirAll(stagePkgDir, 0o755); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 
-	// Mirror sibling directories/files in origModRoot via symlinks (except go.mod/go.sum and pkg.absDir's .go files).
+	isModMetaFile := func(name string) bool {
+		return name == "go.mod" || name == "go.sum" || name == "go.work" || name == "go.work.sum"
+	}
+
+	// Mirror sibling directories/files in origModRoot via symlinks (except go.mod/go.sum/go.work and pkg.absDir's .go files).
 	symlinkNonGoEntries := func(srcDir, dstDir string) {
 		entries, _ := os.ReadDir(srcDir)
 		for _, sub := range entries {
 			name := sub.Name()
-			if name == "go.mod" || name == "go.sum" || strings.HasPrefix(name, ".") {
+			if isModMetaFile(name) || strings.HasPrefix(name, ".") {
 				continue
 			}
 			if !sub.IsDir() && strings.HasSuffix(name, ".go") {
@@ -436,7 +599,7 @@ func stageTestModule(stageRoot, origModRoot string, pkg *discoveredTestPkg, cpu 
 				if rErr != nil {
 					return nil
 				}
-				if rel == "go.mod" || rel == "go.sum" || strings.HasPrefix(d.Name(), ".") {
+				if isModMetaFile(rel) || strings.HasPrefix(d.Name(), ".") {
 					if d.IsDir() {
 						return fs.SkipDir
 					}
@@ -467,11 +630,11 @@ func stageTestModule(stageRoot, origModRoot string, pkg *discoveredTestPkg, cpu 
 		dst := filepath.Join(stagePkgDir, filepath.Base(nf))
 		if isMainPkg {
 			if err := rewritePackageOrMainFile(nf, dst, "", true); err != nil {
-				return "", "", err
+				return "", "", "", err
 			}
 		} else {
 			if err := os.Symlink(nf, dst); err != nil {
-				return "", "", err
+				return "", "", "", err
 			}
 		}
 	}
@@ -480,7 +643,7 @@ func stageTestModule(stageRoot, origModRoot string, pkg *discoveredTestPkg, cpu 
 		stem := strings.TrimSuffix(filepath.Base(inf), "_test.go")
 		dst := filepath.Join(stagePkgDir, stem+"_sigotest_in.go")
 		if err := rewritePackageOrMainFile(inf, dst, "", isMainPkg); err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 	}
 
@@ -488,13 +651,13 @@ func stageTestModule(stageRoot, origModRoot string, pkg *discoveredTestPkg, cpu 
 	if len(pkg.externalFiles) > 0 {
 		extDir := filepath.Join(stageRoot, "__sigo_exttest")
 		if err := os.MkdirAll(extDir, 0o755); err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 		for _, exf := range pkg.externalFiles {
 			stem := strings.TrimSuffix(filepath.Base(exf), "_test.go")
 			dst := filepath.Join(extDir, stem+"_sigotest_ext.go")
 			if err := rewritePackageOrMainFile(exf, dst, "sigoexttest", false); err != nil {
-				return "", "", err
+				return "", "", "", err
 			}
 		}
 		extImportPath = modName + "/__sigo_exttest"
@@ -514,7 +677,7 @@ func stageTestModule(stageRoot, origModRoot string, pkg *discoveredTestPkg, cpu 
 	} else {
 		runnerDir = filepath.Join(stageRoot, "__sigo_testrunner")
 		if err := os.MkdirAll(runnerDir, 0o755); err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 		runnerRel = "./__sigo_testrunner"
 	}
@@ -576,10 +739,10 @@ func stageTestModule(stageRoot, origModRoot string, pkg *discoveredTestPkg, cpu 
 	sb.WriteString("}\n")
 
 	if err := os.WriteFile(filepath.Join(runnerDir, "zz_sigo_testrunner.go"), []byte(sb.String()), 0o644); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 
-	return stageRoot, runnerRel, nil
+	return stageRoot, runnerRel, stagedWorkPath, nil
 }
 
 func runTestCommand(cmd *cobra.Command, args []string) error {
@@ -691,7 +854,7 @@ func runTestCommand(cmd *cobra.Command, args []string) error {
 			return err
 		}
 
-		_, runnerRel, stErr := stageTestModule(stageModDir, modRoot, discovered, cpu, env)
+		_, runnerRel, stagedWork, stErr := stageTestModule(stageModDir, modRoot, discovered, cpu, env)
 		if stErr != nil {
 			return fmt.Errorf("staging test module for %s: %w", label, stErr)
 		}
@@ -706,9 +869,12 @@ func runTestCommand(cmd *cobra.Command, args []string) error {
 		}
 
 		// Clone environment per package because builder.Build mutates GOROOT on Environment.
-		envCopy := make(builder.Env, len(env))
+		envCopy := make(builder.Env, len(env)+1)
 		for k, v := range env {
 			envCopy[k] = v
+		}
+		if stagedWork != "" {
+			envCopy["GOWORK"] = stagedWork
 		}
 
 		buildOpts := builder.BuildOptions{

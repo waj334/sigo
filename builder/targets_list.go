@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 
+	"golang.org/x/mod/modfile"
+
 	"pkg.si-go.dev/sigo/llvm/tablegen"
 	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
@@ -49,6 +51,13 @@ func locateChipRoots(moduleDir string, env Env) []string {
 		add(moduleDir)
 		for _, rep := range readReplacedDirs(moduleDir) {
 			add(rep)
+		}
+		for _, wd := range readGoWorkDirs(moduleDir, env) {
+			add(wd)
+		}
+	} else if cwd, err := os.Getwd(); err == nil {
+		for _, wd := range readGoWorkDirs(cwd, env) {
+			add(wd)
 		}
 	}
 	if chipEnv := os.Getenv("SIGO_CHIP_DIR"); chipEnv != "" {
@@ -105,6 +114,87 @@ func readReplacedDirs(goModDir string) []string {
 			p = filepath.Join(goModDir, p)
 		}
 		out = append(out, p)
+	}
+	return out
+}
+
+// FindGoWorkFile locates the active go.work file for startDir, honoring GOWORK
+// ("off" disables workspace discovery; an explicit file path overrides walking).
+func FindGoWorkFile(startDir string, env Env) string {
+	gw := strings.TrimSpace(env.Value("GOWORK"))
+	if gw == "" {
+		gw = strings.TrimSpace(os.Getenv("GOWORK"))
+	}
+	if gw == "off" {
+		return ""
+	}
+	if gw != "" && gw != "auto" {
+		abs, err := filepath.Abs(gw)
+		if err != nil {
+			abs = filepath.Clean(gw)
+		}
+		if info, sErr := os.Stat(abs); sErr == nil && !info.IsDir() {
+			return abs
+		}
+		return ""
+	}
+	if startDir == "" {
+		return ""
+	}
+	dir, err := filepath.Abs(startDir)
+	if err != nil {
+		dir = filepath.Clean(startDir)
+	}
+	if info, sErr := os.Stat(dir); sErr == nil && !info.IsDir() {
+		dir = filepath.Dir(dir)
+	}
+	for {
+		cand := filepath.Join(dir, "go.work")
+		if info, sErr := os.Stat(cand); sErr == nil && !info.IsDir() {
+			return cand
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+func readGoWorkDirs(startDir string, env Env) []string {
+	workPath := FindGoWorkFile(startDir, env)
+	if workPath == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(workPath)
+	if err != nil {
+		return nil
+	}
+	wf, err := modfile.ParseWork(workPath, raw, nil)
+	if err != nil {
+		return nil
+	}
+	workDir := filepath.Dir(workPath)
+	var out []string
+	for _, u := range wf.Use {
+		if u.Path == "" {
+			continue
+		}
+		p := u.Path
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(workDir, p)
+		}
+		out = append(out, filepath.Clean(p))
+	}
+	for _, r := range wf.Replace {
+		if r.New.Version != "" || r.New.Path == "" {
+			continue
+		}
+		p := r.New.Path
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(workDir, p)
+		}
+		out = append(out, filepath.Clean(p))
 	}
 	return out
 }

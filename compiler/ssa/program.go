@@ -116,6 +116,7 @@ type Program struct {
 	NodeStackSize map[ast.Node]uint64
 
 	defaultImporter types.Importer
+	failedPackages  map[string]bool
 }
 
 func (p *Program) Import(path string) (*types.Package, error) {
@@ -143,6 +144,7 @@ func NewProgram(config *ProgramConfig) *Program {
 		Config:          config,
 		NodeStackSize:   map[ast.Node]uint64{},
 		defaultImporter: importer.Default(),
+		failedPackages:  map[string]bool{},
 	}
 }
 
@@ -213,89 +215,143 @@ func (p *Program) Parse(ctx context.Context) error {
 		return errors.Join(err, sortErr)
 	}
 
-	// Locate linker script.
-	linkerScripts := append(p.Files[".ld"], p.Files[".linker"]...)
+	p.resolveTargetArtifactsAndMain(pkgs)
 
-	// Two-phase: prefer exact "target.ld" or "target.linker" in the main package.
-	mainPkgDir := ""
-	for _, pkg := range p.Packages {
-		if pkg.Module != nil && pkg.Module.Main {
-			mainPkgDir = pkg.Module.Dir
+	return err
+}
+
+func evalSymlinkDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(dir)
+}
+
+// resolveTargetArtifactsAndMain selects the linker script, target configuration,
+// and main entry-point symbol. Under go.work, every workspace `use` module has
+// pkg.Module.Main == true, so selection is anchored on the root `main` package
+// (and p.Config.ModuleRoot) rather than an arbitrary pkg.Module.Main entry.
+func (p *Program) resolveTargetArtifactsAndMain(rootPkgs []*packages.Package) {
+	var mainPkg *packages.Package
+	for _, pkg := range rootPkgs {
+		if pkg != nil && pkg.PkgPath != "runtime" && pkg.Name == "main" {
+			mainPkg = pkg
 			break
 		}
 	}
+	if mainPkg == nil {
+		pkgPaths := make([]string, 0, len(p.Packages))
+		for pkgPath := range p.Packages {
+			pkgPaths = append(pkgPaths, pkgPath)
+		}
+		slices.Sort(pkgPaths)
+		for _, pkgPath := range pkgPaths {
+			pkg := p.Packages[pkgPath]
+			if pkg != nil && pkg.PkgPath != "runtime" && pkg.Name == "main" {
+				mainPkg = pkg
+				break
+			}
+		}
+	}
 
-	var userOverride, generated string
+	mainPkgDir := ""
+	mainModDir := evalSymlinkDir(p.Config.ModuleRoot)
+	if mainPkg != nil {
+		mainPkgDir = evalSymlinkDir(mainPkg.Dir)
+		if mainModDir == "" && mainPkg.Module != nil {
+			mainModDir = evalSymlinkDir(mainPkg.Module.Dir)
+		}
+	}
+
+	isMainOverrideDir := func(dir string) bool {
+		d := evalSymlinkDir(dir)
+		return d != "" && (d == mainPkgDir || d == mainModDir)
+	}
+
+	// Locate linker script.
+	// Two-phase: prefer exact "target.ld" or "target.linker" in the main package/module.
+	linkerScripts := append(slices.Clone(p.Files[".ld"]), p.Files[".linker"]...)
+	slices.Sort(linkerScripts)
+
+	var pkgLinkerOverride, modLinkerOverride, generatedLinker string
 	for _, fname := range linkerScripts {
 		base := filepath.Base(fname)
 		name := strings.TrimSuffix(base, filepath.Ext(base))
+		fdir := evalSymlinkDir(filepath.Dir(fname))
 
-		// User override wins: exact "target" name in the main package directory.
-		if mainPkgDir != "" && filepath.Dir(fname) == mainPkgDir && name == "target" {
-			userOverride = fname
+		if name == "target" && isMainOverrideDir(fdir) {
+			if fdir == mainPkgDir {
+				pkgLinkerOverride = fname
+			} else if modLinkerOverride == "" {
+				modLinkerOverride = fname
+			}
 			continue
 		}
 
-		// Otherwise the existing substring match for build-tagged generated scripts.
 		if name == fmt.Sprintf("target_%s", p.Config.CpuName) ||
 			name == fmt.Sprintf("linker_%s", p.Config.CpuName) {
-			generated = fname
+			generatedLinker = fname
 		}
 	}
 
-	if userOverride != "" {
-		p.LinkerScript = userOverride
-	} else {
-		p.LinkerScript = generated
+	switch {
+	case pkgLinkerOverride != "":
+		p.LinkerScript = pkgLinkerOverride
+	case modLinkerOverride != "":
+		p.LinkerScript = modLinkerOverride
+	default:
+		p.LinkerScript = generatedLinker
 	}
 
-	// Locate target configuration (exact "target.yaml"/"target.yml" in main module
-	// overrides build-tagged "target_<cpu>.yaml" from imported packages).
-	targetConfigs := append(p.Files[".yaml"], p.Files[".yml"]...)
-	var userTargetCfg, generatedTargetCfg string
+	// Locate target configuration (exact "target.yaml"/"target.yml" in main
+	// package/module overrides build-tagged "target_<cpu>.yaml" from dependencies).
+	targetConfigs := append(slices.Clone(p.Files[".yaml"]), p.Files[".yml"]...)
+	slices.Sort(targetConfigs)
+
+	var pkgTargetCfg, modTargetCfg, generatedTargetCfg string
 	for _, fname := range targetConfigs {
 		base := filepath.Base(fname)
 		name := strings.TrimSuffix(base, filepath.Ext(base))
-		if mainPkgDir != "" && filepath.Dir(fname) == mainPkgDir && name == "target" {
-			userTargetCfg = fname
+		fdir := evalSymlinkDir(filepath.Dir(fname))
+
+		if name == "target" && isMainOverrideDir(fdir) {
+			if fdir == mainPkgDir {
+				pkgTargetCfg = fname
+			} else if modTargetCfg == "" {
+				modTargetCfg = fname
+			}
 			continue
 		}
 		if name == fmt.Sprintf("target_%s", p.Config.CpuName) || strings.HasPrefix(name, "target_") {
 			generatedTargetCfg = fname
 		}
 	}
-	if userTargetCfg != "" {
-		p.TargetConfig = userTargetCfg
-	} else {
+
+	switch {
+	case pkgTargetCfg != "":
+		p.TargetConfig = pkgTargetCfg
+	case modTargetCfg != "":
+		p.TargetConfig = modTargetCfg
+	default:
 		p.TargetConfig = generatedTargetCfg
 	}
 
-	// Locate the main function symbol.
-	for _, pkg := range p.Packages {
-		if pkg.Module != nil && pkg.Module.Main {
-			for _, file := range pkg.Syntax {
-				for _, decl := range file.Decls {
-					if decl, ok := decl.(*ast.FuncDecl); ok {
-						if decl.Name.Name == "main" {
-							if decl.Body == nil {
-								// This is likely a forward declaration of the main function for use in a runtime
-								// implementation. Skip it.
-								continue
-							}
-							// Set the main function symbol. This symbol will be mapped to "main.main" during linking.
-							p.MainFunc = qualifiedName("main", pkg.Types)
-
-							// Stop searching.
-							goto done
-						}
-					}
+	// Locate the main function symbol from the target main package.
+	if mainPkg != nil && mainPkg.Types != nil {
+		for _, file := range mainPkg.Syntax {
+			for _, decl := range file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Recv != nil || fn.Name.Name != "main" || fn.Body == nil {
+					continue
 				}
+				p.MainFunc = qualifiedName("main", mainPkg.Types)
+				return
 			}
 		}
 	}
-
-done:
-	return err
 }
 
 func (p *Program) computePackageOrder() error {
@@ -674,21 +730,56 @@ func (p *Program) computePackageOrder() error {
 	return nil
 }
 
-func (p *Program) AddPackage(pkg *packages.Package) (err error) {
+func (p *Program) AddPackage(pkg *packages.Package) error {
+	if p.failedPackages == nil {
+		p.failedPackages = map[string]bool{}
+	}
+	err, _ := p.addPackage(pkg)
+	return err
+}
+
+func (p *Program) addPackage(pkg *packages.Package) (err error, failed bool) {
+	if pkg == nil {
+		return nil, false
+	}
 	if _, ok := p.Packages[pkg.PkgPath]; ok {
-		// Do not process this package again.
-		return nil
+		// Do not re-emit errors for an already-visited package, but propagate
+		// its failure state so diamond importers suppress cascading errors too.
+		return nil, p.failedPackages[pkg.PkgPath]
 	}
 
 	// Skip the CGo pseudo-package — sigo handles C interop via its own CIR pipeline.
 	if pkg.PkgPath == "C" {
-		return nil
+		return nil, false
 	}
 
-	defer func() {
-		// Update package mappings.
-		p.Packages[pkg.PkgPath] = pkg
-	}()
+	// Record the package before recursing into imports so cyclic graphs terminate.
+	p.Packages[pkg.PkgPath] = pkg
+
+	// Process imported packages first (post-order error reporting) so root
+	// module/dependency load errors are reported instead of cascading type
+	// errors in downstream importers.
+	importPaths := make([]string, 0, len(pkg.Imports))
+	for importPath := range pkg.Imports {
+		importPaths = append(importPaths, importPath)
+	}
+	slices.Sort(importPaths)
+
+	var depErr error
+	depFailed := false
+	for _, importPath := range importPaths {
+		pkgErr, impFailed := p.addPackage(pkg.Imports[importPath])
+		if pkgErr != nil {
+			depErr = errors.Join(depErr, pkgErr)
+		}
+		if impFailed {
+			depFailed = true
+		}
+	}
+	if depFailed {
+		p.failedPackages[pkg.PkgPath] = true
+		return depErr, true
+	}
 
 	// Fail early by returning errors (if any).
 	if len(pkg.Errors) > 0 {
@@ -724,7 +815,8 @@ func (p *Program) AddPackage(pkg *packages.Package) (err error) {
 		}
 		// Only return early if there are non-CGo errors.
 		if err != nil {
-			return err
+			p.failedPackages[pkg.PkgPath] = true
+			return err, true
 		}
 	}
 
@@ -790,16 +882,11 @@ func (p *Program) AddPackage(pkg *packages.Package) (err error) {
 	if embedErr := p.resolveEmbedData(pkg); embedErr != nil {
 		err = errors.Join(err, embedErr)
 	}
-
-	// Add any imported package.
-	for _, imported := range pkg.Imports {
-		pkgErr := p.AddPackage(imported)
-		if pkgErr != nil {
-			err = errors.Join(err, pkgErr)
-		}
+	if err != nil {
+		p.failedPackages[pkg.PkgPath] = true
 	}
 
-	return err
+	return err, err != nil
 }
 
 func (p *Program) LookupType(pkgname, typename string) types.Type {

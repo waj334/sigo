@@ -52,6 +52,15 @@ func Stage(stageDir, sigoRoot, goRoot string) error {
 		return err
 	}
 
+	// Symlink go.env (Go 1.21+ default GOPROXY/GOSUMDB configuration) when present.
+	goEnvPath := filepath.Join(goRoot, "go.env")
+	if _, err := os.Stat(goEnvPath); err == nil {
+		stagedEnvPath := filepath.Join(stageDir, "go.env")
+		if err := os.Symlink(goEnvPath, stagedEnvPath); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+	}
+
 	// Ensure the SiGo stdlib directory exists.
 	sigoStlPath := filepath.Join(sigoRoot, "src")
 	if err := os.MkdirAll(sigoStlPath, os.ModePerm); err != nil {

@@ -34,8 +34,8 @@ func Environment() (Env, error) {
 		}
 	}
 
-	// Query GOROOT, GOPROXY, and GOMODCACHE from the host Go toolchain in one call.
-	goRoot, goProxy, goModCache, err := queryGoEnv()
+	// Query GOROOT, GOPROXY, GOSUMDB, and GOMODCACHE from the host Go toolchain in one call.
+	goRoot, goProxy, goSumDB, goModCache, err := queryGoEnv()
 	if err != nil {
 		return nil, err
 	}
@@ -52,13 +52,14 @@ func Environment() (Env, error) {
 		cacheDir = os.TempDir()
 	}
 
-	return map[string]string{
+	envMap := map[string]string{
 		"SIGOROOT":  getenv("SIGOROOT", sigoRoot),
 		"SIGOPATH":  getenv("SIGOPATH", getenv("GOPATH", cwd)),
 		"SIGOCACHE": getenv("SIGOCACHE", getenv("GOCACHE", filepath.Join(cacheDir, "go-build"))),
 
 		"GOROOT":     getenv("GOROOT", goRoot),
 		"GOPROXY":    getenv("GOPROXY", goProxy),
+		"GOSUMDB":    getenv("GOSUMDB", goSumDB),
 		"GOMODCACHE": getenv("GOMODCACHE", goModCache),
 		"GOCACHE":    getenv("SIGOCACHE", getenv("GOCACHE", filepath.Join(cacheDir, "go-build"))),
 		"GOTMPDIR":   getenv("SIGOTMPDIR", filepath.Join(cacheDir, "sigo")),
@@ -66,7 +67,13 @@ func Environment() (Env, error) {
 		"CC":         getenv("CC", ""),
 		"LD":         getenv("LD", ""),
 		"OBJCOPY":    getenv("OBJCOPY", ""),
-	}, nil
+	}
+	for _, key := range []string{"GOWORK", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE", "GOFLAGS"} {
+		if val := strings.TrimSpace(os.Getenv(key)); val != "" {
+			envMap[key] = val
+		}
+	}
+	return envMap, nil
 }
 
 func (e Env) Print() {
@@ -108,22 +115,23 @@ func getenv(key, _default string) (value string) {
 	return value
 }
 
-func queryGoEnv() (goRoot, goProxy, goModCache string, err error) {
-	// If all three are already provided in the environment, avoid spawning `go env`.
+func queryGoEnv() (goRoot, goProxy, goSumDB, goModCache string, err error) {
+	// If all four are already provided in the environment, avoid spawning `go env`.
 	envGoRoot := os.Getenv("GOROOT")
 	envGoProxy := os.Getenv("GOPROXY")
+	envGoSumDB := os.Getenv("GOSUMDB")
 	envGoModCache := os.Getenv("GOMODCACHE")
-	if envGoRoot != "" && envGoProxy != "" && envGoModCache != "" {
-		return envGoRoot, envGoProxy, envGoModCache, nil
+	if envGoRoot != "" && envGoProxy != "" && envGoSumDB != "" && envGoModCache != "" {
+		return envGoRoot, envGoProxy, envGoSumDB, envGoModCache, nil
 	}
 
-	cmd := exec.Command("go", "env", "GOROOT", "GOPROXY", "GOMODCACHE")
+	cmd := exec.Command("go", "env", "GOROOT", "GOPROXY", "GOSUMDB", "GOMODCACHE")
 	output, runErr := cmd.Output()
 	if runErr != nil {
 		if envGoRoot != "" {
-			return envGoRoot, envGoProxy, envGoModCache, nil
+			return envGoRoot, envGoProxy, envGoSumDB, envGoModCache, nil
 		}
-		return "", "", "", fmt.Errorf("go toolchain not found in PATH (install Go 1.21+ or set GOROOT): %w", runErr)
+		return "", "", "", "", fmt.Errorf("go toolchain not found in PATH (install Go 1.21+ or set GOROOT): %w", runErr)
 	}
 	lines := strings.Split(strings.ReplaceAll(strings.TrimRight(string(output), "\r\n"), "\r\n", "\n"), "\n")
 	if len(lines) > 0 {
@@ -133,7 +141,10 @@ func queryGoEnv() (goRoot, goProxy, goModCache string, err error) {
 		goProxy = strings.TrimSpace(lines[1])
 	}
 	if len(lines) > 2 {
-		goModCache = strings.TrimSpace(lines[2])
+		goSumDB = strings.TrimSpace(lines[2])
 	}
-	return goRoot, goProxy, goModCache, nil
+	if len(lines) > 3 {
+		goModCache = strings.TrimSpace(lines[3])
+	}
+	return goRoot, goProxy, goSumDB, goModCache, nil
 }

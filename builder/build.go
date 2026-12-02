@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/tools/go/packages"
@@ -24,6 +25,8 @@ import (
 type (
 	optionsContextKey struct{}
 )
+
+var registerMLIRPassesOnce sync.Once
 
 func BuildPackages(ctx context.Context, options BuildOptions) error {
 	// Add the options to the context
@@ -322,6 +325,16 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 	}
 
 	if !platformFound {
+		for _, p := range pkgs {
+			if len(p.Errors) > 0 {
+				return rewriteStagedGoRootError(
+					fmt.Errorf("no target platform could be determined: %v", p.Errors[0]),
+					goRootStaging,
+					options.Environment.Value("SIGOROOT"),
+					origGoRoot,
+				)
+			}
+		}
 		return errors.New("no target platform could be determined")
 	}
 	defer machine.Dispose()
@@ -399,7 +412,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 	goir.DialectHandle().RegisterDialect(mlirCtx)
 	mlirCtx.LoadAllAvailableDialects()
 
-	mlir.RegisterAllPasses()
+	registerMLIRPassesOnce.Do(mlir.RegisterAllPasses)
 
 	// Create the MLIR module.
 	mlirModule := mlir.NewModule(mlir.NewUnknownLoc(mlirCtx))
