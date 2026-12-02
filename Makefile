@@ -10,7 +10,7 @@ ifeq ($(SIGO_BUILD_RELEASE),0)
     CGO_LDFLAGS += -g
 else
     CMAKE_BUILD_TYPE := Release
-    CGO_CFLAGS  += -Oz -DNDEBUG
+    CGO_CFLAGS  += -Oz -DNDEBUG -fno-unwind-tables -fno-asynchronous-unwind-tables
 endif
 
 # ----------------------------------------------------------------------------
@@ -28,10 +28,103 @@ INSTALL_DIR      := $(GOIR_INSTALL_DIR)  # alias for sigo-side reference
 BINDIR           ?= ./bin
 ABS_BINDIR       ?= $(ROOT_DIR)/bin
 
-# Tell llvm.mk where to find LLVM. This must come before the include.
+# Tell llvm.mk and mlir.mk where to find LLVM/MLIR and which libraries to link.
+# Pass MLIR_LIBS="" to fall back to globbing every libMLIR*.a on disk.
 LLVM_PREFIX     ?= $(ROOT_DIR)/build/llvm/install
 LLVM_CONFIG     ?= $(LLVM_PREFIX)/bin/llvm-config
-LLVM_COMPONENTS ?= all ARM AVR RISCV passes
+LLVM_COMPONENTS ?= all-targets passes irreader bitwriter target mc object analysis transformutils core support tablegen
+
+MLIR_LIBS ?= \
+    -lMLIRAffineDialect \
+    -lMLIRAnalysis \
+    -lMLIRArithAttrToLLVMConversion \
+    -lMLIRArithDialect \
+    -lMLIRArithToLLVM \
+    -lMLIRArithTransforms \
+    -lMLIRArithUtils \
+    -lMLIRAsmParser \
+    -lMLIRBufferizationDialect \
+    -lMLIRBufferizationTransforms \
+    -lMLIRBuiltinToLLVMIRTranslation \
+    -lMLIRBytecodeOpInterface \
+    -lMLIRBytecodeReader \
+    -lMLIRBytecodeWriter \
+    -lMLIRCAPIIR \
+    -lMLIRCAPILLVM \
+    -lMLIRCAPITarget \
+    -lMLIRCAPITransforms \
+    -lMLIRCallInterfaces \
+    -lMLIRCastInterfaces \
+    -lMLIRComplexDialect \
+    -lMLIRComplexDivisionConversion \
+    -lMLIRComplexToLLVM \
+    -lMLIRControlFlowDialect \
+    -lMLIRControlFlowInterfaces \
+    -lMLIRControlFlowToLLVM \
+    -lMLIRDLTIDialect \
+    -lMLIRDataLayoutInterfaces \
+    -lMLIRDestinationStyleOpInterface \
+    -lMLIRDialect \
+    -lMLIRDialectUtils \
+    -lMLIRFuncDialect \
+    -lMLIRFuncToLLVM \
+    -lMLIRFuncTransforms \
+    -lMLIRFunctionInterfaces \
+    -lMLIRIR \
+    -lMLIRIndexingMapOpInterface \
+    -lMLIRInferIntDivisibilityOpInterface \
+    -lMLIRInferIntRangeCommon \
+    -lMLIRInferIntRangeInterface \
+    -lMLIRInferStridedMetadataInterface \
+    -lMLIRInferTypeOpInterface \
+    -lMLIRLLVMCommonConversion \
+    -lMLIRLLVMDialect \
+    -lMLIRLLVMIRToLLVMTranslation \
+    -lMLIRLLVMIRTransforms \
+    -lMLIRLLVMToLLVMIRTranslation \
+    -lMLIRLoopLikeInterface \
+    -lMLIRMaskableOpInterface \
+    -lMLIRMaskingOpInterface \
+    -lMLIRMathDialect \
+    -lMLIRMemOpInterfaces \
+    -lMLIRMemRefDialect \
+    -lMLIRMemRefUtils \
+    -lMLIRMemorySlotInterfaces \
+    -lMLIRMemorySlotUtils \
+    -lMLIROpenACCMPCommon \
+    -lMLIROpenMPDialect \
+    -lMLIRPDLDialect \
+    -lMLIRPDLInterpDialect \
+    -lMLIRPDLToPDLInterp \
+    -lMLIRParallelCombiningOpInterface \
+    -lMLIRParser \
+    -lMLIRPass \
+    -lMLIRPresburger \
+    -lMLIRPtrMemorySpaceInterfaces \
+    -lMLIRReconcileUnrealizedCasts \
+    -lMLIRRewrite \
+    -lMLIRRewritePDL \
+    -lMLIRRuntimeVerifiableOpInterface \
+    -lMLIRSCFDialect \
+    -lMLIRShapedOpInterfaces \
+    -lMLIRShardDialect \
+    -lMLIRShardingInterface \
+    -lMLIRSideEffectInterfaces \
+    -lMLIRSparseTensorDialect \
+    -lMLIRSparseTensorEnums \
+    -lMLIRSubsetOpInterface \
+    -lMLIRSupport \
+    -lMLIRTargetLLVMIRExport \
+    -lMLIRTargetLLVMIRImport \
+    -lMLIRTensorDialect \
+    -lMLIRTransformUtils \
+    -lMLIRTransforms \
+    -lMLIRTranslateLib \
+    -lMLIRUBDialect \
+    -lMLIRValueBoundsOpInterface \
+    -lMLIRVectorDialect \
+    -lMLIRVectorInterfaces \
+    -lMLIRViewLikeInterface
 
 # ----------------------------------------------------------------------------
 # Linker & Target Platform Selection
@@ -42,11 +135,14 @@ LLVM_COMPONENTS ?= all ARM AVR RISCV passes
 # ----------------------------------------------------------------------------
 LD ?= ld
 
+_USE_ICF     := $(or $(findstring lld,$(LD)),$(findstring mold,$(LD)),$(findstring gold,$(LD)))
+_LD_ICF_FLAG := -Wl,--icf=safe
+
 ifeq ($(TARGET_OS),windows)
     EXECUTABLE_POSTFIX := .exe
     LD_GROUP_START     := -Wl,--start-group
     LD_GROUP_END       := -Wl,--end-group
-    LD_GC_SECTIONS     := -Wl,--gc-sections
+    LD_GC_SECTIONS     := -Wl,--gc-sections $(if $(or $(filter 1,$(IS_CROSS)),$(_USE_ICF)),$(_LD_ICF_FLAG))
     ifeq ($(IS_CROSS),1)
         LLVM_CXX_STDLIB := -Wl,-Bstatic -lc++ -lunwind -lpthread -Wl,-Bdynamic
         APP_LDFLAGS     += -fuse-ld=lld \
@@ -67,7 +163,7 @@ else ifeq ($(TARGET_OS),darwin)
     EXECUTABLE_POSTFIX :=
     LD_GROUP_START     :=
     LD_GROUP_END       :=
-    LD_GC_SECTIONS     := -Wl,-dead_strip
+    LD_GC_SECTIONS     := -Wl,-dead_strip $(if $(or $(filter 1,$(IS_CROSS)),$(_USE_ICF)),$(_LD_ICF_FLAG))
     LLVM_CXX_STDLIB    := -lc++
     ifeq ($(IS_CROSS),1)
         APP_LDFLAGS += -ldl -lpthread -lm
@@ -75,18 +171,18 @@ else ifeq ($(TARGET_OS),darwin)
         ifneq ($(LD),ld)
             APP_LDFLAGS += -fuse-ld=$(patsubst ld.%,%,$(LD))
         endif
-        APP_LDFLAGS += -ldl -lpthread -lm -lz
+        APP_LDFLAGS += -ldl -lpthread -lm
     endif
 else
     EXECUTABLE_POSTFIX :=
     LD_GROUP_START     := -Wl,--start-group
     LD_GROUP_END       := -Wl,--end-group
-    LD_GC_SECTIONS     := -Wl,--gc-sections
+    LD_GC_SECTIONS     := -Wl,--gc-sections $(if $(_USE_ICF),$(_LD_ICF_FLAG))
     LLVM_CXX_STDLIB    := -lstdc++
     ifneq ($(LD),ld)
         APP_LDFLAGS += -fuse-ld=$(patsubst ld.%,%,$(LD))
     endif
-    APP_LDFLAGS += -lrt -ldl -lpthread -lm -lz -ltinfo -lzstd
+    APP_LDFLAGS += -lrt -ldl -lpthread -lm
 endif
 
 ifeq ($(IS_CROSS),1)
@@ -100,7 +196,7 @@ endif
 # ----------------------------------------------------------------------------
 # Targets to build into LLVM (LLVM_TARGETS_TO_BUILD)
 # ----------------------------------------------------------------------------
-LLVM_BUILD_COMPONENTS := ARM AVR RISCV
+LLVM_BUILD_COMPONENTS ?= ARM
 
 empty :=
 space := $(empty) $(empty)
@@ -135,6 +231,13 @@ reconfigure: reconfigure-llvm reconfigure-goir
 # ----------------------------------------------------------------------------
 # Compose final CGo flags
 # ----------------------------------------------------------------------------
+_GOIR_LDFLAGS := -L$(GOIR_INSTALL_DIR)/lib \
+                 $(LD_GROUP_START) \
+                 -lCGoIR -lGoIR \
+                 $(LD_GROUP_END)
+
+CGO_CFLAGS    += -I$(GOIR_INSTALL_DIR)/include
+
 ifdef HAVE_LLVM
     CGO_CFLAGS += $(if $(filter windows,$(TARGET_OS)),,-fPIC) -ffunction-sections -fdata-sections \
                   $(LLVM_CFLAGS) $(MLIR_CFLAGS)
@@ -143,12 +246,11 @@ ifdef HAVE_LLVM
     # on LLVM, so listing them in that order keeps each --start/--end-group
     # resolution localized.
     CGO_LDFLAGS += $(LD_GC_SECTIONS) \
+                   $(_GOIR_LDFLAGS) \
                    $(MLIR_LDFLAGS) \
                    $(LLVM_LDFLAGS) \
+                   $(if $(wildcard $(LLVM_LIBDIR)/libLLVMPlugins.a),-lLLVMPlugins) \
                    $(APP_LDFLAGS)
-
-    # A few LLVM libs that --libs doesn't always pull in but sigo needs
-    CGO_LDFLAGS += -lLLVMTableGen -lLLVMOption -lLLVMPlugins
 
     CGO_CXXFLAGS := -std=c++17 -fno-rtti $(CGO_CFLAGS)
 endif
@@ -185,6 +287,7 @@ TABLEGEN_CSP_LDFLAGS        := $(LD_GC_SECTIONS) \
 							   -lLLVMTableGen -lLLVMSupport -lLLVMDemangle \
 							   $(LD_GROUP_END) \
 							   $(LLVM_CXX_STDLIB) \
+							   $(LLVM_SYSTEM_LIBS) \
 							   $(APP_LDFLAGS)
 
 TARGETS_DEVICE_SRCS += $(wildcard $(ROOT_DIR)/targets/device/*.go)
@@ -192,15 +295,6 @@ TARGETS_DEVICE_SRCS += $(wildcard $(ROOT_DIR)/targets/device/importer/*.go)
 TARGETS_DEVICE_SRCS += $(wildcard $(ROOT_DIR)/targets/device/importer/atdf/*.go)
 TARGETS_DEVICE_SRCS += $(wildcard $(ROOT_DIR)/targets/device/importer/svd/*.go)
 TARGETS_DEVICE_SRCS += $(wildcard $(ROOT_DIR)/targets/device/svd/*.go)
-
-_GOIR_LDFLAGS := -L$(GOIR_INSTALL_DIR)/lib \
-				 $(LD_GROUP_START) \
-                 -lCGoIR -lGoIR \
-                 $(LD_GROUP_END)
-
-CGO_CFLAGS    += -I$(GOIR_INSTALL_DIR)/include
-CGO_CXXFLAGS  += -I$(GOIR_INSTALL_DIR)/include
-CGO_LDFLAGS   += $(_GOIR_LDFLAGS)
 
 # ----------------------------------------------------------------------------
 # Executables

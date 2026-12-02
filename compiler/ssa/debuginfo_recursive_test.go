@@ -108,7 +108,7 @@ func main() {
 	}
 
 	mlirCtx := mlir.NewContext()
-	mlirCtx.RegisterAllLLVMTranslations()
+	goir.InitModuleTranslation(mlirCtx)
 	goir.DialectHandle().RegisterDialect(mlirCtx)
 	mlirCtx.LoadAllAvailableDialects()
 	mlirCtx.EnableMultithreading(false)

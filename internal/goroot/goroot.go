@@ -45,18 +45,25 @@ func Stage(stageDir, sigoRoot, goRoot string) error {
 		return errors.New("goroot: empty goRoot")
 	}
 
-	// Symlink the "pkg" directory from GOROOT into the staging directory.
-	goPkgPath := filepath.Join(goRoot, "pkg")
-	stagedPkgPath := filepath.Join(stageDir, "pkg")
-	if err := os.Symlink(goPkgPath, stagedPkgPath); err != nil {
-		return err
-	}
-
-	// Symlink go.env (Go 1.21+ default GOPROXY/GOSUMDB configuration) when present.
-	goEnvPath := filepath.Join(goRoot, "go.env")
-	if _, err := os.Stat(goEnvPath); err == nil {
-		stagedEnvPath := filepath.Join(stageDir, "go.env")
-		if err := os.Symlink(goEnvPath, stagedEnvPath); err != nil && !errors.Is(err, os.ErrExist) {
+	// Symlink the "pkg" and "bin" directories plus go.env and VERSION from
+	// GOROOT into the staging directory when present.
+	for _, entry := range []struct {
+		name     string
+		required bool
+	}{
+		{name: "pkg", required: true},
+		{name: "bin", required: false},
+		{name: "go.env", required: false},
+		{name: "VERSION", required: false},
+	} {
+		srcEntry := filepath.Join(goRoot, entry.name)
+		if !entry.required {
+			if _, err := os.Stat(srcEntry); err != nil {
+				continue
+			}
+		}
+		dstEntry := filepath.Join(stageDir, entry.name)
+		if err := os.Symlink(srcEntry, dstEntry); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
 		}
 	}

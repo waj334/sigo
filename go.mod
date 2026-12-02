@@ -1,27 +1,30 @@
 module pkg.si-go.dev/sigo
 
-go 1.25
+go 1.26.0
 
 require (
-	github.com/sirkon/go-format/v2 v2.0.2
-	github.com/spf13/cobra v1.8.1
-	golang.org/x/exp v0.0.0-20241217172543-b2144cdd0a67
-	golang.org/x/mod v0.22.0
-	golang.org/x/text v0.21.0
-	golang.org/x/tools v0.28.0
-	gonum.org/v1/gonum v0.15.1
+	github.com/spf13/cobra v1.10.2
+	golang.org/x/exp v0.0.0-20261201173642-769317750722
+	golang.org/x/mod v0.43.0
+	golang.org/x/tools v0.53.1-0.20261126161324-9b1bd87ef490
 	gopkg.in/yaml.v3 v3.0.1
+	pkg.si-go.dev/go-mlir v0.0.0-20261202222731-bb95b23d1d82
 )
 
 require (
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
-	github.com/lestrrat/go-strftime v0.0.0-20180220042222-ba3bf9c1d042 // indirect
-	github.com/pkg/errors v0.9.1 // indirect
-	github.com/spf13/pflag v1.0.5 // indirect
-	golang.org/x/sync v0.10.0 // indirect
-	pkg.si-go.dev/go-mlir v0.0.0-20260307195048-84ac501bb1e7 // indirect
+	github.com/spf13/pflag v1.1.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
 )
 
-replace (
-	pkg.si-go.dev/go-mlir => /home/waj334/Projects/go-mlir
+ignore (
+	./bin
+	./build
+	./dist
+	./root
+	./skills
+	./src
+	./sysroots
+	./temp
+	./thirdparty
 )

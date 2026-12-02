@@ -42,7 +42,12 @@ endif
 
 # Resolve MLIR libraries
 ifneq ($(MLIR_LIBS),)
-	_MLIR_LIBS := $(MLIR_LIBS)
+	_MLIR_ON_DISK := $(patsubst lib%.a,-l%,$(notdir $(wildcard $(LLVM_LIBDIR)/$(MLIR_LIB_PATTERN))))
+	ifneq ($(_MLIR_ON_DISK),)
+		_MLIR_LIBS := $(filter $(_MLIR_ON_DISK),$(MLIR_LIBS))
+	else
+		_MLIR_LIBS := $(MLIR_LIBS)
+	endif
 else
 	_MLIR_LIB_FILES := $(wildcard $(LLVM_LIBDIR)/$(MLIR_LIB_PATTERN))
 	ifeq ($(_MLIR_LIB_FILES),)

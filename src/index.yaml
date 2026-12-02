@@ -4,7 +4,10 @@ include:
   - bytes
   - cmp
   - context
+  - crypto
   - errors
+  - hash
+  - hash/crc32
   - internal/byteorder
   - internal/fmtsort
   - internal/saferio

@@ -32,7 +32,7 @@
 ifndef LLVM_MK_INCLUDED
 LLVM_MK_INCLUDED := 1
 
-LLVM_COMPONENTS  ?= all ARM AVR RISCV passes
+LLVM_COMPONENTS  ?= all-targets passes irreader bitwriter target mc object analysis transformutils core support tablegen
 LLVM_CXX_STDLIB  ?= -lstdc++
 LD_GROUP_START   ?= -Wl,--start-group
 LD_GROUP_END     ?= -Wl,--end-group
@@ -99,13 +99,16 @@ LLVM_CFLAGS := \
 	$(_LLVM_SRC_INCLUDE) \
 	-I$(LLVM_INCLUDEDIR)
 
-# C++ runtime goes after --end-group; it's the bottom of the dep chain.
+# C++ runtime and LLVM system libs go after --end-group; they sit at the bottom of the dep chain.
+LLVM_SYSTEM_LIBS := $(shell $(LLVM_CONFIG_EXECUTABLE) --system-libs)
+
 LLVM_LDFLAGS := \
 	$(shell $(LLVM_CONFIG_EXECUTABLE) --ldflags) \
 	$(LD_GROUP_START) \
 	$(shell $(LLVM_CONFIG_EXECUTABLE) --libs $(LLVM_COMPONENTS)) \
 	$(LD_GROUP_END) \
-	$(LLVM_CXX_STDLIB)
+	$(LLVM_CXX_STDLIB) \
+	$(LLVM_SYSTEM_LIBS)
 endif
 
 .PHONY: print-llvm

@@ -87,7 +87,6 @@ func init() {
 	mlir.LLVMInitializeAllTargetMCs()
 	mlir.LLVMInitializeAllAsmParsers()
 	mlir.LLVMInitializeAllAsmPrinters()
-	mlir.RegisterAllPasses()
 }
 
 func newStdlibEnv() (*stdlibEnv, error) {

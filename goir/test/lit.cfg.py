@@ -9,7 +9,7 @@ from lit.llvm import llvm_config
 # name: The name of this test suite.
 config.name = 'GO'
 
-config.test_format = lit.formats.ShTest(True)
+config.test_format = lit.formats.ShTest(False)
 
 # suffixes: A list of file extensions to treat as test files.
 config.suffixes = ['.mlir']

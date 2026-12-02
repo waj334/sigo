@@ -14,6 +14,13 @@ func DialectHandle() mlir.DialectHandle {
 	return mlir.WrapExternalDialectHandle(unsafe.Pointer(C.mlirGoDialectHandleGet().ptr))
 }
 
+// InitModuleTranslation registers only the Builtin and LLVM dialect translations
+// required to export lowered GoIR modules to LLVM IR, avoiding pulling in all
+// upstream GPU/accelerator translations from RegisterEverything.
+func InitModuleTranslation(ctx mlir.Context) {
+	C.mlirInitModuleTranslation(unwrapContext(ctx))
+}
+
 func BindRuntimeType(module mlir.Module, mnemonic string, runtimeType mlir.TypeLike) {
 	refMnemonic := mlir.NewStringRef(mnemonic)
 	defer refMnemonic.Destroy()

@@ -86,15 +86,6 @@ var (
 				_, _ = fmt.Fprintf(os.Stderr, "Error while staging: %v", err)
 				os.Exit(1)
 			}
-
-			// Finally, copy the go.env file from the runtime.
-			srcGoEnvFile := filepath.Join(goRoot, "go.env")
-			destGoEnvFile := filepath.Join(rootDir, "go.env")
-			err = copyFile(srcGoEnvFile, destGoEnvFile)
-			if err != nil {
-				_, _ = fmt.Fprintf(os.Stderr, "Error while copying go.env: %v", err)
-				os.Exit(1)
-			}
 		},
 	}
 )

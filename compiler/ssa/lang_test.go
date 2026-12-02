@@ -992,7 +992,7 @@ func runLangCase(env *stdlibEnv, tc langtest.TestCase, stage langtest.Stage, pro
 	}
 
 	mlirCtx := mlir.NewContext()
-	mlirCtx.RegisterAllLLVMTranslations()
+	goir.InitModuleTranslation(mlirCtx)
 	goir.DialectHandle().RegisterDialect(mlirCtx)
 	mlirCtx.LoadAllAvailableDialects()
 	mlirCtx.EnableMultithreading(false)

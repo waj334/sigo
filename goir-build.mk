@@ -72,6 +72,17 @@ else ifneq (,$(findstring mold,$(GOIR_LD)))
 	_GOIR_CMAKE_LINKER_ARGS := -DCMAKE_LINKER_TYPE=MOLD
 endif
 
+# Release/MinSizeRel builds strip per-function dead sections, omit C++ unwind
+# tables, and skip building go-opt / GoIR test binaries unless requested.
+_GOIR_C_FLAGS   := -ffunction-sections -fdata-sections
+_GOIR_CXX_FLAGS := -ffunction-sections -fdata-sections $(CMAKE_CXX_FLAGS)
+_GOIR_MODE_CMAKE_ARGS :=
+ifneq ($(filter Release MinSizeRel,$(CMAKE_BUILD_TYPE)),)
+	_GOIR_C_FLAGS   += -Os -fno-unwind-tables -fno-asynchronous-unwind-tables
+	_GOIR_CXX_FLAGS += -Os -fno-unwind-tables -fno-asynchronous-unwind-tables
+	_GOIR_MODE_CMAKE_ARGS += -DGOIR_BUILD_TOOLS=OFF -DGOIR_BUILD_TESTS=OFF
+endif
+
 $(GOIR_CMAKE_CACHE): $(GOIR_CONFIGURE_DEPS)
 	@mkdir -p $(GOIR_BUILD_DIR)
 	CC="$(GOIR_CC)" CXX="$(GOIR_CXX)" LD="$(GOIR_LD)" cmake -G "Ninja" -B $(GOIR_BUILD_DIR) $(GOIR_ROOT) \
@@ -79,9 +90,11 @@ $(GOIR_CMAKE_CACHE): $(GOIR_CONFIGURE_DEPS)
 		$(_GOIR_CMAKE_COMPILER_ARGS) \
 		$(_GOIR_CMAKE_LINKER_ARGS) \
 		-DCMAKE_INSTALL_PREFIX=$(GOIR_INSTALL_DIR) \
-		-DCMAKE_CXX_FLAGS="$(CMAKE_CXX_FLAGS)" \
+		-DCMAKE_C_FLAGS="$(_GOIR_C_FLAGS)" \
+		-DCMAKE_CXX_FLAGS="$(_GOIR_CXX_FLAGS)" \
 		-DCMAKE_CXX_STANDARD_LIBRARIES="$(CMAKE_CXX_STANDARD_LIBRARIES)" \
 		-DCMAKE_PREFIX_PATH="$(LLVM_INSTALL_DIR)/lib/cmake;$(GOIR_INSTALL_DIR)/lib/cmake" \
+		$(_GOIR_MODE_CMAKE_ARGS) \
 		$(GOIR_EXTRA_CMAKE_ARGS)
 
 .PHONY: configure-goir build-goir install-goir reconfigure-goir clean-goir

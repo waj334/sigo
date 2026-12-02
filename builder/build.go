@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/tools/go/packages"
@@ -25,8 +24,6 @@ import (
 type (
 	optionsContextKey struct{}
 )
-
-var registerMLIRPassesOnce sync.Once
 
 func BuildPackages(ctx context.Context, options BuildOptions) error {
 	// Add the options to the context
@@ -408,11 +405,9 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 	// Initialize MLIR.
 	mlirCtx := mlir.NewContext()
 	defer mlirCtx.Destroy()
-	mlirCtx.RegisterAllLLVMTranslations()
+	goir.InitModuleTranslation(mlirCtx)
 	goir.DialectHandle().RegisterDialect(mlirCtx)
 	mlirCtx.LoadAllAvailableDialects()
-
-	registerMLIRPassesOnce.Do(mlir.RegisterAllPasses)
 
 	// Create the MLIR module.
 	mlirModule := mlir.NewModule(mlir.NewUnknownLoc(mlirCtx))

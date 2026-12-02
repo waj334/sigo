@@ -61,10 +61,16 @@ add_mlir_dialect_library(GoIR
         LINK_LIBS PUBLIC
         MLIRIR
         MLIRInferTypeOpInterface
+        MLIRTransforms
 
         MLIRArithDialect
+        MLIRArithToLLVM
         MLIRComplexDialect
+        MLIRComplexToLLVM
         MLIRControlFlowDialect
+        MLIRControlFlowToLLVM
         MLIRFuncDialect
+        MLIRFuncToLLVM
+        MLIRLLVMCommonConversion
         MLIRLLVMDialect
 )
