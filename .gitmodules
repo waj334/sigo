@@ -1,7 +1,7 @@
 [submodule "thirdparty/llvm-project"]
 	path = thirdparty/llvm-project
 	url = https://github.com/llvm/llvm-project.git
-	branch = 7cbf1a2591520c2491aa35339f227775f4d3adf6
+	branch = release/23.x
 [submodule "thirdparty/picolibc"]
 	path = thirdparty/picolibc
 	url = https://github.com/picolibc/picolibc.git

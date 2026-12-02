@@ -319,6 +319,8 @@ struct BaseAttachDebugInfoPass
           nullptr,
           nullptr,
           nullptr,
+          /*identifier=*/nullptr,
+          /*discriminator=*/nullptr,
           {diSubrange});
 
         break;
@@ -509,7 +511,9 @@ struct BaseAttachDebugInfoPass
           /*rank=*/nullptr,
           /*allocated=*/nullptr,
           /*associated=*/nullptr,
-          /*elements*/ elementAttrs);
+          /*identifier=*/nullptr,
+          /*discriminator=*/nullptr,
+          /*elements=*/elementAttrs);
 
         // Once this struct is complete, forget everything cached while it was being built.
         // Those entries may hold rec-self references that are unbound outside of this struct.

@@ -873,6 +873,39 @@ func symbolName(pkg *types.Package, name string) string {
 	return path + "." + name
 }
 
+func applySizeOptimizationAttributes(module mlir.LLVMModuleRef, minSize bool) {
+	if module.IsNil() {
+		return
+	}
+	ctx := module.Context()
+	optNoneKind := mlir.EnumAttributeKindForName("optnone")
+	optSizeKind := mlir.EnumAttributeKindForName("optsize")
+	minSizeKind := mlir.EnumAttributeKindForName("minsize")
+	if optSizeKind == 0 {
+		return
+	}
+	optSizeAttr := ctx.CreateEnumAttribute(optSizeKind, 0)
+	var minSizeAttr mlir.LLVMAttributeRef
+	if minSize && minSizeKind != 0 {
+		minSizeAttr = ctx.CreateEnumAttribute(minSizeKind, 0)
+	}
+
+	for fn := module.FirstFunction(); !fn.IsNil(); fn = fn.NextFunction() {
+		if fn.IsDeclaration() {
+			continue
+		}
+		if optNoneKind != 0 && !fn.EnumAttributeAtIndex(mlir.LLVMAttributeFunctionIndex, optNoneKind).IsNil() {
+			continue
+		}
+		if fn.EnumAttributeAtIndex(mlir.LLVMAttributeFunctionIndex, optSizeKind).IsNil() {
+			fn.AddAttributeAtIndex(mlir.LLVMAttributeFunctionIndex, optSizeAttr)
+		}
+		if minSize && !minSizeAttr.IsNil() && fn.EnumAttributeAtIndex(mlir.LLVMAttributeFunctionIndex, minSizeKind).IsNil() {
+			fn.AddAttributeAtIndex(mlir.LLVMAttributeFunctionIndex, minSizeAttr)
+		}
+	}
+}
+
 func optimize(module mlir.LLVMModuleRef, level string, machine mlir.LLVMTargetMachineRef) (err error) {
 	var passes string
 
@@ -880,7 +913,8 @@ func optimize(module mlir.LLVMModuleRef, level string, machine mlir.LLVMTargetMa
 	opts := mlir.NewPassBuilderOptions()
 	defer opts.Dispose()
 
-	// Match Clang's optimization settings
+	// Match Clang's optimization settings. LLVM 23+ drives size optimization
+	// via optsize/minsize function attributes paired with the O2 pipeline.
 	switch level {
 	case "1":
 		passes = "default<O1>"
@@ -889,9 +923,11 @@ func optimize(module mlir.LLVMModuleRef, level string, machine mlir.LLVMTargetMa
 	case "3":
 		passes = "default<O3>"
 	case "s":
-		passes = "default<Os>"
+		applySizeOptimizationAttributes(module, false)
+		passes = "default<O2>"
 	case "z":
-		passes = "default<Oz>"
+		applySizeOptimizationAttributes(module, true)
+		passes = "default<O2>"
 	case "d":
 		return nil
 	default:
