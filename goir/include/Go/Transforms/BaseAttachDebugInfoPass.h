@@ -55,12 +55,6 @@ struct BaseAttachDebugInfoPass
       return m_typeMap[type];
     }
 
-    if (!m_activeTypes.insert(type).second)
-    {
-      return LLVM::DINullTypeAttr::get(context);
-    }
-    auto activeGuard = llvm::make_scope_exit([&] { m_activeTypes.erase(type); });
-
     // Clean up name.
     std::string _name = name.str();
     stringReplaceAll(_name, ".", "_");
@@ -75,22 +69,35 @@ struct BaseAttachDebugInfoPass
 
     if (const auto namedType = mlir::dyn_cast<NamedType>(type); namedType)
     {
-      const auto underlyingType = getDITypeAttr(
-        context,
-        namedType.getUnderlying(),
-        fileAttr,
-        line,
-        scopeAttr,
-        dataLayout,
-        runtimeTypes,
-        namedType.getName());
-
       std::string alias = namedType.getName().str();
       stringReplaceAll(alias, ".", "_");
       stringReplaceAll(alias, "/", "_");
       stringReplaceAll(alias, "-", "_");
 
-      return LLVM::DIDerivedTypeAttr::get(
+      // If the underlying type already has a cached or provisional rec-self DI
+      // entry (for example an enclosing GoStructType under construction), bind
+      // the typedef directly to it instead of tripping the cycle guard and
+      // returning DINullTypeAttr into an enclosing array or member.
+      LLVM::DITypeAttr underlyingType = m_typeMap.lookup(namedType.getUnderlying());
+      if (!underlyingType)
+      {
+        if (!m_activeTypes.insert(type).second)
+        {
+          return LLVM::DINullTypeAttr::get(context);
+        }
+        llvm::scope_exit activeGuard([&] { m_activeTypes.erase(type); });
+        underlyingType = getDITypeAttr(
+          context,
+          namedType.getUnderlying(),
+          fileAttr,
+          line,
+          scopeAttr,
+          dataLayout,
+          runtimeTypes,
+          namedType.getName());
+      }
+
+      result = LLVM::DIDerivedTypeAttr::get(
         context,
         llvm::dwarf::DW_TAG_typedef,
         mlir::StringAttr::get(context, alias),
@@ -104,7 +111,15 @@ struct BaseAttachDebugInfoPass
         std::nullopt,
         LLVM::DIFlags::Zero,
         LLVM::DINodeAttr());
+      this->cacheType(type, result);
+      return result;
     }
+
+    if (!m_activeTypes.insert(type).second)
+    {
+      return LLVM::DINullTypeAttr::get(context);
+    }
+    llvm::scope_exit activeGuard([&] { m_activeTypes.erase(type); });
 
     // Create the type information based kind
     switch (kind)
@@ -228,6 +243,53 @@ struct BaseAttachDebugInfoPass
             nullptr  // stride
           );
 
+        const auto elemType = arrayType.getElementType();
+        auto elemDIAttr = getDITypeAttr(
+          context,
+          elemType,
+          fileAttr,
+          line,
+          scopeAttr,
+          dataLayout,
+          runtimeTypes);
+        // LLVM's IR verifier requires DW_TAG_array_type to have a non-null
+        // baseType. If a non-struct recursive cycle (e.g. `type T *[N]T`)
+        // terminated at m_activeTypes with DINullTypeAttr, substitute a valid
+        // sized fallback DITypeAttr.
+        if (!elemDIAttr || mlir::isa<LLVM::DINullTypeAttr>(elemDIAttr))
+        {
+          const unsigned elemSize = dataLayout.getTypeSizeInBits(elemType);
+          const unsigned elemAlign = dataLayout.getTypeABIAlignment(elemType);
+          if (GetGoTypeId(baseType(elemType)) == GoTypeId::Pointer)
+          {
+            const auto voidBase = LLVM::DIBasicTypeAttr::get(
+              context, llvm::dwarf::DW_TAG_base_type, "void", 0, llvm::dwarf::DW_ATE_unsigned);
+            elemDIAttr = LLVM::DIDerivedTypeAttr::get(
+              context,
+              llvm::dwarf::DW_TAG_pointer_type,
+              StringAttr::get(context, "void*"),
+              fileAttr,
+              line,
+              /*scope=*/LLVM::DIScopeAttr{},
+              voidBase,
+              elemSize,
+              elemAlign,
+              0,
+              std::nullopt,
+              LLVM::DIFlags::Zero,
+              LLVM::DINodeAttr());
+          }
+          else
+          {
+            elemDIAttr = LLVM::DIBasicTypeAttr::get(
+              context,
+              llvm::dwarf::DW_TAG_base_type,
+              "unsigned char",
+              elemSize,
+              llvm::dwarf::DW_ATE_unsigned);
+          }
+        }
+
         result = mlir::LLVM::DICompositeTypeAttr::get(
           context,
           recId,
@@ -237,14 +299,7 @@ struct BaseAttachDebugInfoPass
           nullptr,
           0,
           nullptr,
-          getDITypeAttr(
-            context,
-            arrayType.getElementType(),
-            fileAttr,
-            line,
-            scopeAttr,
-            dataLayout,
-            runtimeTypes),
+          elemDIAttr,
           mlir::LLVM::DIFlags::Zero,
           size,
           align * 8,
@@ -374,10 +429,13 @@ struct BaseAttachDebugInfoPass
         const auto recId = this->getOrCreateId(type);
 
         // Short-circuit the type map so that the recursive self is returned for recursive types.
+        // Checkpoint m_provisionalTypes per struct frame so nested rec-self references never
+        // outlive the struct definition that binds their recId.
+        const size_t provisionalCheckpoint = m_provisionalTypes.size();
+        ++m_structDepth;
         this->cacheType(
           type,
           mlir::cast<LLVM::DICompositeTypeAttr>(LLVM::DICompositeTypeAttr::getRecSelf(recId)));
-        ++m_structDepth;
 
         for (size_t i = 0; i < numFields; i++)
         {
@@ -441,16 +499,14 @@ struct BaseAttachDebugInfoPass
           /*associated=*/nullptr,
           /*elements*/ elementAttrs);
 
-        // Once the outermost struct is complete, forget everything cached while it was being
-        // built. Those entries may hold rec-self references that are unbound outside of it.
-        if (--m_structDepth == 0)
+        // Once this struct is complete, forget everything cached while it was being built.
+        // Those entries may hold rec-self references that are unbound outside of this struct.
+        --m_structDepth;
+        for (size_t i = provisionalCheckpoint; i < m_provisionalTypes.size(); ++i)
         {
-          for (const auto provisional : m_provisionalTypes)
-          {
-            m_typeMap.erase(provisional);
-          }
-          m_provisionalTypes.clear();
+          m_typeMap.erase(m_provisionalTypes[i]);
         }
+        m_provisionalTypes.truncate(provisionalCheckpoint);
       }
       break;
       case GoTypeId::UnsafePointer:
