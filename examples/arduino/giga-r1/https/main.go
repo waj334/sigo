@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	_ "embed"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -38,12 +39,10 @@ import (
 //go:embed root_ca.pem
 var rootCAPEM []byte
 
-var console = uart.UART1
-
-func main() {
+func init() {
 	hal.ConfigureClocks()
 
-	console.Configure(uart.Config{
+	uart.UART1.Configure(uart.Config{
 		Enable:          true,
 		TX:              pin.PA9,
 		RX:              pin.PB7,
@@ -54,6 +53,12 @@ func main() {
 		TransmitEnabled: true,
 	})
 
+	os.Stdin = uart.UART1
+	os.Stdout = uart.UART1
+	os.Stderr = uart.UART1
+}
+
+func main() {
 	// 1. Initialize hardware TRNG and register it as the TLS entropy source.
 	//    Without SetEntropySource, crypto/tls fails closed with ErrNoEntropySource.
 	rng.RNG.Init()
@@ -119,7 +124,7 @@ func httpsWorker(certStore tls.CertStore, done chan<- struct{}) {
 
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(rootCAPEM) {
-		console.WriteString("failed to load embedded root CA\r\n")
+		fmt.Println("failed to load embedded root CA")
 		return
 	}
 
@@ -140,15 +145,15 @@ func httpsWorker(certStore tls.CertStore, done chan<- struct{}) {
 	defer client.CloseIdleConnections()
 
 	// Example 1: HTTPS GET using connection pooling (scheme=1).
-	console.WriteString("GET https://example.com/status\r\n")
+	fmt.Println("GET https://example.com/status")
 	if resp, err := client.GetURL("https://example.com/status"); err != nil {
-		console.WriteString("GET failed: " + err.Error() + "\r\n")
+		fmt.Println("GET failed:", err)
 	} else {
 		var bodyBuf [256]byte
 		for {
 			n, rerr := resp.Body.Read(bodyBuf[:])
 			if n > 0 {
-				console.Write(bodyBuf[:n])
+				_, _ = os.Stdout.Write(bodyBuf[:n])
 			}
 			if rerr == io.EOF || rerr != nil {
 				break
@@ -160,7 +165,7 @@ func httpsWorker(certStore tls.CertStore, done chan<- struct{}) {
 	// Example 2: HTTPS POST reusing the pooled TLS connection or session ticket.
 	payload := []byte(`{"device":"giga-r1","status":"online"}`)
 	if resp, err := client.PostBytesURL("https://example.com/telemetry", "application/json", payload); err != nil {
-		console.WriteString("POST failed: " + err.Error() + "\r\n")
+		fmt.Println("POST failed:", err)
 	} else {
 		_ = resp.Body.Close()
 	}
@@ -169,7 +174,7 @@ func httpsWorker(certStore tls.CertStore, done chan<- struct{}) {
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	conn, err := tls.DialWithDialer(dialer, "tcp", "example.com:443", tlsCfg)
 	if err != nil {
-		console.WriteString("TLS dial failed: " + err.Error() + "\r\n")
+		fmt.Println("TLS dial failed:", err)
 		return
 	}
 	defer conn.Close()

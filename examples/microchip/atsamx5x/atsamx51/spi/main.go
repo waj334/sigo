@@ -3,6 +3,9 @@
 package main
 
 import (
+	"fmt"
+	"os"
+
 	"pkg.si-go.dev/chip/arm/cortexm/platform/microchip/atsamx5x"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/microchip/atsamx5x/hal/pin"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/microchip/atsamx5x/hal/spi"
@@ -10,14 +13,15 @@ import (
 )
 
 var (
-	UART = uart.UART5
-	SPI  = spi.SPI0
+	bus   = spi.SPI0
+	txBuf = [8]byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}
+	rxBuf [8]byte
 )
 
-func main() {
+func init() {
 	atsamx5x.DefaultClocks()
 
-	if err := UART.Configure(uart.Config{
+	if err := uart.UART5.Configure(uart.Config{
 		TXD:             pin.PB02,
 		RXD:             pin.PB03,
 		FrameFormat:     uart.UsartFrame,
@@ -30,7 +34,13 @@ func main() {
 		panic(err)
 	}
 
-	if err := SPI.Configure(spi.Config{
+	os.Stdin = uart.UART5
+	os.Stdout = uart.UART5
+	os.Stderr = uart.UART5
+}
+
+func main() {
+	if err := bus.Configure(spi.Config{
 		DI:             pin.PA04,
 		DO:             pin.PA07,
 		SCK:            pin.PA05,
@@ -43,15 +53,10 @@ func main() {
 		Polarity:       spi.IdleLow,
 		ReceiveEnabled: true,
 	}); err != nil {
-		UART.WriteString(err.Error() + "\n")
 		panic(err)
 	}
 
-	buf := []byte{0, 1, 2, 3, 4, 5, 6, 7}
-	UART.Write(buf)
-	UART.WriteString("\n")
-	SPI.Write(buf)
-	SPI.Read(buf)
-	UART.Write(buf)
-	UART.WriteString("\n")
+	_, _ = bus.Write(txBuf[:])
+	_, _ = bus.Read(rxBuf[:])
+	fmt.Printf("SPI RX: % x\r\n", rxBuf)
 }

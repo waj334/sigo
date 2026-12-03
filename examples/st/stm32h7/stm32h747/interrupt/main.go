@@ -7,30 +7,23 @@ import (
 )
 
 const (
-	LEDR = pin.PI12
-	LEDB = pin.PE3
-	LEDG = pin.PJ13
-	D2   = pin.PA3
+	ledR = pin.PI12
+	d2   = pin.PA3
 )
 
-func init() {
-	hal.ConfigureClocks()
+func onRisingEdge(_ pin.Pin) {
+	ledR.Toggle()
 }
 
 func main() {
-	LEDR.SetMode(pin.Output)
-	LEDB.SetMode(pin.Output)
-	LEDG.SetMode(pin.Output)
+	hal.ConfigureClocks()
 
-	LEDR.Low()
-	LEDG.Low()
-	LEDB.Low()
+	ledR.SetMode(pin.Output)
+	ledR.High()
 
-	D2.SetMode(pin.Input)
-	D2.SetInterrupt(pin.RisingEdge, func(pin pin.Pin) {
-		pin.Toggle()
-	})
+	d2.SetMode(pin.Input)
+	d2.SetPullMode(pin.PullDown)
+	d2.SetInterrupt(pin.RisingEdge, onRisingEdge)
 
-	// Block forever...
 	select {}
 }

@@ -3,26 +3,39 @@
 package main
 
 import (
+	"fmt"
+	"os"
 	"time"
 
-	"pkg.si-go.dev/chip/arm/cortexm"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/microchip/atsamx5x"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/microchip/atsamx5x/hal/pin"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/microchip/atsamx5x/hal/uart"
 )
 
-func main() {
+func init() {
 	atsamx5x.DefaultClocks()
 
-	cortexm.Semihosting.WriteString("Hello World\n")
-	var input [128]byte
-	for {
-		count, err := cortexm.Semihosting.Read(input[:127])
-		if err != nil {
-			panic(err)
-		}
+	if err := uart.UART5.Configure(uart.Config{
+		TXD:             pin.PB02,
+		RXD:             pin.PB03,
+		FrameFormat:     uart.UsartFrame,
+		BaudHz:          115_200,
+		CharacterSize:   8,
+		NumStopBits:     1,
+		ReceiveEnabled:  true,
+		TransmitEnabled: true,
+	}); err != nil {
+		panic(err)
+	}
 
-		if count > 0 {
-			cortexm.Semihosting.Write(input[:count])
-			time.Sleep(time.Second)
-		}
+	os.Stdin = uart.UART5
+	os.Stdout = uart.UART5
+	os.Stderr = uart.UART5
+}
+
+func main() {
+	for {
+		fmt.Println("Hello, World!")
+		time.Sleep(time.Second)
 	}
 }

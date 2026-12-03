@@ -23,4 +23,5 @@ type BuildOptions struct {
 	DebugLowering     bool
 	PrintSize         bool
 	ExtraRegions      []elfimg.MemoryRegion
+	LinkerDefines     map[string]string
 }

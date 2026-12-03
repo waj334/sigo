@@ -20,6 +20,7 @@ type TargetConfigFile struct {
 	Debug         *bool    `yaml:"debug,omitempty"`
 	StackSize     int      `yaml:"stackSize,omitempty"`
 	CoroStackSize int      `yaml:"coroStackSize,omitempty"`
+	TextOffset    *uint64  `yaml:"textOffset,omitempty"`
 	Tags          []string `yaml:"tags,omitempty"`
 	Output        string   `yaml:"output,omitempty"`
 

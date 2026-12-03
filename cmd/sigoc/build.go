@@ -28,6 +28,7 @@ type buildFlagValues struct {
 	optimize      string
 	stackSize     int
 	coroStackSize int
+	textOffset    uint64
 	keepWorkDir   bool
 	debugLowering bool
 	printSize     bool
@@ -99,6 +100,7 @@ func bindBuildFlags(cmd *cobra.Command, opts *buildFlagValues) {
 	// goroutine stack at -O0; 2KB overflowed into a HardFault.
 	cmd.Flags().IntVarP(&opts.stackSize, "stack-size", "s", 4096, "stack size of each goroutine")
 	cmd.Flags().IntVar(&opts.coroStackSize, "coro-stack-size", 512, "default stack size of each coroutine (iter.Pull)")
+	cmd.Flags().Uint64Var(&opts.textOffset, "text-offset", 0, "byte offset from start of TEXT flash region (e.g. 0x2000 for SAM-BA bootloader)")
 	cmd.Flags().BoolVar(&opts.keepWorkDir, "work", false, "do not delete the work directory upon build")
 	cmd.Flags().BoolVar(&opts.debugLowering, "debug-lowering", false, "output the IR before and after each lowering pass")
 	cmd.Flags().BoolVar(&opts.printSize, "size", false, "print Flash and RAM memory usage summary after linking")
@@ -275,6 +277,15 @@ func resolveBuildOptions(
 		DebugLowering:     opts.debugLowering,
 		PrintSize:         opts.printSize,
 		ExtraRegions:      extraRegionsFromConfig(cfg, nil),
+		LinkerDefines:     map[string]string{},
+	}
+
+	if cmd.Flags().Changed("text-offset") {
+		if opts.textOffset > 0 {
+			builderOptions.LinkerDefines["TEXT_OFFSET"] = fmt.Sprintf("0x%x", opts.textOffset)
+		}
+	} else if cfg != nil && cfg.TextOffset != nil && *cfg.TextOffset > 0 {
+		builderOptions.LinkerDefines["TEXT_OFFSET"] = fmt.Sprintf("0x%x", *cfg.TextOffset)
 	}
 
 	if cmd.Flags().Changed("tags") {

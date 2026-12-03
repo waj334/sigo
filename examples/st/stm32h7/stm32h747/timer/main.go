@@ -1,8 +1,6 @@
 package main
 
 import (
-	"time"
-
 	_ "pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal/pin"
@@ -10,31 +8,25 @@ import (
 )
 
 const (
-	LEDR = pin.PI12
-	LEDB = pin.PE3
-	LEDG = pin.PJ13
-	TIM2 = timer.TIM2
+	ledG       = pin.PJ13
+	intervalUs = 500_000 // 500 ms at 1 MHz timer tick rate
 )
 
-func init() {
-	hal.ConfigureClocks()
-
-	err := TIM2.Configure(timer.Config{Enable: true})
-	if err != nil {
-		panic(err)
-	}
+func onTimerAlarm(now uint64) {
+	ledG.Toggle()
+	timer.TIM2.SetAlarm(now+intervalUs, onTimerAlarm)
 }
 
 func main() {
-	LEDR.SetMode(pin.Output)
-	LEDB.SetMode(pin.Output)
-	LEDG.SetMode(pin.Output)
-	for {
-		LEDR.Toggle()
-		time.Sleep(time.Millisecond * 500)
-		LEDB.Toggle()
-		time.Sleep(time.Millisecond * 500)
-		LEDG.Toggle()
-		time.Sleep(time.Millisecond * 500)
+	hal.ConfigureClocks()
+
+	ledG.SetMode(pin.Output)
+	ledG.High()
+
+	if err := timer.TIM2.Configure(timer.Config{Enable: true}); err != nil {
+		panic(err)
 	}
+	timer.TIM2.SetAlarm(timer.TIM2.Tick()+intervalUs, onTimerAlarm)
+
+	select {}
 }

@@ -1,0 +1,49 @@
+//go:build darwin
+
+package programmer
+
+import (
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+func listCandidateBossacPorts() []string {
+	matches, _ := filepath.Glob("/dev/cu.usbmodem*")
+	sort.Strings(matches)
+	return matches
+}
+
+func touchSerial1200bps(devPath string) error {
+	if !strings.HasPrefix(devPath, "/dev/") {
+		devPath = "/dev/" + devPath
+	}
+	fd, err := syscall.Open(devPath, syscall.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0o666)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(fd)
+
+	var tio syscall.Termios
+	if _, _, errno := syscall.Syscall6(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TIOCGETA), uintptr(unsafe.Pointer(&tio)), 0, 0, 0); errno != 0 {
+		return errno
+	}
+
+	tio.Cflag &^= syscall.PARENB | syscall.CSTOPB | syscall.CSIZE
+	tio.Cflag |= syscall.CS8 | syscall.CREAD | syscall.CLOCAL | syscall.HUPCL
+	tio.Ispeed = 1200
+	tio.Ospeed = 1200
+
+	if _, _, errno := syscall.Syscall6(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TIOCSETA), uintptr(unsafe.Pointer(&tio)), 0, 0, 0); errno != 0 {
+		return errno
+	}
+
+	dtrBit := int32(syscall.TIOCM_DTR)
+	_, _, _ = syscall.Syscall6(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TIOCMBIC), uintptr(unsafe.Pointer(&dtrBit)), 0, 0, 0)
+
+	time.Sleep(60 * time.Millisecond)
+	return nil
+}

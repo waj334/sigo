@@ -1,0 +1,8 @@
+cpu: atsamd21g18a
+float: softfp
+opt: "s"
+stackSize: 4096
+textOffset: 0x2000
+
+flash:
+  programmer: bossac

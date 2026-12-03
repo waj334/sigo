@@ -1,6 +1,10 @@
 package main
 
 import (
+	"fmt"
+	"os"
+	"time"
+
 	_ "pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal/i2c"
@@ -9,41 +13,29 @@ import (
 )
 
 const (
-	// Timings for 120 MHz input clock.
-	// NOTE: These values are provided by STM32CubeMX.
+	// STM32CubeMX I2C timing values for a 120 MHz kernel clock.
+	standardTiming     = 0x307075B1 // 100 kHz
+	fastModePlusTiming = 0x301027FF // 1 MHz
 
-	// StandardTiming is 100 KHz.
-	StandardTiming = 0x307075B1
+	atecc608Addr = 0xC0
 
-	// FastModePlusTiming is 1 MHz.
-	FastModePlusTiming = 0x301027FF
-
-	LEDR = pin.PI12
-	LEDB = pin.PE3
-	LEDG = pin.PJ13
-
-	ATECC608 = 0xC0
+	ledR = pin.PI12
+	ledG = pin.PJ13
 )
 
 var (
-	I2C  = i2c.I2C4
-	UART = uart.UART1
+	bus       = i2c.I2C4
+	wakePulse = [1]byte{0x00}
+	wakeResp  [4]byte
 )
 
-func main() {
-	// Initialize the clock system.
+func init() {
 	hal.ConfigureClocks()
 
-	LEDR.SetMode(pin.Output)
-	LEDB.SetMode(pin.Output)
-	LEDG.SetMode(pin.Output)
-
-	// Configure UART
-	UART.Configure(uart.Config{
-		Enable: true,
-		TX:     pin.PA9,
-		RX:     pin.PB7,
-		// FrameFormat:     uart.UsartFrame,
+	uart.UART1.Configure(uart.Config{
+		Enable:          true,
+		TX:              pin.PA9,
+		RX:              pin.PB7,
 		Baud:            115_200,
 		CharacterSize:   8,
 		NumStopBits:     1,
@@ -51,49 +43,46 @@ func main() {
 		TransmitEnabled: true,
 	})
 
-	// Configure the I2C host
-	if err := I2C.Configure(i2c.Config{
+	os.Stdin = uart.UART1
+	os.Stdout = uart.UART1
+	os.Stderr = uart.UART1
+}
+
+func main() {
+	ledR.SetMode(pin.Output)
+	ledG.SetMode(pin.Output)
+	ledR.High()
+	ledG.High()
+
+	if err := bus.Configure(i2c.Config{
 		Enabled:        true,
 		SDA:            pin.PH12,
 		SCL:            pin.PB6,
 		ClockFrequency: 100_000,
-		Timing:         StandardTiming,
+		Timing:         standardTiming,
 	}); err != nil {
-		UART.WriteString(err.Error())
-		UART.WriteString("\n")
 		panic(err)
 	}
 
-	// ATECC608x wake sequence
 	for {
-		LEDR.High()
-		LEDG.Low()
-		LEDB.Low()
+		bus.SetTiming(100_000, standardTiming)
+		_, _ = bus.WriteAddress(0x00, wakePulse[:])
+		time.Sleep(1500 * time.Microsecond)
+		bus.SetTiming(1_000_000, fastModePlusTiming)
 
-		I2C.SetTiming(100_000, StandardTiming)
-		I2C.WriteAddress(0x00, []byte{0x00})
-		I2C.SetTiming(1_000_000, FastModePlusTiming)
-
-		wake := make([]byte, 4)
-		if _, err := I2C.ReadAddress(ATECC608, wake); err != nil {
-			UART.WriteString(err.Error())
-			UART.WriteString("\n")
+		if _, err := bus.ReadAddress(atecc608Addr, wakeResp[:]); err != nil {
+			fmt.Println("I2C read error:", err)
+			time.Sleep(500 * time.Millisecond)
 			continue
 		}
 
-		if wake[0] == 0x4 && wake[1] == 0x11 && wake[2] == 0x33 && wake[3] == 0x43 {
-			UART.WriteString("ATECC608 Woke!\n")
-			LEDR.Low()
-			LEDG.High()
-			LEDB.Low()
-			return
-		} else if wake[0] == 0x4 && wake[1] == 0x07 && wake[2] == 0xC4 && wake[3] == 0x40 {
-			UART.WriteString("Self-test error!\n")
-			LEDR.High()
-			LEDG.Low()
-			LEDB.High()
+		if wakeResp == [4]byte{0x04, 0x11, 0x33, 0x43} {
+			fmt.Println("ATECC608 awake")
+			ledG.Low()
 			return
 		}
-		UART.WriteString("retrying wake sequence\n")
+		ledR.Low()
+		fmt.Printf("Unexpected wake response: % x\r\n", wakeResp)
+		time.Sleep(500 * time.Millisecond)
 	}
 }

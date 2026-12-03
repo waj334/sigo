@@ -68,7 +68,11 @@ func Environment() (Env, error) {
 		"LD":         getenv("LD", ""),
 		"OBJCOPY":    getenv("OBJCOPY", ""),
 	}
-	for _, key := range []string{"GOWORK", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE", "GOFLAGS"} {
+	for _, key := range []string{
+		"GOWORK", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE", "GOFLAGS",
+		"HOME", "USERPROFILE", "LOCALAPPDATA", "ARDUINO_DATA_DIR",
+		"BOSSAC", "DFU_UTIL", "OPENOCD", "JLINK", "PROBE_RS", "STM32_PROGRAMMER_CLI", "QEMU_SYSTEM_ARM",
+	} {
 		if val := strings.TrimSpace(os.Getenv(key)); val != "" {
 			envMap[key] = val
 		}

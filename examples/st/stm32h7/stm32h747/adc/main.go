@@ -1,6 +1,8 @@
 package main
 
 import (
+	"time"
+
 	_ "pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal/adc"
@@ -8,26 +10,19 @@ import (
 )
 
 const (
-	LEDR = pin.PI12
-	LEDB = pin.PE3
-	LEDG = pin.PJ13
-
-	A0 = pin.PC4
+	ledR = pin.PI12
+	ledG = pin.PJ13
+	ledB = pin.PE3
+	a0   = pin.PC4
 )
 
-func init() {
-	hal.ConfigureClocks()
-}
-
 func main() {
-	LEDR.SetMode(pin.Output)
-	LEDB.SetMode(pin.Output)
-	LEDG.SetMode(pin.Output)
-	A0.SetMode(pin.Analog)
+	hal.ConfigureClocks()
 
-	LEDR.Low()
-	LEDG.Low()
-	LEDB.Low()
+	ledR.SetMode(pin.Output)
+	ledG.SetMode(pin.Output)
+	ledB.SetMode(pin.Output)
+	a0.SetMode(pin.Analog)
 
 	adc.ADC1.Configure(adc.Config{
 		Enable:     true,
@@ -35,28 +30,15 @@ func main() {
 	})
 
 	for {
-		value, err := A0.Value()
+		value, err := a0.Value()
 		if err != nil {
 			panic(err)
 		}
 
-		switch {
-		case value > 0xAAAA:
-			LEDR.Low()
-			LEDG.Low()
-			LEDB.High()
-		case value > 0x5555:
-			LEDR.Low()
-			LEDG.High()
-			LEDB.Low()
-		case value > 2000:
-			LEDR.High()
-			LEDG.Low()
-			LEDB.Low()
-		default:
-			LEDR.Low()
-			LEDG.Low()
-			LEDB.Low()
-		}
+		ledR.Set(value > 2000 && value <= 0x5555)
+		ledG.Set(value > 0x5555 && value <= 0xAAAA)
+		ledB.Set(value > 0xAAAA)
+
+		time.Sleep(20 * time.Millisecond)
 	}
 }

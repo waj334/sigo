@@ -7,6 +7,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"strconv"
 	"strings"
 
 	"pkg.si-go.dev/go-mlir/mlir"
@@ -177,13 +178,16 @@ func (b *Builder) emitIntrinsic(ctx context.Context, expr *ast.CallExpr) []mlir.
 }
 
 func (b *Builder) resolveConstAsmString(ctx context.Context, expr ast.Expr) (string, bool) {
-	if lit, ok := ast.Unparen(expr).(*ast.BasicLit); ok && lit.Kind == token.STRING {
-		return cleanConstString(lit.Value), true
-	}
 	if info := currentInfo(ctx); info != nil {
 		if tv, ok := info.Types[expr]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
 			return constant.StringVal(tv.Value), true
 		}
+	}
+	if lit, ok := ast.Unparen(expr).(*ast.BasicLit); ok && lit.Kind == token.STRING {
+		if unquoted, err := strconv.Unquote(lit.Value); err == nil {
+			return unquoted, true
+		}
+		return cleanConstString(lit.Value), true
 	}
 	return "", false
 }

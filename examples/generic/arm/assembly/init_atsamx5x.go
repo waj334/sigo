@@ -1,0 +1,32 @@
+//go:build atsamx5x
+
+package main
+
+import (
+	"os"
+
+	"pkg.si-go.dev/chip/arm/cortexm/platform/microchip/atsamx5x"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/microchip/atsamx5x/hal/pin"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/microchip/atsamx5x/hal/uart"
+)
+
+func init() {
+	atsamx5x.DefaultClocks()
+
+	if err := uart.UART5.Configure(uart.Config{
+		TXD:             pin.PB02,
+		RXD:             pin.PB03,
+		FrameFormat:     uart.UsartFrame,
+		BaudHz:          115_200,
+		CharacterSize:   8,
+		NumStopBits:     1,
+		ReceiveEnabled:  true,
+		TransmitEnabled: true,
+	}); err != nil {
+		panic(err)
+	}
+
+	os.Stdin = uart.UART5
+	os.Stdout = uart.UART5
+	os.Stderr = uart.UART5
+}

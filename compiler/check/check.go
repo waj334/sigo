@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // CheckAST performs the checks SiGo adds to go/types on file: those of
@@ -143,10 +144,14 @@ func checkInlineWithResultCall(expr *ast.CallExpr, fset *token.FileSet, info *ty
 	numConstraints := len(expr.Args) - 1
 
 	// Validate the inline assembly string (literal or compile-time string constant).
-	if lit, ok := expr.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-		asmStr = cleanStr(lit.Value)
-	} else if tv, ok := info.Types[expr.Args[0]]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
-		asmStr = constant.StringVal(tv.Value)
+	if tv, ok := info.Types[expr.Args[0]]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
+		asmStr = strings.TrimSpace(constant.StringVal(tv.Value))
+	} else if lit, ok := ast.Unparen(expr.Args[0]).(*ast.BasicLit); ok && lit.Kind == token.STRING {
+		if unquoted, err := strconv.Unquote(lit.Value); err == nil {
+			asmStr = strings.TrimSpace(unquoted)
+		} else {
+			asmStr = cleanStr(lit.Value)
+		}
 	} else {
 		return types.Error{
 			Fset: fset,
@@ -220,8 +225,8 @@ func checkInlineWithResultCall(expr *ast.CallExpr, fset *token.FileSet, info *ty
 					return invalidConstraintArgumentError(fset, argExpr.Pos())
 				}
 
-				// NOTE: Register clobbers are specified via some constant from the `register` package.
-				if pkgObj, ok := obj.(*types.PkgName); !ok || pkgObj.Imported().Path() != "asm/register" {
+				// NOTE: Direct register clobbers must be asm.Register constants from `asm/register`.
+				if pkgObj, ok := obj.(*types.PkgName); !ok || pkgObj.Imported().Path() != "asm/register" || !exprIs(argExpr, "asm.Register", info) {
 					return invalidConstraintArgumentError(fset, argExpr.Pos())
 				}
 			default:
@@ -296,16 +301,27 @@ func checkInlineWithResultCall(expr *ast.CallExpr, fset *token.FileSet, info *ty
 func checkConstraint(expr *ast.CallExpr, funcObj *types.Func, fset *token.FileSet, info *types.Info) (string, error) {
 	var alias string
 	var varName string
+	var hasOperand bool
 
 	funcName := funcObj.Name()
 
 	if funcName == "Clobber" {
-		// No additional validation required.
+		if len(expr.Args) != 1 {
+			return "", invalidConstraintParameterError(fset, expr.Pos())
+		}
+		if tv, ok := info.Types[expr.Args[0]]; !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+			return "", types.Error{
+				Fset: fset,
+				Pos:  expr.Args[0].Pos(),
+				Msg:  "clobber register must be a constant",
+			}
+		}
 		return "", nil
 	}
 
 	// Validate the call args.
-	for _, argExpr := range expr.Args {
+	for _, rawArg := range expr.Args {
+		argExpr := ast.Unparen(rawArg)
 		switch argExpr := argExpr.(type) {
 		case *ast.SelectorExpr:
 			switch {
@@ -326,6 +342,31 @@ func checkConstraint(expr *ast.CallExpr, funcObj *types.Func, fset *token.FileSe
 						}
 					}
 				}
+			case exprIs(argExpr, "asm.RegisterClass", info):
+				// Valid register class constant (e.g. register.R, register.L, register.T).
+			default:
+				selObj := info.ObjectOf(argExpr.Sel)
+				if _, ok := selObj.(*types.Var); !ok {
+					return "", invalidConstraintParameterError(fset, argExpr.Pos())
+				}
+				if hasOperand {
+					return "", types.Error{
+						Fset: fset,
+						Pos:  argExpr.Pos(),
+						Msg:  "only one variable can be specified for any constraint",
+					}
+				}
+				if funcName == "Out" || funcName == "InOut" {
+					if _, isPtr := types.Unalias(info.TypeOf(argExpr)).(*types.Pointer); !isPtr {
+						return "", types.Error{
+							Fset: fset,
+							Pos:  argExpr.Pos(),
+							Msg:  "output constraint variable must be a pointer",
+						}
+					}
+				}
+				varName = argExpr.Sel.Name
+				hasOperand = true
 			}
 		case *ast.CallExpr:
 			switch Fun := argExpr.Fun.(type) {
@@ -335,12 +376,12 @@ func checkConstraint(expr *ast.CallExpr, funcObj *types.Func, fset *token.FileSe
 					return "", invalidConstraintParameterError(fset, argExpr.Pos())
 				}
 
-				funcObj, ok := obj.(*types.TypeName)
+				typeObj, ok := obj.(*types.TypeName)
 				if !ok {
 					return "", invalidConstraintParameterError(fset, argExpr.Pos())
 				}
 
-				modifierFuncName := qualifiedName(funcObj.Name(), funcObj.Pkg())
+				modifierFuncName := qualifiedName(typeObj.Name(), typeObj.Pkg())
 				switch modifierFuncName {
 				case "asm.Alias":
 					if len(alias) > 0 {
@@ -350,51 +391,99 @@ func checkConstraint(expr *ast.CallExpr, funcObj *types.Func, fset *token.FileSe
 							Msg:  "constraint already has an alias",
 						}
 					}
-
-					// The input must be a literal value.
-					if lit, ok := argExpr.Args[0].(*ast.BasicLit); !ok {
+					tv, ok := info.Types[argExpr]
+					if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
 						return "", invalidConstraintParameterError(fset, argExpr.Pos())
-					} else {
-						alias = cleanStr(lit.Value)
+					}
+					alias = constant.StringVal(tv.Value)
+					if len(alias) == 0 {
+						return "", invalidConstraintParameterError(fset, argExpr.Pos())
 					}
 				case "asm.RegisterClass":
-					// This is valid. Do nothing.
+					tv, ok := info.Types[argExpr]
+					if !ok || tv.Value == nil || tv.Value.Kind() != constant.String || len(constant.StringVal(tv.Value)) == 0 {
+						return "", invalidConstraintParameterError(fset, argExpr.Pos())
+					}
 				default:
 					return "", invalidConstraintParameterError(fset, argExpr.Pos())
 				}
-			}
-		case *ast.UnaryExpr:
-			if argExpr.Op == token.AND {
-				ident, ok := argExpr.X.(*ast.Ident)
-				if !ok {
-					return "", invalidConstraintParameterError(fset, argExpr.Pos())
-				}
-				varName = ident.Name
-			}
-		case *ast.Ident:
-			obj := info.ObjectOf(argExpr)
-			if obj == nil {
+			default:
 				return "", invalidConstraintParameterError(fset, argExpr.Pos())
 			}
-
-			if len(varName) > 0 {
+		case *ast.UnaryExpr:
+			if argExpr.Op != token.AND {
+				return "", invalidConstraintParameterError(fset, argExpr.Pos())
+			}
+			ident, ok := ast.Unparen(argExpr.X).(*ast.Ident)
+			if !ok {
+				return "", invalidConstraintParameterError(fset, argExpr.Pos())
+			}
+			if hasOperand {
 				return "", types.Error{
 					Fset: fset,
 					Pos:  argExpr.Pos(),
 					Msg:  "only one variable can be specified for any constraint",
 				}
 			}
-			varName = obj.Name()
+			varName = ident.Name
+			hasOperand = true
+		case *ast.Ident:
+			obj := info.ObjectOf(argExpr)
+			if obj == nil {
+				return "", invalidConstraintParameterError(fset, argExpr.Pos())
+			}
 
-			if funcName == "Out" {
+			if _, isConst := obj.(*types.Const); isConst {
+				switch {
+				case exprIs(argExpr, "asm.RegisterClass", info):
+					continue
+				case exprIs(argExpr, "asm.Register", info):
+					return "", types.Error{
+						Fset: fset,
+						Pos:  argExpr.Pos(),
+						Msg:  "a direct register cannot be specified for a constraint",
+					}
+				case exprIs(argExpr, "asm.clobber", info):
+					if funcName != "Out" && funcName != "InOut" {
+						return "", types.Error{
+							Fset: fset,
+							Pos:  argExpr.Pos(),
+							Msg:  "early clobber can only be specified for an output constraint",
+						}
+					}
+					continue
+				}
+			}
+
+			if hasOperand {
 				return "", types.Error{
 					Fset: fset,
 					Pos:  argExpr.Pos(),
-					Msg:  "output constraint variable must be a pointer",
+					Msg:  "only one variable can be specified for any constraint",
 				}
 			}
+
+			if funcName == "Out" || funcName == "InOut" {
+				if _, isPtr := types.Unalias(info.TypeOf(argExpr)).(*types.Pointer); !isPtr {
+					return "", types.Error{
+						Fset: fset,
+						Pos:  argExpr.Pos(),
+						Msg:  "output constraint variable must be a pointer",
+					}
+				}
+			}
+			varName = obj.Name()
+			hasOperand = true
 		default:
 			return "", invalidConstraintParameterError(fset, argExpr.Pos())
+		}
+	}
+
+	if !hasOperand {
+		return "", types.Error{
+			Fset: fset,
+			Pos:  expr.Pos(),
+			Msg:  "constraint requires an operand variable",
 		}
 	}
 

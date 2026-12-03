@@ -13,6 +13,7 @@ import (
 
 	"pkg.si-go.dev/sigo/builder"
 	"pkg.si-go.dev/sigo/internal/version"
+	"pkg.si-go.dev/sigo/programmer"
 )
 
 var (
@@ -206,21 +207,30 @@ func runDoctorChecks() ([]doctorCheck, bool) {
 
 	// 6. Optional programmers & debuggers
 	optionalTools := []struct {
-		label string
-		bins  []string
+		label  string
+		driver string
+		bins   []string
 	}{
-		{"SEGGER J-Link", []string{"JLinkExe", "JLink.exe"}},
-		{"probe-rs", []string{"probe-rs"}},
-		{"STM32CubeProg", []string{"STM32_Programmer_CLI"}},
-		{"OpenOCD", []string{"openocd"}},
-		{"stlink", []string{"st-flash"}},
-		{"dfu-util", []string{"dfu-util"}},
-		{"bossac", []string{"bossac"}},
-		{"QEMU (ARM)", []string{"qemu-system-arm"}},
-		{"GDB", []string{"gdb-multiarch", "arm-none-eabi-gdb", "gdb"}},
+		{"SEGGER J-Link", "jlink", []string{"JLinkExe", "JLink.exe"}},
+		{"probe-rs", "probe-rs", []string{"probe-rs"}},
+		{"STM32CubeProg", "cubeprog", []string{"STM32_Programmer_CLI"}},
+		{"OpenOCD", "openocd", []string{"openocd"}},
+		{"stlink", "stlink", []string{"st-flash"}},
+		{"dfu-util", "dfu", []string{"dfu-util"}},
+		{"bossac", "bossac", []string{"bossac"}},
+		{"QEMU (ARM)", "qemu", []string{"qemu-system-arm"}},
+		{"GDB", "", []string{"gdb-multiarch", "arm-none-eabi-gdb", "gdb"}},
 	}
 	var foundTools []string
 	for _, tool := range optionalTools {
+		if tool.driver != "" {
+			if drv, ok := programmer.LookupDriver(tool.driver); ok {
+				if p, avail := drv.Available(env); avail {
+					foundTools = append(foundTools, fmt.Sprintf("%s (%s)", tool.label, filepath.Base(p)))
+					continue
+				}
+			}
+		}
 		for _, b := range tool.bins {
 			if p, err := exec.LookPath(b); err == nil {
 				foundTools = append(foundTools, fmt.Sprintf("%s (%s)", tool.label, filepath.Base(p)))

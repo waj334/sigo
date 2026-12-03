@@ -18,7 +18,14 @@ type structMemberItem struct {
 	rec        *tablegen.Record
 }
 
-func emitPeripheralBody(builder *strings.Builder, peripheralType *tablegen.Record) ([]*tablegen.Record, error) {
+type overlapAccessor struct {
+	recvType  string
+	fieldName string
+	typeName  string
+	offset    int64
+}
+
+func emitPeripheralBody(builder *strings.Builder, peripheralType *tablegen.Record, structTypeName string) ([]*tablegen.Record, bool, error) {
 	registers := peripheralType.GetValueAsListOfDefs(constPeripheralTypeFieldRegisters)
 	var subgroups []*tablegen.Record
 	if peripheralType.HasValue(constPeripheralTypeFieldSubgroups) {
@@ -39,15 +46,15 @@ func emitPeripheralBody(builder *strings.Builder, peripheralType *tablegen.Recor
 			rec:        sg,
 		})
 	}
-	if len(subgroups) > 0 {
-		slices.SortStableFunc(items, func(a, b structMemberItem) int {
-			return cmp.Compare(a.offset, b.offset)
-		})
-	}
+	slices.SortStableFunc(items, func(a, b structMemberItem) int {
+		return cmp.Compare(a.offset, b.offset)
+	})
 
 	position := int64(0)
 	var allRegisters []*tablegen.Record
 	var subTypes []*tablegen.Record
+	var overlaps []overlapAccessor
+	usedUnsafe := false
 
 	for _, item := range items {
 		if item.offset > position {
@@ -60,6 +67,17 @@ func emitPeripheralBody(builder *strings.Builder, peripheralType *tablegen.Recor
 			width := (register.GetValueAsInt(constRangeFieldWidth) / 8) * count
 			fieldName := formatRegisterFieldName(register)
 			typeName := formatRegisterTypeName(register)
+			if item.offset < position {
+				overlaps = append(overlaps, overlapAccessor{
+					recvType:  structTypeName,
+					fieldName: fieldName,
+					typeName:  typeName,
+					offset:    item.offset,
+				})
+				usedUnsafe = true
+				allRegisters = append(allRegisters, register)
+				continue
+			}
 			if count > 1 {
 				fmt.Fprintf(builder, "%s [%d]%s\n", fieldName, count, typeName)
 			} else {
@@ -108,6 +126,12 @@ func emitPeripheralBody(builder *strings.Builder, peripheralType *tablegen.Recor
 
 	fmt.Fprintf(builder, "}\n\n")
 
+	for _, ov := range overlaps {
+		fmt.Fprintf(builder, "func (p *%s) %s() *%s {\n", ov.recvType, ov.fieldName, ov.typeName)
+		fmt.Fprintf(builder, "return (*%s)(unsafe.Add(unsafe.Pointer(p), %#x))\n", ov.typeName, ov.offset)
+		fmt.Fprintf(builder, "}\n\n")
+	}
+
 	// Emit nested subgroup struct types and collect their registers.
 	emittedSubStructs := map[string]bool{}
 	for _, sg := range subTypes {
@@ -119,14 +143,17 @@ func emitPeripheralBody(builder *strings.Builder, peripheralType *tablegen.Recor
 		emittedSubStructs[subStructName] = true
 		sgType := sg.GetValueAsDef(constPeripheralSubgroupFieldType)
 		fmt.Fprintf(builder, "type %s struct {\n", subStructName)
-		subRegs, err := emitPeripheralBody(builder, sgType)
+		subRegs, subUnsafe, err := emitPeripheralBody(builder, sgType, subStructName)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if subUnsafe {
+			usedUnsafe = true
 		}
 		allRegisters = append(allRegisters, subRegs...)
 	}
 
-	return allRegisters, nil
+	return allRegisters, usedUnsafe, nil
 }
 
 func generatePeripheralType(out io.Writer, peripheralType *tablegen.Record, instances []*tablegen.Record, groups []*tablegen.Record, requiredTags []string, optionalTags []string) (int, error) {
@@ -153,8 +180,29 @@ func generatePeripheralType(out io.Writer, peripheralType *tablegen.Record, inst
 		fmt.Fprintf(&builder, "//go:build %s\n\n", tagsString(requiredTags, optionalTags))
 	}
 
+	var bodyBuilder strings.Builder
+	bodyStructName := className
+	if peripheralCount > 1 {
+		memberName := formatGoIdentifier(cleanCamel, true)
+		arrayLabel := peripheralType.GetValueAsString(constPeripheralTypeArrayLabel)
+		if len(arrayLabel) == 0 {
+			arrayLabel = memberName
+		}
+		arrayLabel = formatGoIdentifier(arrayLabel, true)
+
+		fmt.Fprintf(&bodyBuilder, "%s [%d]%s\n", arrayLabel, peripheralCount, regsClassName)
+		fmt.Fprintf(&bodyBuilder, "}\n\n")
+		fmt.Fprintf(&bodyBuilder, "type %s struct {\n", regsClassName)
+		bodyStructName = regsClassName
+	}
+
+	allRegisters, bodyUsedUnsafe, err := emitPeripheralBody(&bodyBuilder, peripheralType, bodyStructName)
+	if err != nil {
+		return 0, err
+	}
+
 	fmt.Fprintf(&builder, "package %s\n\n", packageName)
-	needUnsafe := len(instances) > 0
+	needUnsafe := len(instances) > 0 || bodyUsedUnsafe
 	needVolatile := len(registers) > 0 || len(subgroups) > 0
 	if needUnsafe || needVolatile {
 		fmt.Fprintf(&builder, "import (\n")
@@ -198,24 +246,7 @@ func generatePeripheralType(out io.Writer, peripheralType *tablegen.Record, inst
 		fmt.Fprintf(&builder, "type PeripheralType = %s\n\n", className)
 	}
 	fmt.Fprintf(&builder, "type %s struct {\n", className)
-
-	if peripheralCount > 1 {
-		memberName := formatGoIdentifier(cleanCamel, true)
-		arrayLabel := peripheralType.GetValueAsString(constPeripheralTypeArrayLabel)
-		if len(arrayLabel) == 0 {
-			arrayLabel = memberName
-		}
-		arrayLabel = formatGoIdentifier(arrayLabel, true)
-
-		fmt.Fprintf(&builder, "%s [%d]%s\n", arrayLabel, peripheralCount, regsClassName)
-		fmt.Fprintf(&builder, "}\n\n")
-		fmt.Fprintf(&builder, "type %s struct {\n", regsClassName)
-	}
-
-	allRegisters, err := emitPeripheralBody(&builder, peripheralType)
-	if err != nil {
-		return 0, err
-	}
+	builder.WriteString(bodyBuilder.String())
 
 	// Generate register types (deduplicated by register type name).
 	emittedRegTypes := map[string]bool{}

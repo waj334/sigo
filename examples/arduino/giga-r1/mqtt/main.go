@@ -17,7 +17,7 @@
 //
 // Build (from examples/):
 //
-//	sigoc build --cpu stm32h747xi -Os ./arm/stm32h7x7/mqtt
+//	sigoc build --cpu stm32h747xi --float hardfp -Os ./arduino/giga-r1/mqtt
 package main
 
 import (
@@ -25,8 +25,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/mqtt"
+	"os"
 	"time"
 
 	_ "pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7"
@@ -88,8 +90,6 @@ type commandAck struct {
 }
 
 var (
-	console = uart.UART1
-
 	brokerAddr = net.TCPAddr{
 		IP:   [4]byte{192, 168, 1, 10},
 		Port: 1883,
@@ -111,13 +111,10 @@ var (
 	ackPayloadBuf    [48]byte
 )
 
-func main() {
+func init() {
 	hal.ConfigureClocks()
 
-	statusLED.SetMode(pin.Output)
-	statusLED.High() // Active-low LED off initially
-
-	console.Configure(uart.Config{
+	uart.UART1.Configure(uart.Config{
 		Enable:          true,
 		TX:              pin.PA9,
 		RX:              pin.PB7,
@@ -127,7 +124,17 @@ func main() {
 		ReceiveEnabled:  true,
 		TransmitEnabled: true,
 	})
-	console.WriteString("MQTT 5.0 telemetry node starting\r\n")
+
+	os.Stdin = uart.UART1
+	os.Stdout = uart.UART1
+	os.Stderr = uart.UART1
+}
+
+func main() {
+	statusLED.SetMode(pin.Output)
+	statusLED.High() // Active-low LED off initially
+
+	fmt.Println("MQTT 5.0 telemetry node starting")
 
 	// Pre-warm JSON codecs once at startup for zero steady-state allocations.
 	json.Warmup[telemetryMessage]()
@@ -166,7 +173,7 @@ func runSessionLoop() {
 	for {
 		conn, err := dialer.DialTCP("tcp4", nil, &brokerAddr)
 		if err != nil {
-			console.WriteString("TCP dial failed: " + err.Error() + "\r\n")
+			fmt.Println("TCP dial failed:", err)
 			time.Sleep(3 * time.Second)
 			continue
 		}
@@ -192,12 +199,12 @@ func runSessionLoop() {
 			WillPayload:           willPayload,
 		})
 		if err != nil {
-			console.WriteString("MQTT connect failed: " + err.Error() + "\r\n")
+			fmt.Println("MQTT connect failed:", err)
 			_ = conn.Close()
 			time.Sleep(3 * time.Second)
 			continue
 		}
-		console.WriteString("MQTT connected\r\n")
+		fmt.Println("MQTT connected")
 
 		// Run Poll on a dedicated goroutine so SUBACK / PUBACK / PUBREC / PINGRESP
 		// and incoming commands are processed concurrently.
@@ -207,7 +214,7 @@ func runSessionLoop() {
 		// Re-subscribe when the broker did not resume an existing session.
 		if !mqttClient.SessionPresent() {
 			if _, err := mqttClient.SubscribeTopic(ctx, commandFilter, mqtt.QoS1, onCommand); err != nil {
-				console.WriteString("MQTT subscribe failed: " + err.Error() + "\r\n")
+				fmt.Println("MQTT subscribe failed:", err)
 				_ = mqttClient.Disconnect(ctx, false)
 				<-pollErrCh
 				time.Sleep(2 * time.Second)
@@ -223,7 +230,7 @@ func runSessionLoop() {
 		for sessionActive {
 			select {
 			case perr := <-pollErrCh:
-				console.WriteString("MQTT poll ended: " + perr.Error() + "\r\n")
+				fmt.Println("MQTT poll ended:", perr)
 				sessionActive = false
 			default:
 				seq++
@@ -233,7 +240,7 @@ func runSessionLoop() {
 				}
 				payload, err := json.MarshalAppend(telemetryPayload[:0], &telem)
 				if err != nil {
-					console.WriteString("JSON marshal error: " + err.Error() + "\r\n")
+					fmt.Println("JSON marshal error:", err)
 					time.Sleep(5 * time.Second)
 					continue
 				}
@@ -256,7 +263,7 @@ func runSessionLoop() {
 						_, err = mqttClient.PublishBytes(ctx, telemetryTopic, payload, mqtt.QoS1, false)
 					}
 					if err != nil {
-						console.WriteString("MQTT publish error: " + err.Error() + "\r\n")
+						fmt.Println("MQTT publish error:", err)
 					}
 				} else {
 					aliasEstablished = true

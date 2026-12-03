@@ -23,8 +23,13 @@ func (d *openocdDriver) Available(env map[string]string) (string, bool) {
 	if v := env["OPENOCD"]; v != "" {
 		bin = v
 	}
-	p, err := lookPathWithEnv(bin, env)
-	return p, err == nil
+	if p, err := lookPathWithEnv(bin, env); err == nil {
+		return p, true
+	}
+	if env["OPENOCD"] == "" {
+		return findArduinoTool("openocd", "openocd", env)
+	}
+	return "", false
 }
 
 func (d *openocdDriver) resolveTargetCfg(req *Request) string {

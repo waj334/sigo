@@ -3,6 +3,8 @@
 package main
 
 import (
+	"fmt"
+	"os"
 	"time"
 
 	"pkg.si-go.dev/chip/arm/cortexm/platform/microchip/atsamx5x"
@@ -11,15 +13,18 @@ import (
 	"pkg.si-go.dev/chip/arm/cortexm/platform/microchip/atsamx5x/hal/uart"
 )
 
+const atecc608Addr uint16 = 0xC0
+
 var (
-	I2C  = i2c.I2C4
-	UART = uart.UART5
+	bus       = i2c.I2C4
+	wakePulse = [1]byte{0x00}
+	wakeResp  [4]byte
 )
 
-func main() {
+func init() {
 	atsamx5x.DefaultClocks()
 
-	if err := UART.Configure(uart.Config{
+	if err := uart.UART5.Configure(uart.Config{
 		TXD:             pin.PB02,
 		RXD:             pin.PB03,
 		FrameFormat:     uart.UsartFrame,
@@ -32,42 +37,37 @@ func main() {
 		panic(err)
 	}
 
-	if err := I2C.Configure(i2c.Config{
+	os.Stdin = uart.UART5
+	os.Stdout = uart.UART5
+	os.Stderr = uart.UART5
+}
+
+func main() {
+	if err := bus.Configure(i2c.Config{
 		SDA:          pin.PB08,
 		SCL:          pin.PB09,
-		ClockSpeedHz: 1_000_000,
+		ClockSpeedHz: 100_000,
 		MasterCode:   i2c.MasterCode1,
-		Speed:        i2c.FastMode,
+		Speed:        i2c.StandardAndFastMode,
 	}); err != nil {
-		UART.WriteString(err.Error())
-		UART.WriteString("\r\n")
 		panic(err)
 	}
 
-	const address uint16 = 0xC0
-
-	// ATECC608x wake sequence
 	for {
-		fSCL := I2C.GetClockFrequency()
-		I2C.SetClockFrequency(100_000)
-		I2C.WriteAddress(0x00, []byte{0x01})
-		I2C.SetClockFrequency(fSCL)
-		time.Sleep(time.Microsecond * 1500)
+		_, _ = bus.WriteAddress(0x00, wakePulse[:])
+		time.Sleep(1500 * time.Microsecond)
 
-		wake := make([]byte, 4)
-		if _, err := I2C.ReadAddress(address, wake); err != nil {
-			UART.WriteString(err.Error())
-			UART.WriteString("\r\n")
+		if _, err := bus.ReadAddress(atecc608Addr, wakeResp[:]); err != nil {
+			fmt.Println("I2C read error:", err)
+			time.Sleep(500 * time.Millisecond)
 			continue
 		}
 
-		if wake[0] == 0x4 && wake[1] == 0x11 && wake[2] == 0x33 && wake[3] == 0x43 {
-			UART.WriteString("ATECC608 Woke!\r\n")
-			return
-		} else if wake[0] == 0x4 && wake[1] == 0x07 && wake[2] == 0xC4 && wake[3] == 0x40 {
-			UART.WriteString("Self-test error!\r\n")
+		if wakeResp == [4]byte{0x04, 0x11, 0x33, 0x43} {
+			fmt.Println("ATECC608 awake")
 			return
 		}
-		UART.WriteString("retrying wake sequence\r\n")
+		fmt.Printf("Unexpected wake response: % x\r\n", wakeResp)
+		time.Sleep(500 * time.Millisecond)
 	}
 }

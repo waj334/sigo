@@ -4031,83 +4031,106 @@ struct InlineAsmOpLowering final : ConvertOpToLLVMPattern<InlineAsmOp>
     mlir::SmallVector<mlir::Type> outputTypes;
     mlir::SmallVector<mlir::Value> outputPtrValues;
     mlir::SmallVector<mlir::Value> inputValues;
-    mlir::DenseMap<size_t, size_t> indexMap;
 
     const auto loc = op.getLoc();
 
-    mlir::SmallVector<mlir::go::AsmConstraintAttr> constraints;
-    auto outputsIt = constraints.begin();
+    mlir::SmallVector<mlir::go::AsmConstraintAttr> outputConstraints;
+    mlir::SmallVector<mlir::go::AsmConstraintAttr> pureInputConstraints;
 
-    // Sort the constraints.
+    // Partition constraints into outputs (including InOut) followed by pure inputs.
     for (const auto& c : op.getConstraints())
     {
       const auto constraintAttr = mlir::cast<mlir::go::AsmConstraintAttr>(c);
       if (constraintAttr.getDirection().getOutput())
       {
-        // Outputs go first.
-        outputsIt = constraints.insert(outputsIt, constraintAttr) + 1;
+        outputConstraints.push_back(constraintAttr);
       }
       else if (constraintAttr.getDirection().getInput())
       {
-        // Input go after outputs.
-        constraints.push_back(constraintAttr);
+        pureInputConstraints.push_back(constraintAttr);
       }
     }
 
     mlir::SmallVector<std::string> constraintsCodes;
-    size_t constraintIndexOffset = 0;
-    for (size_t i = 0; i < constraints.size(); ++i)
+    mlir::SmallVector<std::pair<mlir::StringAttr, size_t>> aliasSubstitutions;
+
+    const auto formatRegClass = [](llvm::StringRef cls) -> std::string {
+      if (cls.size() > 1 && cls[0] != '^' && cls[0] != '@' && cls[0] != '{')
+      {
+        return "@" + std::to_string(cls.size()) + cls.str();
+      }
+      return cls.str();
+    };
+
+    // Emit all output constraint codes first ("=r", "=&r", ...).
+    for (size_t i = 0; i < outputConstraints.size(); ++i)
     {
-      const auto constraintAttr = mlir::cast<mlir::go::AsmConstraintAttr>(constraints[i]);
-      std::string code = constraintAttr.getRegisterClass().str();
-
-      if (constraintAttr.getDirection().getOutput())
+      const auto constraintAttr = outputConstraints[i];
+      std::string modifier = "=";
+      if (constraintAttr.getReserve())
       {
-        std::string modifier = "=";
-        if (constraintAttr.getReserve())
-        {
-          // Add the early clobber modifier.
-          modifier += "&";
-        }
-
-        // Prepend the modifier to the constraint code.
-        code = modifier + code;
-
-        if (constraintAttr.getDirection().getInput())
-        {
-          code += "," + std::to_string(i + constraintIndexOffset);
-          constraintIndexOffset++;
-
-          if (constraintAttr.getOperandIndex())
-          {
-            const auto index = constraintAttr.getOperandIndex().getInt();
-            mlir::Value operand = adaptor.getOperandValues()[index];
-            inputValues.push_back(operand);
-          }
-        }
-
-        if (constraintAttr.getOperandIndex())
-        {
-          const auto index = constraintAttr.getOperandIndex().getInt();
-          mlir::Value operand = op.getOperandValues()[index];
-          outputTypes.push_back(operand.getType());
-          outputPtrValues.push_back(adaptor.getOperandValues()[index]);
-        }
-
-        constraintsCodes.push_back(code);
+        modifier += "&";
       }
-      else if (constraintAttr.getDirection().getInput())
+      constraintsCodes.push_back(modifier + formatRegClass(constraintAttr.getRegisterClass()));
+
+      if (constraintAttr.getOperandIndex())
       {
-        if (constraintAttr.getOperandIndex())
-        {
-          const auto index = constraintAttr.getOperandIndex().getInt();
-          mlir::Value operand = adaptor.getOperandValues()[index];
-          inputValues.push_back(operand);
-        }
-        constraintsCodes.push_back(code);
+        const auto index = constraintAttr.getOperandIndex().getInt();
+        mlir::Value operand = op.getOperandValues()[index];
+        outputTypes.push_back(operand.getType());
+        outputPtrValues.push_back(adaptor.getOperandValues()[index]);
       }
 
-      indexMap[i] = i + constraintIndexOffset;
+      if (constraintAttr.getAlias())
+      {
+        aliasSubstitutions.emplace_back(constraintAttr.getAlias(), i);
+      }
+    }
+
+    // Emit tied input constraints ("0", "1", ...) for InOut operands, loading
+    // their initial values from the corresponding output pointers.
+    size_t nextInputAsmIndex = outputConstraints.size();
+    for (size_t i = 0; i < outputConstraints.size(); ++i)
+    {
+      const auto constraintAttr = outputConstraints[i];
+      if (!constraintAttr.getDirection().getInput())
+      {
+        continue;
+      }
+
+      constraintsCodes.push_back(std::to_string(i));
+      if (constraintAttr.getOperandIndex())
+      {
+        const auto index = constraintAttr.getOperandIndex().getInt();
+        mlir::Value operand = op.getOperandValues()[index];
+        mlir::Value ptrVal = adaptor.getOperandValues()[index];
+        mlir::Type elemType = this->getPtrType();
+        if (const auto ptrType = mlir::go::dyn_cast<mlir::go::PointerType>(operand.getType());
+            ptrType && ptrType.getElementType().has_value())
+        {
+          elemType = typeConverter->convertType(*ptrType.getElementType());
+        }
+        mlir::Value initVal = mlir::LLVM::LoadOp::create(rewriter, loc, elemType, ptrVal);
+        inputValues.push_back(initVal);
+      }
+      nextInputAsmIndex++;
+    }
+
+    // Emit pure input constraints after all output and tied-input codes.
+    for (size_t i = 0; i < pureInputConstraints.size(); ++i)
+    {
+      const auto constraintAttr = pureInputConstraints[i];
+      constraintsCodes.push_back(formatRegClass(constraintAttr.getRegisterClass()));
+      if (constraintAttr.getOperandIndex())
+      {
+        const auto index = constraintAttr.getOperandIndex().getInt();
+        inputValues.push_back(adaptor.getOperandValues()[index]);
+      }
+      if (constraintAttr.getAlias())
+      {
+        aliasSubstitutions.emplace_back(constraintAttr.getAlias(), nextInputAsmIndex);
+      }
+      nextInputAsmIndex++;
     }
 
     // Add clobbers last.
@@ -4148,15 +4171,11 @@ struct InlineAsmOpLowering final : ConvertOpToLLVMPattern<InlineAsmOp>
 
     // Substitute the aliases in the assembly string with their indices.
     std::string asmStr = op.getAsmString().str();
-    for (size_t i = 0; i < constraints.size(); ++i)
+    for (const auto& [aliasAttr, asmIdx] : aliasSubstitutions)
     {
-      const auto constraintAttr = mlir::cast<mlir::go::AsmConstraintAttr>(constraints[i]);
-      if (constraintAttr.getAlias())
-      {
-        const std::string aliasStr = "{{" + constraintAttr.getAlias().str() + "}}";
-        const std::string indexStr = "$" + std::to_string(indexMap[i]);
-        stringReplaceAll(asmStr, aliasStr, indexStr);
-      }
+      const std::string aliasStr = "{{" + aliasAttr.str() + "}}";
+      const std::string indexStr = "$" + std::to_string(asmIdx);
+      stringReplaceAll(asmStr, aliasStr, indexStr);
     }
 
     const auto asmStrAttr = mlir::StringAttr::get(this->getContext(), asmStr);

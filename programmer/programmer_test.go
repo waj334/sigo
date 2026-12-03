@@ -505,3 +505,85 @@ func TestAnalyzeSizeAndOverlappingRegions(t *testing.T) {
 		t.Fatalf("missing expected FLASH or AT25SF128A region in %+v", report.Regions)
 	}
 }
+
+func TestArduinoBossacDiscovery(t *testing.T) {
+	fakeArduino := t.TempDir()
+	older := filepath.Join(fakeArduino, "packages", "adafruit", "tools", "bossac", "1.7.0", "bossac")
+	newer := filepath.Join(fakeArduino, "packages", "arduino", "tools", "bossac", "1.9.1-arduino2", "bossac")
+	for _, p := range []string{older, newer} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	drv, ok := LookupDriver("bossac")
+	if !ok {
+		t.Fatal("bossac driver not registered")
+	}
+	resolved, avail := drv.Available(map[string]string{
+		"PATH":             t.TempDir(), // empty PATH so fallback must be used
+		"ARDUINO_DATA_DIR": fakeArduino,
+		"HOME":             t.TempDir(),
+	})
+	if !avail {
+		t.Fatal("expected bossac to be discovered from ARDUINO_DATA_DIR")
+	}
+	if resolved != newer {
+		t.Fatalf("expected newest bossac %q, got %q", newer, resolved)
+	}
+
+	// Verify bootloader overlap protection rejects 0x0-linked ATSAMD21 images.
+	meta := &elfimg.TargetMetadata{
+		CPU:    "atsamd21g18a",
+		Series: "ATSAMD21",
+		Memories: []elfimg.MemoryRegion{
+			{Name: "FLASH", Origin: 0x0, Size: 256 * 1024, NonVolatile: true},
+		},
+	}
+	encoded, err := meta.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	zeroELF := filepath.Join(fakeArduino, "zero.elf")
+	buildSyntheticELF(t, zeroELF, []elfimg.Segment{{Addr: 0x0, Data: []byte{1, 2, 3, 4}}}, elfimg.TargetMetadataSection, encoded)
+	if _, err := PrepareAndProgram(context.Background(), &Request{
+		Programmer: "bossac",
+		Image:      Image{Path: zeroELF},
+		DryRun:     true,
+		Env:        map[string]string{"PATH": t.TempDir(), "ARDUINO_DATA_DIR": fakeArduino, "HOME": t.TempDir()},
+		Stdout:     &bytes.Buffer{},
+		Stderr:     &bytes.Buffer{},
+	}); err == nil || !strings.Contains(err.Error(), "overlaps the SAM-BA bootloader") {
+		t.Fatalf("expected bootloader overlap error for 0x0 ATSAMD21 ELF, got: %v", err)
+	}
+
+	// Verify 0x2000-linked ATSAMD21 ELF plans cleanly with Arduino bossac, -U, and -o0x2000.
+	offsetELF := filepath.Join(fakeArduino, "app.elf")
+	buildSyntheticELF(t, offsetELF, []elfimg.Segment{{Addr: 0x2000, Data: []byte{1, 2, 3, 4}}}, elfimg.TargetMetadataSection, encoded)
+	plan, err := PrepareAndProgram(context.Background(), &Request{
+		Programmer: "bossac",
+		Probe:      "/dev/ttyACM0",
+		Image:      Image{Path: offsetELF},
+		Verify:     true,
+		Reset:      true,
+		DryRun:     true,
+		Env:        map[string]string{"PATH": t.TempDir(), "ARDUINO_DATA_DIR": fakeArduino, "HOME": t.TempDir()},
+		Stdout:     &bytes.Buffer{},
+		Stderr:     &bytes.Buffer{},
+	})
+	if err != nil {
+		t.Fatalf("bossac Plan failed: %v", err)
+	}
+	if len(plan.Steps) != 1 || plan.Steps[0].Binary != newer {
+		t.Fatalf("unexpected bossac binary in plan: %+v", plan.Steps)
+	}
+	joinedArgs := strings.Join(plan.Steps[0].Args, " ")
+	for _, want := range []string{"--port=ttyACM0", "-U", "-e", "-w", "-v", "-o0x2000", "-b", "-R"} {
+		if !strings.Contains(joinedArgs, want) {
+			t.Fatalf("expected %q in bossac args %q", want, joinedArgs)
+		}
+	}
+}

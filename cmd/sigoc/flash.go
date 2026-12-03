@@ -87,6 +87,32 @@ func init() {
 	flashCmd.Flags().StringVar(&flashOpts.chipDescription, "chip-description", "", "probe-rs target description YAML file")
 }
 
+func hasCustomTargetLinkerScript(pkgs map[string]string, cpu string) bool {
+	for modRoot, relPkg := range pkgs {
+		pkgDir := modRoot
+		if relPkg != "" && relPkg != "." {
+			pkgDir = filepath.Join(modRoot, filepath.FromSlash(strings.TrimPrefix(relPkg, "./")))
+		}
+		for _, name := range []string{"target.ld", "target_" + cpu + ".ld"} {
+			if info, err := os.Stat(filepath.Join(pkgDir, name)); err == nil && !info.IsDir() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func defaultBootloaderTextOffset(cpu string) string {
+	switch {
+	case strings.HasPrefix(cpu, "atsamd21"):
+		return "0x2000"
+	case strings.HasPrefix(cpu, "atsamd51"), strings.HasPrefix(cpu, "atsame5"):
+		return "0x4000"
+	default:
+		return ""
+	}
+}
+
 func isPrebuiltImageArg(arg string) bool {
 	info, err := os.Stat(arg)
 	if err != nil || info.IsDir() {
@@ -151,6 +177,17 @@ func runFlashCommand(cmd *cobra.Command, args []string) error {
 		buildOptions, bErr := resolveBuildOptions(cmd, &flashOpts.buildFlagValues, remainingArgs, cfg, env)
 		if bErr != nil {
 			return bErr
+		}
+		effectiveProg := strings.ToLower(strings.TrimSpace(flashOpts.programmerName))
+		if !cmd.Flags().Changed("programmer") && cfg != nil && cfg.Flash.Programmer != "" {
+			effectiveProg = strings.ToLower(strings.TrimSpace(cfg.Flash.Programmer))
+		}
+		if !cmd.Flags().Changed("text-offset") && (cfg == nil || cfg.TextOffset == nil) &&
+			(effectiveProg == "bossac" || effectiveProg == "uf2") &&
+			!hasCustomTargetLinkerScript(buildOptions.Packages, buildOptions.Cpu) {
+			if defOff := defaultBootloaderTextOffset(buildOptions.Cpu); defOff != "" {
+				buildOptions.LinkerDefines["TEXT_OFFSET"] = defOff
+			}
 		}
 		// If output was left at default "." (a directory), build into workDir/firmware.elf.
 		if !cmd.Flags().Changed("output") && (cfg == nil || cfg.Output == "") {

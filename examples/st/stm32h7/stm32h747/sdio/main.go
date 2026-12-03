@@ -7,164 +7,95 @@ import (
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal/pin"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal/sdio"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal/timer"
 )
 
 const (
-	LEDR  = pin.PI12
-	LEDB  = pin.PE3
-	LEDG  = pin.PJ13
-	TIM2  = timer.TIM2
-	SDIO1 = sdio.SDIO1
+	ledR = pin.PI12
+	ledG = pin.PJ13
+	ledB = pin.PE3
 
-	BLEON = pin.PA10
+	bleOn        = pin.PA10
+	wifiOn       = pin.PB10
+	wifiHostWake = pin.PI8
 
-	WIFION       = pin.PB10
-	WIFIHOSTWAKE = pin.PI8
-
-	SDIO_D1  = pin.PC8
-	SDIO_D2  = pin.PC9
-	SDIO_D3  = pin.PC10
-	SDIO_D4  = pin.PC11
-	SDIO_CLK = pin.PC12
-	SDIO_CMD = pin.PD2
-
-	timescale = uint64(time.Microsecond)
+	sdioD0  = pin.PC8
+	sdioD1  = pin.PC9
+	sdioD2  = pin.PC10
+	sdioD3  = pin.PC11
+	sdioCLK = pin.PC12
+	sdioCMD = pin.PD2
 )
 
-//sigo:export wake runtime.wake
-func wake(t uint64)
-
-func alarm(t uint64) {
-	wake(t * timescale)
-}
-
-//sigo:export nanotime runtime.nanotime
-func nanotime() uint64 {
-	// The timer resolution is 1uS per tick.
-	return TIM2.Tick() * timescale
-}
-
-//sigo:export addsleep runtime.addsleep
-func addsleep(deadline uint64) {
-	target := deadline / timescale
-	if deadline%timescale != 0 {
-		target++
-	}
-	TIM2.SetOneShot(target, alarm)
-}
-
-func init() {
+func main() {
 	hal.ConfigureClocks()
 
-	err := TIM2.Configure(timer.Config{Enable: true})
-	if err != nil {
-		panic(err)
+	ledR.SetMode(pin.Output)
+	ledG.SetMode(pin.Output)
+	ledB.SetMode(pin.Output)
+	ledR.High()
+	ledG.High()
+	ledB.Low()
+
+	for _, p := range []pin.Pin{sdioD0, sdioD1, sdioD2, sdioD3, sdioCLK, sdioCMD} {
+		p.SetSpeedMode(pin.VeryHighSpeed)
 	}
-}
 
-func main() {
-	LEDR.SetMode(pin.Output)
-	LEDB.SetMode(pin.Output)
-	LEDG.SetMode(pin.Output)
+	wifiHostWake.SetMode(pin.Input)
+	wifiOn.SetMode(pin.Output)
+	wifiOn.High()
+	bleOn.SetMode(pin.Output)
+	bleOn.High()
 
-	LEDR.High()
-	LEDB.Low()
-	LEDG.High()
+	time.Sleep(250 * time.Millisecond)
 
-	SDIO_D1.SetSpeedMode(pin.VeryHighSpeed)
-	SDIO_D2.SetSpeedMode(pin.VeryHighSpeed)
-	SDIO_D3.SetSpeedMode(pin.VeryHighSpeed)
-	SDIO_D4.SetSpeedMode(pin.VeryHighSpeed)
-	SDIO_CLK.SetSpeedMode(pin.VeryHighSpeed)
-	SDIO_CMD.SetSpeedMode(pin.VeryHighSpeed)
-
-	WIFIHOSTWAKE.SetMode(pin.Input)
-	WIFION.SetMode(pin.Output)
-	WIFION.High()
-
-	BLEON.SetMode(pin.Output)
-	BLEON.High()
-
-	time.Sleep(time.Millisecond * 250)
-
-	err := SDIO1.Configure(sdio.Config{
+	if err := sdio.SDIO1.Configure(sdio.Config{
 		Enable: true,
-		CK:     SDIO_CLK,
-		Dn: [8]pin.Pin{
-			SDIO_D1,
-			SDIO_D2,
-			SDIO_D3,
-			SDIO_D4,
-		},
-		CMD: SDIO_CMD,
-	})
+		CK:     sdioCLK,
+		Dn:     [8]pin.Pin{sdioD0, sdioD1, sdioD2, sdioD3},
+		CMD:    sdioCMD,
+	}); err != nil {
+		showStatus(false)
+	}
 
-	if err != nil {
-		errorState()
-		busyLoop()
+	if _, err := sdio.SDIO1.SendCommand(sdio.Command{Class: sdio.CMD0}); err != nil {
+		showStatus(false)
 	}
 
 	var resp sdio.Response
+	var err error
 	ready := false
-
-	// Send CMD0 to reset the card
-	if _, err = SDIO1.SendCommand(sdio.Command{Class: sdio.CMD0, Argument: 0}); err != nil {
-		errorState()
-		busyLoop()
-	}
-
 	for retry := 0; retry < 1000; retry++ {
-		// Send CMD5 to get the ready status of the card.
-		if resp, err = SDIO1.SendCommand(sdio.Command{Class: sdio.CMD5, Argument: 0x00FF8000}); err != nil {
-			time.Sleep(time.Millisecond * 5)
-			continue
-		} else {
-			if resp[0]>>31 == 0 {
-				// The card is not ready. Try again.
-				time.Sleep(time.Millisecond * 5)
-				continue
-			}
+		resp, err = sdio.SDIO1.SendCommand(sdio.Command{Class: sdio.CMD5, Argument: 0x00FF8000})
+		if err == nil && (resp[0]>>31) != 0 {
 			ready = true
+			break
 		}
-		break
+		time.Sleep(5 * time.Millisecond)
 	}
-
 	if !ready {
-		errorState()
-		busyLoop()
+		showStatus(false)
 	}
 
-	// Send CMD3 to get the address of the card.
-	resp, err = SDIO1.SendCommand(sdio.Command{Class: sdio.CMD3, Argument: 0})
+	resp, err = sdio.SDIO1.SendCommand(sdio.Command{Class: sdio.CMD3})
 	if err != nil {
-		errorState()
-		busyLoop()
+		showStatus(false)
 	}
 
-	// Send CMD7 with the returned RCA to select the card.
-	_, err = SDIO1.SendCommand(sdio.Command{Class: sdio.CMD7, Argument: resp[0] & 0xFFFF0000})
-	if err != nil {
-		errorState()
-		busyLoop()
+	if _, err := sdio.SDIO1.SendCommand(sdio.Command{Class: sdio.CMD7, Argument: resp[0] & 0xFFFF0000}); err != nil {
+		showStatus(false)
 	}
 
-	goodState()
-	busyLoop()
+	showStatus(true)
 }
 
-func errorState() {
-	LEDR.Low()
-	LEDB.High()
-	LEDG.High()
-}
-
-func goodState() {
-	LEDR.High()
-	LEDB.High()
-	LEDG.Low()
-}
-
-func busyLoop() {
+func showStatus(ok bool) {
+	ledB.High()
+	if ok {
+		ledR.High()
+		ledG.Low()
+	} else {
+		ledR.Low()
+		ledG.High()
+	}
 	select {}
 }

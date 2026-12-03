@@ -3,6 +3,8 @@
 package main
 
 import (
+	"fmt"
+	"os"
 	"time"
 
 	"pkg.si-go.dev/chip/arm/cortexm/platform/microchip/atsamd21"
@@ -10,13 +12,10 @@ import (
 	"pkg.si-go.dev/chip/arm/cortexm/platform/microchip/atsamd21/hal/uart"
 )
 
-var (
-	UART = uart.UART5
-)
-
-func main() {
+func init() {
 	atsamd21.DefaultClocks()
-	if err := UART.Configure(uart.Config{
+
+	if err := uart.UART5.Configure(uart.Config{
 		TXD:             pin.PB22,
 		RXD:             pin.PB23,
 		FrameFormat:     uart.UsartFrame,
@@ -29,8 +28,14 @@ func main() {
 		panic(err)
 	}
 
+	os.Stdin = uart.UART5
+	os.Stdout = uart.UART5
+	os.Stderr = uart.UART5
+}
+
+func main() {
 	for {
-		UART.WriteString("hello\n")
+		fmt.Println("Hello, World!")
 		time.Sleep(time.Second)
 	}
 }

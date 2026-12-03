@@ -612,6 +612,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 		module:        llvmModule,
 		preambleObj:   preambleObjFile,
 		targetMeta:    targetMeta,
+		linkerDefines: options.LinkerDefines,
 	}, options,
 	); err != nil {
 		fmt.Println()

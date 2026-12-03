@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
@@ -30,8 +32,13 @@ func (d *dfuDriver) Available(env map[string]string) (string, bool) {
 	if v := env["DFU_UTIL"]; v != "" {
 		bin = v
 	}
-	p, err := lookPathWithEnv(bin, env)
-	return p, err == nil
+	if p, err := lookPathWithEnv(bin, env); err == nil {
+		return p, true
+	}
+	if env["DFU_UTIL"] == "" {
+		return findArduinoTool("dfu-util", "dfu-util", env)
+	}
+	return "", false
 }
 
 func (d *dfuDriver) Plan(req *Request) (*Plan, error) {
@@ -115,7 +122,37 @@ func (d *dfuDriver) resolveAltSetting(req *Request, seg elfimg.Segment) int {
 	return 0
 }
 
+func probeDFUDevice(ctx context.Context, dfuBin, vidPid string) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	args := []string{"-l"}
+	if vidPid != "" {
+		args = append(args, "-d", vidPid)
+	}
+	out, err := exec.CommandContext(probeCtx, dfuBin, args...).CombinedOutput()
+	return err == nil && strings.Contains(string(out), "Found DFU:")
+}
+
 func (d *dfuDriver) Execute(ctx context.Context, req *Request, plan *Plan) error {
+	if len(plan.Steps) > 0 && !probeDFUDevice(ctx, plan.Steps[0].Binary, plan.TargetDesc) {
+		if ports := listCandidateBossacPorts(); len(ports) > 0 {
+			if req.Stdout != nil {
+				fmt.Fprintf(req.Stdout, "Triggering 1200-bps DFU bootloader reset on %s...\n", ports[0])
+			}
+			_ = touchSerial1200bps(ports[0])
+			deadline := time.Now().Add(4500 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(200 * time.Millisecond):
+				}
+				if probeDFUDevice(ctx, plan.Steps[0].Binary, plan.TargetDesc) {
+					break
+				}
+			}
+		}
+	}
 	return runSteps(ctx, req, plan.Steps)
 }
 
@@ -130,8 +167,33 @@ func (d *bossacDriver) Available(env map[string]string) (string, bool) {
 	if v := env["BOSSAC"]; v != "" {
 		bin = v
 	}
-	p, err := lookPathWithEnv(bin, env)
-	return p, err == nil
+	if p, err := lookPathWithEnv(bin, env); err == nil {
+		return p, true
+	}
+	if env["BOSSAC"] == "" {
+		return findArduinoTool("bossac", "bossac", env)
+	}
+	return "", false
+}
+
+func normalizeBossacPortArg(port string) string {
+	return strings.TrimPrefix(strings.TrimSpace(port), "/dev/")
+}
+
+func requiredBootloaderOffset(meta *elfimg.TargetMetadata) uint64 {
+	if meta == nil {
+		return 0
+	}
+	cpu := strings.ToLower(meta.CPU)
+	series := strings.ToLower(meta.Series)
+	switch {
+	case series == "atsamd21" || strings.HasPrefix(cpu, "atsamd21"):
+		return 0x2000
+	case series == "atsamx5x" || strings.HasPrefix(cpu, "atsamd51") || strings.HasPrefix(cpu, "atsame5"):
+		return 0x4000
+	default:
+		return 0
+	}
 }
 
 func (d *bossacDriver) Plan(req *Request) (*Plan, error) {
@@ -142,6 +204,12 @@ func (d *bossacDriver) Plan(req *Request) (*Plan, error) {
 		if seg.External {
 			return nil, fmt.Errorf("bossac cannot program external flash segment at 0x%08x", seg.Addr)
 		}
+	}
+	if minOff := requiredBootloaderOffset(req.Target); minOff > 0 && req.Image.Segments[0].Addr < minOff {
+		return nil, fmt.Errorf(
+			"image starts at 0x%08x which overlaps the SAM-BA bootloader region (< 0x%x); rebuild with --text-offset=0x%x (or run 'sigoc flash -p bossac <package>' directly)",
+			req.Image.Segments[0].Addr, minOff, minOff,
+		)
 	}
 
 	bin := "bossac"
@@ -154,11 +222,18 @@ func (d *bossacDriver) Plan(req *Request) (*Plan, error) {
 		return nil, err
 	}
 
-	var args []string
-	if req.Probe != "" {
-		port := strings.TrimPrefix(req.Probe, "/dev/")
-		args = append(args, "--port="+port)
+	probe := req.Probe
+	if probe == "" {
+		if ports := listCandidateBossacPorts(); len(ports) > 0 {
+			probe = ports[0]
+		}
 	}
+
+	var args []string
+	if probe != "" {
+		args = append(args, "--port="+normalizeBossacPortArg(probe))
+	}
+	args = append(args, "-U")
 	if req.EraseMode != EraseNone {
 		args = append(args, "-e")
 	}
@@ -176,12 +251,119 @@ func (d *bossacDriver) Plan(req *Request) (*Plan, error) {
 	args = append(args, segPaths[0])
 
 	return &Plan{
-		Driver: d.Name(),
-		Steps:  []CommandStep{{Binary: bin, Args: args}},
+		Driver:     d.Name(),
+		TargetDesc: probe,
+		Steps:      []CommandStep{{Binary: bin, Args: args}},
 	}, nil
 }
 
+func probeBossacBootloader(ctx context.Context, bossacBin, port string) bool {
+	portArg := normalizeBossacPortArg(port)
+	if portArg == "" {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, bossacBin, "--port="+portArg, "-U", "-i")
+	return cmd.Run() == nil
+}
+
+func replaceBossacPortArg(args []string, newPort string) []string {
+	portFlag := "--port=" + normalizeBossacPortArg(newPort)
+	out := make([]string, 0, len(args)+1)
+	replaced := false
+	for _, a := range args {
+		if strings.HasPrefix(a, "--port=") {
+			out = append(out, portFlag)
+			replaced = true
+		} else {
+			out = append(out, a)
+		}
+	}
+	if !replaced && normalizeBossacPortArg(newPort) != "" {
+		out = append([]string{portFlag}, out...)
+	}
+	return out
+}
+
 func (d *bossacDriver) Execute(ctx context.Context, req *Request, plan *Plan) error {
+	if len(plan.Steps) == 0 {
+		return errors.New("empty bossac plan")
+	}
+
+	step := plan.Steps[0]
+	port := req.Probe
+	if port == "" {
+		port = plan.TargetDesc
+	}
+	if port == "" {
+		if ports := listCandidateBossacPorts(); len(ports) > 0 {
+			port = ports[0]
+		}
+	}
+
+	// If a serial port is present and not already responding to SAM-BA (`bossac -i`),
+	// perform the Arduino/Adafruit 1200-bps DTR touch to reset user firmware into
+	// the SAM-BA bootloader and wait for the bootloader port to enumerate.
+	if port != "" && !probeBossacBootloader(ctx, step.Binary, port) {
+		beforePorts := map[string]bool{}
+		for _, p := range listCandidateBossacPorts() {
+			beforePorts[p] = true
+		}
+
+		if req.Stdout != nil {
+			fmt.Fprintf(req.Stdout, "Triggering 1200-bps bootloader reset on %s...\n", port)
+		}
+		_ = touchSerial1200bps(port)
+
+		// Give the running USB CDC device time to detach before polling for SAM-BA.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(350 * time.Millisecond):
+		}
+
+		deadline := time.Now().Add(4500 * time.Millisecond)
+		bootPort := ""
+		for time.Now().Before(deadline) {
+			current := listCandidateBossacPorts()
+			// Check newly appeared ports first (in case the OS assigned ttyACM1 while ttyACM0 closed).
+			var ordered []string
+			for _, p := range current {
+				if !beforePorts[p] {
+					ordered = append(ordered, p)
+				}
+			}
+			for _, p := range current {
+				if beforePorts[p] {
+					ordered = append(ordered, p)
+				}
+			}
+			if len(ordered) == 0 {
+				ordered = []string{port}
+			}
+			for _, cand := range ordered {
+				if probeBossacBootloader(ctx, step.Binary, cand) {
+					bootPort = cand
+					break
+				}
+			}
+			if bootPort != "" {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(150 * time.Millisecond):
+			}
+		}
+
+		if bootPort != "" {
+			step.Args = replaceBossacPortArg(step.Args, bootPort)
+			plan.Steps[0] = step
+		}
+	}
+
 	return runSteps(ctx, req, plan.Steps)
 }
 
