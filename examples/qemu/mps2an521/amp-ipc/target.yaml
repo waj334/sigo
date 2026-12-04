@@ -1,0 +1,20 @@
+opt: z
+debug: true
+flash:
+  programmer: qemu
+  qemu:
+    machine: mps2-an521
+    cpu: cortex-m33
+cores:
+  - name: cpu0
+    package: ./cpu0
+    cpu: mps2an521-cpu0
+    float: hardfp
+    output: build/cpu0.elf
+  - name: cpu1
+    package: ./cpu1
+    cpu: mps2an521-cpu1
+    float: hardfp
+    output: build/cpu1.elf
+    flash:
+      reset: false

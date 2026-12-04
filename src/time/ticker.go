@@ -251,10 +251,10 @@ func timerLoop() {
 		// interrupts enabled and then parking would lose any wake request that
 		// lands between the check and the park, leaving this goroutine parked
 		// forever (and new tickers never serviced).
-		state := DisableInterrupts()
+		state := schedLockAcquire()
 
 		if atomic.CompareAndSwapUint32(&timerWakeRequested, 1, 0) {
-			EnableInterrupts(state)
+			schedLockRelease(state)
 			continue
 		}
 
@@ -268,7 +268,7 @@ func timerLoop() {
 
 		now = nanotime()
 		if nearest <= now {
-			EnableInterrupts(state)
+			schedLockRelease(state)
 			continue
 		}
 

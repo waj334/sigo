@@ -159,6 +159,118 @@ func runFlashCommand(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Flash work directory: %s\n", workDir)
 	}
 
+	if cfg != nil && cfg.IsMultiCore() && flashOpts.imagePath == "" && !(len(remainingArgs) == 1 && isPrebuiltImageArg(remainingArgs[0])) {
+		return runMultiCoreFlash(ctx, cmd, cfg, remainingArgs, workDir, env)
+	}
+
+	return runSingleCoreFlash(ctx, cmd, cfg, remainingArgs, workDir, env, nil, nil)
+}
+
+func runMultiCoreFlash(
+	ctx context.Context,
+	cmd *cobra.Command,
+	cfg *programmer.TargetConfigFile,
+	remainingArgs []string,
+	workDir string,
+	env builder.Env,
+) error {
+	cores, err := cfg.ExpandCores(flashOpts.coreName)
+	if err != nil {
+		return err
+	}
+	if len(cores) == 1 {
+		return runSingleCoreFlash(ctx, cmd, cores[0], remainingArgs, workDir, env, nil, nil)
+	}
+
+	// Build or resolve every core's image first so compilation errors fail before touching flash.
+	coreImagePaths := make([]string, len(cores))
+	for i, coreCfg := range cores {
+		if coreCfg.Flash.Image != "" {
+			imgP := coreCfg.ResolvePath(coreCfg.Flash.Image)
+			if _, sErr := os.Stat(imgP); sErr != nil {
+				return sErr
+			}
+			coreImagePaths[i] = imgP
+			continue
+		}
+		buildOptions, bErr := resolveBuildOptions(cmd, &flashOpts.buildFlagValues, remainingArgs, coreCfg, env)
+		if bErr != nil {
+			return bErr
+		}
+		if !cmd.Flags().Changed("output") && coreCfg.Output == "" {
+			buildOptions.Output = filepath.Join(workDir, coreCfg.Name+".elf")
+		} else if info, statErr := os.Stat(buildOptions.Output); statErr == nil && info.IsDir() {
+			buildOptions.Output = filepath.Join(buildOptions.Output, coreCfg.Name+".elf")
+		}
+		if tuiEnabled() && !buildOptions.DebugLowering && !flashOpts.dryRun {
+			bErr = tui.RunPipeline(ctx, tui.PipelineConfig{
+				Action:   "BUILD [" + coreCfg.Name + "]",
+				Target:   packageDisplayLabel(buildOptions.Packages),
+				CPU:      buildOptions.Cpu,
+				Float:    buildOptions.Float,
+				Opt:      buildOptions.Optimization,
+				Output:   buildOptions.Output,
+				ShowSize: buildOptions.PrintSize,
+			}, func(bCtx context.Context, sink tui.PipelineSink) error {
+				lw := attachSinkToBuildOptions(&buildOptions, sink, nil)
+				defer lw.Flush()
+				return builder.BuildPackages(bCtx, buildOptions)
+			})
+		} else {
+			bErr = builder.BuildPackages(ctx, buildOptions)
+		}
+		if bErr != nil {
+			return fmt.Errorf("build failed (%s): %w", coreCfg.Name, bErr)
+		}
+		coreImagePaths[i] = buildOptions.Output
+	}
+
+	// Check if primary core uses QEMU: launch a single QEMU session with -device loader for secondary cores.
+	primaryMeta, _ := elfimg.ReadTargetMetadata(coreImagePaths[0])
+	progName := strings.ToLower(strings.TrimSpace(flashOpts.programmerName))
+	if !cmd.Flags().Changed("programmer") && cores[0].Flash.Programmer != "" {
+		progName = strings.ToLower(strings.TrimSpace(cores[0].Flash.Programmer))
+	}
+	isQEMU := progName == "qemu" || (progName == "auto" && primaryMeta != nil && strings.EqualFold(primaryMeta.Flash.DefaultProgrammer, "qemu"))
+	if isQEMU {
+		secImgs := make([]programmer.Image, 0, len(cores)-1)
+		for i := 1; i < len(cores); i++ {
+			secFmt, dErr := elfimg.DetectFormat(coreImagePaths[i])
+			if dErr != nil {
+				return dErr
+			}
+			secImgs = append(secImgs, programmer.Image{Path: coreImagePaths[i], Format: secFmt})
+		}
+		return runSingleCoreFlash(ctx, cmd, cores[0], []string{coreImagePaths[0]}, workDir, env, secImgs, nil)
+	}
+
+	// Hardware multi-core flash: program secondary core(s) with reset=false first,
+	// then program primary core (cores[0]) last with reset=true.
+	noReset := false
+	for i := len(cores) - 1; i >= 1; i-- {
+		coreWork := filepath.Join(workDir, fmt.Sprintf("core-%d", i))
+		_ = os.MkdirAll(coreWork, 0o755)
+		if err := runSingleCoreFlash(ctx, cmd, cores[i], []string{coreImagePaths[i]}, coreWork, env, nil, &noReset); err != nil {
+			return fmt.Errorf("flashing core %s: %w", cores[i].Name, err)
+		}
+	}
+	primaryWork := filepath.Join(workDir, "core-0")
+	_ = os.MkdirAll(primaryWork, 0o755)
+	return runSingleCoreFlash(ctx, cmd, cores[0], []string{coreImagePaths[0]}, primaryWork, env, nil, nil)
+}
+
+func runSingleCoreFlash(
+	ctx context.Context,
+	cmd *cobra.Command,
+	cfg *programmer.TargetConfigFile,
+	remainingArgs []string,
+	workDir string,
+	env builder.Env,
+	secondaryImages []programmer.Image,
+	forceReset *bool,
+) error {
+	var err error
+
 	// Determine whether we are flashing a prebuilt image or building first.
 	prebuiltImage := flashOpts.imagePath
 	if prebuiltImage == "" && len(remainingArgs) == 1 && isPrebuiltImageArg(remainingArgs[0]) {
@@ -310,14 +422,15 @@ func runFlashCommand(cmd *cobra.Command, args []string) error {
 			Path:   imagePath,
 			Format: imgFormat,
 		},
-		Target:  targetMeta,
-		Verify:  flashOpts.verify,
-		Reset:   flashOpts.reset,
-		DryRun:  flashOpts.dryRun,
-		WorkDir: workDir,
-		Env:     env,
-		Stdout:  os.Stdout,
-		Stderr:  os.Stderr,
+		SecondaryImages: secondaryImages,
+		Target:          targetMeta,
+		Verify:          flashOpts.verify,
+		Reset:           flashOpts.reset,
+		DryRun:          flashOpts.dryRun,
+		WorkDir:         workDir,
+		Env:             env,
+		Stdout:          os.Stdout,
+		Stderr:          os.Stderr,
 	}
 
 	if cfg != nil {
@@ -419,6 +532,9 @@ func runFlashCommand(cmd *cobra.Command, args []string) error {
 	}
 	if cmd.Flags().Changed("reset") {
 		req.Reset = flashOpts.reset
+	}
+	if forceReset != nil {
+		req.Reset = *forceReset
 	}
 	if cmd.Flags().Changed("jlink-script") {
 		req.JLinkScript = flashOpts.jlinkScript

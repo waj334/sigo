@@ -2,83 +2,133 @@ package runtime
 
 import "unsafe"
 
-// Condition-variable support for the sync package.
+// Condition-variable support for the sync package and runtime channels.
 //
-// The lost-wakeup hazard with condition variables is the window between
-// "release the predicate lock" and "park". These primitives close it by
-// splitting the wait into two halves that execute inside one
-// interrupts-disabled region on this single-core runtime:
-//
-//	state := condEnqueue(addr)  // queue current goroutine, interrupts stay off
-//	L.Unlock()                  // release predicate lock, still atomic
-//	condPark(addr, state)       // mark parked, then re-enable and wait
-//
-// A waker can only run after condPark has both queued and parked the waiter,
-// so condWake always observes a parked, queued goroutine and a wakeup can
-// never be dropped.
-//
-// Waiters share the mutexRoots hash queues with mutex waiters; the two never
-// collide because a queue is identified by the exact waitAddr.
+// Cond waiters use dedicated condWaitNext/condWaitAddr linkage on goroutine and
+// separate condRoots buckets so c.L.Unlock() between condEnqueue and condPark
+// can safely acquire/release other sync.Mutexes without holding schedLock across
+// user code AND without losing any Signal/Broadcast that arrives on another core
+// between c.L.Unlock() and condPark().
 
-// condEnqueue registers the current goroutine as a waiter on the condition
-// variable identified by addr. It returns with interrupts still disabled so
-// the caller can release its predicate lock and park without a wakeup window.
-// The returned state must be passed to condPark, which restores it.
+var condRoots [mutexRootCount]mutexRoot
+
+func condRootFor(addr *uint32) *mutexRoot {
+	index := (uintptr(unsafe.Pointer(addr)) >> 2) & (mutexRootCount - 1)
+	return &condRoots[index]
+}
+
+func enqueueCondWaiter(root *mutexRoot, g *goroutine) {
+	g.condWaitNext = nil
+
+	if root.tail == nil {
+		root.head = g
+		root.tail = g
+		return
+	}
+
+	root.tail.condWaitNext = g
+	root.tail = g
+}
+
+func dequeueCondWaiter(root *mutexRoot, addr unsafe.Pointer) *goroutine {
+	var prev *goroutine
+	curr := root.head
+
+	for curr != nil {
+		next := curr.condWaitNext
+		if curr.condWaitAddr == addr {
+			if prev == nil {
+				root.head = next
+			} else {
+				prev.condWaitNext = next
+			}
+
+			if root.tail == curr {
+				root.tail = prev
+			}
+
+			curr.condWaitNext = nil
+			curr.condWaitAddr = nil
+			return curr
+		}
+
+		prev = curr
+		curr = next
+	}
+
+	return nil
+}
+
+// condEnqueue registers the current goroutine on the condition variable
+// identified by addr before the caller releases its predicate lock.
+//
+// Unlike a naive single-core implementation, condEnqueue releases schedLock
+// before returning so c.L.Unlock() never executes under a cross-core spinlock.
+// If condWake runs on another core before condPark is entered, condWake clears
+// g.condWaitAddr under schedLock and condPark returns immediately without parking.
 //
 //go:export condEnqueue runtime.condEnqueue
 func condEnqueue(addr *uint32) uint32 {
-	state := DisableInterrupts()
+	state := schedLockAcquire()
 
 	if InInterrupt() {
-		EnableInterrupts(state)
+		schedLockRelease(state)
 		panic("sync: condition wait from interrupt context")
 	}
 
-	g := currentGoroutine
+	g := getg()
 	if g == nil {
-		EnableInterrupts(state)
+		schedLockRelease(state)
 		panic("sync: condition wait outside a goroutine")
 	}
 
-	if g.waitAddr != nil || g.waitNext != nil {
-		EnableInterrupts(state)
-		panic("sync: goroutine is already queued on a runtime wait list")
+	if g.condWaitAddr != nil || g.condWaitNext != nil {
+		schedLockRelease(state)
+		panic("sync: goroutine is already queued on a condition wait list")
 	}
 
-	g.waitAddr = unsafe.Pointer(addr)
-	enqueueMutexWaiter(mutexRootFor(addr), g)
+	g.condWaitAddr = unsafe.Pointer(addr)
+	enqueueCondWaiter(condRootFor(addr), g)
+
+	// Release schedLock while preserving caller's original interrupt mask to
+	// return as state; EnableInterrupts(state) is restored inside schedLockRelease.
+	schedLockRelease(state)
 	return state
 }
 
 // condPark parks the current goroutine previously registered by condEnqueue
-// and blocks until condWake dequeues it. Interrupts must still be disabled
-// from the condEnqueue call; state is the value condEnqueue returned.
+// unless condWake has already dequeued it.
 //
 //go:export condPark runtime.condPark
 func condPark(addr *uint32, state uint32) {
-	g := currentGoroutine
+	st := schedLockAcquire()
+	g := getg()
+	if g.condWaitAddr == nil {
+		// Already woken between condEnqueue and condPark (e.g. by another core).
+		schedLockRelease(st)
+		EnableInterrupts(state)
+		return
+	}
+
 	g.state = goroutineParked
 
-	// Do not restore the caller's interrupt state while parked: it may have
-	// interrupts masked, which would prevent PendSV and any waker from ever
-	// running. The caller's state is restored after the wakeup.
-	EnableInterrupts(0)
+	// Temporarily enable interrupts while parked so PendSV and wakers can run.
+	schedLockRelease(0)
 
 	for {
 		for g.state == goroutineParked {
 			gosched()
 		}
 
-		st := DisableInterrupts()
-		if g.waitAddr == nil {
-			// condWake dequeued this goroutine: a genuine wakeup.
-			EnableInterrupts(st)
+		chk := schedLockAcquire()
+		if g.condWaitAddr == nil {
+			schedLockRelease(chk)
 			break
 		}
 
 		// Spurious wakeup while still queued: park again.
 		g.state = goroutineParked
-		EnableInterrupts(st)
+		schedLockRelease(chk)
 	}
 
 	EnableInterrupts(state)
@@ -90,19 +140,24 @@ func condPark(addr *uint32, state uint32) {
 //
 //go:export condWake runtime.condWake
 func condWake(addr *uint32, all bool) {
-	state := DisableInterrupts()
+	state := schedLockAcquire()
 
-	root := mutexRootFor(addr)
-	needsSchedule := false
+	root := condRootFor(addr)
+	needsLocalSchedule := false
+	var wakeMask uint32
 
 	for {
-		g := dequeueMutexWaiter(root, unsafe.Pointer(addr))
+		g := dequeueCondWaiter(root, unsafe.Pointer(addr))
 		if g == nil {
 			break
 		}
 
-		if goreadyLocked(unsafe.Pointer(g)) {
-			needsSchedule = true
+		localSched, wakeTarget := goreadyLockedWake(unsafe.Pointer(g))
+		if localSched {
+			needsLocalSchedule = true
+		}
+		if wakeTarget >= 0 {
+			wakeMask |= uint32(1) << uint32(wakeTarget)
 		}
 
 		if !all {
@@ -110,10 +165,16 @@ func condWake(addr *uint32, all bool) {
 		}
 	}
 
-	// Pend a single reschedule for the whole batch.
-	if needsSchedule {
+	schedLockRelease(state)
+
+	if wakeMask != 0 {
+		for c := uint32(0); c < maxCores; c++ {
+			if (wakeMask & (uint32(1) << c)) != 0 {
+				wakeCore(c)
+			}
+		}
+	}
+	if needsLocalSchedule {
 		gosched()
 	}
-
-	EnableInterrupts(state)
 }

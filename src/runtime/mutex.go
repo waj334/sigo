@@ -15,9 +15,8 @@ type mutexRoot struct {
 	tail *goroutine
 }
 
-// mutexRoots is protected by DisableInterrupts on the current single-core
-// runtime. A future multicore runtime must replace that protection with a
-// cross-core lock or hardware semaphore.
+// mutexRoots is protected by schedLockAcquire/schedLockRelease (DisableInterrupts
+// on single-core builds, DisableInterrupts + cross-core spinlock on SMP builds).
 var mutexRoots [mutexRootCount]mutexRoot
 
 func mutexRootFor(addr *uint32) *mutexRoot {
@@ -76,12 +75,12 @@ func dequeueMutexWaiter(root *mutexRoot, addr unsafe.Pointer) *goroutine {
 //
 //go:export mutexLockSlow runtime.mutexLockSlow
 func mutexLockSlow(addr *uint32) {
-	interruptState := DisableInterrupts()
+	interruptState := schedLockAcquire()
 
 	// The mutex may have become free between the failed fast path and entering
 	// this protected slow path.
 	if atomic.CompareAndSwapUint32(addr, 0, 1) {
-		EnableInterrupts(interruptState)
+		schedLockRelease(interruptState)
 		return
 	}
 
@@ -89,18 +88,18 @@ func mutexLockSlow(addr *uint32) {
 	// merely being masked in Thread mode is not an error; that case is handled
 	// by temporarily enabling them while this goroutine is parked.
 	if InInterrupt() {
-		EnableInterrupts(interruptState)
+		schedLockRelease(interruptState)
 		panic("sync: blocking mutex lock from interrupt context")
 	}
 
-	g := currentGoroutine
+	g := getg()
 	if g == nil {
-		EnableInterrupts(interruptState)
+		schedLockRelease(interruptState)
 		panic("sync: mutex lock outside a goroutine")
 	}
 
 	if g.waitAddr != nil || g.waitNext != nil {
-		EnableInterrupts(interruptState)
+		schedLockRelease(interruptState)
 		panic("sync: goroutine is already queued on a runtime wait list")
 	}
 
@@ -113,25 +112,25 @@ func mutexLockSlow(addr *uint32) {
 	// Do not restore interruptState here. It might indicate that interrupts
 	// were disabled before Lock was called, which would prevent PendSV and the
 	// lock owner from running. Temporarily enable interrupts while parked.
-	EnableInterrupts(0)
+	schedLockRelease(0)
 
 	for {
 		for g.state == goroutineParked {
 			gosched()
 		}
 
-		state := DisableInterrupts()
+		state := schedLockAcquire()
 		if g.waitAddr == nil {
 			// mutexUnlock dequeued this goroutine before waking it, so this is
 			// a genuine handoff: this goroutine now owns the lock.
-			EnableInterrupts(state)
+			schedLockRelease(state)
 			break
 		}
 
 		// Spurious wakeup while still on the wait queue. Returning here would
 		// claim a lock this goroutine does not own; park again instead.
 		g.state = goroutineParked
-		EnableInterrupts(state)
+		schedLockRelease(state)
 	}
 
 	// Unlock handed ownership directly to this goroutine. Restore the
@@ -143,10 +142,10 @@ func mutexLockSlow(addr *uint32) {
 //
 //go:export mutexUnlock runtime.mutexUnlock
 func mutexUnlock(addr *uint32) {
-	state := DisableInterrupts()
+	state := schedLockAcquire()
 
 	if atomic.LoadUint32(addr) == 0 {
-		EnableInterrupts(state)
+		schedLockRelease(state)
 		panic("sync: unlock of unlocked mutex")
 	}
 
@@ -157,18 +156,21 @@ func mutexUnlock(addr *uint32) {
 
 	if waiter == nil {
 		atomic.StoreUint32(addr, 0)
-		EnableInterrupts(state)
+		schedLockRelease(state)
 		return
 	}
 
 	// Direct handoff: addr remains locked. Only the selected waiter is made
 	// runnable, and it returns from mutexLockSlow as the new owner.
-	needsSchedule := goreadyLocked(unsafe.Pointer(waiter))
-	if needsSchedule {
+	localSched, wakeTarget := goreadyLockedWake(unsafe.Pointer(waiter))
+	schedLockRelease(state)
+
+	if wakeTarget >= 0 {
+		wakeCore(uint32(wakeTarget))
+	}
+	if localSched {
 		gosched()
 	}
-
-	EnableInterrupts(state)
 }
 
 type mutex struct {

@@ -47,16 +47,31 @@ func (d *jlinkDriver) resolveDevice(req *Request) string {
 	if req.DeviceOverride != "" {
 		return req.DeviceOverride
 	}
+	dev := ""
 	if req.Target != nil && req.Target.Flash.JLinkDevice != "" {
-		return req.Target.Flash.JLinkDevice
+		dev = req.Target.Flash.JLinkDevice
+	} else if req.Target != nil && req.Target.CPU != "" {
+		dev = strings.ToUpper(req.Target.CPU)
 	}
-	if req.Target != nil && req.Target.CPU != "" {
-		return strings.ToUpper(req.Target.CPU)
+	// On dual-core STM32H74x/H75x, J-Link stages its internal flash loader RAMCode
+	// in D1 AXI SRAM (0x24000000). Flashing Bank 2 via *_M4 leaves Cortex-M7 running
+	// out of reset and clobbering 0x24000000 during RAMCode verification; routing
+	// flash downloads through *_M7 halts Cortex-M7 and programs both flash banks cleanly
+	// (while leaving Target.Flash.JLinkDevice as *_M4 for 'sigoc gdb --core cm4').
+	up := strings.ToUpper(dev)
+	if strings.HasPrefix(up, "STM32H7") && strings.HasSuffix(up, "_M4") {
+		return dev[:len(dev)-3] + "_M7"
 	}
-	return ""
+	return dev
 }
 
 func (d *jlinkDriver) resolveCore(req *Request) string {
+	if req.DeviceOverride == "" && req.Target != nil {
+		up := strings.ToUpper(req.Target.Flash.JLinkDevice)
+		if strings.HasPrefix(up, "STM32H7") && strings.HasSuffix(up, "_M4") {
+			return "JLINK_CORE_CORTEX_M7"
+		}
+	}
 	if req.Target != nil && req.Target.Flash.JLinkCore != "" {
 		return req.Target.Flash.JLinkCore
 	}

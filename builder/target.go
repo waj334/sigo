@@ -82,6 +82,21 @@ func extractTargetMetadata(series, variant, arch *tablegen.Record, cpuName, floa
 	if variant.HasValue("defaultStackRegion") {
 		meta.DefaultStackRegion = variant.GetValueAsString("defaultStackRegion")
 	}
+	if variant.HasValue("defaultIPCRegion") {
+		meta.DefaultIPCRegion = variant.GetValueAsString("defaultIPCRegion")
+	}
+	numCores := 1
+	if series.HasValue("numCores") {
+		if n := int(series.GetValueAsInt("numCores")); n > 1 {
+			numCores = n
+		}
+	}
+	if variant.HasValue("numCores") {
+		if n := int(variant.GetValueAsInt("numCores")); n > 1 {
+			numCores = n
+		}
+	}
+	meta.NumCores = numCores
 
 	var seriesFlash, variantFlash elfimg.FlashSpec
 	if series.HasValue("flash") {
@@ -164,7 +179,7 @@ func ResolveTargetMetadata(ctx context.Context, moduleDir, packageDir, cpuName, 
 	// 1. Try package import graph if moduleDir contains go.mod.
 	if moduleDir != "" {
 		if _, err := os.Stat(filepath.Join(moduleDir, "go.mod")); err == nil {
-			initTags := []string{"baremetal", cpu}
+			initTags := []string{"baremetal", strings.ReplaceAll(cpu, "-", "_")}
 			initTags = append(initTags, buildTags...)
 
 			stageDir, stageErr := os.MkdirTemp("", "sigo-target-goroot-*")

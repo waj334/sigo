@@ -21,6 +21,7 @@ type TargetSummary struct {
 	Core       string                 `json:"core"`
 	Triple     string                 `json:"triple"`
 	FPU        string                 `json:"fpu"`
+	NumCores   int                    `json:"numCores,omitempty"`
 	FlashBytes uint64                 `json:"flashBytes"`
 	RAMBytes   uint64                 `json:"ramBytes"`
 	Package    string                 `json:"package,omitempty"`
@@ -66,11 +67,21 @@ func locateChipRoots(moduleDir string, env Env) []string {
 	if sigoRoot := env.Value("SIGOROOT"); sigoRoot != "" {
 		add(filepath.Join(filepath.Dir(sigoRoot), "chip"))
 	}
-	if modCache := env.Value("GOMODCACHE"); modCache != "" {
-		matches, _ := filepath.Glob(filepath.Join(modCache, "pkg.si-go.dev", "chip@*"))
-		sort.Strings(matches)
-		if len(matches) > 0 {
-			add(matches[len(matches)-1])
+	hasChipModule := func() bool {
+		for _, r := range roots {
+			if readModuleName(r) == "pkg.si-go.dev/chip" {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasChipModule() {
+		if modCache := env.Value("GOMODCACHE"); modCache != "" {
+			matches, _ := filepath.Glob(filepath.Join(modCache, "pkg.si-go.dev", "chip@*"))
+			sort.Strings(matches)
+			if len(matches) > 0 {
+				add(matches[len(matches)-1])
+			}
 		}
 	}
 	return roots
@@ -209,7 +220,7 @@ func inferBootstrapTagsForCPU(moduleDir string, env Env, cpu string) ([]string, 
 	var archName string
 	seenTag := map[string]bool{}
 	addTag := func(t string) {
-		t = strings.ToLower(strings.TrimSpace(t))
+		t = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(t)), "-", "_")
 		if t != "" && !seenTag[t] {
 			seenTag[t] = true
 			extraTags = append(extraTags, t)
@@ -243,6 +254,10 @@ func inferBootstrapTagsForCPU(moduleDir string, env Env, cpu string) ([]string, 
 					addTag(series.GetValueAsString("name"))
 					for _, vt := range variant.GetValueAsListOfStrings("tags") {
 						addTag(vt)
+					}
+					if (series.HasValue("numCores") && series.GetValueAsInt("numCores") > 1) ||
+						(variant.HasValue("numCores") && variant.GetValueAsInt("numCores") > 1) {
+						addTag("smp")
 					}
 					if arch := series.GetValueAsDef("arch"); arch != nil {
 						if archName == "" {
@@ -400,6 +415,7 @@ func DiscoverTargets(moduleDir string, env Env, filter string) ([]TargetSummary,
 						Core:       meta.CPUType,
 						Triple:     meta.Triple,
 						FPU:        fpu,
+						NumCores:   meta.NumCores,
 						FlashBytes: sumMemoryKind(meta.Memories, true),
 						RAMBytes:   sumMemoryKind(meta.Memories, false),
 						Package:    pkgPath,

@@ -89,6 +89,7 @@ type Plan struct {
 type Request struct {
 	Programmer      string
 	Image           Image
+	SecondaryImages []Image
 	Target          *elfimg.TargetMetadata
 	Loaders         []flm.Loader
 	DeviceOverride  string

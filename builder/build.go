@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,8 +56,14 @@ func BuildPackages(ctx context.Context, options BuildOptions) error {
 }
 
 func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
-	// Get the options from the context
+	// Get the options from the context and clone Environment so GOROOT/GOARCH/GOOS
+	// staging mutations do not leak across sequential multi-core or multi-package builds.
 	options := ctx.Value(optionsContextKey{}).(BuildOptions)
+	clonedEnv := make(Env, len(options.Environment)+4)
+	for k, v := range options.Environment {
+		clonedEnv[k] = v
+	}
+	options.Environment = clonedEnv
 
 	t := time.Now()
 	defer func() {
@@ -143,7 +150,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	// discover dependency directories for CGo scanning.
 	initTags := []string{"baremetal"}
 	if options.Cpu != "" {
-		initTags = append(initTags, options.Cpu)
+		initTags = append(initTags, strings.ReplaceAll(strings.ToLower(options.Cpu), "-", "_"))
 	}
 	initTags = append(initTags, options.BuildTags...)
 	importCfg := &packages.Config{
@@ -288,10 +295,34 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 
 		features = append(features, fpuFeatures...)
 
-		tags = append(tags, strings.ToLower(seriesName), strings.ToLower(options.Cpu), strings.ToLower(options.Float), strings.ToLower(archType))
-		tags = append(tags, fpuFeatures...)
-		tags = append(tags, variantTags...)
-		tags = append(tags, archTags...)
+		tags = append(tags, strings.ToLower(seriesName), strings.ReplaceAll(strings.ToLower(options.Cpu), "-", "_"), strings.ToLower(options.Float), strings.ToLower(archType))
+		for _, f := range fpuFeatures {
+			tags = append(tags, strings.ReplaceAll(f, "-", "_"))
+		}
+		for _, vt := range variantTags {
+			tags = append(tags, strings.ReplaceAll(vt, "-", "_"))
+		}
+		for _, at := range archTags {
+			tags = append(tags, strings.ReplaceAll(at, "-", "_"))
+		}
+
+		hasTag := func(want string) bool {
+			for _, t := range tags {
+				if strings.EqualFold(t, want) {
+					return true
+				}
+			}
+			return false
+		}
+		if hasTag("nosmp") {
+			targetMeta.NumCores = 1
+		} else if targetMeta.NumCores > 1 {
+			if !hasTag("smp") {
+				tags = append(tags, "smp")
+			}
+		} else if hasTag("smp") {
+			targetMeta.NumCores = 2
+		}
 
 		// Set GOARCH and GOOS so that go/packages.Load() correctly
 		// evaluates file-name suffixes and //go:build constraints
@@ -429,6 +460,13 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	if err := program.Parse(ctx); err != nil {
 		options.emit(BuildEvent{Phase: "Parsing packages", Status: PhaseFailed, Duration: time.Since(phaseStart)})
 		return rewriteStagedGoRootError(err, goRootStaging, sigoRoot, origGoRoot)
+	}
+	if targetMeta != nil && targetMeta.NumCores > 1 {
+		if program.Defines == nil {
+			program.Defines = map[string]string{}
+		}
+		program.Defines["SIGO_SMP"] = "1"
+		program.Defines["SIGO_NUM_CORES"] = strconv.Itoa(targetMeta.NumCores)
 	}
 	parseDur := time.Since(phaseStart)
 	if !options.Quiet {
@@ -661,7 +699,11 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	}
 
 	// Add required constant globals to the LLVM module directly
-	addConstantGlobals(llvmModule, options, fpuEnabled, uint(stackAlignment), targetLayout)
+	numCores := uint(1)
+	if targetMeta != nil && targetMeta.NumCores > 1 {
+		numCores = uint(targetMeta.NumCores)
+	}
+	addConstantGlobals(llvmModule, options, fpuEnabled, uint(stackAlignment), numCores, targetLayout)
 
 	if options.DumpIR {
 		err := dumpModule(llvmModule, options.Output+".dump.ll")
@@ -816,7 +858,8 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 	args := []string{
 		"--sysroot=" + sysroot,
 		"--defsym=sigo_headGoroutine=runtime.headGoroutine",
-		"--defsym=sigo_currentGoroutine=runtime.currentGoroutine",
+		"--defsym=sigo_currentGoroutine=runtime.cpus",
+		"--defsym=sigo_cpus=runtime.cpus",
 		"--defsym=sigo_goroutineStackSize=runtime._goroutineStackSize",
 		"--defsym=sigo_coroStackSize=runtime._coroStackSize",
 		"-v",
@@ -1075,10 +1118,21 @@ func optimize(module mlir.LLVMModuleRef, level string, machine mlir.LLVMTargetMa
 	return nil
 }
 
-func addConstantGlobals(module mlir.LLVMModuleRef, options BuildOptions, floatEnabled bool, stackAlignment uint, dataLayout mlir.LLVMTargetDataRef) {
+func addConstantGlobals(module mlir.LLVMModuleRef, options BuildOptions, floatEnabled bool, stackAlignment uint, numCores uint, dataLayout mlir.LLVMTargetDataRef) {
 	ctx := module.Context()
 	intPtrType := ctx.IntPtrType(dataLayout)
 	boolType := ctx.Int1Type()
+
+	// Hardware CPU core count for scheduler/GOMAXPROCS
+	if numCores == 0 {
+		numCores = 1
+	}
+	globalNumCores := findOrCreateGlobal(module, intPtrType, "runtime._numCores")
+	constNumCores := mlir.NewConstInt(intPtrType, uint64(numCores), false)
+	globalNumCores.SetAlignment(uint(dataLayout.PreferredAlignmentOfGlobal(globalNumCores)))
+	globalNumCores.SetInitializer(constNumCores)
+	globalNumCores.SetLinkage(mlir.LLVMLinkageExternal)
+	globalNumCores.SetGlobalConstant(true)
 
 	// Stack size for goroutines
 	globalGoroutineStackSize := findOrCreateGlobal(module, intPtrType, "runtime._goroutineStackSize")

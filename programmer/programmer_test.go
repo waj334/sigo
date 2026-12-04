@@ -587,3 +587,81 @@ func TestArduinoBossacDiscovery(t *testing.T) {
 		}
 	}
 }
+
+func TestMultiCoreTargetConfigAndQEMULoader(t *testing.T) {
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, "target.yaml")
+	yamlSrc := `opt: z
+debug: true
+flash:
+  programmer: qemu
+  qemu:
+    machine: mps2-an521
+    cpu: cortex-m33
+cores:
+  - name: cpu0
+    package: ./cpu0
+    cpu: mps2an521-cpu0
+    float: hardfp
+    output: build/cpu0.elf
+  - name: cpu1
+    package: ./cpu1
+    cpu: mps2an521-cpu1
+    float: hardfp
+    output: build/cpu1.elf
+    flash:
+      reset: false
+`
+	if err := os.WriteFile(yamlPath, []byte(yamlSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadTargetConfig(yamlPath)
+	if err != nil {
+		t.Fatalf("LoadTargetConfig: %v", err)
+	}
+	if !cfg.IsMultiCore() {
+		t.Fatal("expected IsMultiCore() == true")
+	}
+	cores, err := cfg.ExpandCores("")
+	if err != nil {
+		t.Fatalf("ExpandCores: %v", err)
+	}
+	if len(cores) != 2 {
+		t.Fatalf("expected 2 cores, got %d", len(cores))
+	}
+	if cores[0].Name != "cpu0" || cores[0].Optimization != "z" || cores[0].Flash.Programmer != "qemu" {
+		t.Fatalf("unexpected inherited defaults on cpu0: %+v", cores[0])
+	}
+	if cores[1].Name != "cpu1" || cores[1].Flash.Reset == nil || *cores[1].Flash.Reset != false {
+		t.Fatalf("unexpected cpu1 config: %+v", cores[1])
+	}
+
+	single, err := cfg.ExpandCores("cpu1")
+	if err != nil || len(single) != 1 || single[0].CPU != "mps2an521-cpu1" {
+		t.Fatalf("ExpandCores(cpu1) = (%+v, %v)", single, err)
+	}
+
+	cpu0ELF := filepath.Join(dir, "cpu0.elf")
+	cpu1ELF := filepath.Join(dir, "cpu1.elf")
+	buildSyntheticELF(t, cpu0ELF, []elfimg.Segment{{Addr: 0x10000000, Data: []byte{1, 2, 3, 4}}}, "", nil)
+	buildSyntheticELF(t, cpu1ELF, []elfimg.Segment{{Addr: 0x10200000, Data: []byte{5, 6, 7, 8}}}, "", nil)
+
+	qDrv := &qemuDriver{}
+	plan, err := qDrv.Plan(&Request{
+		Programmer:      "qemu",
+		Image:           Image{Path: cpu0ELF, Format: elfimg.FormatELF},
+		SecondaryImages: []Image{{Path: cpu1ELF, Format: elfimg.FormatELF}},
+		QEMUConfig:      cores[0].Flash.QEMU,
+	})
+	if err != nil {
+		t.Fatalf("qemu Plan: %v", err)
+	}
+	if len(plan.Steps) != 1 {
+		t.Fatalf("expected 1 QEMU step, got %d", len(plan.Steps))
+	}
+	argsStr := strings.Join(plan.Steps[0].Args, " ")
+	wantLoader := "loader,file=" + cpu1ELF + ",cpu-num=1"
+	if !strings.Contains(argsStr, wantLoader) || !strings.Contains(argsStr, "-kernel "+cpu0ELF) {
+		t.Fatalf("unexpected QEMU multi-ELF args: %s", argsStr)
+	}
+}

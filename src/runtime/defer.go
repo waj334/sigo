@@ -33,8 +33,8 @@ var bootGoroutine goroutine
 
 //go:nowritebarrier
 func curGoroutine() *goroutine {
-	if currentGoroutine != nil {
-		return currentGoroutine
+	if g := getg(); g != nil {
+		return g
 	}
 	return &bootGoroutine
 }
@@ -83,8 +83,8 @@ func deferInit(isLongjmp int32, stack *deferStack) bool {
 				longjmp(&g.deferStack.jb, 1)
 			}
 			// All defers done — terminate this goroutine.
-			if currentGoroutine != nil {
-				removeGoroutine(unsafe.Pointer(currentGoroutine))
+			if cur := getg(); cur != nil {
+				removeGoroutine(unsafe.Pointer(cur))
 				gosched()
 			}
 			abort()

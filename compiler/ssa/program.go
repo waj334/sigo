@@ -291,8 +291,11 @@ func (p *Program) resolveTargetArtifactsAndMain(rootPkgs []*packages.Package) {
 			continue
 		}
 
+		cpuSanitized := strings.ReplaceAll(p.Config.CpuName, "-", "_")
 		if name == fmt.Sprintf("target_%s", p.Config.CpuName) ||
-			name == fmt.Sprintf("linker_%s", p.Config.CpuName) {
+			name == fmt.Sprintf("linker_%s", p.Config.CpuName) ||
+			name == fmt.Sprintf("target_%s", cpuSanitized) ||
+			name == fmt.Sprintf("linker_%s", cpuSanitized) {
 			generatedLinker = fname
 		}
 	}
@@ -842,8 +845,12 @@ func (p *Program) addPackage(pkg *packages.Package) (err error, failed bool) {
 		if !d.IsDir() {
 			fname := filepath.Base(path)
 			fname = strings.TrimSuffix(fname, filepath.Ext(fname))
-			tag := strings.Split(fname, "_")
-			if len(tag) > 1 {
+			if strings.HasPrefix(fname, "isr_") || strings.HasPrefix(fname, "linker_") || strings.HasPrefix(fname, "target_") {
+				reqTag := fname[strings.IndexByte(fname, '_')+1:]
+				if !slices.Contains(p.Config.Tags, reqTag) {
+					return nil
+				}
+			} else if tag := strings.Split(fname, "_"); len(tag) > 1 {
 				if !slices.Contains(p.Config.Tags, tag[len(tag)-1]) {
 					// Stop processing this file
 					return nil

@@ -500,7 +500,7 @@ func stageTestGoWork(workDir, stageRoot, origModRoot, modName, srcWorkPath, fall
 	return dstWork, nil
 }
 
-func stageTestModule(stageRoot, origModRoot string, pkg *discoveredTestPkg, cpu string, env builder.Env) (string, string, string, error) {
+func stageTestModule(stageRoot, origModRoot string, pkg *discoveredTestPkg, platformPkg string, env builder.Env) (string, string, string, error) {
 	var modName string
 	var goModContent string
 
@@ -522,9 +522,9 @@ func stageTestModule(stageRoot, origModRoot string, pkg *discoveredTestPkg, cpu 
 	}
 	srcWorkPath := builder.FindGoWorkFile(searchStart, env)
 
-	// Ensure QEMU platform package is resolvable when targeting mps2an500.
+	// Ensure target platform package is resolvable when auto-imported by the test runner.
 	var fallbackChipDir string
-	if strings.EqualFold(cpu, defaultTestQEMUCPU) && !strings.Contains(goModContent, "pkg.si-go.dev/chip") {
+	if strings.HasPrefix(platformPkg, "pkg.si-go.dev/chip/") && !strings.Contains(goModContent, "pkg.si-go.dev/chip") {
 		chipDir := os.Getenv("SIGO_CHIP_DIR")
 		if chipDir == "" {
 			sigoRoot := env.Value("SIGOROOT")
@@ -699,8 +699,8 @@ func stageTestModule(stageRoot, origModRoot string, pkg *discoveredTestPkg, cpu 
 	sb.WriteString("\t\"os\"\n")
 	sb.WriteString("\t__sigo_rt \"runtime\"\n")
 	sb.WriteString("\t\"testing\"\n")
-	if strings.EqualFold(cpu, defaultTestQEMUCPU) {
-		fmt.Fprintf(&sb, "\t_ %q\n", defaultTestQEMUPkg)
+	if platformPkg != "" {
+		fmt.Fprintf(&sb, "\t_ %q\n", platformPkg)
 	}
 	if intImportPath != "" {
 		fmt.Fprintf(&sb, "\t__intpkg %q\n", intImportPath)
@@ -775,11 +775,36 @@ func runTestCommand(cmd *cobra.Command, args []string) error {
 		floatMode = cfg.Float
 	}
 
+	var matchedTarget *builder.TargetSummary
+	if summaries, dErr := builder.DiscoverTargets("", env, cpu); dErr == nil {
+		for i := range summaries {
+			if strings.EqualFold(summaries[i].CPU, cpu) {
+				matchedTarget = &summaries[i]
+				break
+			}
+		}
+	}
+	if !cmd.Flags().Changed("float") && (cfg == nil || cfg.Float == "") && matchedTarget != nil && matchedTarget.FPU == "none" {
+		floatMode = "softfp"
+	}
+
+	platformPkg := ""
+	if strings.EqualFold(cpu, defaultTestQEMUCPU) {
+		platformPkg = defaultTestQEMUPkg
+	}
+	if matchedTarget != nil && matchedTarget.Package != "" && (strings.EqualFold(cpu, defaultTestQEMUCPU) || cmd.Flags().Changed("cpu")) {
+		platformPkg = matchedTarget.Package
+	}
+
 	activeTags := map[string]bool{
-		"baremetal": true,
-		cpu:         true,
-		"linux":     true,
-		"arm":       true,
+		"baremetal":                             true,
+		cpu:                                     true,
+		strings.ReplaceAll(cpu, "-", "_"):       true,
+		"linux":                                 true,
+		"arm":                                   true,
+	}
+	if matchedTarget != nil && matchedTarget.NumCores > 1 {
+		activeTags["smp"] = true
 	}
 	var userTags []string
 	if cmd.Flags().Changed("tags") {
@@ -855,7 +880,7 @@ func runTestCommand(cmd *cobra.Command, args []string) error {
 			return err
 		}
 
-		_, runnerRel, stagedWork, stErr := stageTestModule(stageModDir, modRoot, discovered, cpu, env)
+		_, runnerRel, stagedWork, stErr := stageTestModule(stageModDir, modRoot, discovered, platformPkg, env)
 		if stErr != nil {
 			return fmt.Errorf("staging test module for %s: %w", label, stErr)
 		}

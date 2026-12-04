@@ -116,6 +116,83 @@ func runSizeCommand(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	if cfg != nil && cfg.IsMultiCore() && !(len(remainingArgs) == 1 && isELFFileArg(remainingArgs[0])) {
+		cores, cErr := cfg.ExpandCores(sizeOpts.coreName)
+		if cErr != nil {
+			return cErr
+		}
+		env, envErr := builder.Environment()
+		if envErr != nil {
+			return envErr
+		}
+		workDir, wErr := os.MkdirTemp("", "sigo-size-mc-*")
+		if wErr != nil {
+			return wErr
+		}
+		if !sizeOpts.keepWorkDir {
+			defer os.RemoveAll(workDir)
+		}
+
+		reports := make([]*elfimg.SizeReport, 0, len(cores))
+		for _, coreCfg := range cores {
+			buildOptions, bErr := resolveBuildOptions(cmd, &sizeOpts.buildFlagValues, remainingArgs, coreCfg, env)
+			if bErr != nil {
+				return bErr
+			}
+			buildOptions.PrintSize = false
+			elfPath := filepath.Join(workDir, coreCfg.Name+".elf")
+			buildOptions.Output = elfPath
+			if tuiEnabled() && !sizeOpts.jsonOut && !buildOptions.DebugLowering {
+				bErr = tui.RunPipeline(ctx, tui.PipelineConfig{
+					Action: "SIZE [" + coreCfg.Name + "]",
+					Target: packageDisplayLabel(buildOptions.Packages),
+					CPU:    buildOptions.Cpu,
+					Float:  buildOptions.Float,
+					Opt:    buildOptions.Optimization,
+				}, func(sCtx context.Context, sink tui.PipelineSink) error {
+					lw := attachSinkToBuildOptions(&buildOptions, sink, nil)
+					defer lw.Flush()
+					return builder.BuildPackages(sCtx, buildOptions)
+				})
+			} else {
+				bErr = builder.BuildPackages(ctx, buildOptions)
+			}
+			if bErr != nil {
+				return bErr
+			}
+			meta, mErr := elfimg.ReadTargetMetadata(elfPath)
+			if mErr != nil {
+				return mErr
+			}
+			rep, aErr := elfimg.AnalyzeSize(elfPath, meta, extraRegionsFromConfig(coreCfg, sizeOpts.flashLoaders))
+			if aErr != nil {
+				return aErr
+			}
+			rep.Path = fmt.Sprintf("%s (%s)", coreCfg.Name, coreCfg.Package)
+			reports = append(reports, rep)
+		}
+
+		if sizeOpts.jsonOut {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			if len(reports) == 1 {
+				return enc.Encode(reports[0])
+			}
+			return enc.Encode(reports)
+		}
+		for i, rep := range reports {
+			if i > 0 {
+				fmt.Println()
+			}
+			if tuiEnabled() {
+				fmt.Println(tui.RenderSizeReport(rep, sizeOpts.showSections, tui.TerminalWidth()))
+			} else {
+				rep.PrintTable(os.Stdout, sizeOpts.showSections)
+			}
+		}
+		return nil
+	}
+
 	var elfPath string
 	var displayPath string
 	if len(remainingArgs) == 1 && isELFFileArg(remainingArgs[0]) {

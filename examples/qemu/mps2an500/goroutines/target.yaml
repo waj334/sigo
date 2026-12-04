@@ -1,0 +1,6 @@
+cpu: mps2an500
+float: hardfp
+opt: z
+output: build/goroutines.elf
+flash:
+  programmer: qemu

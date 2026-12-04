@@ -97,7 +97,8 @@ func generateArmInterruptsSource(out io.Writer, series *tablegen.Record, variant
 	seriesName := series.GetValueAsString(constObjectFieldName)
 	packageName := strings.ToLower(formatGoIdentifier(strings.ToLower(seriesName), true))
 
-	variantName := strings.ToLower(variant.GetValueAsString("name"))
+	rawVariantName := variant.GetValueAsString("name")
+	variantName := strings.ToLower(sanitizeName(rawVariantName, rawVariantName))
 
 	interrupts := variant.GetValueAsListOfDefs(constVariantFieldInterrupts)
 	if len(interrupts) == 0 {

@@ -72,7 +72,7 @@ func main() {
 	optionalTags := make([]string, 0, len(variants))
 	for _, variant := range variants {
 		variantName := variant.GetValueAsString(constObjectFieldName)
-		variantName = strings.ToLower(variantName)
+		variantName = strings.ToLower(sanitizeName(variantName, variantName))
 		optionalTags = append(optionalTags, variantName)
 	}
 

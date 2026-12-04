@@ -13,6 +13,7 @@ import (
 // TargetConfigFile represents the optional project/board target.yaml file.
 // It intentionally aligns with SiGo's target.ld / target_<cpu>.ld convention.
 type TargetConfigFile struct {
+	Name          string   `yaml:"name,omitempty"`
 	Package       string   `yaml:"package,omitempty"`
 	CPU           string   `yaml:"cpu,omitempty"`
 	Float         string   `yaml:"float,omitempty"`
@@ -26,11 +27,208 @@ type TargetConfigFile struct {
 
 	Flash FlashYAMLConfig `yaml:"flash,omitempty"`
 
+	// Cores defines an AMP / multi-image target project where each entry builds
+	// and programs a distinct core firmware image (inheriting top-level defaults).
+	Cores []CoreTargetYAMLConfig `yaml:"cores,omitempty"`
+
 	// BaseDir is populated on load so relative paths inside TargetConfigFile resolve
 	// relative to the directory containing the YAML file (falling back to FallbackDir
 	// such as the Go module root when the YAML lives in a subdirectory like configs/).
 	BaseDir     string `yaml:"-"`
 	FallbackDir string `yaml:"-"`
+}
+
+// CoreTargetYAMLConfig describes a single core image within a multi-core target.yaml.
+type CoreTargetYAMLConfig struct {
+	Name          string          `yaml:"name"`
+	Package       string          `yaml:"package,omitempty"`
+	CPU           string          `yaml:"cpu,omitempty"`
+	Float         string          `yaml:"float,omitempty"`
+	Optimization  string          `yaml:"opt,omitempty"`
+	Debug         *bool           `yaml:"debug,omitempty"`
+	StackSize     int             `yaml:"stackSize,omitempty"`
+	CoroStackSize int             `yaml:"coroStackSize,omitempty"`
+	TextOffset    *uint64         `yaml:"textOffset,omitempty"`
+	Tags          []string        `yaml:"tags,omitempty"`
+	Output        string          `yaml:"output,omitempty"`
+	Flash         FlashYAMLConfig `yaml:"flash,omitempty"`
+}
+
+// IsMultiCore reports whether c declares multiple per-core firmware targets.
+func (c *TargetConfigFile) IsMultiCore() bool {
+	return c != nil && len(c.Cores) > 0
+}
+
+func mergeFlashYAML(base, over FlashYAMLConfig) FlashYAMLConfig {
+	out := base
+	if over.Image != "" {
+		out.Image = over.Image
+	}
+	if over.Programmer != "" {
+		out.Programmer = over.Programmer
+	}
+	if over.Probe != "" {
+		out.Probe = over.Probe
+	}
+	if over.Device != "" {
+		out.Device = over.Device
+	}
+	if over.Interface != "" {
+		out.Interface = over.Interface
+	}
+	if over.Speed > 0 {
+		out.Speed = over.Speed
+	}
+	if over.Address != nil {
+		out.Address = over.Address
+	}
+	if over.Erase != "" {
+		out.Erase = over.Erase
+	}
+	if over.Verify != nil {
+		out.Verify = over.Verify
+	}
+	if over.Reset != nil {
+		out.Reset = over.Reset
+	}
+	if len(over.SkipRegion) > 0 {
+		out.SkipRegion = append(append([]string(nil), base.SkipRegion...), over.SkipRegion...)
+	}
+	if len(over.Loaders) > 0 {
+		out.Loaders = append(append([]LoaderYAMLConfig(nil), base.Loaders...), over.Loaders...)
+	}
+	if over.JLink.Device != "" {
+		out.JLink.Device = over.JLink.Device
+	}
+	if over.JLink.Core != "" {
+		out.JLink.Core = over.JLink.Core
+	}
+	if over.JLink.Vendor != "" {
+		out.JLink.Vendor = over.JLink.Vendor
+	}
+	if over.JLink.Script != "" {
+		out.JLink.Script = over.JLink.Script
+	}
+	if over.ProbeRs.Chip != "" {
+		out.ProbeRs.Chip = over.ProbeRs.Chip
+	}
+	if over.ProbeRs.ChipDescription != "" {
+		out.ProbeRs.ChipDescription = over.ProbeRs.ChipDescription
+	}
+	if over.OpenOCD.Interface != "" {
+		out.OpenOCD.Interface = over.OpenOCD.Interface
+	}
+	if over.OpenOCD.Target != "" {
+		out.OpenOCD.Target = over.OpenOCD.Target
+	}
+	if len(over.OpenOCD.ExtraArgs) > 0 {
+		out.OpenOCD.ExtraArgs = over.OpenOCD.ExtraArgs
+	}
+	if over.DFU.VidPid != "" {
+		out.DFU.VidPid = over.DFU.VidPid
+	}
+	if len(over.DFU.AltSettings) > 0 {
+		out.DFU.AltSettings = over.DFU.AltSettings
+	}
+	if over.UF2.FamilyID != 0 {
+		out.UF2.FamilyID = over.UF2.FamilyID
+	}
+	if over.QEMU.Machine != "" {
+		out.QEMU.Machine = over.QEMU.Machine
+	}
+	if over.QEMU.CPU != "" {
+		out.QEMU.CPU = over.QEMU.CPU
+	}
+	if len(over.QEMU.ExtraArgs) > 0 {
+		out.QEMU.ExtraArgs = over.QEMU.ExtraArgs
+	}
+	return out
+}
+
+// ExpandCores expands a multi-core TargetConfigFile into concrete per-core
+// TargetConfigFile values (inheriting top-level defaults). If coreFilter is
+// non-empty, only the matching core is returned. For single-core configs, it
+// returns []*TargetConfigFile{c}.
+func (c *TargetConfigFile) ExpandCores(coreFilter string) ([]*TargetConfigFile, error) {
+	if c == nil {
+		if coreFilter != "" {
+			return nil, fmt.Errorf("--core=%q requires a multi-core target.yaml", coreFilter)
+		}
+		return nil, nil
+	}
+	if len(c.Cores) == 0 {
+		if coreFilter != "" && !strings.EqualFold(c.Name, coreFilter) && !strings.EqualFold(c.CPU, coreFilter) {
+			return nil, fmt.Errorf("core %q not found (target.yaml has no 'cores:' list)", coreFilter)
+		}
+		return []*TargetConfigFile{c}, nil
+	}
+
+	filter := strings.TrimSpace(coreFilter)
+	var out []*TargetConfigFile
+	var names []string
+	for i, core := range c.Cores {
+		name := strings.TrimSpace(core.Name)
+		if name == "" {
+			name = fmt.Sprintf("core%d", i)
+		}
+		names = append(names, name)
+		if filter != "" && !strings.EqualFold(name, filter) && !strings.EqualFold(core.CPU, filter) {
+			continue
+		}
+
+		merged := &TargetConfigFile{
+			Name:          name,
+			Package:       c.Package,
+			CPU:           c.CPU,
+			Float:         c.Float,
+			Optimization:  c.Optimization,
+			Debug:         c.Debug,
+			StackSize:     c.StackSize,
+			CoroStackSize: c.CoroStackSize,
+			TextOffset:    c.TextOffset,
+			Tags:          append([]string(nil), c.Tags...),
+			Output:        core.Output,
+			Flash:         mergeFlashYAML(c.Flash, core.Flash),
+			BaseDir:       c.BaseDir,
+			FallbackDir:   c.FallbackDir,
+		}
+		if core.Package != "" {
+			merged.Package = core.Package
+		}
+		if core.CPU != "" {
+			merged.CPU = core.CPU
+		}
+		if core.Float != "" {
+			merged.Float = core.Float
+		}
+		if core.Optimization != "" {
+			merged.Optimization = core.Optimization
+		}
+		if core.Debug != nil {
+			merged.Debug = core.Debug
+		}
+		if core.StackSize > 0 {
+			merged.StackSize = core.StackSize
+		}
+		if core.CoroStackSize > 0 {
+			merged.CoroStackSize = core.CoroStackSize
+		}
+		if core.TextOffset != nil {
+			merged.TextOffset = core.TextOffset
+		}
+		if len(core.Tags) > 0 {
+			merged.Tags = append(merged.Tags, core.Tags...)
+		}
+		if merged.Output == "" {
+			merged.Output = name + ".elf"
+		}
+		out = append(out, merged)
+	}
+
+	if filter != "" && len(out) == 0 {
+		return nil, fmt.Errorf("core %q not found in target.yaml (available cores: %s)", filter, strings.Join(names, ", "))
+	}
+	return out, nil
 }
 
 type FlashYAMLConfig struct {
@@ -227,6 +425,11 @@ func LoadTargetConfig(path string) (*TargetConfigFile, error) {
 
 	if cfg.Float != "" && cfg.Float != "softfp" && cfg.Float != "hardfp" {
 		return nil, fmt.Errorf("%s: float must be \"softfp\" or \"hardfp\"", path)
+	}
+	for _, core := range cfg.Cores {
+		if core.Float != "" && core.Float != "softfp" && core.Float != "hardfp" {
+			return nil, fmt.Errorf("%s (core %q): float must be \"softfp\" or \"hardfp\"", path, core.Name)
+		}
 	}
 	return &cfg, nil
 }

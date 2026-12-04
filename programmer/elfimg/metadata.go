@@ -112,6 +112,8 @@ type TargetMetadata struct {
 	DefaultRAMRegion   string         `json:"defaultRAMRegion,omitempty"`
 	DefaultHeapRegion  string         `json:"defaultHeapRegion,omitempty"`
 	DefaultStackRegion string         `json:"defaultStackRegion,omitempty"`
+	DefaultIPCRegion   string         `json:"defaultIPCRegion,omitempty"`
+	NumCores           int            `json:"numCores,omitempty"`
 	Memories           []MemoryRegion `json:"memories,omitempty"`
 	Flash              FlashSpec      `json:"flash,omitempty"`
 }

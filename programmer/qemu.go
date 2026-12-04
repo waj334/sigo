@@ -92,6 +92,13 @@ func (d *qemuDriver) Plan(req *Request) (*Plan, error) {
 	if cpu != "" {
 		args = append(args, "-cpu", cpu)
 	}
+	for idx, sec := range req.SecondaryImages {
+		absSec, sErr := filepath.Abs(sec.Path)
+		if sErr != nil {
+			absSec = sec.Path
+		}
+		args = append(args, "-device", fmt.Sprintf("loader,file=%s,cpu-num=%d", absSec, idx+1))
+	}
 	args = append(args, req.QEMUConfig.ExtraArgs...)
 	args = append(args, "-kernel", absImg)
 

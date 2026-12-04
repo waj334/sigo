@@ -81,6 +81,7 @@ func toTargetItems(list []builder.TargetSummary) []tui.TargetItem {
 			Series:     t.Series,
 			Arch:       t.Arch,
 			Core:       t.Core,
+			NumCores:   t.NumCores,
 			FPU:        t.FPU,
 			FlashBytes: t.FlashBytes,
 			RAMBytes:   t.RAMBytes,

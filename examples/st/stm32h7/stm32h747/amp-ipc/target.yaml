@@ -1,0 +1,17 @@
+opt: z
+debug: true
+flash:
+  programmer: jlink
+cores:
+  - name: cm7
+    package: ./cm7
+    cpu: stm32h747xi-cm7
+    float: hardfp
+    output: build/cm7.elf
+  - name: cm4
+    package: ./cm4
+    cpu: stm32h747xi-cm4
+    float: hardfp
+    output: build/cm4.elf
+    flash:
+      reset: false

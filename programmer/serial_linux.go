@@ -41,7 +41,7 @@ func usbPortVendorPriority(devPath string) int {
 		if b, rErr := os.ReadFile(filepath.Join(dir, "idVendor")); rErr == nil {
 			vid := strings.ToLower(strings.TrimSpace(string(b)))
 			switch vid {
-			case "239a", "2341", "03eb", "1b4f", "2886":
+			case "2e8a", "239a", "2341", "03eb", "1b4f", "2886":
 				return 0
 			default:
 				return 2

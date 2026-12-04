@@ -1,0 +1,6 @@
+cpu: mps2an521
+float: hardfp
+opt: z
+output: build/smp-workers.elf
+flash:
+  programmer: qemu

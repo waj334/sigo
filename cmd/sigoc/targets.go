@@ -66,7 +66,7 @@ to narrow the list.`,
 				return
 			}
 
-			fmt.Printf("%-14s %-11s %-12s %-14s %9s %9s  %s\n",
+			fmt.Printf("%-14s %-11s %-16s %-14s %9s %9s  %s\n",
 				"CPU", "SERIES", "CORE", "FPU", "FLASH", "RAM", "PACKAGE")
 			for _, t := range targets {
 				flashStr := "-"
@@ -77,8 +77,12 @@ to narrow the list.`,
 				if t.RAMBytes > 0 {
 					ramStr = elfimg.FormatBytes(t.RAMBytes)
 				}
-				fmt.Printf("%-14s %-11s %-12s %-14s %9s %9s  %s\n",
-					t.CPU, t.Series, t.Core, t.FPU, flashStr, ramStr, t.Package)
+				coreStr := t.Core
+				if t.NumCores > 1 {
+					coreStr = fmt.Sprintf("%dx %s", t.NumCores, t.Core)
+				}
+				fmt.Printf("%-14s %-11s %-16s %-14s %9s %9s  %s\n",
+					t.CPU, t.Series, coreStr, t.FPU, flashStr, ramStr, t.Package)
 			}
 		},
 	}

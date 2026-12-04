@@ -170,6 +170,15 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if cfg != nil && cfg.IsMultiCore() {
+		cores, cErr := cfg.ExpandCores(gdbOpts.coreName)
+		if cErr != nil {
+			return cErr
+		}
+		if len(cores) > 0 {
+			cfg = cores[0]
+		}
+	}
 
 	workDir, err := os.MkdirTemp("", "sigo-gdb-*")
 	if err != nil {

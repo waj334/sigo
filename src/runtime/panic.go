@@ -101,8 +101,8 @@ func Goexit() {
 	}
 
 	// No defers — terminate immediately.
-	if currentGoroutine != nil {
-		removeGoroutine(unsafe.Pointer(currentGoroutine))
+	if cur := getg(); cur != nil {
+		removeGoroutine(unsafe.Pointer(cur))
 		gosched()
 	}
 	abort()

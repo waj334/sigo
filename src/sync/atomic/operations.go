@@ -1,5 +1,7 @@
 package atomic
 
+import "unsafe"
+
 //sigo:export __atomic_compare_exchange_4 __atomic_compare_exchange_4
 //sigo:export __atomic_exchange_4 __atomic_exchange_4
 //sigo:export __atomic_load_4 __atomic_load_4
@@ -29,87 +31,95 @@ func enableInterrupts(state uint32)
 func disableInterrupts() uint32
 
 func __atomic_compare_exchange_4(ptr *uint32, expected *uint32, desired uint32, successOrder int, failureOrder int) bool {
-	state := disableInterrupts()
+	addr := uintptr(unsafe.Pointer(ptr))
+	state := atomicLock(addr)
 	current := *ptr
 	if current == *expected {
 		*ptr = desired
-		enableInterrupts(state)
+		atomicUnlock(addr, state)
 		return true
-	} else {
-		*expected = current
-		enableInterrupts(state)
-		return false
 	}
+	*expected = current
+	atomicUnlock(addr, state)
+	return false
 }
 
 func __atomic_compare_exchange_8(ptr *uint64, expected *uint64, desired uint64, successOrder int, failureOrder int) bool {
-	state := disableInterrupts()
+	addr := uintptr(unsafe.Pointer(ptr))
+	state := atomicLock(addr)
 	current := *ptr
 	if current == *expected {
 		*ptr = desired
-		enableInterrupts(state)
+		atomicUnlock(addr, state)
 		return true
-	} else {
-		*expected = current
-		enableInterrupts(state)
-		return false
 	}
+	*expected = current
+	atomicUnlock(addr, state)
+	return false
 }
 
 func __atomic_load_4(ptr *uint32, ordering int) uint32 {
-	state := disableInterrupts()
+	addr := uintptr(unsafe.Pointer(ptr))
+	state := atomicLock(addr)
 	value := *ptr
-	enableInterrupts(state)
+	atomicUnlock(addr, state)
 	return value
 }
 
 func __atomic_load_8(ptr *uint64, ordering int) uint64 {
-	state := disableInterrupts()
+	addr := uintptr(unsafe.Pointer(ptr))
+	state := atomicLock(addr)
 	value := *ptr
-	enableInterrupts(state)
+	atomicUnlock(addr, state)
 	return value
 }
 
 func __atomic_store_4(ptr *uint32, val uint32, ordering int) {
-	state := disableInterrupts()
+	addr := uintptr(unsafe.Pointer(ptr))
+	state := atomicLock(addr)
 	*ptr = val
-	enableInterrupts(state)
+	atomicUnlock(addr, state)
 }
 
 func __atomic_store_8(ptr *uint64, val uint64, ordering int) {
-	state := disableInterrupts()
+	addr := uintptr(unsafe.Pointer(ptr))
+	state := atomicLock(addr)
 	*ptr = val
-	enableInterrupts(state)
+	atomicUnlock(addr, state)
 }
 
 func __atomic_fetch_add_4(ptr *uint32, val uint32, ordering int) uint32 {
-	state := disableInterrupts()
+	addr := uintptr(unsafe.Pointer(ptr))
+	state := atomicLock(addr)
 	value := *ptr
 	*ptr = value + val
-	enableInterrupts(state)
+	atomicUnlock(addr, state)
 	return value
 }
 
 func __atomic_exchange_4(ptr *uint32, val uint32, ordering int) uint32 {
-	state := disableInterrupts()
+	addr := uintptr(unsafe.Pointer(ptr))
+	state := atomicLock(addr)
 	old := *ptr
 	*ptr = val
-	enableInterrupts(state)
+	atomicUnlock(addr, state)
 	return old
 }
 
 func __atomic_exchange_8(ptr *uint64, val uint64, ordering int) uint64 {
-	state := disableInterrupts()
+	addr := uintptr(unsafe.Pointer(ptr))
+	state := atomicLock(addr)
 	old := *ptr
 	*ptr = val
-	enableInterrupts(state)
+	atomicUnlock(addr, state)
 	return old
 }
 
 func __atomic_fetch_add_8(ptr *uint64, val uint64, ordering int) uint64 {
-	state := disableInterrupts()
+	addr := uintptr(unsafe.Pointer(ptr))
+	state := atomicLock(addr)
 	value := *ptr
 	*ptr = value + val
-	enableInterrupts(state)
+	atomicUnlock(addr, state)
 	return value
 }

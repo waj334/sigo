@@ -2,6 +2,7 @@ package builder
 
 import (
 	"path/filepath"
+	"strconv"
 )
 
 // collectLinkerIncludePaths returns directories to search for #include in
@@ -28,12 +29,29 @@ func collectLinkerIncludePaths(options linkOptions) []string {
 }
 
 // collectLinkerDefines builds the -D map from BuildOptions and any
-// TableGen-derived defaults (RAM_REGION, HEAP_REGION, STACK_REGION).
+// TableGen-derived defaults (RAM_REGION, HEAP_REGION, STACK_REGION, IPC_REGION, NUM_CORES).
 func collectLinkerDefines(options linkOptions) map[string]string {
 	defines := map[string]string{}
 
-	// From TableGen via the platform model — captured during platform parsing.
-	// Whatever you store as the chip's default RAM/heap/stack target goes here.
+	if options.targetMeta != nil {
+		if options.targetMeta.DefaultRAMRegion != "" {
+			defines["RAM_REGION"] = options.targetMeta.DefaultRAMRegion
+		}
+		if options.targetMeta.DefaultHeapRegion != "" {
+			defines["HEAP_REGION"] = options.targetMeta.DefaultHeapRegion
+		}
+		if options.targetMeta.DefaultStackRegion != "" {
+			defines["STACK_REGION"] = options.targetMeta.DefaultStackRegion
+		}
+		if options.targetMeta.DefaultIPCRegion != "" {
+			defines["IPC_REGION"] = options.targetMeta.DefaultIPCRegion
+		}
+		if options.targetMeta.NumCores > 1 {
+			defines["NUM_CORES"] = strconv.Itoa(options.targetMeta.NumCores)
+		}
+	}
+
+	// Explicit linkOptions fields if set.
 	if options.ramRegion != "" {
 		defines["RAM_REGION"] = options.ramRegion
 	}

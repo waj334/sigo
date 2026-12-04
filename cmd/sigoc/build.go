@@ -35,6 +35,7 @@ type buildFlagValues struct {
 	printSize     bool
 	configPath    string
 	targetPath    string
+	coreName      string
 }
 
 var (
@@ -61,6 +62,50 @@ var (
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Configuration error: %v\n", err)
 				os.Exit(1)
+			}
+
+			if cfg != nil && cfg.IsMultiCore() {
+				cores, cErr := cfg.ExpandCores(buildOpts.coreName)
+				if cErr != nil {
+					fmt.Fprintf(os.Stderr, "Configuration error: %v\n", cErr)
+					os.Exit(1)
+				}
+				for _, coreCfg := range cores {
+					coreBuildOpts, bErr := resolveBuildOptions(cmd, &buildOpts, pkgArgs, coreCfg, env)
+					if bErr != nil {
+						fmt.Fprintln(os.Stderr, bErr)
+						os.Exit(1)
+					}
+					if tuiEnabled() && !coreBuildOpts.DebugLowering {
+						err = tui.RunPipeline(context.Background(), tui.PipelineConfig{
+							Action:   "BUILD [" + coreCfg.Name + "]",
+							Target:   packageDisplayLabel(coreBuildOpts.Packages),
+							CPU:      coreBuildOpts.Cpu,
+							Float:    coreBuildOpts.Float,
+							Opt:      coreBuildOpts.Optimization,
+							Output:   coreBuildOpts.Output,
+							ShowSize: coreBuildOpts.PrintSize,
+						}, func(ctx context.Context, sink tui.PipelineSink) error {
+							lw := attachSinkToBuildOptions(&coreBuildOpts, sink, nil)
+							defer lw.Flush()
+							return builder.BuildPackages(ctx, coreBuildOpts)
+						})
+					} else {
+						if !coreBuildOpts.Quiet {
+							fmt.Printf("=== Building core %s (%s -> %s) ===\n", coreCfg.Name, coreBuildOpts.Cpu, coreBuildOpts.Output)
+						}
+						err = builder.BuildPackages(context.Background(), coreBuildOpts)
+					}
+					if err != nil {
+						if errors.Is(err, builder.ErrParserError) {
+							fmt.Fprintf(os.Stderr, "Build error (%s): %v\n", coreCfg.Name, err)
+						} else {
+							fmt.Fprintf(os.Stderr, "Compiler error (%s): %v\n", coreCfg.Name, err)
+						}
+						os.Exit(1)
+					}
+				}
+				return
 			}
 
 			builderOptions, err := resolveBuildOptions(cmd, &buildOpts, pkgArgs, cfg, env)
@@ -125,6 +170,7 @@ func bindBuildFlags(cmd *cobra.Command, opts *buildFlagValues) {
 	cmd.Flags().BoolVar(&opts.printSize, "size", false, "print Flash and RAM memory usage summary after linking")
 	cmd.Flags().StringVarP(&opts.configPath, "config", "c", "", "path to target YAML configuration file")
 	cmd.Flags().StringVar(&opts.targetPath, "target", "", "path to target YAML configuration file (alias for --config)")
+	cmd.Flags().StringVar(&opts.coreName, "core", "", "select a single core by name from a multi-core target.yaml")
 }
 
 func isYAMLFileArg(arg string) bool {

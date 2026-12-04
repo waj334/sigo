@@ -378,6 +378,8 @@ func (d *uf2Driver) Available(_ map[string]string) (string, bool) {
 	return "builtin-uf2", true
 }
 
+const uf2AutoVolumePlaceholder = "<auto-detected-uf2-volume>"
+
 func (d *uf2Driver) Plan(req *Request) (*Plan, error) {
 	var uf2Path string
 	if req.Image.Format == elfimg.FormatUF2 {
@@ -405,11 +407,10 @@ func (d *uf2Driver) Plan(req *Request) (*Plan, error) {
 		detected, _ := detectUF2Mount()
 		mountDir = detected
 	}
-	if mountDir == "" && req.DryRun {
-		mountDir = "<auto-detected-uf2-volume>"
-	}
 	if mountDir == "" {
-		return nil, errors.New("no UF2 bootloader volume (containing INFO_UF2.TXT) detected; put the board in bootloader mode or pass --probe <mount-dir>")
+		// Allow Execute() to trigger a 1200-bps USB CDC bootloader reset and wait
+		// for the UF2 mass-storage volume to appear and mount.
+		mountDir = uf2AutoVolumePlaceholder
 	}
 
 	dstFile := filepath.Join(mountDir, "firmware.uf2")
@@ -423,17 +424,98 @@ func (d *uf2Driver) Plan(req *Request) (*Plan, error) {
 	}, nil
 }
 
-func (d *uf2Driver) Execute(_ context.Context, req *Request, plan *Plan) error {
+func tryMountUF2BlockByLabel(ctx context.Context) string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	for _, label := range []string{"RPI-RP2", "RP2350"} {
+		devPath := filepath.Join("/dev/disk/by-label", label)
+		if _, err := os.Stat(devPath); err != nil {
+			continue
+		}
+		if udisks, uErr := exec.LookPath("udisksctl"); uErr == nil {
+			mCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			_ = exec.CommandContext(mCtx, udisks, "mount", "--no-user-interaction", "-b", devPath).Run()
+			cancel()
+		}
+		if mounted, mErr := detectUF2Mount(); mErr == nil && mounted != "" {
+			return mounted
+		}
+	}
+	return ""
+}
+
+func resolveOrResetUF2Mount(ctx context.Context, req *Request) (string, error) {
+	if req.Probe != "" {
+		if info, err := os.Stat(req.Probe); err == nil && info.IsDir() {
+			return req.Probe, nil
+		}
+		return "", fmt.Errorf("UF2 mount path %q does not exist", req.Probe)
+	}
+	if mounted, err := detectUF2Mount(); err == nil && mounted != "" {
+		return mounted, nil
+	}
+	if mounted := tryMountUF2BlockByLabel(ctx); mounted != "" {
+		return mounted, nil
+	}
+
+	// Attempt 1200-bps USB CDC auto-reset into UF2 bootloader (e.g. RP2040 / Adafruit UF2).
+	if ports := listCandidateBossacPorts(); len(ports) > 0 {
+		if req.Stdout != nil {
+			fmt.Fprintf(req.Stdout, "Triggering 1200-bps UF2 bootloader reset on %s...\n", ports[0])
+		}
+		_ = touchSerial1200bps(ports[0])
+		deadline := time.Now().Add(6500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(250 * time.Millisecond):
+			}
+			if mounted, err := detectUF2Mount(); err == nil && mounted != "" {
+				return mounted, nil
+			}
+			if mounted := tryMountUF2BlockByLabel(ctx); mounted != "" {
+				return mounted, nil
+			}
+		}
+	}
+
+	return "", errors.New("no UF2 bootloader volume (containing INFO_UF2.TXT) detected; hold BOOTSEL while plugging in USB or pass --probe <mount-dir>")
+}
+
+func (d *uf2Driver) Execute(ctx context.Context, req *Request, plan *Plan) error {
 	if len(plan.Steps) == 0 || len(plan.Steps[0].Args) != 2 {
 		return errors.New("invalid UF2 copy plan")
 	}
 	src, dst := plan.Steps[0].Args[0], plan.Steps[0].Args[1]
+	if strings.HasPrefix(dst, uf2AutoVolumePlaceholder) {
+		mountDir, err := resolveOrResetUF2Mount(ctx, req)
+		if err != nil {
+			return err
+		}
+		dst = filepath.Join(mountDir, "firmware.uf2")
+		plan.TargetDesc = mountDir
+		plan.Steps[0].Args[1] = dst
+	}
+
 	data, err := os.ReadFile(src)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(req.Stdout, "Copying UF2 image (%d bytes) to %s...\n", len(data), dst)
-	return os.WriteFile(dst, data, 0o644)
+	if req.Stdout != nil {
+		fmt.Fprintf(req.Stdout, "Copying UF2 image (%d bytes) to %s...\n", len(data), dst)
+	}
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, wErr := f.Write(data); wErr != nil {
+		_ = f.Close()
+		return wErr
+	}
+	_ = f.Sync()
+	return f.Close()
 }
 
 func detectUF2Mount() (string, error) {

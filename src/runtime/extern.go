@@ -15,14 +15,6 @@ func Version() string { return "sigo" }
 // available on the target.
 func GOROOT() string { return "" }
 
-// GOMAXPROCS sets the maximum number of CPUs that can be executing
-// simultaneously and returns the previous setting. SiGo targets run
-// goroutines on a single CPU, so the setting is always 1.
-func GOMAXPROCS(n int) int { return 1 }
-
-// NumCPU returns the number of logical CPUs usable by the current process.
-func NumCPU() int { return 1 }
-
 // SetFinalizer sets the finalizer associated with obj. The Go runtime does
 // not guarantee that finalizers run; the SiGo runtime does not run them.
 func SetFinalizer(obj any, finalizer any) {}
@@ -179,7 +171,7 @@ func MemProfile(p []MemProfileRecord, inuseZero bool) (n int, ok bool) { return 
 // NumGoroutine returns the number of goroutines that currently exist,
 // including the runtime's garbage collector goroutine.
 func NumGoroutine() int {
-	state := DisableInterrupts()
+	state := schedLockAcquire()
 	n := 0
 	if g := headGoroutine; g != nil {
 		for {
@@ -190,6 +182,6 @@ func NumGoroutine() int {
 			}
 		}
 	}
-	EnableInterrupts(state)
+	schedLockRelease(state)
 	return n
 }

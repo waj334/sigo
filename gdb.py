@@ -78,3 +78,69 @@ gdb.printing.register_pretty_printer(
     build_pretty_printer(),
     replace=True,
 )
+
+
+class SigoGoroutinesCommand(gdb.Command):
+    """List SiGo goroutines and per-core active goroutine assignments."""
+
+    STATES = {
+        0: 'NotStarted',
+        1: 'Ready',
+        2: 'Running',
+        3: 'Panicking',
+        4: 'Recovered',
+        5: 'Parked',
+        6: 'Exiting',
+    }
+
+    def __init__(self):
+        super(SigoGoroutinesCommand, self).__init__('sigo-goroutines', gdb.COMMAND_STATUS)
+
+    def invoke(self, arg, from_tty):
+        try:
+            num_cores = int(gdb.parse_and_eval('runtime._numCores'))
+        except gdb.error:
+            num_cores = 1
+
+        try:
+            cpus = gdb.parse_and_eval('runtime.cpus')
+            for c in range(num_cores):
+                cur = cpus[c]['currentGoroutine']
+                idle = cpus[c]['idleGoroutine']
+                tag = ' (idle)' if int(cur) != 0 and int(cur) == int(idle) else ''
+                gdb.write('core {}: currentGoroutine = 0x{:08x}{}\n'.format(c, int(cur), tag))
+        except gdb.error:
+            pass
+
+        try:
+            head = gdb.parse_and_eval('runtime.headGoroutine')
+        except gdb.error as e:
+            gdb.write('runtime.headGoroutine unavailable: {}\n'.format(e))
+            return
+
+        if int(head) == 0:
+            gdb.write('No user goroutines in scheduler ring.\n')
+            return
+
+        g = head
+        idx = 0
+        seen = set()
+        while int(g) != 0 and int(g) not in seen:
+            seen.add(int(g))
+            st = int(g['state'])
+            st_name = self.STATES.get(st, str(st))
+            act = int(g['activeCore'])
+            pin = int(g['pinnedCore'])
+            sp = int(g['stackTop'])
+            gdb.write(
+                '  [{}] g=0x{:08x} state={:<10} activeCore={} pinnedCore={} stackTop=0x{:08x}\n'.format(
+                    idx, int(g), st_name, act, pin, sp
+                )
+            )
+            idx += 1
+            g = g['next']
+            if int(g) == int(head):
+                break
+
+
+SigoGoroutinesCommand()

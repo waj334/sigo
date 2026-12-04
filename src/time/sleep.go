@@ -2,6 +2,7 @@ package time
 
 import (
 	"runtime"
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -14,15 +15,15 @@ type sleepEntry struct {
 var sleepQueue *sleepEntry
 
 func sleep(d uint64) {
-	state := DisableInterrupts()
+	state := schedLockAcquire()
 	entry := (*sleepEntry)(getgSleepEntry())
 	sleepOn(entry, d, state)
 }
 
 // sleepOn queues the current goroutine on the sleep queue using the provided
 // (unqueued) entry and parks until the deadline passes or the goroutine is
-// resumed directly. Interrupts must already be disabled; state is the
-// caller's saved interrupt state, restored per goparkRestore's protocol.
+// resumed directly. schedLock must already be held; state is the caller's
+// saved interrupt state, restored per goparkRestore's protocol.
 //
 // On return the entry is guaranteed to no longer be on the sleep queue, so a
 // caller may reuse it and a stale entry can never fire a wakeup at a
@@ -30,7 +31,7 @@ func sleep(d uint64) {
 func sleepOn(entry *sleepEntry, d uint64, state uint32) {
 	g := getg()
 	if g == nil {
-		EnableInterrupts(state)
+		schedLockRelease(state)
 		panic("sleep called from non-goroutine")
 	}
 
@@ -65,14 +66,14 @@ func sleepOn(entry *sleepEntry, d uint64, state uint32) {
 	// The wakeup may have come from goresume rather than the timer. Remove
 	// the entry if it is still queued (a no-op when wake already removed it)
 	// so it cannot fire later at a goroutine that is parked on something else.
-	cleanup := DisableInterrupts()
+	cleanup := schedLockAcquire()
 	removeSleepEntry(entry)
-	EnableInterrupts(cleanup)
+	schedLockRelease(cleanup)
 }
 
 //go:export wake runtime.wake
 func wake(t uint64) {
-	state := DisableInterrupts()
+	state := schedLockAcquire()
 
 	var ready *sleepEntry
 
@@ -92,24 +93,23 @@ func wake(t uint64) {
 
 	for ready != nil {
 		entry := ready
-		ready = entry.next
+		ready = ready.next
 		entry.next = nil
 
-		if goready(entry.g) {
+		if goreadyLocked(entry.g) {
 			needsSchedule = true
 		}
 	}
 
-	// Pend PendSV while the entire wake operation is still atomic.
+	schedLockRelease(state)
+
 	if needsSchedule {
 		runtime.Gosched()
 	}
-
-	EnableInterrupts(state)
 }
 
 // removeSleepEntry removes a specific entry from the sleepQueue.
-// Must be called with interrupts disabled.
+// Must be called with schedLock held.
 func removeSleepEntry(target *sleepEntry) {
 	var prev *sleepEntry
 	for curr := sleepQueue; curr != nil; curr = curr.next {
@@ -128,14 +128,13 @@ func removeSleepEntry(target *sleepEntry) {
 //sigo:export runtime.nextsleep
 //sigo:linkage weak
 func nextsleep() uint64 {
-	// Returns the deadline (in nanoseconds) of the next pending sleeper, or 0
-	// if none. Called by platform code from interrupt context after wake()
-	// returns, so it must not acquire any mutex. sleepQueue is stable during
-	// ISR execution because no goroutine can run to modify it.
+	state := schedLockAcquire()
+	var deadline uint64
 	if sleepQueue != nil {
-		return sleepQueue.deadline
+		deadline = sleepQueue.deadline
 	}
-	return 0
+	schedLockRelease(state)
+	return deadline
 }
 
 func Sleep(d Duration) {
@@ -160,13 +159,13 @@ var fallbackSleepDeadline uint64
 
 // addsleep arms the generic scheduler-tick fallback.
 //
-// This function is called with interrupts disabled. It must not block,
-// allocate, or enable interrupts.
+// This function is called with schedLock held. It must not block, allocate,
+// or enable interrupts.
 //
 //sigo:export runtime.addsleep
 //sigo:linkage weak
 func addsleep(deadline uint64) {
-	fallbackSleepDeadline = deadline
+	atomic.StoreUint64(&fallbackSleepDeadline, deadline)
 }
 
 // checksleep services the weak scheduler-tick sleep timer.
@@ -176,13 +175,13 @@ func addsleep(deadline uint64) {
 //
 //sigo:export runtime.checksleep
 func checksleep(now uint64) {
-	deadline := fallbackSleepDeadline
+	deadline := atomic.LoadUint64(&fallbackSleepDeadline)
 	if deadline == 0 || now < deadline {
 		return
 	}
 
 	// Clear before wake. wake may arm the next queue head by calling
 	// addsleep again, and that new value must not be overwritten here.
-	fallbackSleepDeadline = 0
+	atomic.CompareAndSwapUint64(&fallbackSleepDeadline, deadline, 0)
 	wake(now)
 }

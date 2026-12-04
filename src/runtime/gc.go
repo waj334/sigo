@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -43,10 +44,9 @@ var (
 	// (a black object may reference an unshaded white object), so an overflow
 	// forces the next remark to escalate to a full stop-the-world collection
 	// instead of trusting the incremental result.
-	barrierQueue     [256]uintptr // Circular buffer of pointers needing shading
-	barrierQueueHead uint32
-	barrierQueueTail uint32
-	barrierOverflow  bool
+	// Per-core SPSC circular buffers of pointers needing shading (256 slots per core).
+	barrierQueues   [maxCores][256]uintptr
+	barrierOverflow uint32
 )
 
 // gcDebug enables expensive internal consistency checks (e.g. verifying that
@@ -515,49 +515,45 @@ func gcQueueBarrier(val uintptr) {
 
 	state := DisableInterrupts()
 
-	tail := barrierQueueTail
-	nextTail := (tail + 1) % uint32(len(barrierQueue))
+	c := coreID()
+	slot := &cpus[c]
+	tail := slot.barrierTail
+	nextTail := (tail + 1) & 255
 
-	if nextTail == barrierQueueHead {
-		// Queue full. Dropping the pointer would lose a shade, so record the
-		// overflow; the next remark escalates to a full stop-the-world
-		// collection rather than trusting the incremental result.
-		barrierOverflow = true
+	if nextTail == atomic.LoadUint32(&slot.barrierHead) {
+		atomic.StoreUint32(&barrierOverflow, 1)
 		EnableInterrupts(state)
 		return
 	}
 
-	// Write the value, THEN publish it by advancing the tail.
-	barrierQueue[tail] = val
-	barrierQueueTail = nextTail
+	// Write the value, THEN publish it with an atomic store to barrierTail.
+	barrierQueues[c][tail] = val
+	atomic.StoreUint32(&slot.barrierTail, nextTail)
 
 	EnableInterrupts(state)
 }
 
-// gcFlushBarrierQueue processes any queued barrier entries.
+// gcFlushBarrierQueue drains queued barrier entries across all CPU cores.
 // PRECONDITION: gcMu is held.
 //
 //go:nosplit
 //go:nowritebarrier
 func gcFlushBarrierQueue() {
-	for {
-		// Pop one entry atomically. An ISR producer may run between pops, but
-		// not during one: it can only ever observe a consistent head/tail.
-		state := DisableInterrupts()
-		head := barrierQueueHead
-		if head == barrierQueueTail {
-			EnableInterrupts(state)
-			return
-		}
-		val := barrierQueue[head]
-		barrierQueueHead = (head + 1) % uint32(len(barrierQueue))
-		EnableInterrupts(state)
+	hw := numHardwareCores()
+	for c := uint32(0); c < hw; c++ {
+		slot := &cpus[c]
+		for {
+			head := atomic.LoadUint32(&slot.barrierHead)
+			tail := atomic.LoadUint32(&slot.barrierTail)
+			if head == tail {
+				break
+			}
+			val := barrierQueues[c][head]
+			atomic.StoreUint32(&slot.barrierHead, (head+1)&255)
 
-		// Shade outside the interrupts-disabled region. gcMu is held (so no
-		// concurrent grayList mutation) and ISR write barriers that fire here
-		// will fail gcMu.TryLock and defer back into the queue.
-		if child := gc.findObject(val); child != nil {
-			gc.shade(child)
+			if child := gc.findObject(val); child != nil {
+				gc.shade(child)
+			}
 		}
 	}
 }
@@ -752,22 +748,29 @@ func (gc *_gc) scanRootsIncremental() bool {
 func (gc *_gc) advanceScanState() bool {
 	switch gc.scanState {
 	case gcScanStack:
+		st := schedLockAcquire()
 		gc.scanState = gcScanGoroutines
 		if headGoroutine != nil {
 			gc.currentGoroutine = headGoroutine
-			gc.currentAddress, gc.endAddress = gcGoroutineStack(gc.currentGoroutine)
+			gc.currentAddress, gc.endAddress = gcGoroutineStackIncremental(gc.currentGoroutine)
+			schedLockRelease(st)
 		} else {
+			schedLockRelease(st)
 			return gc.advanceScanState()
 		}
 
 	case gcScanGoroutines:
-		if gc.currentGoroutine.next != headGoroutine {
+		st := schedLockAcquire()
+		if gc.currentGoroutine != nil && headGoroutine != nil && gc.currentGoroutine.next != headGoroutine {
 			gc.currentGoroutine = gc.currentGoroutine.next
-			gc.currentAddress, gc.endAddress = gcGoroutineStack(gc.currentGoroutine)
+			gc.currentAddress, gc.endAddress = gcGoroutineStackIncremental(gc.currentGoroutine)
+			schedLockRelease(st)
 		} else {
+			gc.currentGoroutine = nil
 			gc.scanState = gcScanGlobals
 			gc.currentAddress = gcGlobalsStart()
 			gc.endAddress = gcGlobalsEnd()
+			schedLockRelease(st)
 		}
 
 	case gcScanGlobals:
@@ -856,38 +859,29 @@ func (gc *_gc) remark() {
 	// a dropped pointer may have left a black object referencing an unshaded
 	// white object. The incremental result can't be trusted, so discard it and
 	// perform a complete stop-the-world collection.
-	if barrierOverflow {
-		barrierOverflow = false
-		state := DisableInterrupts()
+	if atomic.LoadUint32(&barrierOverflow) != 0 {
+		atomic.StoreUint32(&barrierOverflow, 0)
+		state := gcStopWorld()
 		gc.fullGCLocked()
-		EnableInterrupts(state)
+		gcStartWorld(state)
 		gcMu.unlock()
 		return
 	}
 
-	// Remark is a true stop-the-world pause. The root re-scan and the gray drain
-	// run inside ONE interrupts-disabled region. This is required for soundness:
-	// with a Dijkstra insertion barrier and unbarriered stack stores, re-enabling
-	// interrupts between per-goroutine stack scans (as the old code did) lets a
-	// context switch move a white pointer onto an already-scanned stack and hide
-	// it from the collector, which then frees it while live.
-	//
-	// The cost is an interrupts-off pause that is O(live heap) in the worst case.
-	// If that latency becomes a problem for the timer path, the durable fix is a
-	// Yuasa/SATB deletion barrier that permits a concurrent (non-atomic) remark.
-	state := DisableInterrupts()
+	// Remark is a true stop-the-world pause across all active cores.
+	state := gcStopWorld()
 
 	// Absorb barriers queued during the concurrent mark phase. No new entries
-	// can arrive now that interrupts are disabled.
+	// can arrive now that peer cores are parked and local interrupts are off.
 	gcFlushBarrierQueue()
 
-	// Re-scan all roots.
+	// Re-scan all roots (covers all cores' MSP stacks when NUM_CORES > 1).
 	gc.scanRangeAtomic(gcStackBottom(), gcStackTop())
 
 	if headGoroutine != nil {
 		g := headGoroutine
 		for {
-			low, high := gcGoroutineStack(g)
+			low, high := gcGoroutineStackAtomic(g)
 			gc.scanRangeAtomic(low, high)
 			g = g.next
 			if g == headGoroutine {
@@ -907,7 +901,7 @@ func (gc *_gc) remark() {
 		gc.scanObjectAtomic(obj)
 	}
 
-	EnableInterrupts(state)
+	gcStartWorld(state)
 
 	gc.phase = gcSweep
 	gc.sweepCurr = gc.head
@@ -1029,7 +1023,7 @@ func (gc *_gc) fullGCLocked() {
 	if headGoroutine != nil {
 		g := headGoroutine
 		for {
-			low, high := gcGoroutineStack(g)
+			low, high := gcGoroutineStackAtomic(g)
 			gc.scanRangeAtomic(low, high)
 			g = g.next
 			if g == headGoroutine {
@@ -1085,9 +1079,9 @@ func (gc *_gc) fullGCLocked() {
 
 func (gc *_gc) fullGC() {
 	gcMu.lock()
-	state := DisableInterrupts()
+	state := gcStopWorld()
 	gc.fullGCLocked()
-	EnableInterrupts(state)
+	gcStartWorld(state)
 	gcMu.unlock()
 }
 
@@ -1165,9 +1159,11 @@ func initgc() {
 	gc.sweepCurr = nil
 	gc.sweepPrev = nil
 
-	barrierQueueHead = 0
-	barrierQueueTail = 0
-	barrierOverflow = false
+	for c := uint32(0); c < maxCores; c++ {
+		cpus[c].barrierHead = 0
+		cpus[c].barrierTail = 0
+	}
+	barrierOverflow = 0
 
 	gc.heapBase = uintptr(unsafe.Pointer(&__heap_start))
 	heapEnd := uintptr(unsafe.Pointer(&__heap_end))
@@ -1229,9 +1225,9 @@ func cCalloc(nmemb, size uintptr) unsafe.Pointer {
 	gcMu.lock()
 	ptr := malloc(total)
 	if ptr == nil {
-		state := DisableInterrupts()
+		state := gcStopWorld()
 		gc.fullGCLocked()
-		EnableInterrupts(state)
+		gcStartWorld(state)
 
 		ptr = malloc(total)
 	}
@@ -1273,9 +1269,9 @@ func gcAllocLocked(size uintptr) unsafe.Pointer {
 
 	ptr := malloc(allocSize)
 	if ptr == nil {
-		state := DisableInterrupts()
+		state := gcStopWorld()
 		gc.fullGCLocked()
-		EnableInterrupts(state)
+		gcStartWorld(state)
 
 		ptr = malloc(allocSize)
 		if ptr == nil {
@@ -1359,19 +1355,39 @@ func gcGlobalsEnd() uintptr {
 	return uintptr(unsafe.Pointer(&__gc_scan_end))
 }
 
-// gcGoroutineStack returns the live stack range [low, high) to scan for a goroutine.
-//
-//go:inline
-func gcGoroutineStack(g *goroutine) (low, high uintptr) {
+// gcGoroutineStackIncremental returns the stack range [low, high) to scan
+// during concurrent incremental marking. Goroutines actively executing on a
+// peer core are skipped here and scanned atomically during STW remark().
+func gcGoroutineStackIncremental(g *goroutine) (low, high uintptr) {
 	base := uintptr(g.stack)
-	// Clamp the high bound a guard span below the allocation end so a displaced
-	// word load near the top can't read past the stack into an adjacent region
-	// (same boundary hazard as the main stack). For SDRAM/AXI stacks this only
-	// matters when the allocation abuts an unmapped page, but it is cheap and
-	// keeps the scanner uniformly safe.
 	high = base + alignStack(g.__func.stackSize) - gcScanGuard
-	if g == currentGoroutine {
+	myG := getg()
+	if g == myG {
 		low = uintptr(currentStack())
+	} else if smpEnabled && g.activeCore >= 0 {
+		return high, high
+	} else {
+		low = uintptr(g.stackTop)
+	}
+	if low < base {
+		low = base
+	}
+	if low > high {
+		low = high
+	}
+	return
+}
+
+// gcGoroutineStackAtomic returns the live stack range [low, high) to scan
+// during a stop-the-world pause (remark or fullGCLocked).
+func gcGoroutineStackAtomic(g *goroutine) (low, high uintptr) {
+	base := uintptr(g.stack)
+	high = base + alignStack(g.__func.stackSize) - gcScanGuard
+	myG := getg()
+	if g == myG {
+		low = uintptr(currentStack())
+	} else if smpEnabled && g.activeCore >= 0 && uint32(g.activeCore) < maxCores {
+		low = cpus[g.activeCore].stwSavedPSP
 	} else {
 		low = uintptr(g.stackTop)
 	}

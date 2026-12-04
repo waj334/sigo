@@ -267,6 +267,14 @@ func inspectCandidatePackageDir(fset *token.FileSet, wsRoot, modRoot, dir string
 	}
 
 	cpu, flt, prog := inferTargetFromHints(label, hintTokens)
+	if item.Config != nil && len(item.Config.Cores) > 0 {
+		if item.Config.Cores[0].CPU != "" {
+			cpu = item.Config.Cores[0].CPU
+		}
+		if item.Config.Cores[0].Float != "" {
+			flt = item.Config.Cores[0].Float
+		}
+	}
 	item.InferredCPU = cpu
 	item.InferredFloat = flt
 	item.InferredProgrammer = prog
@@ -277,6 +285,12 @@ func inspectCandidatePackageDir(fset *token.FileSet, wsRoot, modRoot, dir string
 func inferTargetFromHints(label string, hints []string) (cpu, floatMode, prog string) {
 	joined := strings.ToLower(label + " " + strings.Join(hints, " "))
 	switch {
+	case strings.Contains(joined, "rp2350"):
+		return "rp2350", "hardfp", "uf2"
+	case strings.Contains(joined, "rp2040"):
+		return "rp2040", "softfp", "uf2"
+	case strings.Contains(joined, "mps2an521"):
+		return "mps2an521", "hardfp", "qemu"
 	case strings.Contains(joined, "stm32h747") || strings.Contains(joined, "stm32h7x7") || strings.Contains(joined, "giga-r1"):
 		return "stm32h747xi", "hardfp", "auto"
 	case strings.Contains(joined, "atsame51"):

@@ -16,6 +16,7 @@ type TargetItem struct {
 	Series     string
 	Arch       string
 	Core       string
+	NumCores   int
 	FPU        string
 	FlashBytes uint64
 	RAMBytes   uint64
@@ -201,11 +202,11 @@ func RenderTargetsTable(targets []TargetItem, filter string, termWidth int) stri
 	if termWidth <= 0 {
 		termWidth = TerminalWidth()
 	}
-	colHdr := fmt.Sprintf("  %-15s %-11s %-12s %-13s %9s %9s  %s",
+	colHdr := fmt.Sprintf("  %-17s %-11s %-16s %-13s %9s %9s  %s",
 		"CPU", "SERIES", "CORE", "FPU", "FLASH", "RAM", "PACKAGE")
-	b.WriteString(StyleTableHeader.Width(max(78, termWidth-2)).Render(colHdr) + "\n")
+	b.WriteString(StyleTableHeader.Width(max(84, termWidth-2)).Render(colHdr) + "\n")
 
-	pkgMax := max(36, termWidth-78)
+	pkgMax := max(36, termWidth-84)
 
 	for _, t := range targets {
 		flashStr := "-"
@@ -220,10 +221,14 @@ func RenderTargetsTable(targets []TargetItem, filter string, termWidth int) stri
 		if fpuStr == "" || fpuStr == "nofpu" {
 			fpuStr = "none"
 		}
-		b.WriteString(fmt.Sprintf("  %s %-11s %-12s %-13s %9s %9s  %s\n",
-			StyleAccent.Render(fmt.Sprintf("%-15s", t.CPU)),
+		coreStr := t.Core
+		if t.NumCores > 1 {
+			coreStr = fmt.Sprintf("%dx %s", t.NumCores, t.Core)
+		}
+		b.WriteString(fmt.Sprintf("  %s %-11s %-16s %-13s %9s %9s  %s\n",
+			StyleAccent.Render(fmt.Sprintf("%-17s", t.CPU)),
 			t.Series,
-			t.Core,
+			coreStr,
 			fpuStr,
 			flashStr,
 			ramStr,
