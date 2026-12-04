@@ -262,6 +262,7 @@ GO_BUILDER_SRCS      		:= $(wildcard $(ROOT_DIR)/builder/*.go)
 GO_PROGRAMMER_SRCS   		:= $(wildcard $(ROOT_DIR)/programmer/*.go) \
 							   $(wildcard $(ROOT_DIR)/programmer/*/*.go)
 GO_INTERNAL_SRCS     		:= $(wildcard $(ROOT_DIR)/internal/goroot/*.go) \
+							   $(wildcard $(ROOT_DIR)/internal/tui/*.go) \
 							   $(wildcard $(ROOT_DIR)/internal/version/*.go)
 GO_GOIR_BINDING_SRCS 		:= $(wildcard $(ROOT_DIR)/goir/binding/goir/*.go)
 GO_COMPILER_SSA_SRCS 		:= $(wildcard $(ROOT_DIR)/compiler/ssa/*.go) \

@@ -1,6 +1,30 @@
 package builder
 
-import "pkg.si-go.dev/sigo/programmer/elfimg"
+import (
+	"io"
+	"os"
+	"time"
+
+	"pkg.si-go.dev/sigo/programmer/elfimg"
+)
+
+type PhaseStatus string
+
+const (
+	PhaseStarted PhaseStatus = "started"
+	PhaseDone    PhaseStatus = "done"
+	PhaseFailed  PhaseStatus = "failed"
+)
+
+// BuildEvent reports compiler progress, timings, and size results to callers
+// (such as the CLI inline progress view or the interactive TUI dashboard).
+type BuildEvent struct {
+	Phase      string
+	Status     PhaseStatus
+	Duration   time.Duration
+	Detail     string
+	SizeReport *elfimg.SizeReport
+}
 
 type BuildOptions struct {
 	Packages          map[string]string
@@ -9,7 +33,6 @@ type BuildOptions struct {
 	DumpOnVerifyError bool
 	DumpIR            bool
 	Environment       Env
-	//CompilerVerbosity compiler.Verbosity
 	GenerateDebugInfo bool
 	BuildTags         []string
 	Cpu               string
@@ -24,4 +47,23 @@ type BuildOptions struct {
 	PrintSize         bool
 	ExtraRegions      []elfimg.MemoryRegion
 	LinkerDefines     map[string]string
+
+	// Quiet suppresses direct stdout progress printing in Build so a TUI can
+	// render progress from OnEvent without interleaved output.
+	Quiet     bool
+	LogWriter io.Writer
+	OnEvent   func(BuildEvent)
+}
+
+func (o BuildOptions) stderr() io.Writer {
+	if o.LogWriter != nil {
+		return o.LogWriter
+	}
+	return os.Stderr
+}
+
+func (o BuildOptions) emit(ev BuildEvent) {
+	if o.OnEvent != nil {
+		o.OnEvent(ev)
+	}
 }

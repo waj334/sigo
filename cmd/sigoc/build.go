@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"pkg.si-go.dev/sigo/builder"
+	"pkg.si-go.dev/sigo/internal/tui"
 	"pkg.si-go.dev/sigo/programmer"
 )
 
@@ -69,7 +70,25 @@ var (
 				os.Exit(1)
 			}
 
-			if err = builder.BuildPackages(context.Background(), builderOptions); err != nil {
+			if tuiEnabled() && !builderOptions.DebugLowering {
+				err = tui.RunPipeline(context.Background(), tui.PipelineConfig{
+					Action:   "BUILD",
+					Target:   packageDisplayLabel(builderOptions.Packages),
+					CPU:      builderOptions.Cpu,
+					Float:    builderOptions.Float,
+					Opt:      builderOptions.Optimization,
+					Output:   builderOptions.Output,
+					ShowSize: builderOptions.PrintSize,
+				}, func(ctx context.Context, sink tui.PipelineSink) error {
+					lw := attachSinkToBuildOptions(&builderOptions, sink, nil)
+					defer lw.Flush()
+					return builder.BuildPackages(ctx, builderOptions)
+				})
+			} else {
+				err = builder.BuildPackages(context.Background(), builderOptions)
+			}
+
+			if err != nil {
 				if errors.Is(err, builder.ErrParserError) {
 					fmt.Fprintf(os.Stderr, "Build error: %v\n", err)
 				} else {

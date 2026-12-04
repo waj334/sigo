@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"pkg.si-go.dev/sigo/builder"
+	"pkg.si-go.dev/sigo/internal/tui"
 	"pkg.si-go.dev/sigo/programmer"
 	"pkg.si-go.dev/sigo/programmer/elfimg"
 	"pkg.si-go.dev/sigo/programmer/flm"
@@ -139,8 +140,23 @@ func runSizeCommand(cmd *cobra.Command, args []string) error {
 		buildOptions.PrintSize = false
 		elfPath = filepath.Join(workDir, "firmware.elf")
 		buildOptions.Output = elfPath
-		if err := builder.BuildPackages(ctx, buildOptions); err != nil {
-			return err
+		if tuiEnabled() && !sizeOpts.jsonOut && !buildOptions.DebugLowering {
+			bErr = tui.RunPipeline(ctx, tui.PipelineConfig{
+				Action: "SIZE",
+				Target: packageDisplayLabel(buildOptions.Packages),
+				CPU:    buildOptions.Cpu,
+				Float:  buildOptions.Float,
+				Opt:    buildOptions.Optimization,
+			}, func(sCtx context.Context, sink tui.PipelineSink) error {
+				lw := attachSinkToBuildOptions(&buildOptions, sink, nil)
+				defer lw.Flush()
+				return builder.BuildPackages(sCtx, buildOptions)
+			})
+		} else {
+			bErr = builder.BuildPackages(ctx, buildOptions)
+		}
+		if bErr != nil {
+			return bErr
 		}
 		displayPath = "package"
 		if len(remainingArgs) > 0 {
@@ -183,6 +199,10 @@ func runSizeCommand(cmd *cobra.Command, args []string) error {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(report)
+	}
+	if tuiEnabled() {
+		fmt.Println(tui.RenderSizeReport(report, sizeOpts.showSections, tui.TerminalWidth()))
+		return nil
 	}
 	report.PrintTable(os.Stdout, sizeOpts.showSections)
 	return nil

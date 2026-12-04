@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"pkg.si-go.dev/sigo/builder"
+	"pkg.si-go.dev/sigo/internal/tui"
 	"pkg.si-go.dev/sigo/programmer"
 	"pkg.si-go.dev/sigo/programmer/elfimg"
 	"pkg.si-go.dev/sigo/programmer/flm"
@@ -196,7 +197,24 @@ func runFlashCommand(cmd *cobra.Command, args []string) error {
 			buildOptions.Output = filepath.Join(buildOptions.Output, "firmware.elf")
 		}
 
-		if err := builder.BuildPackages(ctx, buildOptions); err != nil {
+		if tuiEnabled() && !buildOptions.DebugLowering && !flashOpts.dryRun {
+			err = tui.RunPipeline(ctx, tui.PipelineConfig{
+				Action:   "BUILD",
+				Target:   packageDisplayLabel(buildOptions.Packages),
+				CPU:      buildOptions.Cpu,
+				Float:    buildOptions.Float,
+				Opt:      buildOptions.Optimization,
+				Output:   buildOptions.Output,
+				ShowSize: buildOptions.PrintSize,
+			}, func(bCtx context.Context, sink tui.PipelineSink) error {
+				lw := attachSinkToBuildOptions(&buildOptions, sink, nil)
+				defer lw.Flush()
+				return builder.BuildPackages(bCtx, buildOptions)
+			})
+		} else {
+			err = builder.BuildPackages(ctx, buildOptions)
+		}
+		if err != nil {
 			if errors.Is(err, builder.ErrParserError) {
 				return fmt.Errorf("build failed: %w", err)
 			}
@@ -417,6 +435,50 @@ func runFlashCommand(cmd *cobra.Command, args []string) error {
 			return lErr
 		}
 		req.Loaders = append(req.Loaders, ldr)
+	}
+
+	isQEMU := strings.EqualFold(req.Programmer, "qemu") ||
+		(strings.EqualFold(req.Programmer, "auto") && targetMeta != nil && strings.EqualFold(targetMeta.Flash.DefaultProgrammer, "qemu"))
+
+	if tuiEnabled() && !req.DryRun && !isQEMU {
+		cpuLabel := ""
+		if targetMeta != nil {
+			cpuLabel = targetMeta.CPU
+		}
+		return tui.RunPipeline(ctx, tui.PipelineConfig{
+			Action: "FLASH",
+			Target: filepath.Base(imagePath),
+			CPU:    cpuLabel,
+		}, func(fCtx context.Context, sink tui.PipelineSink) error {
+			lw := tui.NewLogWriter(sink)
+			defer lw.Flush()
+			req.Stdout = lw
+			req.Stderr = lw
+
+			start := time.Now()
+			sink.Stage(tui.StageUpdate{
+				Name:   "Programming device",
+				Status: "started",
+				Detail: req.Programmer,
+			})
+			plan, pErr := programmer.PrepareAndProgram(fCtx, req)
+			lw.Flush()
+			if pErr != nil {
+				sink.Stage(tui.StageUpdate{
+					Name:     "Programming device",
+					Status:   "failed",
+					Duration: time.Since(start),
+				})
+				return pErr
+			}
+			sink.Stage(tui.StageUpdate{
+				Name:     "Programming device",
+				Status:   "done",
+				Duration: time.Since(start),
+				Detail:   plan.Driver,
+			})
+			return nil
+		})
 	}
 
 	if !req.DryRun {

@@ -54,14 +54,27 @@ func BuildPackages(ctx context.Context, options BuildOptions) error {
 	return nil
 }
 
-func Build(ctx context.Context, moduleDir, packageDir string) error {
-	t := time.Now()
-	defer func() {
-		fmt.Printf("Build duration: %3fsec\n", time.Now().Sub(t).Seconds())
-	}()
-
+func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	// Get the options from the context
 	options := ctx.Value(optionsContextKey{}).(BuildOptions)
+
+	t := time.Now()
+	defer func() {
+		total := time.Since(t)
+		if !options.Quiet {
+			fmt.Printf("Build duration: %3fsec\n", total.Seconds())
+		}
+		status := PhaseDone
+		if retErr != nil {
+			status = PhaseFailed
+		}
+		options.emit(BuildEvent{
+			Phase:    "Build",
+			Status:   status,
+			Duration: total,
+		})
+	}()
+
 	pathMappings := map[string]string{}
 
 	// Create the build directory
@@ -74,7 +87,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 		// Delete the build directory when done
 		if !options.KeepWorkDir {
 			defer os.RemoveAll(options.BuildDir)
-		} else {
+		} else if !options.Quiet {
 			fmt.Printf("Work directory: %s\n", options.BuildDir)
 		}
 	} else {
@@ -95,6 +108,9 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 		}
 	}
 
+	resolveStart := time.Now()
+	options.emit(BuildEvent{Phase: "Resolving target platform", Status: PhaseStarted})
+
 	// Create the staging directory for GOROOT
 	goRootStaging := filepath.Join(options.Environment.Value("GOTMPDIR"), fmt.Sprintf("goroot-%d", rand.Int()))
 	if err := os.MkdirAll(goRootStaging, os.ModePerm); err != nil {
@@ -110,7 +126,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 	// Delete the staging directory when the build is done.
 	if !options.KeepWorkDir {
 		defer os.RemoveAll(goRootStaging)
-	} else {
+	} else if !options.Quiet {
 		fmt.Printf("GOROOT staging directory: %s\n", options.BuildDir)
 	}
 
@@ -395,12 +411,33 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 	})
 
 	// Parse the package.
-	fmt.Print("Parsing packages...")
+	options.emit(BuildEvent{
+		Phase:    "Resolving target platform",
+		Status:   PhaseDone,
+		Duration: time.Since(resolveStart),
+		Detail:   fmt.Sprintf("%s (%s)", options.Cpu, triplet),
+	})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if !options.Quiet {
+		fmt.Print("Parsing packages...")
+	}
 	phaseStart := time.Now()
+	options.emit(BuildEvent{Phase: "Parsing packages", Status: PhaseStarted})
 	if err := program.Parse(ctx); err != nil {
+		options.emit(BuildEvent{Phase: "Parsing packages", Status: PhaseFailed, Duration: time.Since(phaseStart)})
 		return rewriteStagedGoRootError(err, goRootStaging, sigoRoot, origGoRoot)
 	}
-	fmt.Printf("done (%.2fs)\n", time.Since(phaseStart).Seconds())
+	parseDur := time.Since(phaseStart)
+	if !options.Quiet {
+		fmt.Printf("done (%.2fs)\n", parseDur.Seconds())
+	}
+	options.emit(BuildEvent{Phase: "Parsing packages", Status: PhaseDone, Duration: parseDur})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// Initialize MLIR.
 	mlirCtx := mlir.NewContext()
@@ -440,7 +477,11 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 	}
 
 	if preamble := preambleBuf.String(); strings.TrimSpace(preamble) != "" {
-		fmt.Print("Compiling C preamble...")
+		if !options.Quiet {
+			fmt.Print("Compiling C preamble...")
+		}
+		cgoStart := time.Now()
+		options.emit(BuildEvent{Phase: "Compiling C preamble", Status: PhaseStarted})
 
 		// Append non-static wrappers for any static inline functions
 		// referenced from Go code.
@@ -451,6 +492,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 		// Write preamble to a temp .c file.
 		preambleC := filepath.Join(options.BuildDir, "preamble.c")
 		if err := os.WriteFile(preambleC, []byte(preamble), 0644); err != nil {
+			options.emit(BuildEvent{Phase: "Compiling C preamble", Status: PhaseFailed, Duration: time.Since(cgoStart)})
 			return errors.Join(ErrCodeGeneratorError, fmt.Errorf("writing preamble: %w", err))
 		}
 
@@ -481,16 +523,23 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 		// Find the C compiler.
 		tc, err := findToolchain(options.Environment)
 		if err != nil {
+			options.emit(BuildEvent{Phase: "Compiling C preamble", Status: PhaseFailed, Duration: time.Since(cgoStart)})
 			return errors.Join(ErrCodeGeneratorError, fmt.Errorf("finding toolchain for preamble: %w", err))
 		}
 		clangCmd := exec.Command(tc.CC, clangArgs...)
-		clangCmd.Stderr = os.Stderr
+		clangCmd.Stderr = options.stderr()
 		if err := clangCmd.Run(); err != nil {
-			fmt.Println()
-			fmt.Println("Command failed:", clangCmd.String())
+			if !options.Quiet {
+				fmt.Println()
+				fmt.Println("Command failed:", clangCmd.String())
+			}
+			options.emit(BuildEvent{Phase: "Compiling C preamble", Status: PhaseFailed, Duration: time.Since(cgoStart)})
 			return errors.Join(ErrCodeGeneratorError, fmt.Errorf("C preamble compilation failed: %w", err))
 		}
-		fmt.Println("done")
+		if !options.Quiet {
+			fmt.Println("done")
+		}
+		options.emit(BuildEvent{Phase: "Compiling C preamble", Status: PhaseDone, Duration: time.Since(cgoStart)})
 	}
 
 	// Create the SSA builder.
@@ -504,13 +553,27 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 	})
 
 	// Generate the SSA.
-	fmt.Print("Building Go IR...")
+	if !options.Quiet {
+		fmt.Print("Building Go IR...")
+	}
 	phaseStart = time.Now()
+	options.emit(BuildEvent{Phase: "Building Go IR", Status: PhaseStarted})
 	if err := builder.GeneratePackages(ctx, program.OrderedPackages); err != nil {
-		fmt.Printf("fail (%.2fs)\n", time.Since(phaseStart).Seconds())
+		dur := time.Since(phaseStart)
+		if !options.Quiet {
+			fmt.Printf("fail (%.2fs)\n", dur.Seconds())
+		}
+		options.emit(BuildEvent{Phase: "Building Go IR", Status: PhaseFailed, Duration: dur})
 		return errors.Join(ErrCodeGeneratorError, fmt.Errorf("SSA generation failed: %w", err))
 	}
-	fmt.Printf("done (%.2fs)\n", time.Since(phaseStart).Seconds())
+	goirDur := time.Since(phaseStart)
+	if !options.Quiet {
+		fmt.Printf("done (%.2fs)\n", goirDur.Seconds())
+	}
+	options.emit(BuildEvent{Phase: "Building Go IR", Status: PhaseDone, Duration: goirDur})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// Create the output directory.
 	outputDir := filepath.Dir(options.Output)
@@ -531,19 +594,32 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 
 	// Verify the initial IR.
 	if !mlirModule.Operation().Verify() {
-		fmt.Fprintf(os.Stderr, "\n\nThe compiler produced invalid IR. The resulting binary may not be valid!\n"+
+		fmt.Fprintf(options.stderr(), "\n\nThe compiler produced invalid IR. The resulting binary may not be valid!\n"+
 			"Please submit a bug ticket.\n\n")
 		return ErrCodeGeneratorError
 	}
 
 	// Run the optimization passes
-	fmt.Print("Optimizing Go IR...")
+	if !options.Quiet {
+		fmt.Print("Optimizing Go IR...")
+	}
 	phaseStart = time.Now()
+	options.emit(BuildEvent{Phase: "Optimizing Go IR", Status: PhaseStarted})
 	if runOptimizerPass(mlirModule, options.DebugLowering).IsFailure() {
-		fmt.Println()
+		if !options.Quiet {
+			fmt.Println()
+		}
+		options.emit(BuildEvent{Phase: "Optimizing Go IR", Status: PhaseFailed, Duration: time.Since(phaseStart)})
 		return errors.Join(ErrCodeGeneratorError, err, errors.New("optimization passes failed"))
 	}
-	fmt.Printf("done (%.2fs)\n", time.Since(phaseStart).Seconds())
+	optGoIRDur := time.Since(phaseStart)
+	if !options.Quiet {
+		fmt.Printf("done (%.2fs)\n", optGoIRDur.Seconds())
+	}
+	options.emit(BuildEvent{Phase: "Optimizing Go IR", Status: PhaseDone, Duration: optGoIRDur})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	if options.DumpIR {
 		filename := options.Output + ".dump.llvm.mlir"
@@ -556,11 +632,17 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 	// Generate the LLVM module
 	llvmContext := mlir.NewLLVMContext()
 	defer llvmContext.Dispose()
-	fmt.Print("Translating Go IR to LLVM IR...")
+	if !options.Quiet {
+		fmt.Print("Translating Go IR to LLVM IR...")
+	}
 	phaseStart = time.Now()
+	options.emit(BuildEvent{Phase: "Translating Go IR to LLVM IR", Status: PhaseStarted})
 	llvmModule := mlir.TranslateModuleToLLVMIR(mlirModule.Operation(), llvmContext)
 	if llvmModule.IsNil() {
-		fmt.Println()
+		if !options.Quiet {
+			fmt.Println()
+		}
+		options.emit(BuildEvent{Phase: "Translating Go IR to LLVM IR", Status: PhaseFailed, Duration: time.Since(phaseStart)})
 		return errors.Join(ErrCodeGeneratorError, errors.New("translation of Go IR to LLVM IR failed"))
 	}
 	defer llvmModule.Dispose()
@@ -569,7 +651,14 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 		// Strip debug info
 		llvmModule.StripModuleDebugInfo()
 	}
-	fmt.Printf("done (%.2fs)\n", time.Since(phaseStart).Seconds())
+	transDur := time.Since(phaseStart)
+	if !options.Quiet {
+		fmt.Printf("done (%.2fs)\n", transDur.Seconds())
+	}
+	options.emit(BuildEvent{Phase: "Translating Go IR to LLVM IR", Status: PhaseDone, Duration: transDur})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// Add required constant globals to the LLVM module directly
 	addConstantGlobals(llvmModule, options, fpuEnabled, uint(stackAlignment), targetLayout)
@@ -582,14 +671,27 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 	}
 
 	// Optimize modules
-	fmt.Print("Optimizing LLVM IR...")
+	if !options.Quiet {
+		fmt.Print("Optimizing LLVM IR...")
+	}
 	phaseStart = time.Now()
+	options.emit(BuildEvent{Phase: "Optimizing LLVM IR", Status: PhaseStarted})
 	if err = optimize(llvmModule, options.Optimization, machine); err != nil {
-		fmt.Println()
+		if !options.Quiet {
+			fmt.Println()
+		}
+		options.emit(BuildEvent{Phase: "Optimizing LLVM IR", Status: PhaseFailed, Duration: time.Since(phaseStart)})
 		return errors.Join(ErrCodeGeneratorError, err)
 	}
 	ensureARMFramePointers(llvmModule, targetLayout, archType)
-	fmt.Printf("done (%.2fs)\n", time.Since(phaseStart).Seconds())
+	optLLVMDur := time.Since(phaseStart)
+	if !options.Quiet {
+		fmt.Printf("done (%.2fs)\n", optLLVMDur.Seconds())
+	}
+	options.emit(BuildEvent{Phase: "Optimizing LLVM IR", Status: PhaseDone, Duration: optLLVMDur})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	if options.DumpIR {
 		err := dumpModule(llvmModule, options.Output+".dump.opt.ll")
@@ -598,8 +700,12 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 		}
 	}
 
-	fmt.Print("Linking firmware image...")
+	if !options.Quiet {
+		fmt.Print("Linking firmware image...")
+	}
 	phaseStart = time.Now()
+	options.emit(BuildEvent{Phase: "Linking firmware image", Status: PhaseStarted})
+	var sizeReport *elfimg.SizeReport
 	if err := link(linkOptions{
 		triplet:       triplet,
 		arch:          archType,
@@ -613,12 +719,25 @@ func Build(ctx context.Context, moduleDir, packageDir string) error {
 		preambleObj:   preambleObjFile,
 		targetMeta:    targetMeta,
 		linkerDefines: options.LinkerDefines,
+		outSizeReport: &sizeReport,
 	}, options,
 	); err != nil {
-		fmt.Println()
+		if !options.Quiet {
+			fmt.Println()
+		}
+		options.emit(BuildEvent{Phase: "Linking firmware image", Status: PhaseFailed, Duration: time.Since(phaseStart)})
 		return err
 	}
-	fmt.Printf("done (%.2fs)\n", time.Since(phaseStart).Seconds())
+	linkDur := time.Since(phaseStart)
+	if !options.Quiet {
+		fmt.Printf("done (%.2fs)\n", linkDur.Seconds())
+	}
+	options.emit(BuildEvent{
+		Phase:      "Linking firmware image",
+		Status:     PhaseDone,
+		Duration:   linkDur,
+		SizeReport: sizeReport,
+	})
 
 	return nil
 }
@@ -639,6 +758,7 @@ type linkOptions struct {
 	heapRegion    string
 	stackRegion   string
 	linkerDefines map[string]string
+	outSizeReport **elfimg.SizeReport
 }
 
 func link(options linkOptions, buildOptions BuildOptions) error {
@@ -686,6 +806,7 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 		defines:      collectLinkerDefines(options),
 		input:        options.prog.LinkerScript,
 		output:       linkerFilePath,
+		stderr:       buildOptions.stderr(),
 	}); err != nil {
 		return err
 	}
@@ -765,11 +886,13 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 		}
 
 		clangCmd := exec.Command(toolchain.CC, assemblerArgs...)
-		clangCmd.Stderr = os.Stderr
+		clangCmd.Stderr = buildOptions.stderr()
 
 		if err := clangCmd.Run(); err != nil {
-			fmt.Println()
-			fmt.Println("Command failed:", clangCmd.String())
+			if !buildOptions.Quiet {
+				fmt.Println()
+				fmt.Println("Command failed:", clangCmd.String())
+			}
 			return errors.Join(ErrCompilerFailed, err)
 		}
 
@@ -787,10 +910,12 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 	// Invoke ld.lld to link the final binary image.
 	lldCmd := exec.Command(toolchain.LD, args...)
 	lldCmd.Stdout = nil
-	lldCmd.Stderr = os.Stderr
+	lldCmd.Stderr = buildOptions.stderr()
 	if err := lldCmd.Run(); err != nil {
-		fmt.Println()
-		fmt.Println("Command failed: ", lldCmd.String())
+		if !buildOptions.Quiet {
+			fmt.Println()
+			fmt.Println("Command failed: ", lldCmd.String())
+		}
 		return errors.Join(ErrCompilerFailed, err)
 	}
 
@@ -799,11 +924,16 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 		return errors.Join(ErrCompilerFailed, err)
 	}
 
-	if buildOptions.PrintSize {
+	if buildOptions.PrintSize || buildOptions.OnEvent != nil {
 		if report, sErr := elfimg.AnalyzeSize(elfOut, options.targetMeta, buildOptions.ExtraRegions); sErr == nil {
 			report.Path = buildOptions.Output
-			fmt.Println()
-			report.PrintTable(os.Stdout, false)
+			if options.outSizeReport != nil {
+				*options.outSizeReport = report
+			}
+			if buildOptions.PrintSize && !buildOptions.Quiet {
+				fmt.Println()
+				report.PrintTable(os.Stdout, false)
+			}
 		}
 	}
 

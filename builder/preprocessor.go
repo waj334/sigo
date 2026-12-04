@@ -2,6 +2,7 @@ package builder
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 )
@@ -13,6 +14,7 @@ type preprocessParameters struct {
 	defines      map[string]string
 	input        string
 	output       string
+	stderr       io.Writer
 }
 
 func preprocess(parameters preprocessParameters) error {
@@ -34,7 +36,11 @@ func preprocess(parameters preprocessParameters) error {
 	args = append(args, parameters.input, "-o", parameters.output)
 
 	cmd := exec.Command(parameters.toolchain.CC, args...)
-	cmd.Stderr = os.Stderr
+	if parameters.stderr != nil {
+		cmd.Stderr = parameters.stderr
+	} else {
+		cmd.Stderr = os.Stderr
+	}
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("preprocessing failed: %w", err)
 	}

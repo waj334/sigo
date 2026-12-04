@@ -1,0 +1,1209 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"pkg.si-go.dev/sigo/programmer"
+	"pkg.si-go.dev/sigo/programmer/elfimg"
+)
+
+// BuildRequestParams holds the user-configured build & flash parameters from
+// the interactive TUI dashboard.
+type BuildRequestParams struct {
+	Package    PackageItem
+	CPU        string
+	Float      string
+	Opt        string
+	Debug      bool
+	Programmer string
+	Probe      string
+	Output     string
+}
+
+// DashboardBackend decouples the full-screen Bubble Tea UI from compiler CGo
+// internals so the TUI can be tested independently and driven cleanly from cmd/sigoc.
+type DashboardBackend struct {
+	Version         string
+	StartDir        string
+	ProgrammerNames []string
+
+	DiscoverTargets func() ([]TargetItem, error)
+	RunDoctor       func() ([]DoctorItem, bool)
+	ListEnv         func() []EnvItem
+
+	Build func(ctx context.Context, params BuildRequestParams, sink PipelineSink) (*elfimg.SizeReport, string, error)
+	Flash func(ctx context.Context, params BuildRequestParams, sink PipelineSink) (*elfimg.SizeReport, string, error)
+	Size  func(ctx context.Context, params BuildRequestParams, sink PipelineSink) (*elfimg.SizeReport, error)
+}
+
+type dashboardTab int
+
+const (
+	tabWorkspace dashboardTab = iota
+	tabTargets
+	tabMemory
+	tabToolchain
+)
+
+type inputMode int
+
+const (
+	inputNone inputMode = iota
+	inputFilterPackages
+	inputFilterTargets
+	inputEditProbe
+	inputEditOutput
+)
+
+type asyncLoadedDataMsg struct {
+	targets []TargetItem
+	doctor  []DoctorItem
+	env     []EnvItem
+}
+
+type jobFinishedMsg struct {
+	action     string
+	sizeReport *elfimg.SizeReport
+	artifact   string
+	err        error
+	elapsed    time.Duration
+}
+
+type statusNoticeMsg string
+
+var optCycle = []string{"0", "1", "2", "3", "s", "z"}
+
+type dashboardModel struct {
+	backend DashboardBackend
+	ctx     context.Context
+
+	width  int
+	height int
+	tab    dashboardTab
+
+	// Workspace packages
+	workspaceRoot string
+	packages      []PackageItem
+	filteredPkgs  []int
+	pkgCursor     int
+	pkgFilter     string
+
+	// Targets catalog
+	targets         []TargetItem
+	filteredTargets []int
+	targetCursor    int
+	targetFilter    string
+
+	// Active build/flash configuration
+	cpu        string
+	floatMode  string
+	opt        string
+	debug      bool
+	progName   string
+	probe      string
+	outputPath string
+
+	// Running job state
+	running    bool
+	jobAction  string
+	jobCancel  context.CancelFunc
+	stages     []stageEntry
+	logs       []string
+	logView    viewport.Model
+	spin       spinner.Model
+	statusLine string
+	lastErr    error
+
+	// Memory report tab
+	sizeReport  *elfimg.SizeReport
+	secOffset   int
+	sortByAddr  bool
+
+	// Toolchain tab
+	doctor      []DoctorItem
+	envVars     []EnvItem
+	toolScroll  int
+
+	// Text input for search/probe/output editing
+	mode  inputMode
+	input textinput.Model
+
+	// Program Send hook for streaming job messages
+	send func(tea.Msg)
+}
+
+func newDashboardModel(ctx context.Context, backend DashboardBackend) *dashboardModel {
+	wsRoot, pkgs := DiscoverWorkspacePackages(backend.StartDir)
+
+	sp := spinner.New()
+	sp.Spinner = spinner.MiniDot
+	sp.Style = lipgloss.NewStyle().Foreground(ColorCyan)
+
+	ti := textinput.New()
+	ti.CharLimit = 128
+
+	vp := viewport.New(60, 14)
+
+	progNames := backend.ProgrammerNames
+	if len(progNames) == 0 {
+		progNames = []string{"auto", "openocd", "jlink", "probe-rs", "stlink", "dfu", "bossac", "uf2", "qemu"}
+	} else {
+		withAuto := []string{"auto"}
+		for _, p := range progNames {
+			if p != "auto" {
+				withAuto = append(withAuto, p)
+			}
+		}
+		progNames = withAuto
+	}
+	backend.ProgrammerNames = progNames
+
+	m := &dashboardModel{
+		backend:       backend,
+		ctx:           ctx,
+		width:         110,
+		height:        32,
+		tab:           tabWorkspace,
+		workspaceRoot: wsRoot,
+		packages:      pkgs,
+		floatMode:     "softfp",
+		opt:           "s",
+		progName:      "auto",
+		logView:       vp,
+		spin:          sp,
+		input:         ti,
+	}
+	m.rebuildPackageFilter()
+	m.applySelectedPackageDefaults()
+	return m
+}
+
+func (m *dashboardModel) Init() tea.Cmd {
+	return tea.Batch(
+		m.spin.Tick,
+		m.loadCatalogCmd(),
+	)
+}
+
+func (m *dashboardModel) loadCatalogCmd() tea.Cmd {
+	return func() tea.Msg {
+		var targets []TargetItem
+		if m.backend.DiscoverTargets != nil {
+			targets, _ = m.backend.DiscoverTargets()
+		}
+		var doc []DoctorItem
+		if m.backend.RunDoctor != nil {
+			doc, _ = m.backend.RunDoctor()
+		}
+		var env []EnvItem
+		if m.backend.ListEnv != nil {
+			env = m.backend.ListEnv()
+		}
+		return asyncLoadedDataMsg{
+			targets: targets,
+			doctor:  doc,
+			env:     env,
+		}
+	}
+}
+
+func (m *dashboardModel) rebuildPackageFilter() {
+	m.filteredPkgs = m.filteredPkgs[:0]
+	q := strings.ToLower(strings.TrimSpace(m.pkgFilter))
+	for i, p := range m.packages {
+		if q == "" || strings.Contains(strings.ToLower(p.Label), q) || strings.Contains(strings.ToLower(p.InferredCPU), q) {
+			m.filteredPkgs = append(m.filteredPkgs, i)
+		}
+	}
+	if m.pkgCursor >= len(m.filteredPkgs) {
+		m.pkgCursor = max(0, len(m.filteredPkgs)-1)
+	}
+}
+
+func (m *dashboardModel) rebuildTargetFilter() {
+	m.filteredTargets = m.filteredTargets[:0]
+	q := strings.ToLower(strings.TrimSpace(m.targetFilter))
+	for i, t := range m.targets {
+		hay := strings.ToLower(t.CPU + " " + t.Series + " " + t.Core + " " + t.FPU + " " + t.Package)
+		if q == "" || strings.Contains(hay, q) {
+			m.filteredTargets = append(m.filteredTargets, i)
+		}
+	}
+	if m.targetCursor >= len(m.filteredTargets) {
+		m.targetCursor = max(0, len(m.filteredTargets)-1)
+	}
+}
+
+func (m *dashboardModel) selectedPackage() (PackageItem, bool) {
+	if len(m.filteredPkgs) == 0 || m.pkgCursor < 0 || m.pkgCursor >= len(m.filteredPkgs) {
+		return PackageItem{}, false
+	}
+	return m.packages[m.filteredPkgs[m.pkgCursor]], true
+}
+
+func (m *dashboardModel) applySelectedPackageDefaults() {
+	pkg, ok := m.selectedPackage()
+	if !ok {
+		return
+	}
+	if pkg.Config != nil {
+		cfg := pkg.Config
+		if cfg.CPU != "" {
+			m.cpu = cfg.CPU
+		} else if pkg.InferredCPU != "" {
+			m.cpu = pkg.InferredCPU
+		}
+		if cfg.Float != "" {
+			m.floatMode = cfg.Float
+		} else if pkg.InferredFloat != "" {
+			m.floatMode = pkg.InferredFloat
+		}
+		if cfg.Optimization != "" {
+			m.opt = strings.TrimPrefix(cfg.Optimization, "-O")
+		}
+		if cfg.Debug != nil {
+			m.debug = *cfg.Debug
+		}
+		if cfg.Flash.Programmer != "" {
+			m.progName = cfg.Flash.Programmer
+		} else if pkg.InferredProgrammer != "" {
+			m.progName = pkg.InferredProgrammer
+		}
+		if cfg.Flash.Probe != "" {
+			m.probe = cfg.Flash.Probe
+		}
+		if cfg.Output != "" {
+			m.outputPath = cfg.Output
+		} else {
+			m.outputPath = ""
+		}
+		return
+	}
+
+	if pkg.InferredCPU != "" {
+		m.cpu = pkg.InferredCPU
+	}
+	if pkg.InferredFloat != "" {
+		m.floatMode = pkg.InferredFloat
+	}
+	if pkg.InferredProgrammer != "" {
+		m.progName = pkg.InferredProgrammer
+	} else {
+		m.progName = "auto"
+	}
+	m.outputPath = ""
+}
+
+func (m *dashboardModel) workspaceColumnWidths() (leftW, rightW int) {
+	// Two bordered columns separated by a 1-space gutter consume 5 border+gap cells.
+	avail := max(76, m.width-5)
+	leftW = min(64, max(34, avail*32/100))
+	rightW = max(42, avail-leftW)
+	return leftW, rightW
+}
+
+func (m *dashboardModel) resizeViewports() {
+	_, rightW := m.workspaceColumnWidths()
+	logH := max(6, m.height-19)
+	if m.sizeReport != nil {
+		logH = max(5, m.height-24)
+	}
+	m.logView.Width = max(20, rightW-2)
+	m.logView.Height = logH
+	m.syncLogViewport()
+}
+
+func (m *dashboardModel) syncLogViewport() {
+	if len(m.logs) == 0 {
+		m.logView.SetContent(StyleMuted.Render("No build or programmer logs yet. Press 'b' to build or 'r' to flash."))
+		return
+	}
+	m.logView.SetContent(strings.Join(m.logs, "\n"))
+	m.logView.GotoBottom()
+}
+
+func (m *dashboardModel) startJob(action string) tea.Cmd {
+	if m.running {
+		m.statusLine = "A job is already running (press 'x' to cancel)."
+		return nil
+	}
+	pkg, ok := m.selectedPackage()
+	if !ok {
+		m.statusLine = "No Go main package selected."
+		return nil
+	}
+	if m.cpu == "" {
+		m.statusLine = "Select a target CPU first (press 'c' or switch to [2] Targets)."
+		return nil
+	}
+
+	jobCtx, cancel := context.WithCancel(m.ctx)
+	m.running = true
+	m.jobAction = action
+	m.jobCancel = cancel
+	m.stages = nil
+	m.logs = nil
+	m.lastErr = nil
+	m.statusLine = fmt.Sprintf("%s %s for %s…", action, pkg.Label, m.cpu)
+	m.syncLogViewport()
+
+	params := BuildRequestParams{
+		Package:    pkg,
+		CPU:        m.cpu,
+		Float:      m.floatMode,
+		Opt:        m.opt,
+		Debug:      m.debug,
+		Programmer: m.progName,
+		Probe:      m.probe,
+		Output:     m.outputPath,
+	}
+	sink := &programSink{send: m.send}
+
+	return func() tea.Msg {
+		start := time.Now()
+		var (
+			rep      *elfimg.SizeReport
+			artifact string
+			err      error
+		)
+		switch action {
+		case "BUILD":
+			if m.backend.Build != nil {
+				rep, artifact, err = m.backend.Build(jobCtx, params, sink)
+			}
+		case "FLASH":
+			if m.backend.Flash != nil {
+				rep, artifact, err = m.backend.Flash(jobCtx, params, sink)
+			}
+		case "SIZE":
+			if m.backend.Size != nil {
+				rep, err = m.backend.Size(jobCtx, params, sink)
+			}
+		}
+		return jobFinishedMsg{
+			action:     action,
+			sizeReport: rep,
+			artifact:   artifact,
+			err:        err,
+			elapsed:    time.Since(start),
+		}
+	}
+}
+
+func (m *dashboardModel) saveSelectedTargetYAML() {
+	pkg, ok := m.selectedPackage()
+	if !ok {
+		m.statusLine = "No package selected to save target.yaml."
+		return
+	}
+	cfg := &programmer.TargetConfigFile{}
+	if pkg.Config != nil {
+		*cfg = *pkg.Config
+	}
+	cfg.CPU = m.cpu
+	cfg.Float = m.floatMode
+	cfg.Optimization = m.opt
+	dbg := m.debug
+	cfg.Debug = &dbg
+	if m.outputPath != "" {
+		cfg.Output = m.outputPath
+	}
+	if m.progName != "" && m.progName != "auto" {
+		cfg.Flash.Programmer = m.progName
+	}
+	if m.probe != "" {
+		cfg.Flash.Probe = m.probe
+	}
+	outPath := pkg.YAMLPath
+	if outPath == "" {
+		outPath = filepath.Join(pkg.Dir, "target.yaml")
+	}
+	if err := SaveTargetYAML(outPath, cfg); err != nil {
+		m.statusLine = fmt.Sprintf("Failed to save target.yaml: %v", err)
+		return
+	}
+	idx := m.filteredPkgs[m.pkgCursor]
+	m.packages[idx].HasTargetYAML = true
+	m.packages[idx].YAMLPath = outPath
+	m.packages[idx].Config = cfg
+	m.statusLine = fmt.Sprintf("Saved %s", outPath)
+}
+
+func (m *dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		m.resizeViewports()
+		return m, nil
+
+	case spinner.TickMsg:
+		var cmd tea.Cmd
+		m.spin, cmd = m.spin.Update(msg)
+		return m, cmd
+
+	case asyncLoadedDataMsg:
+		m.targets = msg.targets
+		m.doctor = msg.doctor
+		m.envVars = msg.env
+		m.rebuildTargetFilter()
+		if m.cpu == "" && len(m.targets) > 0 {
+			m.cpu = m.targets[0].CPU
+		}
+		return m, nil
+
+	case pipelineStageMsg:
+		if msg.SizeReport != nil {
+			m.sizeReport = msg.SizeReport
+			m.resizeViewports()
+		}
+		if msg.Name == "Build" {
+			return m, nil
+		}
+		idx := -1
+		for i := range m.stages {
+			if m.stages[i].name == msg.Name {
+				idx = i
+				break
+			}
+		}
+		switch msg.Status {
+		case "started":
+			if idx < 0 {
+				m.stages = append(m.stages, stageEntry{
+					name:      msg.Name,
+					status:    "running",
+					startedAt: time.Now(),
+					detail:    msg.Detail,
+				})
+			} else {
+				m.stages[idx].status = "running"
+				m.stages[idx].startedAt = time.Now()
+			}
+		case "done":
+			if idx < 0 {
+				m.stages = append(m.stages, stageEntry{
+					name:     msg.Name,
+					status:   "done",
+					duration: msg.Duration,
+					detail:   msg.Detail,
+				})
+			} else {
+				m.stages[idx].status = "done"
+				m.stages[idx].duration = msg.Duration
+				if msg.Detail != "" {
+					m.stages[idx].detail = msg.Detail
+				}
+			}
+		case "failed":
+			if idx < 0 {
+				m.stages = append(m.stages, stageEntry{
+					name:     msg.Name,
+					status:   "failed",
+					duration: msg.Duration,
+				})
+			} else {
+				m.stages[idx].status = "failed"
+				m.stages[idx].duration = msg.Duration
+			}
+		}
+		return m, nil
+
+	case pipelineLogMsg:
+		m.logs = append(m.logs, string(msg))
+		if len(m.logs) > 500 {
+			m.logs = m.logs[len(m.logs)-500:]
+		}
+		m.syncLogViewport()
+		return m, nil
+
+	case jobFinishedMsg:
+		m.running = false
+		m.jobCancel = nil
+		if msg.sizeReport != nil {
+			m.sizeReport = msg.sizeReport
+			m.resizeViewports()
+		}
+		if msg.err != nil {
+			m.lastErr = msg.err
+			m.logs = append(m.logs, "ERROR: "+msg.err.Error())
+			m.syncLogViewport()
+			for i := range m.stages {
+				if m.stages[i].status == "running" {
+					m.stages[i].status = "failed"
+					m.stages[i].duration = time.Since(m.stages[i].startedAt)
+				}
+			}
+			m.statusLine = fmt.Sprintf("%s failed (%s)", msg.action, FormatDuration(msg.elapsed.Seconds()))
+		} else {
+			m.lastErr = nil
+			target := msg.artifact
+			if target != "" {
+				m.statusLine = fmt.Sprintf("%s succeeded → %s (%s)", msg.action, target, FormatDuration(msg.elapsed.Seconds()))
+			} else {
+				m.statusLine = fmt.Sprintf("%s succeeded (%s)", msg.action, FormatDuration(msg.elapsed.Seconds()))
+			}
+			if msg.action == "SIZE" {
+				m.tab = tabMemory
+			}
+		}
+		return m, nil
+
+	case tea.KeyMsg:
+		if m.mode != inputNone {
+			return m.handleInputKey(msg)
+		}
+		return m.handleNormalKey(msg)
+	}
+
+	return m, nil
+}
+
+func (m *dashboardModel) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.mode = inputNone
+		m.input.Blur()
+		return m, nil
+	case "enter":
+		val := strings.TrimSpace(m.input.Value())
+		switch m.mode {
+		case inputFilterPackages:
+			m.pkgFilter = val
+			m.rebuildPackageFilter()
+			m.applySelectedPackageDefaults()
+		case inputFilterTargets:
+			m.targetFilter = val
+			m.rebuildTargetFilter()
+		case inputEditProbe:
+			m.probe = val
+			m.statusLine = fmt.Sprintf("Probe set to %q", m.probe)
+		case inputEditOutput:
+			m.outputPath = val
+			m.statusLine = fmt.Sprintf("Output set to %q", m.outputPath)
+		}
+		m.mode = inputNone
+		m.input.Blur()
+		return m, nil
+	}
+
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	switch m.mode {
+	case inputFilterPackages:
+		m.pkgFilter = m.input.Value()
+		m.rebuildPackageFilter()
+		m.applySelectedPackageDefaults()
+	case inputFilterTargets:
+		m.targetFilter = m.input.Value()
+		m.rebuildTargetFilter()
+	}
+	return m, cmd
+}
+
+func (m *dashboardModel) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	switch key {
+	case "ctrl+c", "q":
+		if m.jobCancel != nil {
+			m.jobCancel()
+		}
+		return m, tea.Quit
+
+	case "1":
+		m.tab = tabWorkspace
+		return m, nil
+	case "2", "c":
+		m.tab = tabTargets
+		return m, nil
+	case "3":
+		m.tab = tabMemory
+		return m, nil
+	case "4":
+		m.tab = tabToolchain
+		return m, nil
+	case "tab":
+		m.tab = (m.tab + 1) % 4
+		return m, nil
+	case "shift+tab":
+		m.tab = (m.tab + 3) % 4
+		return m, nil
+
+	case "x":
+		if m.running && m.jobCancel != nil {
+			m.jobCancel()
+			m.statusLine = "Cancelling active job…"
+		}
+		return m, nil
+
+	case "b":
+		m.tab = tabWorkspace
+		return m, m.startJob("BUILD")
+	case "r", "F":
+		m.tab = tabWorkspace
+		return m, m.startJob("FLASH")
+	case "s":
+		if m.tab == tabMemory && m.sizeReport != nil {
+			// Re-analyze on explicit 's' press as well.
+		}
+		return m, m.startJob("SIZE")
+	}
+
+	switch m.tab {
+	case tabWorkspace:
+		switch key {
+		case "up", "k":
+			if m.pkgCursor > 0 {
+				m.pkgCursor--
+				m.applySelectedPackageDefaults()
+			}
+		case "down", "j":
+			if m.pkgCursor+1 < len(m.filteredPkgs) {
+				m.pkgCursor++
+				m.applySelectedPackageDefaults()
+			}
+		case "pgup":
+			m.logView.HalfPageUp()
+		case "pgdown":
+			m.logView.HalfPageDown()
+		case "/":
+			m.mode = inputFilterPackages
+			m.input.Prompt = "Filter packages: "
+			m.input.SetValue(m.pkgFilter)
+			m.input.Focus()
+			return m, textinput.Blink
+		case "f":
+			if m.floatMode == "hardfp" {
+				m.floatMode = "softfp"
+			} else {
+				m.floatMode = "hardfp"
+			}
+		case "o":
+			idx := 0
+			for i, v := range optCycle {
+				if v == m.opt {
+					idx = (i + 1) % len(optCycle)
+					break
+				}
+			}
+			m.opt = optCycle[idx]
+		case "g":
+			m.debug = !m.debug
+		case "p":
+			idx := 0
+			for i, v := range m.backend.ProgrammerNames {
+				if v == m.progName {
+					idx = (i + 1) % len(m.backend.ProgrammerNames)
+					break
+				}
+			}
+			m.progName = m.backend.ProgrammerNames[idx]
+		case "P":
+			m.mode = inputEditProbe
+			m.input.Prompt = "Probe / Serial Port: "
+			m.input.SetValue(m.probe)
+			m.input.Focus()
+			return m, textinput.Blink
+		case "O":
+			m.mode = inputEditOutput
+			m.input.Prompt = "Output File Path: "
+			m.input.SetValue(m.outputPath)
+			m.input.Focus()
+			return m, textinput.Blink
+		case "w":
+			m.saveSelectedTargetYAML()
+		}
+
+	case tabTargets:
+		switch key {
+		case "up", "k":
+			if m.targetCursor > 0 {
+				m.targetCursor--
+			}
+		case "down", "j":
+			if m.targetCursor+1 < len(m.filteredTargets) {
+				m.targetCursor++
+			}
+		case "pgup":
+			m.targetCursor = max(0, m.targetCursor-10)
+		case "pgdown":
+			m.targetCursor = min(max(0, len(m.filteredTargets)-1), m.targetCursor+10)
+		case "/":
+			m.mode = inputFilterTargets
+			m.input.Prompt = "Filter targets: "
+			m.input.SetValue(m.targetFilter)
+			m.input.Focus()
+			return m, textinput.Blink
+		case "enter":
+			if len(m.filteredTargets) > 0 && m.targetCursor < len(m.filteredTargets) {
+				chosen := m.targets[m.filteredTargets[m.targetCursor]]
+				m.cpu = chosen.CPU
+				if chosen.FPU != "" && chosen.FPU != "nofpu" {
+					m.floatMode = "hardfp"
+				} else {
+					m.floatMode = "softfp"
+				}
+				if chosen.Programmer != "" {
+					m.progName = chosen.Programmer
+				}
+				m.statusLine = fmt.Sprintf("Selected target %s (%s, %s)", chosen.CPU, chosen.Core, m.floatMode)
+				m.tab = tabWorkspace
+			}
+		}
+
+	case tabMemory:
+		switch key {
+		case "up", "k":
+			if m.secOffset > 0 {
+				m.secOffset--
+			}
+		case "down", "j":
+			if m.sizeReport != nil && m.secOffset+1 < len(m.sizeReport.Sections) {
+				m.secOffset++
+			}
+		case "o":
+			m.sortByAddr = !m.sortByAddr
+			m.secOffset = 0
+		}
+
+	case tabToolchain:
+		switch key {
+		case "d", "R":
+			m.statusLine = "Refreshing toolchain diagnostics…"
+			return m, m.loadCatalogCmd()
+		case "up", "k":
+			if m.toolScroll > 0 {
+				m.toolScroll--
+			}
+		case "down", "j":
+			m.toolScroll++
+		}
+	}
+
+	return m, nil
+}
+
+func (m *dashboardModel) View() string {
+	var b strings.Builder
+
+	// Top application bar
+	b.WriteString(m.renderHeaderBar() + "\n")
+	b.WriteString(m.renderTabBar() + "\n\n")
+
+	bodyHeight := max(12, m.height-7)
+	switch m.tab {
+	case tabWorkspace:
+		b.WriteString(m.renderWorkspaceTab(bodyHeight))
+	case tabTargets:
+		b.WriteString(m.renderTargetsTab(bodyHeight))
+	case tabMemory:
+		b.WriteString(m.renderMemoryTab(bodyHeight))
+	case tabToolchain:
+		b.WriteString(m.renderToolchainTab(bodyHeight))
+	}
+
+	b.WriteByte('\n')
+	b.WriteString(m.renderFooterBar())
+	return b.String()
+}
+
+func (m *dashboardModel) renderHeaderBar() string {
+	left := fmt.Sprintf("%s  %s  %s",
+		StyleBrand.Render("SiGo"),
+		StyleSubtitle.Render(m.backend.Version),
+		StyleMuted.Render(truncateStr(m.workspaceRoot, max(20, m.width/3))),
+	)
+
+	var status string
+	if m.running {
+		status = m.spin.View() + " " + StyleAccent.Render(m.jobAction+" RUNNING")
+	} else if m.lastErr != nil {
+		status = StyleDanger.Render("● ERROR")
+	} else {
+		status = StyleSuccess.Render("● READY")
+	}
+
+	cpuPill := m.cpu
+	if cpuPill == "" {
+		cpuPill = "no-cpu"
+	}
+	right := fmt.Sprintf("%s  %s",
+		StyleSubtitle.Render(fmt.Sprintf("[%s • %s • -O%s • %s]", cpuPill, m.floatMode, m.opt, m.progName)),
+		status,
+	)
+
+	gap := m.width - lipgloss.Width(left) - lipgloss.Width(right) - 2
+	if gap < 2 {
+		gap = 2
+	}
+	return left + strings.Repeat(" ", gap) + right
+}
+
+func (m *dashboardModel) renderTabBar() string {
+	tabs := []struct {
+		id    dashboardTab
+		label string
+	}{
+		{tabWorkspace, "1 Workspace & Build"},
+		{tabTargets, fmt.Sprintf("2 Targets (%d)", len(m.targets))},
+		{tabMemory, "3 Memory"},
+		{tabToolchain, "4 Toolchain"},
+	}
+
+	activeTab := lipgloss.NewStyle().
+		Bold(true).
+		Foreground(lipgloss.Color("#FFFFFF")).
+		Background(ColorAccent).
+		Padding(0, 2)
+
+	inactiveTab := lipgloss.NewStyle().
+		Foreground(ColorSubtle).
+		Padding(0, 2)
+
+	var rendered []string
+	for _, t := range tabs {
+		if m.tab == t.id {
+			rendered = append(rendered, activeTab.Render(t.label))
+		} else {
+			rendered = append(rendered, inactiveTab.Render(t.label))
+		}
+	}
+	return strings.Join(rendered, " ")
+}
+
+func (m *dashboardModel) renderWorkspaceTab(bodyHeight int) string {
+	leftW, rightW := m.workspaceColumnWidths()
+
+	// Left top: package list
+	pkgBoxH := max(6, bodyHeight-11)
+	var pkgBuf strings.Builder
+	pkgTitle := fmt.Sprintf("Packages (%d)", len(m.filteredPkgs))
+	if m.pkgFilter != "" {
+		pkgTitle += "  " + StyleAccent.Render("/"+m.pkgFilter)
+	}
+	pkgBuf.WriteString(StyleTitle.Render(pkgTitle) + "\n")
+
+	if len(m.filteredPkgs) == 0 {
+		pkgBuf.WriteString(StyleMuted.Render("  No matching main packages found."))
+	} else {
+		visibleRows := max(3, pkgBoxH-2)
+		start := 0
+		if m.pkgCursor >= visibleRows {
+			start = m.pkgCursor - visibleRows + 1
+		}
+		end := min(len(m.filteredPkgs), start+visibleRows)
+		for i := start; i < end; i++ {
+			pkg := m.packages[m.filteredPkgs[i]]
+			cursor := "  "
+			nameStyle := StyleSubtitle
+			if i == m.pkgCursor {
+				cursor = StyleAccent.Render("▸ ")
+				nameStyle = StyleTitle
+			}
+			badge := ""
+			if pkg.HasTargetYAML {
+				badge = " " + lipgloss.NewStyle().Foreground(ColorSuccess).Render("[yaml]")
+			}
+			maxLabel := leftW - 10
+			if pkg.HasTargetYAML {
+				maxLabel -= 7
+			}
+			pkgBuf.WriteString(cursor + nameStyle.Render(truncateStr(pkg.Label, maxLabel)) + badge + "\n")
+		}
+	}
+	pkgCard := StyleActiveCard.Width(leftW).Render(strings.TrimRight(pkgBuf.String(), "\n"))
+
+	// Left bottom: build & flash configuration
+	var cfgBuf strings.Builder
+	cfgBuf.WriteString(StyleTitle.Render("Target & Build Settings") + "\n")
+	dbgStr := "off"
+	if m.debug {
+		dbgStr = "on (-g)"
+	}
+	probeStr := m.probe
+	if probeStr == "" {
+		probeStr = "(auto)"
+	}
+	outStr := m.outputPath
+	if outStr == "" {
+		outStr = "(default)"
+	}
+	rows := [][3]string{
+		{"[c]", "CPU", nonEmpty(m.cpu, "(select)")},
+		{"[f]", "Float", m.floatMode},
+		{"[o]", "Optimize", "-O" + m.opt},
+		{"[g]", "Debug", dbgStr},
+		{"[p]", "Programmer", m.progName},
+		{"[P]", "Probe", truncateStr(probeStr, leftW-20)},
+		{"[O]", "Output", truncateStr(outStr, leftW-20)},
+	}
+	for _, r := range rows {
+		cfgBuf.WriteString(fmt.Sprintf(" %s %-11s %s\n",
+			StyleMuted.Render(r[0]),
+			StyleSubtitle.Render(r[1]+":"),
+			StyleAccent.Render(r[2]),
+		))
+	}
+	cfgCard := StyleCard.Width(leftW).Render(strings.TrimRight(cfgBuf.String(), "\n"))
+
+	leftCol := lipgloss.JoinVertical(lipgloss.Left, pkgCard, cfgCard)
+
+	// Right column: pipeline stages + compact memory + logs
+	var rightParts []string
+
+	var stageBuf strings.Builder
+	hdr := StyleTitle.Render("Compiler & Programmer Pipeline")
+	if pkg, ok := m.selectedPackage(); ok {
+		hdr += "  " + StyleSubtitle.Render(pkg.Label)
+	}
+	stageBuf.WriteString(hdr + "\n")
+	if len(m.stages) == 0 {
+		stageBuf.WriteString(StyleMuted.Render("  Ready — press [b] Build, [r] Build & Flash, [s] Analyze Size, or [w] Save target.yaml"))
+	} else {
+		for _, st := range m.stages {
+			var icon, label, dur string
+			switch st.status {
+			case "running":
+				icon = m.spin.View()
+				label = StyleTitle.Render(fmt.Sprintf("%-28s", st.name))
+				dur = StyleSubtitle.Render(FormatDuration(time.Since(st.startedAt).Seconds()))
+			case "done":
+				icon = StyleSuccess.Render("✓")
+				label = StyleSubtitle.Render(fmt.Sprintf("%-28s", st.name))
+				dur = StyleMuted.Render(fmt.Sprintf("%6s", FormatDuration(st.duration.Seconds())))
+			case "failed":
+				icon = StyleDanger.Render("✗")
+				label = StyleDanger.Render(fmt.Sprintf("%-28s", st.name))
+				dur = StyleDanger.Render(fmt.Sprintf("%6s", FormatDuration(st.duration.Seconds())))
+			}
+			line := fmt.Sprintf("  %s %s %s", icon, label, dur)
+			if st.detail != "" {
+				line += "  " + StyleMuted.Render(truncateStr(st.detail, max(12, rightW-46)))
+			}
+			stageBuf.WriteString(line + "\n")
+		}
+	}
+	rightParts = append(rightParts, StyleCard.Width(rightW).Render(strings.TrimRight(stageBuf.String(), "\n")))
+
+	// Compact memory bars if a SizeReport exists
+	if m.sizeReport != nil && len(m.sizeReport.Regions) > 0 {
+		var memBuf strings.Builder
+		memBuf.WriteString(StyleTitle.Render("Latest Memory Usage") + "  " + StyleMuted.Render("(press [3] for sections)") + "\n")
+		barW := max(10, rightW-44)
+		shown := 0
+		for _, reg := range m.sizeReport.Regions {
+			if reg.Size == 0 || shown >= 3 {
+				continue
+			}
+			memBuf.WriteString(fmt.Sprintf("  %-10s %s %5.1f%%  %s / %s\n",
+				truncateStr(reg.Name, 10),
+				RenderGaugeBar(reg.Percent, barW),
+				reg.Percent,
+				elfimg.FormatBytes(reg.Used),
+				elfimg.FormatBytes(reg.Size),
+			))
+			shown++
+		}
+		rightParts = append(rightParts, StyleCard.Width(rightW).Render(strings.TrimRight(memBuf.String(), "\n")))
+	}
+
+	// Logs card
+	m.logView.Width = max(20, rightW-4)
+	usedH := 0
+	for _, p := range rightParts {
+		usedH += lipgloss.Height(p)
+	}
+	m.logView.Height = max(4, bodyHeight-usedH-3)
+	logCard := StyleCard.Width(rightW).Render(
+		StyleTitle.Render("Output & Diagnostics") + "\n" + m.logView.View(),
+	)
+	rightParts = append(rightParts, logCard)
+
+	rightCol := lipgloss.JoinVertical(lipgloss.Left, rightParts...)
+	return lipgloss.JoinHorizontal(lipgloss.Top, leftCol, " ", rightCol)
+}
+
+func (m *dashboardModel) renderTargetsTab(bodyHeight int) string {
+	cardW := cardInnerWidth(m.width)
+	innerW := max(54, cardW-2)
+	var b strings.Builder
+
+	title := fmt.Sprintf("Target MCU Catalog (%d matched)", len(m.filteredTargets))
+	if m.targetFilter != "" {
+		title += "  " + StyleAccent.Render("/"+m.targetFilter)
+	}
+	b.WriteString(StyleTitle.Render(title) + "  " + StyleMuted.Render("(Enter to select target, / to search)") + "\n\n")
+
+	hdr := fmt.Sprintf("   %-16s %-11s %-12s %-13s %9s %9s  %s",
+		"CPU", "SERIES", "CORE", "FPU", "FLASH", "RAM", "PACKAGE")
+	b.WriteString(StyleTableHeader.Width(innerW).Render(hdr) + "\n")
+
+	rowsAvail := max(5, bodyHeight-6)
+	start := 0
+	if m.targetCursor >= rowsAvail {
+		start = m.targetCursor - rowsAvail + 1
+	}
+	end := min(len(m.filteredTargets), start+rowsAvail)
+
+	pkgW := max(20, innerW-78)
+	for i := start; i < end; i++ {
+		t := m.targets[m.filteredTargets[i]]
+		cursor := "   "
+		cpuCell := fmt.Sprintf("%-16s", t.CPU)
+		if i == m.targetCursor {
+			cursor = StyleAccent.Render(" ▸ ")
+			cpuCell = StyleAccent.Render(cpuCell)
+		} else {
+			cpuCell = StyleTitle.Render(cpuCell)
+		}
+		flashStr := "-"
+		if t.FlashBytes > 0 {
+			flashStr = elfimg.FormatBytes(t.FlashBytes)
+		}
+		ramStr := "-"
+		if t.RAMBytes > 0 {
+			ramStr = elfimg.FormatBytes(t.RAMBytes)
+		}
+		fpuStr := t.FPU
+		if fpuStr == "" || fpuStr == "nofpu" {
+			fpuStr = "none"
+		}
+		b.WriteString(fmt.Sprintf("%s%s %-11s %-12s %-13s %9s %9s  %s\n",
+			cursor, cpuCell, t.Series, t.Core, fpuStr, flashStr, ramStr,
+			StyleSubtitle.Render(truncateStr(t.Package, pkgW)),
+		))
+	}
+
+	return StyleCard.Width(cardW).Render(strings.TrimRight(b.String(), "\n"))
+}
+
+func (m *dashboardModel) renderMemoryTab(bodyHeight int) string {
+	if m.sizeReport == nil {
+		cardW := cardInnerWidth(m.width)
+		msg := StyleSubtitle.Render("No firmware size report loaded yet.\nPress [s] or [b] to build the selected package and inspect Flash, RAM, and ELF sections.")
+		return StyleCard.Width(cardW).Render(msg)
+	}
+
+	topCard := RenderSizeReport(m.sizeReport, false, m.width)
+	if len(m.sizeReport.Sections) == 0 {
+		return topCard
+	}
+
+	cardW := cardInnerWidth(m.width)
+	innerW := max(54, cardW-2)
+	secs := make([]elfimg.SectionUsage, len(m.sizeReport.Sections))
+	copy(secs, m.sizeReport.Sections)
+	sortLabel := "size desc"
+	if m.sortByAddr {
+		sortLabel = "VMA asc"
+		sort.SliceStable(secs, func(i, j int) bool {
+			return secs[i].VMA < secs[j].VMA
+		})
+	} else {
+		sort.SliceStable(secs, func(i, j int) bool {
+			return secs[i].Size > secs[j].Size
+		})
+	}
+
+	secNameW := max(26, innerW-54)
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("%s  %s\n\n",
+		StyleTitle.Render(fmt.Sprintf("ELF Sections (%d)", len(secs))),
+		StyleMuted.Render(fmt.Sprintf("sorted by %s — press [o] to toggle sort, [↑/↓] to scroll", sortLabel)),
+	))
+	sb.WriteString(StyleTableHeader.Width(innerW).Render(fmt.Sprintf("  %-*s %-10s %-10s %11s %7s  %s", secNameW, "SECTION", "VMA", "LMA", "SIZE", "SHARE", "TYPE")) + "\n")
+
+	rowsAvail := max(4, bodyHeight-lipgloss.Height(topCard)-6)
+	start := min(m.secOffset, max(0, len(secs)-1))
+	end := min(len(secs), start+rowsAvail)
+	for i := start; i < end; i++ {
+		s := secs[i]
+		pct := 0.0
+		if m.sizeReport.Total > 0 {
+			pct = float64(s.Size) * 100.0 / float64(m.sizeReport.Total)
+		}
+		kind := "rodata"
+		switch {
+		case s.NoBits:
+			kind = "bss"
+		case s.Exec:
+			kind = "code"
+		case s.Write:
+			kind = "data"
+		}
+		sb.WriteString(fmt.Sprintf("  %-*s 0x%08X 0x%08X %9s %6.1f%%  %s\n",
+			secNameW,
+			truncateStr(s.Name, secNameW),
+			s.VMA,
+			s.LMA,
+			elfimg.FormatBytes(s.Size),
+			pct,
+			StyleSubtitle.Render(kind),
+		))
+	}
+
+	secCard := StyleCard.Width(cardW).Render(strings.TrimRight(sb.String(), "\n"))
+	return lipgloss.JoinVertical(lipgloss.Left, topCard, secCard)
+}
+
+func (m *dashboardModel) renderToolchainTab(_ int) string {
+	docCard := RenderDoctorReport("", m.doctor, m.width)
+	envCard := RenderEnvReport("", m.envVars, m.width)
+	return lipgloss.JoinVertical(lipgloss.Left, docCard, envCard)
+}
+
+func (m *dashboardModel) renderFooterBar() string {
+	if m.mode != inputNone {
+		return StyleActiveCard.Width(max(40, m.width-2)).Render(
+			m.input.View() + "  " + StyleMuted.Render("(Enter confirm • Esc cancel)"),
+		)
+	}
+
+	var keys string
+	switch m.tab {
+	case tabWorkspace:
+		keys = "[b] build • [r] flash • [s] size • [c] pick cpu • [f] float • [o] opt • [p] prog • [P] probe • [w] save yaml • [/] filter • [q] quit"
+	case tabTargets:
+		keys = "[↑/↓] navigate • [/] search • [Enter] select target • [1-4] switch tab • [q] quit"
+	case tabMemory:
+		keys = "[s] analyze selected package • [o] toggle sort • [↑/↓] scroll sections • [1-4] switch tab • [q] quit"
+	case tabToolchain:
+		keys = "[d] re-run doctor • [1-4] switch tab • [q] quit"
+	}
+	if m.running {
+		keys = "[x] cancel running job • " + keys
+	}
+
+	notice := ""
+	if m.statusLine != "" {
+		notice = StyleSubtitle.Render(m.statusLine) + "\n"
+	}
+	return notice + StyleMuted.Render(truncateStr(keys, m.width))
+}
+
+func nonEmpty(s, fallback string) string {
+	if s == "" {
+		return fallback
+	}
+	return s
+}
+
+// RunDashboard launches the full-screen interactive SiGo TUI.
+func RunDashboard(ctx context.Context, backend DashboardBackend) error {
+	m := newDashboardModel(ctx, backend)
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx))
+	m.send = p.Send
+	_, err := p.Run()
+	return err
+}

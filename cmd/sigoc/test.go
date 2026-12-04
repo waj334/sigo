@@ -26,6 +26,7 @@ import (
 	"golang.org/x/mod/modfile"
 
 	"pkg.si-go.dev/sigo/builder"
+	"pkg.si-go.dev/sigo/internal/tui"
 	"pkg.si-go.dev/sigo/programmer"
 	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
@@ -898,8 +899,25 @@ func runTestCommand(cmd *cobra.Command, args []string) error {
 			},
 		}
 
-		if err := builder.BuildPackages(context.Background(), buildOpts); err != nil {
-			return fmt.Errorf("FAIL\t%s [build failed]: %w", label, err)
+		var bErr error
+		if tuiEnabled() && !buildOpts.DebugLowering {
+			bErr = tui.RunPipeline(context.Background(), tui.PipelineConfig{
+				Action:   "TEST",
+				Target:   label,
+				CPU:      buildOpts.Cpu,
+				Float:    buildOpts.Float,
+				Opt:      buildOpts.Optimization,
+				ShowSize: buildOpts.PrintSize,
+			}, func(tCtx context.Context, sink tui.PipelineSink) error {
+				lw := attachSinkToBuildOptions(&buildOpts, sink, nil)
+				defer lw.Flush()
+				return builder.BuildPackages(tCtx, buildOpts)
+			})
+		} else {
+			bErr = builder.BuildPackages(context.Background(), buildOpts)
+		}
+		if bErr != nil {
+			return fmt.Errorf("FAIL\t%s [build failed]: %w", label, bErr)
 		}
 
 		if testOpts.compileOnly {

@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"pkg.si-go.dev/sigo/builder"
+	"pkg.si-go.dev/sigo/internal/tui"
 	"pkg.si-go.dev/sigo/internal/version"
 	"pkg.si-go.dev/sigo/programmer"
 )
@@ -86,6 +87,15 @@ var (
 				return
 			}
 
+			if tuiEnabled() {
+				pairs := make([]tui.EnvItem, 0, len(displayKeys))
+				for _, k := range displayKeys {
+					pairs = append(pairs, tui.EnvItem{Key: k, Value: env.Value(k)})
+				}
+				fmt.Println(tui.RenderEnvReport(version.Full(), pairs, tui.TerminalWidth()))
+				return
+			}
+
 			for _, k := range displayKeys {
 				fmt.Printf("%s=%q\n", k, env.Value(k))
 			}
@@ -101,8 +111,10 @@ var (
 				enc := json.NewEncoder(os.Stdout)
 				enc.SetIndent("", "  ")
 				_ = enc.Encode(checks)
+			} else if tuiEnabled() {
+				fmt.Println(tui.RenderDoctorReport(version.Full(), toDoctorItems(checks), tui.TerminalWidth()))
 			} else {
-				fmt.Printf("SiGo Doctor (%s)\n\n", version.Full())
+				fmt.Printf("Doctor (%s)\n\n", version.Full())
 				for _, c := range checks {
 					tag := fmt.Sprintf("[%s]", c.Status)
 					fmt.Printf("  %-6s %-22s %s\n", tag, c.Name+":", c.Detail)

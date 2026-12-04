@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"pkg.si-go.dev/sigo/builder"
+	"pkg.si-go.dev/sigo/internal/tui"
 	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
 
@@ -48,6 +49,11 @@ to narrow the list.`,
 				enc := json.NewEncoder(os.Stdout)
 				enc.SetIndent("", "  ")
 				_ = enc.Encode(targets)
+				return
+			}
+
+			if tuiEnabled() {
+				fmt.Println(tui.RenderTargetsTable(toTargetItems(targets), filter, tui.TerminalWidth()))
 				return
 			}
 
