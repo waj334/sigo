@@ -155,6 +155,19 @@ ifeq ($(IS_CROSS),1)
         -DLLVM_ENABLE_LIBXML2=OFF \
         -DLLVM_ENABLE_BACKTRACES=OFF
 
+    # The bundled toolchain (toolchain-build.mk) cross-builds clang and
+    # lld with these platform settings. It omits the host-tool flags above:
+    # the host LLVM tree has no clang-tblgen, so LLVM builds its own native
+    # tablegen tools for this tree.
+    _COMMON_BUNDLED_TOOLCHAIN_CROSS_CMAKE_ARGS := \
+        -DCMAKE_SYSTEM_NAME=$(CROSS_CMAKE_SYSTEM_NAME) \
+        -DCMAKE_SYSTEM_PROCESSOR=$(CROSS_CMAKE_PROCESSOR) \
+        -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER \
+        -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY \
+        -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \
+        -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY \
+        -DLLVM_HOST_TRIPLE=$(CROSS_TRIPLE)
+
     ifeq ($(TARGET_OS),windows)
         TARGET_CC  := $(WINDOWS_TOOLCHAIN_DIR)/bin/$(CROSS_TRIPLE)-clang
         TARGET_CXX := $(WINDOWS_TOOLCHAIN_DIR)/bin/$(CROSS_TRIPLE)-clang++
@@ -170,6 +183,15 @@ ifeq ($(IS_CROSS),1)
 
         LLVM_EXTRA_CMAKE_ARGS := \
             $(_COMMON_CROSS_LLVM_CMAKE_ARGS) \
+            -DCMAKE_AR=$(WINDOWS_TOOLCHAIN_DIR)/bin/llvm-ar \
+            -DCMAKE_RANLIB=$(WINDOWS_TOOLCHAIN_DIR)/bin/llvm-ranlib \
+            -DCMAKE_RC_COMPILER=$(WINDOWS_TOOLCHAIN_DIR)/bin/$(CROSS_TRIPLE)-windres \
+            -DCMAKE_FIND_ROOT_PATH="$(WINDOWS_TOOLCHAIN_DIR)/$(CROSS_TRIPLE)" \
+            -DHAVE_WINDOWS_ICU=0
+
+        BUNDLED_TOOLCHAIN_CONFIGURE_DEPS := $(_WINDOWS_TC_STAMP)
+        BUNDLED_TOOLCHAIN_CROSS_CMAKE_ARGS := \
+            $(_COMMON_BUNDLED_TOOLCHAIN_CROSS_CMAKE_ARGS) \
             -DCMAKE_AR=$(WINDOWS_TOOLCHAIN_DIR)/bin/llvm-ar \
             -DCMAKE_RANLIB=$(WINDOWS_TOOLCHAIN_DIR)/bin/llvm-ranlib \
             -DCMAKE_RC_COMPILER=$(WINDOWS_TOOLCHAIN_DIR)/bin/$(CROSS_TRIPLE)-windres \
@@ -206,6 +228,17 @@ ifeq ($(IS_CROSS),1)
 
         LLVM_EXTRA_CMAKE_ARGS := \
             $(_COMMON_CROSS_LLVM_CMAKE_ARGS) \
+            -DCMAKE_OSX_ARCHITECTURES=$(CROSS_OSX_ARCH) \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=$(MACOS_MIN_VERSION) \
+            -DCMAKE_OSX_SYSROOT="$$(cat $(_MACOS_SDK_STAMP))" \
+            -DCMAKE_AR=$(DARWIN_AR) \
+            -DCMAKE_RANLIB=$(DARWIN_RANLIB) \
+            -DDARWIN_LTO_LIBRARY= \
+            -DCMAKE_FIND_ROOT_PATH="$$(cat $(_MACOS_SDK_STAMP))"
+
+        BUNDLED_TOOLCHAIN_CONFIGURE_DEPS := $(TARGET_CC) $(TARGET_CXX)
+        BUNDLED_TOOLCHAIN_CROSS_CMAKE_ARGS := \
+            $(_COMMON_BUNDLED_TOOLCHAIN_CROSS_CMAKE_ARGS) \
             -DCMAKE_OSX_ARCHITECTURES=$(CROSS_OSX_ARCH) \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=$(MACOS_MIN_VERSION) \
             -DCMAKE_OSX_SYSROOT="$$(cat $(_MACOS_SDK_STAMP))" \

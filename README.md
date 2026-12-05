@@ -59,6 +59,19 @@ make release                # build release-bin and package dist/sigo-<ver>-<os>
 
 GoIR and sigoc are rebuilt in the same mode (Debug or Release), but LLVM is shared between them. Switching modes does not trigger an LLVM rebuild.
 
+### C toolchain used by sigoc
+
+`sigoc` drives `clang` (C sources, assembly, linker-script preprocessing), `ld.lld`, and `llvm-objcopy`. It looks for each in this order: the `CC` / `LD` / `OBJCOPY` environment variable, the directory holding `sigoc`, `$SIGOROOT/bin`, then `PATH`.
+
+Release archives bundle all three in `bin/` (with clang's builtin headers in `lib/clang/`), built from the same `llvm-project` checkout. A development build uses whatever is on `PATH` until you build the bundled ones too:
+
+```sh
+make install-toolchain      # build clang, ld.lld, llvm-objcopy (ARM only) and symlink them into ./bin/
+make clean-toolchain        # remove the symlinks and build/toolchain/
+```
+
+`make toolchain` builds them without touching `./bin/`. They live in their own tree (`build/toolchain/<os>-<arch>/`); the LLVM/MLIR build that `sigoc` links against is unchanged.
+
 ### 3. Verify
 
 ```sh
@@ -136,7 +149,7 @@ This skips `install-llvm` entirely. Run `make env` first to confirm what got res
 
 ## Cross-compiling releases (Windows & macOS)
 
-SiGo can cross-compile release archives (`sigoc`, `tbdef-gen`, and `tablegen-csp` bundled with the prebuilt ARM Cortex-M `sysroots/`) from Linux for **Windows** (`windows/amd64`, `windows/arm64`) and **macOS** (`darwin/arm64`, `darwin/amd64`) using Clang:
+SiGo can cross-compile release archives (`sigoc`, `tbdef-gen`, `tablegen-csp`, and the bundled `clang`, `ld.lld`, and `llvm-objcopy`, together with the prebuilt ARM Cortex-M `sysroots/`) from Linux for **Windows** (`windows/amd64`, `windows/arm64`) and **macOS** (`darwin/arm64`, `darwin/amd64`) using Clang:
 
 - **Windows (`windows-amd64`, `windows-arm64`)**: Automatically downloads a prebuilt [`llvm-mingw`](https://github.com/mstorsjo/llvm-mingw) (Clang + `lld` + UCRT + `libc++`) toolchain into `build/toolchains/` on first use (override with `WINDOWS_TOOLCHAIN_DIR=/path/to/llvm-mingw`), statically linking `libc++`, `libunwind`, and `winpthreads` so the resulting `.exe` binaries have no external runtime DLL dependencies:
   ```sh

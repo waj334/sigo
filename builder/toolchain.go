@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -21,50 +22,70 @@ func FindToolchain(env Env) (Toolchain, error) {
 }
 
 func findToolchain(env Env) (Toolchain, error) {
-	cc := env.Value("CC")
-	if len(cc) == 0 {
-		var err error
-		if cc, err = findVersionedExecutable("clang", "-"); err != nil {
-			// Fallback to GCC.
-			cc, err = findVersionedExecutable("gcc", "-")
-		}
+	bundled := bundledToolDirs(env)
 
-		if err != nil {
-			return Toolchain{}, err
-		}
+	cc, err := findTool(env, "CC", bundled, "clang", "gcc")
+	if err != nil {
+		return Toolchain{}, err
 	}
-
-	ld := env.Value("LD")
-	if len(ld) == 0 {
-		var err error
-		if ld, err = findVersionedExecutable("ld.lld", "-"); err != nil {
-			// Fallback to LD.
-			ld, err = findVersionedExecutable("ld", "-")
-		}
-
-		if err != nil {
-			return Toolchain{}, err
-		}
+	ld, err := findTool(env, "LD", bundled, "ld.lld", "ld")
+	if err != nil {
+		return Toolchain{}, err
 	}
-
-	objcopy := env.Value("OBJCOPY")
-	if len(objcopy) == 0 {
-		var err error
-		if objcopy, err = findVersionedExecutable("llvm-objcopy", "-"); err != nil {
-			// Fallback to objcopy.
-			objcopy, err = findVersionedExecutable("objcopy", "-")
-		}
-
-		if err != nil {
-			return Toolchain{}, err
-		}
+	objcopy, err := findTool(env, "OBJCOPY", bundled, "llvm-objcopy", "objcopy")
+	if err != nil {
+		return Toolchain{}, err
 	}
-
 	return Toolchain{
 		CC:      cc,
 		LD:      ld,
 		ObjCopy: objcopy,
 	}, nil
+}
+
+// findTool resolves one tool: the environment variable envVar when set, else
+// the preferred tool shipped with a SiGo release (in one of bundled), else the
+// newest versioned preferred tool on PATH, else fallback on PATH.
+func findTool(env Env, envVar string, bundled []string, preferred, fallback string) (string, error) {
+	if v := env.Value(envVar); v != "" {
+		return v, nil
+	}
+	for _, dir := range bundled {
+		p := filepath.Join(dir, preferred+exeSuffix())
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return p, nil
+		}
+	}
+	if p, err := findVersionedExecutable(preferred, "-"); err == nil {
+		return p, nil
+	}
+	return findVersionedExecutable(fallback, "-")
+}
+
+// bundledToolDirs returns where a SiGo release ships clang, ld.lld and
+// llvm-objcopy: the directory holding the running sigoc, then $SIGOROOT/bin.
+// Development builds ship none, so their lookup falls through to PATH.
+func bundledToolDirs(env Env) []string {
+	var dirs []string
+	if exe, err := os.Executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		dirs = append(dirs, filepath.Dir(exe))
+	}
+	if root := env.Value("SIGOROOT"); root != "" {
+		if d := filepath.Join(root, "bin"); len(dirs) == 0 || d != dirs[0] {
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
+}
+
+func exeSuffix() string {
+	if runtime.GOOS == "windows" {
+		return ".exe"
+	}
+	return ""
 }
 
 func findVersionedExecutable(cmd string, sep string) (string, error) {

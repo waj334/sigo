@@ -210,6 +210,7 @@ CMAKE_LLVM_COMPONENTS := $(subst $(space),;,$(strip $(LLVM_BUILD_COMPONENTS)))
 # ----------------------------------------------------------------------------
 include $(ROOT_DIR)/llvm-build.mk
 include $(ROOT_DIR)/goir-build.mk
+include $(ROOT_DIR)/toolchain-build.mk
 
 ifeq ($(IS_CROSS),1)
     _LLVM_READY_SENTINEL := $(and $(wildcard $(HOST_LLVM_CONFIG)),$(wildcard $(LLVM_INSTALL_DIR)/lib/cmake/mlir/MLIRConfig.cmake))
@@ -393,7 +394,9 @@ clean-sigo:
 # Release build & distribution packaging
 #
 #   make release-bin                          # build optimized, stripped bin/{sigoc,tbdef-gen,tablegen-csp}
-#   make release                              # build release-bin + package dist/ archive + .sha256
+#   make toolchain                            # build the bundled clang, ld.lld, llvm-objcopy (toolchain-build.mk)
+#   make install-toolchain                    # ... and symlink them into bin/ for development builds
+#   make release                              # build release-bin + toolchain + package dist/ archive + .sha256
 #   make release-windows                      # cross-build windows-amd64 + windows-arm64 (.zip)
 #   make release-darwin                       # cross-build darwin-arm64 + darwin-amd64 (.tar.gz)
 #   make release-all                          # build host + Windows + macOS release archives
@@ -426,7 +429,7 @@ release-bin: install-llvm
 	+$(MAKE) TARGET="$(TARGET)" SIGO_BUILD_RELEASE=1 sigo tbdef-gen tablegen-csp
 endif
 
-stage-release: release-bin
+stage-release: release-bin toolchain
 	@echo "---- Staging release $(RELEASE_NAME) ----"
 	@rm -rf "$(RELEASE_STAGE_DIR)"
 	@mkdir -p "$(RELEASE_STAGE_DIR)/bin"
@@ -440,6 +443,7 @@ stage-release: release-bin
 	@mkdir -p "$(RELEASE_STAGE_DIR)/sysroots"
 	@tar -C "$(SYSROOT_OUT)" -h --exclude='clang-resource-dir' -cf - . \
 		| tar -C "$(RELEASE_STAGE_DIR)/sysroots" -xf -
+	$(call stage-toolchain,$(RELEASE_STAGE_DIR))
 
 release: stage-release
 	@echo "---- Packaging $(RELEASE_ARCHIVE) ----"
