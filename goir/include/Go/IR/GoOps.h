@@ -118,6 +118,28 @@ mlir::SmallVector<mlir::Type> binOpResolveTypes(OpT* op, const size_t count)
 }
 
 template<typename OpT>
+mlir::SmallVector<mlir::Type> shiftOpResolveTypes(OpT* op, const bool operands)
+{
+  const auto lhsType = op->getLhs().getType();
+  const auto rhsType = op->getRhs().getType();
+  const auto resultType = op->getResult().getType();
+
+  mlir::Type valueType = lhsType;
+  if (mlir::isa<mlir::go::UntypedType>(valueType))
+  {
+    valueType = !mlir::isa<mlir::go::UntypedType>(resultType)
+                  ? resultType
+                  : mlir::cast<mlir::go::UntypedType>(lhsType).getDefaultType();
+  }
+  if (!operands)
+  {
+    return { valueType };
+  }
+  const mlir::Type countType = mlir::isa<mlir::go::UntypedType>(rhsType) ? valueType : rhsType;
+  return { valueType, countType };
+}
+
+template<typename OpT>
 mlir::SmallVector<mlir::Type> cmpOpResolveTypes(OpT* op)
 {
   auto lhsType = op->getLhs().getType();

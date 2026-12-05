@@ -6,6 +6,7 @@
 #include <mlir/Dialect/LLVMIR/LLVMDialect.h>
 #include <mlir/IR/IRMapping.h>
 #include <mlir/IR/Iterators.h>
+#include <mlir/Interfaces/DataLayoutInterfaces.h>
 
 #include "Go/IR/GoOps.h"
 #include "Go/Transforms/Passes.h"
@@ -204,9 +205,10 @@ struct ValueNormalizationPass : public BaseT
         assert(op->getNumOperands() == resolvedOperandsTypes.size());
 #endif
 
-        for (const auto [operand, expectedType] :
-             llvm::zip(op->getOperands(), resolvedOperandsTypes))
+        for (unsigned operandIndex = 0; operandIndex < op->getNumOperands(); ++operandIndex)
         {
+          const mlir::Value operand = op->getOperand(operandIndex);
+          const mlir::Type expectedType = resolvedOperandsTypes[operandIndex];
           const auto actualType = operand.getType();
 
           if (!mlir::isa<mlir::go::UntypedType>(actualType) || actualType == expectedType)
@@ -230,6 +232,36 @@ struct ValueNormalizationPass : public BaseT
 
           // Determine the index of the result that must be replaced.
           const unsigned resultIndex = llvm::cast<OpResult>(operand).getResultNumber();
+
+          // Untyped integer arithmetic reaching here was not folded by the
+          // front end (it depends on target layout, e.g. unsafe.Sizeof), and
+          // Go evaluates it exactly. Resolving the whole tree to a narrow
+          // type would overflow intermediates such as `1 << 32` on 32-bit
+          // targets, so compute it in 64 bits and truncate once at the use.
+          if (operand.hasOneUse() && isUntypedIntArithmetic(definingOp))
+          {
+            if (const auto narrowT = mlir::dyn_cast<mlir::go::IntegerType>(expectedType);
+                narrowT &&
+                mlir::DataLayout::closest(op).getTypeSizeInBits(narrowT).getFixedValue() < 64)
+            {
+              const auto wideT = mlir::go::IntegerType::get(
+                &this->getContext(), mlir::go::IntegerType::Signed, 64);
+              const auto wideOp =
+                this->rewriteOp(rewriter, definingOp, resultIndex, wideT, erasureSet, erasures);
+              if (failed(wideOp))
+              {
+                definingOp->emitOpError("failed to rewrite the operation");
+                this->signalPassFailure();
+                return;
+              }
+              rewriter.setInsertionPoint(op);
+              auto truncOp = mlir::go::IntTruncateOp::create(
+                rewriter, op->getLoc(), narrowT, (*wideOp)->getResult(resultIndex));
+              op->setOperand(operandIndex, truncOp.getResult());
+              continue;
+            }
+          }
+
           const auto result =
             this->rewriteOp(rewriter, definingOp, resultIndex, expectedType, erasureSet, erasures);
           if (failed(result))
@@ -256,6 +288,33 @@ struct ValueNormalizationPass : public BaseT
         return;
       }
     }
+  }
+
+  /// Reports whether op is integer arithmetic producing an untyped integer.
+  static bool isUntypedIntArithmetic(mlir::Operation* op)
+  {
+    if (op->getNumResults() != 1)
+      return false;
+    const auto untypedT = mlir::dyn_cast<mlir::go::UntypedType>(op->getResult(0).getType());
+    if (!untypedT || untypedT.getBasicKind().getValue() != mlir::go::UntypedBasicKind::Integer)
+      return false;
+    return mlir::isa<
+      mlir::go::AddIOp,
+      mlir::go::SubIOp,
+      mlir::go::MulIOp,
+      mlir::go::DivSIOp,
+      mlir::go::DivUIOp,
+      mlir::go::RemSIOp,
+      mlir::go::RemUIOp,
+      mlir::go::ShlOp,
+      mlir::go::ShrSIOp,
+      mlir::go::ShrUIOp,
+      mlir::go::AndOp,
+      mlir::go::OrOp,
+      mlir::go::XorOp,
+      mlir::go::AndNotOp,
+      mlir::go::NegIOp,
+      mlir::go::ComplementOp>(op);
   }
 
   mlir::FailureOr<mlir::Operation*> rewriteOp(

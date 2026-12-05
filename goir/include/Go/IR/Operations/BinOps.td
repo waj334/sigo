@@ -35,6 +35,22 @@ class Go_IntBinOp<string mnemonic, list<Trait> traits = []> :
         Arguments<(ins Go_Integer:$lhs, Go_Integer:$rhs)>,
         Results<(outs Go_Integer:$result)>;
 
+// Shifts resolve their untyped operands differently from other binary
+// operations: the shifted value takes the result type and the count keeps its
+// own type (Go spec, "Operators": the count does not affect the result type).
+class Go_IntShiftOp<string mnemonic, list<Trait> traits = []> :
+        Go_IntBinOp<mnemonic, traits> {
+    let extraClassDefinition = [{
+        ::mlir::SmallVector<::mlir::Type> $cppClass::resolveOperandTypes() {
+            return shiftOpResolveTypes(this, true);
+        }
+
+        ::mlir::SmallVector<::mlir::Type> $cppClass::resolveResultTypes() {
+            return shiftOpResolveTypes(this, false);
+        }
+    }];
+}
+
 class Go_FloatBinOp<string mnemonic, list<Trait> traits = []> :
         Go_BinOp<mnemonic, traits #
                 [Pure]>,
@@ -498,7 +514,7 @@ def RemUIOp : Go_IntBinOp<"remui", [HasCompatibleOperandsAndResultTypes]> {
 // shl
 //===----------------------------------------------------------------------===//
 
-def ShlOp : Go_IntBinOp<"shl", []> {
+def ShlOp : Go_IntShiftOp<"shl", []> {
     let summary = "Shifts an integer value to the left by a variable amount.";
     let description = [{
         The `go.shl` operation shifts an integer value by a variable amount. The
@@ -517,7 +533,7 @@ def ShlOp : Go_IntBinOp<"shl", []> {
 // shru
 //===----------------------------------------------------------------------===//
 
-def ShrUIOp : Go_IntBinOp<"shrui", []> {
+def ShrUIOp : Go_IntShiftOp<"shrui", []> {
     let summary = "Shifts an integer value to the right by a variable amount.";
     let description = [{
         The `go.shl` operation shifts an integer value by a variable amount. The
@@ -537,7 +553,7 @@ def ShrUIOp : Go_IntBinOp<"shrui", []> {
 // shrsi
 //===----------------------------------------------------------------------===//
 
-def ShrSIOp : Go_IntBinOp<"shrsi", []> {
+def ShrSIOp : Go_IntShiftOp<"shrsi", []> {
     let summary = "Shifts an integer value to the right by a variable amount.";
     let description = [{
         The `go.shl` operation shifts an integer value by a variable amount. The
