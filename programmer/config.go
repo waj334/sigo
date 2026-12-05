@@ -54,6 +54,18 @@ type CoreTargetYAMLConfig struct {
 	Flash         FlashYAMLConfig `yaml:"flash,omitempty"`
 }
 
+// CombinedOutput returns the resolved path of the combined image for a
+// multi-core config: the top-level 'output:', into which a build of all cores
+// merges the per-core images (see elfimg.CombineELF). It returns "" when there
+// is none to write: single-core configs, configs with one core, or no
+// top-level output.
+func (c *TargetConfigFile) CombinedOutput() string {
+	if c == nil || len(c.Cores) < 2 || c.Output == "" {
+		return ""
+	}
+	return c.ResolveOutputPath(c.Output)
+}
+
 // IsMultiCore reports whether c declares multiple per-core firmware targets.
 func (c *TargetConfigFile) IsMultiCore() bool {
 	return c != nil && len(c.Cores) > 0
@@ -336,6 +348,53 @@ func (c *TargetConfigFile) ResolveOutputPath(relOrAbs string) string {
 		return filepath.Join(c.BaseDir, fromSlash)
 	}
 	return relOrAbs
+}
+
+// CoreFor returns the settings for building the package in pkgDir (an
+// absolute directory) for cpu, with the core's tags, stack size, output and
+// flash settings merged over the top-level ones as ExpandCores does.
+//
+// For a single-core config it returns c. For a multi-core config it picks, in
+// order: the core whose package is pkgDir and whose CPU is cpu; the only core
+// whose package is pkgDir; the only core whose CPU (or name) is cpu. If none
+// match it returns c, whose top-level settings then apply.
+func (c *TargetConfigFile) CoreFor(pkgDir, cpu string) *TargetConfigFile {
+	if c == nil || len(c.Cores) == 0 {
+		return c
+	}
+	cores, err := c.ExpandCores("")
+	if err != nil {
+		return c
+	}
+	cpu = strings.TrimSpace(cpu)
+	pkgDir = filepath.Clean(pkgDir)
+
+	var byPkg, byCPU []*TargetConfigFile
+	for _, core := range cores {
+		pkgMatch := pkgDir != "." && core.Package != "" &&
+			filepath.Clean(core.ResolvePackagePath(core.Package)) == pkgDir
+		cpuMatch := cpu != "" && (strings.EqualFold(core.CPU, cpu) || strings.EqualFold(core.Name, cpu))
+		if pkgMatch && cpuMatch {
+			return core
+		}
+		if pkgMatch {
+			byPkg = append(byPkg, core)
+		}
+		if cpuMatch {
+			byCPU = append(byCPU, core)
+		}
+	}
+	if len(byPkg) == 1 {
+		return byPkg[0]
+	}
+	if len(byCPU) == 1 {
+		return byCPU[0]
+	}
+	// No single core matches. The top-level output names the combined image,
+	// so don't let a build that is not one of the cores overwrite it.
+	unmatched := *c
+	unmatched.Output = ""
+	return &unmatched
 }
 
 // ResolvePackagePath resolves a Go package path specified via 'package:' in YAML.

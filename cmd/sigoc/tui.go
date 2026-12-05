@@ -231,92 +231,358 @@ func runInteractiveTUI(startDir string) error {
 			if paramsCopy.Output == "" {
 				paramsCopy.Output = filepath.Join(workDir, "firmware.elf")
 			}
-			opts, elfOut, bErr := buildOptionsFromDashboardParams(paramsCopy, env)
-			if bErr != nil {
-				return nil, "", bErr
-			}
-
-			effectiveProg := strings.ToLower(strings.TrimSpace(params.Programmer))
-			if (params.Package.Config == nil || params.Package.Config.TextOffset == nil) &&
-				(effectiveProg == "bossac" || effectiveProg == "uf2") &&
-				!hasCustomTargetLinkerScript(opts.Packages, opts.Cpu) {
-				if defOff := defaultBootloaderTextOffset(opts.Cpu); defOff != "" {
-					opts.LinkerDefines["TEXT_OFFSET"] = defOff
-				}
-			}
-
-			var report *elfimg.SizeReport
-			lw := attachSinkToBuildOptions(&opts, sink, &report)
-			defer lw.Flush()
-
-			if err := builder.BuildPackages(ctx, opts); err != nil {
+			report, elfOut, err := buildDashboardFlashImage(ctx, paramsCopy, sink, env)
+			if err != nil {
 				return report, "", err
 			}
-
-			flashStart := time.Now()
-			sink.Stage(tui.StageUpdate{
-				Name:   "Programming device",
-				Status: "started",
-				Detail: effectiveProg,
-			})
-
-			imgFormat, fErr := elfimg.DetectFormat(elfOut)
-			if fErr != nil {
-				sink.Stage(tui.StageUpdate{Name: "Programming device", Status: "failed", Duration: time.Since(flashStart)})
-				return report, "", fErr
-			}
-			var targetMeta *elfimg.TargetMetadata
-			if imgFormat == elfimg.FormatELF {
-				targetMeta, _ = elfimg.ReadTargetMetadata(elfOut)
-			}
-
-			cfg := params.Package.Config
-			req := &programmer.Request{
-				Programmer: params.Programmer,
-				Probe:      params.Probe,
-				Image: programmer.Image{
-					Path:   elfOut,
-					Format: imgFormat,
-				},
-				Target:  targetMeta,
-				Verify:  true,
-				Reset:   true,
-				WorkDir: workDir,
-				Env:     env,
-				Stdout:  lw,
-				Stderr:  lw,
-			}
-			if cfg != nil {
-				applyYAMLFlashConfig(cfg, req)
-				if params.Programmer != "" {
-					req.Programmer = params.Programmer
-				}
-				if params.Probe != "" {
-					req.Probe = params.Probe
-				}
-			}
-
-			plan, pErr := programmer.PrepareAndProgram(ctx, req)
-			lw.Flush()
-			if pErr != nil {
-				sink.Stage(tui.StageUpdate{Name: "Programming device", Status: "failed", Duration: time.Since(flashStart)})
-				return report, "", pErr
-			}
-			sink.Stage(tui.StageUpdate{
-				Name:     "Programming device",
-				Status:   "done",
-				Duration: time.Since(flashStart),
-				Detail:   plan.Driver,
-			})
-			return report, plan.Driver, nil
+			driver, err := programDashboardImage(ctx, params, sink, env, workDir, elfOut, true)
+			return report, driver, err
 		},
+	}
+
+	// With a multi-core target.yaml, build every core in order when the
+	// dashboard asks for all cores, like `sigoc build` / `sigoc flash` without
+	// --core. Flashing programs nothing until every core has built.
+	buildOne, flashOne := backend.Build, backend.Flash
+	backend.Build = func(ctx context.Context, params tui.BuildRequestParams, sink tui.PipelineSink) (*elfimg.SizeReport, string, error) {
+		if params.AllCores {
+			report, artifacts, err := forEachDashboardCore(ctx, params, sink, buildOne)
+			if err != nil {
+				return report, artifacts, err
+			}
+			combined, err := combineDashboardCores(params, sink)
+			if combined != "" {
+				artifacts += ", " + combined
+			}
+			return report, artifacts, err
+		}
+		return buildOne(ctx, params, sink)
+	}
+	backend.Flash = func(ctx context.Context, params tui.BuildRequestParams, sink tui.PipelineSink) (*elfimg.SizeReport, string, error) {
+		if params.AllCores {
+			return flashAllDashboardCores(ctx, params, sink)
+		}
+		return flashOne(ctx, params, sink)
 	}
 
 	return tui.RunDashboard(context.Background(), backend)
 }
 
-func buildOptionsFromDashboardParams(params tui.BuildRequestParams, env builder.Env) (builder.BuildOptions, string, error) {
+type dashboardJob func(context.Context, tui.BuildRequestParams, tui.PipelineSink) (*elfimg.SizeReport, string, error)
+
+// forEachDashboardCore runs job once per core of the selected package's
+// multi-core target.yaml, in the order the cores are listed, stopping at the
+// first failure. Each run gets the core's package, CPU and float; Output is
+// cleared so the core's own output path applies. It returns the last core's
+// size report and the artifacts of all cores.
+func forEachDashboardCore(ctx context.Context, params tui.BuildRequestParams, sink tui.PipelineSink, job dashboardJob) (*elfimg.SizeReport, string, error) {
+	cores, err := params.Package.Config.ExpandCores("")
+	if err != nil {
+		return nil, "", err
+	}
+	if len(cores) == 0 {
+		return nil, "", fmt.Errorf("target.yaml for %s has no cores", params.Package.Label)
+	}
+
+	var (
+		report    *elfimg.SizeReport
+		artifacts []string
+	)
+	for _, core := range cores {
+		if err := ctx.Err(); err != nil {
+			return report, strings.Join(artifacts, ", "), err
+		}
+		p, err := dashboardCoreParams(params, core)
+		if err != nil {
+			return report, strings.Join(artifacts, ", "), err
+		}
+
+		rep, artifact, err := job(ctx, p, &coreSink{inner: sink, prefix: "[" + core.Name + "] "})
+		if rep != nil {
+			report = rep
+		}
+		if artifact != "" {
+			artifacts = append(artifacts, artifact)
+		}
+		if err != nil {
+			return report, strings.Join(artifacts, ", "), fmt.Errorf("core %s: %w", core.Name, err)
+		}
+	}
+	return report, strings.Join(artifacts, ", "), nil
+}
+
+// combinedDashboardOutput returns where a build of all cores writes the
+// combined image, as 'sigoc build' does: the dashboard's output path when one
+// is set, else the target.yaml's top-level 'output:'. It returns "" when
+// there is no combined image.
+func combinedDashboardOutput(params tui.BuildRequestParams) string {
 	cfg := params.Package.Config
+	if params.Output != "" && len(cfg.Cores) > 1 {
+		return params.Output
+	}
+	return cfg.CombinedOutput()
+}
+
+// combineDashboardCores merges the images of a build of all cores into the
+// combined image (see combinedDashboardOutput). It returns the path written,
+// or "" when there is no combined image to write.
+func combineDashboardCores(params tui.BuildRequestParams, sink tui.PipelineSink) (string, error) {
+	out := combinedDashboardOutput(params)
+	if out == "" {
+		return "", nil
+	}
+	cores, err := params.Package.Config.ExpandCores("")
+	if err != nil {
+		return "", err
+	}
+	inputs := make([]elfimg.CombineInput, len(cores))
+	for i, core := range cores {
+		inputs[i] = elfimg.CombineInput{Name: core.Name, Path: core.ResolveOutputPath(core.Output)}
+	}
+	return out, combineDashboardImages(out, inputs, sink)
+}
+
+// combineDashboardImages writes the combined image out from inputs,
+// reporting it as a pipeline stage.
+func combineDashboardImages(out string, inputs []elfimg.CombineInput, sink tui.PipelineSink) error {
+	const stage = "Combining images"
+	start := time.Now()
+	sink.Stage(tui.StageUpdate{Name: stage, Status: "started"})
+	if err := elfimg.CombineELF(out, inputs); err != nil {
+		sink.Stage(tui.StageUpdate{Name: stage, Status: "failed", Duration: time.Since(start)})
+		return err
+	}
+	sink.Stage(tui.StageUpdate{Name: stage, Status: "done", Duration: time.Since(start), Detail: filepath.Base(out)})
+	return nil
+}
+
+// dashboardCoreParams returns the dashboard parameters for building one core
+// of a multi-core target.yaml: the core's package, CPU and float, with Output
+// cleared so the core's own output path applies.
+func dashboardCoreParams(params tui.BuildRequestParams, core *programmer.TargetConfigFile) (tui.BuildRequestParams, error) {
+	pkg, err := dashboardCorePackage(params.Package, core)
+	if err != nil {
+		return params, err
+	}
+	p := params
+	p.AllCores = false
+	p.Package = pkg
+	p.CPU = core.CPU
+	if core.Float != "" {
+		p.Float = core.Float
+	}
+	p.Output = ""
+	return p, nil
+}
+
+// buildDashboardFlashImage builds the image that flashing params programs and
+// returns its path. It applies the default bootloader TEXT_OFFSET for
+// programmers that need one.
+func buildDashboardFlashImage(ctx context.Context, params tui.BuildRequestParams, sink tui.PipelineSink, env builder.Env) (*elfimg.SizeReport, string, error) {
+	opts, elfOut, err := buildOptionsFromDashboardParams(params, env)
+	if err != nil {
+		return nil, "", err
+	}
+	effectiveProg := strings.ToLower(strings.TrimSpace(params.Programmer))
+	if cfg := dashboardConfig(params); (cfg == nil || cfg.TextOffset == nil) &&
+		(effectiveProg == "bossac" || effectiveProg == "uf2") &&
+		!hasCustomTargetLinkerScript(opts.Packages, opts.Cpu) {
+		if defOff := defaultBootloaderTextOffset(opts.Cpu); defOff != "" {
+			opts.LinkerDefines["TEXT_OFFSET"] = defOff
+		}
+	}
+
+	var report *elfimg.SizeReport
+	lw := attachSinkToBuildOptions(&opts, sink, &report)
+	defer lw.Flush()
+	if err := builder.BuildPackages(ctx, opts); err != nil {
+		return report, "", err
+	}
+	return report, elfOut, nil
+}
+
+// programDashboardImage programs the image at imagePath with the flash
+// settings for params (the dashboard's choices over its target.yaml) and
+// returns the programmer driver used. reset false leaves the target halted
+// instead of applying the configured reset, for every image but the last of
+// a multi-core flash.
+func programDashboardImage(ctx context.Context, params tui.BuildRequestParams, sink tui.PipelineSink, env builder.Env, workDir, imagePath string, reset bool) (string, error) {
+	const stage = "Programming device"
+	effectiveProg := strings.ToLower(strings.TrimSpace(params.Programmer))
+	start := time.Now()
+	sink.Stage(tui.StageUpdate{Name: stage, Status: "started", Detail: effectiveProg})
+	fail := func(err error) (string, error) {
+		sink.Stage(tui.StageUpdate{Name: stage, Status: "failed", Duration: time.Since(start)})
+		return "", err
+	}
+
+	imgFormat, err := elfimg.DetectFormat(imagePath)
+	if err != nil {
+		return fail(err)
+	}
+	var targetMeta *elfimg.TargetMetadata
+	if imgFormat == elfimg.FormatELF {
+		targetMeta, _ = elfimg.ReadTargetMetadata(imagePath)
+	}
+
+	lw := tui.NewLogWriter(sink)
+	defer lw.Flush()
+	req := &programmer.Request{
+		Programmer: params.Programmer,
+		Probe:      params.Probe,
+		Image:      programmer.Image{Path: imagePath, Format: imgFormat},
+		Target:     targetMeta,
+		Verify:     true,
+		Reset:      true,
+		WorkDir:    workDir,
+		Env:        env,
+		Stdout:     lw,
+		Stderr:     lw,
+	}
+	if cfg := dashboardConfig(params); cfg != nil {
+		applyYAMLFlashConfig(cfg, req)
+		if params.Programmer != "" {
+			req.Programmer = params.Programmer
+		}
+		if params.Probe != "" {
+			req.Probe = params.Probe
+		}
+	}
+	if !reset {
+		req.Reset = false
+	}
+
+	plan, err := programmer.PrepareAndProgram(ctx, req)
+	lw.Flush()
+	if err != nil {
+		return fail(err)
+	}
+	sink.Stage(tui.StageUpdate{Name: stage, Status: "done", Duration: time.Since(start), Detail: plan.Driver})
+	return plan.Driver, nil
+}
+
+// flashAllDashboardCores builds every core of the selected package's
+// multi-core target.yaml and only then programs the device, so a build
+// failure in any core leaves the flash untouched. With a combined output it
+// merges the images and programs that one file; otherwise it programs the
+// secondary cores' images without reset and the primary core's (the first
+// listed) last, with reset.
+func flashAllDashboardCores(ctx context.Context, params tui.BuildRequestParams, sink tui.PipelineSink) (*elfimg.SizeReport, string, error) {
+	cores, err := params.Package.Config.ExpandCores("")
+	if err != nil {
+		return nil, "", err
+	}
+	if len(cores) == 0 {
+		return nil, "", fmt.Errorf("target.yaml for %s has no cores", params.Package.Label)
+	}
+	env, err := builder.Environment()
+	if err != nil {
+		return nil, "", err
+	}
+	workDir, err := os.MkdirTemp("", "sigo-tui-flash-*")
+	if err != nil {
+		return nil, "", err
+	}
+	defer os.RemoveAll(workDir)
+
+	var (
+		report     *elfimg.SizeReport
+		coreParams = make([]tui.BuildRequestParams, len(cores))
+		inputs     = make([]elfimg.CombineInput, len(cores))
+	)
+	for i, core := range cores {
+		if err := ctx.Err(); err != nil {
+			return report, "", err
+		}
+		p, err := dashboardCoreParams(params, core)
+		if err != nil {
+			return report, "", err
+		}
+		rep, img, err := buildDashboardFlashImage(ctx, p, &coreSink{inner: sink, prefix: "[" + core.Name + "] "}, env)
+		if rep != nil {
+			report = rep
+		}
+		if err != nil {
+			return report, "", fmt.Errorf("core %s: %w", core.Name, err)
+		}
+		coreParams[i] = p
+		inputs[i] = elfimg.CombineInput{Name: core.Name, Path: img}
+	}
+
+	if out := combinedDashboardOutput(params); out != "" && len(cores) > 1 {
+		if err := combineDashboardImages(out, inputs, sink); err != nil {
+			return report, "", err
+		}
+		driver, err := programDashboardImage(ctx, coreParams[0], sink, env, workDir, out, true)
+		return report, driver, err
+	}
+
+	var driver string
+	for i := len(cores) - 1; i >= 0; i-- {
+		coreWork := filepath.Join(workDir, cores[i].Name)
+		if err := os.MkdirAll(coreWork, 0o755); err != nil {
+			return report, driver, err
+		}
+		d, err := programDashboardImage(ctx, coreParams[i], &coreSink{inner: sink, prefix: "[" + cores[i].Name + "] "},
+			env, coreWork, inputs[i].Path, i == 0)
+		if err != nil {
+			return report, driver, fmt.Errorf("core %s: %w", cores[i].Name, err)
+		}
+		driver = d
+	}
+	return report, driver, nil
+}
+
+// dashboardCorePackage returns the package the core builds ('package:' in
+// its target.yaml entry), as a dashboard package item in pkg's module. The
+// item keeps the full target.yaml, so dashboardConfig picks this core again.
+func dashboardCorePackage(pkg tui.PackageItem, core *programmer.TargetConfigFile) (tui.PackageItem, error) {
+	if core.Package == "" {
+		return pkg, nil
+	}
+	dir := filepath.Clean(core.ResolvePackagePath(core.Package))
+	rel, err := filepath.Rel(pkg.ModuleRoot, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return pkg, fmt.Errorf("core %s: package %s is outside module %s", core.Name, core.Package, pkg.ModuleRoot)
+	}
+	out := pkg
+	out.Dir = dir
+	if rel == "." {
+		out.RelPkg = "."
+	} else {
+		out.RelPkg = "./" + filepath.ToSlash(rel)
+	}
+	if label, lErr := filepath.Rel(filepath.Dir(pkg.Dir), dir); lErr == nil {
+		out.Label = filepath.ToSlash(label)
+	}
+	return out, nil
+}
+
+// coreSink prefixes stage names and log lines with the core's name. The
+// dashboard merges stage updates by name, so without the prefix the second
+// core's stages would overwrite the first core's.
+type coreSink struct {
+	inner  tui.PipelineSink
+	prefix string
+}
+
+func (s *coreSink) Stage(u tui.StageUpdate) {
+	u.Name = s.prefix + u.Name
+	s.inner.Stage(u)
+}
+
+func (s *coreSink) LogLine(line string) { s.inner.LogLine(s.prefix + line) }
+
+// dashboardConfig returns the target.yaml settings for the package and CPU
+// selected in the dashboard. For a multi-core target.yaml that is the matching
+// core's entry merged over the top level, so its tags, stack size, output and
+// flash settings apply, as they do for `sigoc build --core`.
+func dashboardConfig(params tui.BuildRequestParams) *programmer.TargetConfigFile {
+	return params.Package.Config.CoreFor(params.Package.Dir, params.CPU)
+}
+
+func buildOptionsFromDashboardParams(params tui.BuildRequestParams, env builder.Env) (builder.BuildOptions, string, error) {
+	cfg := dashboardConfig(params)
 	outPath := params.Output
 	if outPath == "" {
 		if cfg != nil && cfg.Output != "" {

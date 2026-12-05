@@ -14,6 +14,7 @@ import (
 	"pkg.si-go.dev/sigo/builder"
 	"pkg.si-go.dev/sigo/internal/tui"
 	"pkg.si-go.dev/sigo/programmer"
+	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
 
 type buildFlagValues struct {
@@ -70,12 +71,28 @@ var (
 					fmt.Fprintf(os.Stderr, "Configuration error: %v\n", cErr)
 					os.Exit(1)
 				}
+				// Building every core also writes the combined image: -o when
+				// given (each core keeps its own output), else the top-level
+				// 'output:'.
+				combinedOut := ""
+				if buildOpts.coreName == "" && len(cores) > 1 {
+					if cmd.Flags().Changed("output") {
+						combinedOut = buildOpts.output
+					} else {
+						combinedOut = cfg.CombinedOutput()
+					}
+				}
+				combineInputs := make([]elfimg.CombineInput, 0, len(cores))
 				for _, coreCfg := range cores {
 					coreBuildOpts, bErr := resolveBuildOptions(cmd, &buildOpts, pkgArgs, coreCfg, env)
 					if bErr != nil {
 						fmt.Fprintln(os.Stderr, bErr)
 						os.Exit(1)
 					}
+					if combinedOut != "" && cmd.Flags().Changed("output") {
+						coreBuildOpts.Output = coreCfg.ResolveOutputPath(coreCfg.Output)
+					}
+					combineInputs = append(combineInputs, elfimg.CombineInput{Name: coreCfg.Name, Path: coreBuildOpts.Output})
 					if tuiEnabled() && !coreBuildOpts.DebugLowering {
 						err = tui.RunPipeline(context.Background(), tui.PipelineConfig{
 							Action:   "BUILD [" + coreCfg.Name + "]",
@@ -104,6 +121,13 @@ var (
 						}
 						os.Exit(1)
 					}
+				}
+				if combinedOut != "" {
+					if err := elfimg.CombineELF(combinedOut, combineInputs); err != nil {
+						fmt.Fprintf(os.Stderr, "Combine error: %v\n", err)
+						os.Exit(1)
+					}
+					fmt.Printf("Combined %s -> %s\n", combineInputNames(combineInputs), combinedOut)
 				}
 				return
 			}

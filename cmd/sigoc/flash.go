@@ -182,6 +182,13 @@ func runMultiCoreFlash(
 		return runSingleCoreFlash(ctx, cmd, cores[0], remainingArgs, workDir, env, nil, nil)
 	}
 
+	// The combined image, as 'sigoc build' writes it: -o when given (each core
+	// then keeps its own output), else the top-level 'output:'.
+	combinedOut := cfg.CombinedOutput()
+	if cmd.Flags().Changed("output") {
+		combinedOut = flashOpts.output
+	}
+
 	// Build or resolve every core's image first so compilation errors fail before touching flash.
 	coreImagePaths := make([]string, len(cores))
 	for i, coreCfg := range cores {
@@ -197,10 +204,10 @@ func runMultiCoreFlash(
 		if bErr != nil {
 			return bErr
 		}
-		if !cmd.Flags().Changed("output") && coreCfg.Output == "" {
+		if coreCfg.Output == "" {
 			buildOptions.Output = filepath.Join(workDir, coreCfg.Name+".elf")
-		} else if info, statErr := os.Stat(buildOptions.Output); statErr == nil && info.IsDir() {
-			buildOptions.Output = filepath.Join(buildOptions.Output, coreCfg.Name+".elf")
+		} else if cmd.Flags().Changed("output") {
+			buildOptions.Output = coreCfg.ResolveOutputPath(coreCfg.Output)
 		}
 		if tuiEnabled() && !buildOptions.DebugLowering && !flashOpts.dryRun {
 			bErr = tui.RunPipeline(ctx, tui.PipelineConfig{
@@ -244,6 +251,21 @@ func runMultiCoreFlash(
 		return runSingleCoreFlash(ctx, cmd, cores[0], []string{coreImagePaths[0]}, workDir, env, secImgs, nil)
 	}
 
+	// With a combined output, merge the images and program that one file, so
+	// the device is programmed in a single pass. Only ELF images (not raw
+	// prebuilt flash.image files) can be merged.
+	if combinedOut != "" && allELF(coreImagePaths) {
+		inputs := make([]elfimg.CombineInput, len(cores))
+		for i, coreCfg := range cores {
+			inputs[i] = elfimg.CombineInput{Name: coreCfg.Name, Path: coreImagePaths[i]}
+		}
+		if err := elfimg.CombineELF(combinedOut, inputs); err != nil {
+			return err
+		}
+		fmt.Printf("Combined %s -> %s\n", combineInputNames(inputs), combinedOut)
+		return runSingleCoreFlash(ctx, cmd, cores[0], []string{combinedOut}, workDir, env, nil, nil)
+	}
+
 	// Hardware multi-core flash: program secondary core(s) with reset=false first,
 	// then program primary core (cores[0]) last with reset=true.
 	noReset := false
@@ -257,6 +279,16 @@ func runMultiCoreFlash(
 	primaryWork := filepath.Join(workDir, "core-0")
 	_ = os.MkdirAll(primaryWork, 0o755)
 	return runSingleCoreFlash(ctx, cmd, cores[0], []string{coreImagePaths[0]}, primaryWork, env, nil, nil)
+}
+
+// allELF reports whether every path is an ELF image.
+func allELF(paths []string) bool {
+	for _, p := range paths {
+		if f, err := elfimg.DetectFormat(p); err != nil || f != elfimg.FormatELF {
+			return false
+		}
+	}
+	return true
 }
 
 func runSingleCoreFlash(

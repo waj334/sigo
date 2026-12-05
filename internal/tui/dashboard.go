@@ -29,6 +29,12 @@ type BuildRequestParams struct {
 	Programmer string
 	Probe      string
 	Output     string
+
+	// AllCores builds (or flashes) every core of a multi-core target.yaml in
+	// order, like `sigoc build` without --core. CPU, Float and Output are
+	// then taken from each core's entry; Opt, Debug, Programmer and Probe
+	// still apply to all of them.
+	AllCores bool
 }
 
 // DashboardBackend decouples the full-screen Bubble Tea UI from compiler CGo
@@ -113,6 +119,7 @@ type dashboardModel struct {
 	progName   string
 	probe      string
 	outputPath string
+	allCores   bool // build/flash every core of a multi-core target.yaml
 
 	// Running job state
 	running    bool
@@ -257,6 +264,7 @@ func (m *dashboardModel) applySelectedPackageDefaults() {
 	if !ok {
 		return
 	}
+	m.allCores = pkg.Config.IsMultiCore()
 	if pkg.Config != nil {
 		cfg := pkg.Config
 		if cfg.CPU != "" {
@@ -283,7 +291,9 @@ func (m *dashboardModel) applySelectedPackageDefaults() {
 		if cfg.Flash.Probe != "" {
 			m.probe = cfg.Flash.Probe
 		}
-		if cfg.Output != "" {
+		// In a multi-core target.yaml the top-level output is the combined
+		// image; each core builds to its own output.
+		if cfg.Output != "" && !cfg.IsMultiCore() {
 			m.outputPath = cfg.Output
 		} else {
 			m.outputPath = ""
@@ -343,7 +353,9 @@ func (m *dashboardModel) startJob(action string) tea.Cmd {
 		m.statusLine = "No Go main package selected."
 		return nil
 	}
-	if m.cpu == "" {
+	// The memory view shows one image, so SIZE always uses the selected CPU.
+	allCores := m.allCores && action != "SIZE" && pkg.Config.IsMultiCore()
+	if m.cpu == "" && !allCores {
 		m.statusLine = "Select a target CPU first (press 'c' or switch to [2] Targets)."
 		return nil
 	}
@@ -355,7 +367,11 @@ func (m *dashboardModel) startJob(action string) tea.Cmd {
 	m.stages = nil
 	m.logs = nil
 	m.lastErr = nil
-	m.statusLine = fmt.Sprintf("%s %s for %s…", action, pkg.Label, m.cpu)
+	if allCores {
+		m.statusLine = fmt.Sprintf("%s %s for all cores (%s)…", action, pkg.Label, coreNames(pkg.Config))
+	} else {
+		m.statusLine = fmt.Sprintf("%s %s for %s…", action, pkg.Label, m.cpu)
+	}
 	m.syncLogViewport()
 
 	params := BuildRequestParams{
@@ -367,6 +383,7 @@ func (m *dashboardModel) startJob(action string) tea.Cmd {
 		Programmer: m.progName,
 		Probe:      m.probe,
 		Output:     m.outputPath,
+		AllCores:   allCores,
 	}
 	sink := &programSink{send: m.send}
 
@@ -411,14 +428,18 @@ func (m *dashboardModel) saveSelectedTargetYAML() {
 	if pkg.Config != nil {
 		*cfg = *pkg.Config
 	}
-	cfg.CPU = m.cpu
-	cfg.Float = m.floatMode
+	// In a multi-core target.yaml the CPU, float and output belong to each
+	// core's entry, so only the shared settings are written.
+	if !cfg.IsMultiCore() {
+		cfg.CPU = m.cpu
+		cfg.Float = m.floatMode
+		if m.outputPath != "" {
+			cfg.Output = m.outputPath
+		}
+	}
 	cfg.Optimization = m.opt
 	dbg := m.debug
 	cfg.Debug = &dbg
-	if m.outputPath != "" {
-		cfg.Output = m.outputPath
-	}
 	if m.progName != "" && m.progName != "auto" {
 		cfg.Flash.Programmer = m.progName
 	}
@@ -647,6 +668,19 @@ func (m *dashboardModel) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case "a":
+		pkg, ok := m.selectedPackage()
+		if !ok || !pkg.Config.IsMultiCore() {
+			m.statusLine = "The selected package's target.yaml has no 'cores:' list."
+			return m, nil
+		}
+		m.allCores = !m.allCores
+		if m.allCores {
+			m.statusLine = fmt.Sprintf("Build and flash all cores (%s)", coreNames(pkg.Config))
+		} else {
+			m.statusLine = fmt.Sprintf("Build and flash %s only", nonEmpty(m.cpu, "the selected CPU"))
+		}
+		return m, nil
 	case "b":
 		m.tab = tabWorkspace
 		return m, m.startJob("BUILD")
@@ -749,6 +783,7 @@ func (m *dashboardModel) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if len(m.filteredTargets) > 0 && m.targetCursor < len(m.filteredTargets) {
 				chosen := m.targets[m.filteredTargets[m.targetCursor]]
 				m.cpu = chosen.CPU
+				m.allCores = false // an explicitly chosen CPU builds one image
 				if chosen.FPU != "" && chosen.FPU != "nofpu" {
 					m.floatMode = "hardfp"
 				} else {
@@ -837,6 +872,9 @@ func (m *dashboardModel) renderHeaderBar() string {
 	cpuPill := m.cpu
 	if cpuPill == "" {
 		cpuPill = "no-cpu"
+	}
+	if m.allCores {
+		cpuPill = "all cores"
 	}
 	right := fmt.Sprintf("%s  %s",
 		StyleSubtitle.Render(fmt.Sprintf("[%s • %s • -O%s • %s]", cpuPill, m.floatMode, m.opt, m.progName)),
@@ -939,8 +977,15 @@ func (m *dashboardModel) renderWorkspaceTab(bodyHeight int) string {
 	if outStr == "" {
 		outStr = "(default)"
 	}
+	cpuStr := nonEmpty(m.cpu, "(select)")
+	if m.allCores {
+		if pkg, ok := m.selectedPackage(); ok {
+			cpuStr = "all cores: " + coreNames(pkg.Config)
+		}
+		outStr = "(per core, from target.yaml)"
+	}
 	rows := [][3]string{
-		{"[c]", "CPU", nonEmpty(m.cpu, "(select)")},
+		{"[c]", "CPU", truncateStr(cpuStr, leftW-20)},
 		{"[f]", "Float", m.floatMode},
 		{"[o]", "Optimize", "-O" + m.opt},
 		{"[g]", "Debug", dbgStr},
@@ -1173,7 +1218,7 @@ func (m *dashboardModel) renderFooterBar() string {
 	var keys string
 	switch m.tab {
 	case tabWorkspace:
-		keys = "[b] build • [r] flash • [s] size • [c] pick cpu • [f] float • [o] opt • [p] prog • [P] probe • [w] save yaml • [/] filter • [q] quit"
+		keys = "[b] build • [r] flash • [s] size • [c] pick cpu • [a] all cores • [f] float • [o] opt • [p] prog • [P] probe • [w] save yaml • [/] filter • [q] quit"
 	case tabTargets:
 		keys = "[↑/↓] navigate • [/] search • [Enter] select target • [1-4] switch tab • [q] quit"
 	case tabMemory:
@@ -1206,4 +1251,17 @@ func RunDashboard(ctx context.Context, backend DashboardBackend) error {
 	m.send = p.Send
 	_, err := p.Run()
 	return err
+}
+
+// coreNames lists the cores of a multi-core target.yaml, e.g. "cm7, cm4".
+func coreNames(cfg *programmer.TargetConfigFile) string {
+	cores, err := cfg.ExpandCores("")
+	if err != nil {
+		return ""
+	}
+	names := make([]string, 0, len(cores))
+	for _, c := range cores {
+		names = append(names, c.Name)
+	}
+	return strings.Join(names, ", ")
 }

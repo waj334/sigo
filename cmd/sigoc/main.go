@@ -31,6 +31,7 @@ func init() {
 
 	sigoCmd.AddCommand(tuiCmd)
 	sigoCmd.AddCommand(buildCmd)
+	sigoCmd.AddCommand(combineCmd)
 	sigoCmd.AddCommand(flashCmd)
 	sigoCmd.AddCommand(testCmd)
 	sigoCmd.AddCommand(sizeCmd)

@@ -302,3 +302,96 @@ func TestDashboardInteractions(t *testing.T) {
 		}
 	}
 }
+
+func TestDashboardAllCores(t *testing.T) {
+	tmp := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(tmp, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.com/amp\n\ngo 1.25\n")
+	write("main.go", "package main\nfunc main() {}\n")
+	write("cm4/main.go", "package main\nfunc main() {}\n")
+	write("target.yaml", `float: hardfp
+cores:
+  - name: cm7
+    package: .
+    cpu: stm32h747xi-cm7
+  - name: cm4
+    package: ./cm4
+    cpu: stm32h747xi-cm4
+`)
+
+	var got []BuildRequestParams
+	record := func(_ context.Context, p BuildRequestParams, _ PipelineSink) (*elfimg.SizeReport, string, error) {
+		got = append(got, p)
+		return nil, "", nil
+	}
+	backend := DashboardBackend{
+		StartDir: tmp,
+		Build:    record,
+		Flash:    record,
+		Size: func(ctx context.Context, p BuildRequestParams, s PipelineSink) (*elfimg.SizeReport, error) {
+			_, _, err := record(ctx, p, s)
+			return nil, err
+		},
+	}
+	m := newDashboardModel(context.Background(), backend)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+
+	root := -1
+	for i, idx := range m.filteredPkgs {
+		if m.packages[idx].Dir == tmp {
+			root = i
+		}
+	}
+	if root < 0 {
+		t.Fatal("root package not discovered")
+	}
+	m.pkgCursor = root
+	m.applySelectedPackageDefaults()
+
+	if !m.allCores || m.cpu != "stm32h747xi-cm7" {
+		t.Fatalf("multi-core package: allCores=%v cpu=%q, want all cores with the cm7 CPU as default", m.allCores, m.cpu)
+	}
+	if !strings.Contains(m.View(), "all cores") {
+		t.Error("view does not show all-cores mode")
+	}
+
+	run := func(key rune) BuildRequestParams {
+		t.Helper()
+		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{key}})
+		if cmd == nil {
+			t.Fatalf("key %q started no job: %s", key, m.statusLine)
+		}
+		m.Update(cmd())
+		return got[len(got)-1]
+	}
+	if p := run('b'); !p.AllCores {
+		t.Error("build did not request all cores")
+	}
+	if p := run('r'); !p.AllCores {
+		t.Error("flash did not request all cores")
+	}
+	if p := run('s'); p.AllCores || p.CPU != "stm32h747xi-cm7" {
+		t.Errorf("size should analyze one image: AllCores=%v CPU=%q", p.AllCores, p.CPU)
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	if m.allCores {
+		t.Fatal("'a' did not switch to single-core mode")
+	}
+	if p := run('b'); p.AllCores || p.CPU != "stm32h747xi-cm7" {
+		t.Errorf("single-core build: AllCores=%v CPU=%q", p.AllCores, p.CPU)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	if !m.allCores {
+		t.Fatal("'a' did not switch back to all cores")
+	}
+}

@@ -268,11 +268,17 @@ func inspectCandidatePackageDir(fset *token.FileSet, wsRoot, modRoot, dir string
 
 	cpu, flt, prog := inferTargetFromHints(label, hintTokens)
 	if item.Config != nil && len(item.Config.Cores) > 0 {
-		if item.Config.Cores[0].CPU != "" {
-			cpu = item.Config.Cores[0].CPU
+		// Default to the core that builds this package; fall back to the
+		// first core when the package is not one of them.
+		core := item.Config.CoreFor(dir, "")
+		if core == item.Config {
+			core, _ = firstCore(item.Config)
 		}
-		if item.Config.Cores[0].Float != "" {
-			flt = item.Config.Cores[0].Float
+		if core != nil && core.CPU != "" {
+			cpu = core.CPU
+		}
+		if core != nil && core.Float != "" {
+			flt = core.Float
 		}
 	}
 	item.InferredCPU = cpu
@@ -313,4 +319,14 @@ func SaveTargetYAML(path string, cfg *programmer.TargetConfigFile) error {
 		return err
 	}
 	return os.WriteFile(path, data, 0644)
+}
+
+// firstCore returns the first core of a multi-core config, merged over the
+// top-level settings.
+func firstCore(cfg *programmer.TargetConfigFile) (*programmer.TargetConfigFile, bool) {
+	cores, err := cfg.ExpandCores("")
+	if err != nil || len(cores) == 0 {
+		return nil, false
+	}
+	return cores[0], true
 }
