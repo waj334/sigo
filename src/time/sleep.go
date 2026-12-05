@@ -71,6 +71,30 @@ func sleepOn(entry *sleepEntry, d uint64, state uint32) {
 	schedLockRelease(cleanup)
 }
 
+// sleepLocked parks the calling goroutine until d nanoseconds pass or another
+// goroutine or an interrupt handler readies it (goready/goreadyLocked). d == 0
+// parks with no deadline. schedLock must be held, and state is the saved
+// interrupt state from schedLockAcquire; the lock is released as the
+// goroutine parks, so a waker that takes schedLock cannot miss it.
+//
+// For packages outside time that park with a timeout (package event). The
+// caller must not be on the sleep queue already, which holds because a
+// goroutine sleeps on one thing at a time and the entry is embedded in it.
+//
+//go:export sleepLocked time.sleepLocked
+func sleepLocked(d uint64, state uint32) {
+	if d == 0 {
+		g := getg()
+		if g == nil {
+			schedLockRelease(state)
+			panic("sleep called from non-goroutine")
+		}
+		goparkRestore(g, state)
+		return
+	}
+	sleepOn((*sleepEntry)(getgSleepEntry()), d, state)
+}
+
 //go:export wake runtime.wake
 func wake(t uint64) {
 	state := schedLockAcquire()

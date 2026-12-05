@@ -1,45 +1,40 @@
 package time
 
-import "sync/atomic"
-
 // Timer fires once after a duration. The current time is delivered on
-// C when the timer expires. A Timer must be created with NewTimer or
-// AfterFunc; the zero value is not usable.
+// C when the timer expires, unless the Timer was created by AfterFunc.
+// A Timer must be created with NewTimer or AfterFunc; the zero value is
+// not usable.
+//
+// Timers share the timerLoop goroutine and queue with Ticker (a timerEntry
+// with period 0 is one-shot), so creating, resetting or stopping a Timer
+// never starts a goroutine, and a stopped Timer leaves nothing behind.
 type Timer struct {
-	C       <-chan Time
-	c       chan Time
-	stopped uint32 // accessed atomically; 1 = canceled
+	C     <-chan Time
+	entry *timerEntry
 }
 
-func runTimer(t *Timer, dur uint64) {
-	if dur > 0 {
-		sleep(dur)
+func newTimer(d Duration, c chan Time, fn func()) *Timer {
+	entry := &timerEntry{
+		nextTick: deadlineAfter(d),
+		c:        c,
+		fn:       fn,
+		pending:  true,
 	}
-	if atomic.LoadUint32(&t.stopped) == 0 {
-		select {
-		case t.c <- nowFromMono(nanotime()):
-		default:
-		}
-	}
-}
 
-func runAfterFunc(t *Timer, f func()) {
-	if _, ok := <-t.C; ok {
-		f()
-	}
+	timerQueueMutex.Lock()
+	insertTimerEntry(entry)
+	timerQueueMutex.Unlock()
+
+	ensureTimerGoroutine()
+	wakeTimerGoroutine()
+
+	return &Timer{C: c, entry: entry}
 }
 
 // NewTimer creates a new Timer that will send the current time on its
 // channel after at least duration d.
 func NewTimer(d Duration) *Timer {
-	c := make(chan Time, 1)
-	t := &Timer{C: c, c: c}
-	var dur uint64
-	if d > 0 {
-		dur = uint64(d)
-	}
-	go runTimer(t, dur)
-	return t
+	return newTimer(d, make(chan Time, 1), nil)
 }
 
 // After waits for the duration to elapse and then sends the current
@@ -50,19 +45,28 @@ func After(d Duration) <-chan Time {
 
 // AfterFunc waits for the duration to elapse and then calls f in its
 // own goroutine. It returns a Timer that can be used to cancel the
-// call using its Stop method.
+// call using its Stop method. The returned Timer's C field is nil.
 func AfterFunc(d Duration, f func()) *Timer {
-	t := NewTimer(d)
-	go runAfterFunc(t, f)
-	return t
+	return newTimer(d, nil, f)
 }
 
 // Stop prevents the Timer from firing. It returns true if the call
 // stops the timer, false if the timer has already expired or been
 // stopped. Stop does not close the channel, to prevent a read from
 // the channel succeeding incorrectly.
+//
+// For an AfterFunc timer, a true result means f will not run.
 func (t *Timer) Stop() bool {
-	return atomic.SwapUint32(&t.stopped, 1) == 0
+	timerQueueMutex.Lock()
+	wasActive := t.entry.pending
+	if wasActive {
+		t.entry.pending = false
+		removeTimerEntry(t.entry)
+	}
+	timerQueueMutex.Unlock()
+	// No wake needed: timerLoop at worst wakes once at the old deadline and
+	// finds nothing due.
+	return wasActive
 }
 
 // Reset changes the timer to expire after duration d. It returns true
@@ -73,18 +77,31 @@ func (t *Timer) Stop() bool {
 // stopped or expired timers with drained channels (the standard Go
 // idiom: if !t.Stop() { <-t.C }; t.Reset(d)).
 func (t *Timer) Reset(d Duration) bool {
-	wasActive := atomic.SwapUint32(&t.stopped, 1) == 0
+	timerQueueMutex.Lock()
+	wasActive := t.entry.pending
+	removeTimerEntry(t.entry)
 	// Drain any pending value from a previous firing, so the new
 	// firing isn't shadowed by the old one.
-	select {
-	case <-t.c:
-	default:
+	if t.entry.c != nil {
+		select {
+		case <-t.entry.c:
+		default:
+		}
 	}
-	atomic.StoreUint32(&t.stopped, 0)
-	var dur uint64
-	if d > 0 {
-		dur = uint64(d)
-	}
-	go runTimer(t, dur)
+	t.entry.nextTick = deadlineAfter(d)
+	t.entry.pending = true
+	insertTimerEntry(t.entry)
+	timerQueueMutex.Unlock()
+
+	ensureTimerGoroutine()
+	wakeTimerGoroutine()
 	return wasActive
+}
+
+func deadlineAfter(d Duration) uint64 {
+	now := nanotime()
+	if d > 0 {
+		return now + uint64(d)
+	}
+	return now
 }

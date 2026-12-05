@@ -6,12 +6,19 @@ import (
 	"unsafe"
 )
 
+// timerEntry is a queued Ticker (period > 0) or one-shot Timer (period 0).
 type timerEntry struct {
 	period   uint64
 	nextTick uint64
 	c        chan Time
-	stopped  bool
+	stopped  bool // Ticker only: removed lazily by timerLoop
 	next     *timerEntry
+
+	// One-shot (Timer) only, under timerQueueMutex. pending is true while
+	// the timer is queued and has not fired. fn is the AfterFunc callback;
+	// when it is nil the firing is sent on c.
+	pending bool
+	fn      func()
 }
 
 // Ticker holds a channel that delivers "ticks" of a clock at intervals.
@@ -203,6 +210,29 @@ func timerLoop() {
 					prev.next = next
 				}
 				curr.next = nil
+
+				if curr.period == 0 {
+					// One-shot Timer: fire once and do not re-insert. Clear
+					// pending under the lock so a concurrent Stop reports
+					// that the timer already expired.
+					curr.pending = false
+					fn, c := curr.fn, curr.c
+					timerQueueMutex.Unlock()
+
+					if fn != nil {
+						go fn()
+					} else {
+						select {
+						case c <- nowFromMono(now):
+						default:
+						}
+					}
+
+					timerQueueMutex.Lock()
+					prev = nil
+					curr = timerQueue
+					continue
+				}
 
 				// Advance the deadline by the period.
 				curr.nextTick += curr.period

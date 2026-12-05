@@ -44,7 +44,7 @@ func startWorker() {
 }
 ```
 
-> **Interrupt Handler Rule**: Interrupt handlers execute preemptively outside goroutine context. Blocking `chan` operations, blocking `sync.Mutex.Lock()`, and `sync.Cond.Wait()` panic if called from an ISR; use `sync/atomic`, `volatile`, `sync.NewCriticalSection`, or non-blocking `mailbox` primitives instead.
+> **Interrupt Handler Rule**: Interrupt handlers execute preemptively outside goroutine context. Blocking `chan` operations, blocking `sync.Mutex.Lock()`, and `sync.Cond.Wait()` panic if called from an ISR; use `sync/atomic`, `volatile`, `sync.NewCriticalSection`, or non-blocking `mailbox` primitives instead. To wake a goroutine from an ISR, call `event.Event.Signal`; the goroutine parks in `Wait` or `WaitTimeout`.
 
 ---
 
@@ -97,7 +97,7 @@ In addition to standard `Mutex`, `RWMutex`, `WaitGroup`, `Once`, `Cond`, and `Ma
 ## Supported Standard Library Packages
 
 ### Native SiGo Implementations (`src/`)
-`asm`, `asset`, `bufio`, `cache`, `cmp`, `container/list`, `container/ring`, `crypto` (including hardware-friendly `crypto/tls` via mbedTLS), `embed`, `encoding/binary`, `encoding/hex`, `fmt`, `io`, `iter`, `log`, `mailbox`, `math`, `math/rand`, `net` (lwIP TCP/UDP/DNS/SNTP), `nonstandard`, `os` (bare-metal env, stdio hooks, `os.Exit`), `pool`, `reflect`, `runtime`, `sort`, `sync`, `sync/atomic`, `testing`, `time`, `unsafe`, `volatile`.
+`asm`, `asset`, `bufio`, `cache`, `cmp`, `container/list`, `container/ring`, `crypto` (including hardware-friendly `crypto/tls` via mbedTLS), `embed`, `encoding/binary`, `event`, `encoding/hex`, `fmt`, `io`, `iter`, `log`, `mailbox`, `math`, `math/rand`, `net` (lwIP TCP/UDP/DNS/SNTP), `nonstandard`, `os` (bare-metal env, stdio hooks, `os.Exit`), `pool`, `reflect`, `runtime`, `sort`, `sync`, `sync/atomic`, `testing`, `time`, `unsafe`, `volatile`.
 
 ### Host Go Standard Library Packages Staged Automatically (`src/index.yaml`)
 `bytes`, `cmp`, `context`, `errors`, `io`, `math`, `math/bits`, `net/netip`, `net/url`, `path`, `slices`, `strconv`, `strings`, `unicode`, `unicode/utf8`, `unique`, `weak`.
