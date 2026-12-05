@@ -1474,8 +1474,11 @@ struct ChanRangeOpLowering : public ConvertOpToLLVMPattern<ChanRangeOp>
 
     const auto& dataLayout = goConverter(typeConverter).getMLIRDataLayout();
     const auto elemSize = dataLayout.getTypeSize(elementType).getFixedValue();
-    const bool needValue =
-      elemSize > 0 && bodyBlock->getNumArguments() > 0 && !bodyBlock->getArgument(0).use_empty();
+    // Do not test the body argument for uses: after a signature conversion it
+    // is a new block argument whose uses the conversion driver has not
+    // remapped yet, so it always looks unused and the received element would
+    // be dropped. An unused load and slot are removed by LLVM anyway.
+    const bool needValue = elemSize > 0 && bodyBlock->getNumArguments() > 0;
 
     mlir::Value recvValuePtr;
     if (needValue)
