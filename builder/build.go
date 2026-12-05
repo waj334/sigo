@@ -862,6 +862,10 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 		"--defsym=sigo_cpus=runtime.cpus",
 		"--defsym=sigo_goroutineStackSize=runtime._goroutineStackSize",
 		"--defsym=sigo_coroStackSize=runtime._coroStackSize",
+		// Debuggers (Ozone, IDE launch configs) stop at "main" by default;
+		// alias it to the Go entry point. lld copies main.main's type, so
+		// it is a Thumb function symbol at the same address.
+		"--defsym=main=main.main",
 		"-v",
 		"--gc-sections",
 		"-o", elfOut,
