@@ -428,7 +428,8 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 
 	// Create a new program.
 	program := ssa.NewProgram(&ssa.ProgramConfig{
-		Tags: tags,
+		Tags:      tags,
+		KnownTags: knownTargetTags(allPkgs),
 		//AdditionalPackages: additionalPackages,
 		Environment:    options.Environment.List(),
 		PackagePath:    packageDir,

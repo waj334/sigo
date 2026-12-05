@@ -33,7 +33,12 @@ var embedRegex = regexp.MustCompile(`^//[\t\f\v ]*go:embed[\t\f\v ]+(.+)$`)
 var assetRegex = regexp.MustCompile(`//[ \t\f\v]*sigo:asset[ \t\f\v]+([^ \t\f\v]+)(?:[ \t\f\v]+(.*))?$`)
 
 type ProgramConfig struct {
-	Tags               []string
+	Tags []string
+	// KnownTags lists every tag some target could set (see
+	// builder.knownTargetTags). A non-Go source file whose name ends in
+	// _<tag> for a known tag that is not active is left out of the build;
+	// any other suffix is an ordinary part of the name.
+	KnownTags          []string
 	AdditionalPackages []string
 	Environment        []string
 	PackagePath        string
@@ -832,6 +837,10 @@ func (p *Program) addPackage(pkg *packages.Package) (err error, failed bool) {
 		pkgDir = evalPkgDir
 	}
 
+	// Tags for filename suffixes and //go:build lines in non-Go sources.
+	activeTags := p.buildTagSet()
+	knownTags := p.knownFileTagSet(activeTags)
+
 	// Walk this package directory for files.
 	filepath.WalkDir(pkgDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -843,22 +852,26 @@ func (p *Program) addPackage(pkg *packages.Package) (err error, failed bool) {
 		}
 
 		if !d.IsDir() {
-			fname := filepath.Base(path)
-			fname = strings.TrimSuffix(fname, filepath.Ext(fname))
+			base := filepath.Base(path)
+			fname := strings.TrimSuffix(base, filepath.Ext(base))
+			ext := strings.ToLower(filepath.Ext(path))
 			if strings.HasPrefix(fname, "isr_") || strings.HasPrefix(fname, "linker_") || strings.HasPrefix(fname, "target_") {
+				// These files are named after a whole CPU tag, which may
+				// itself contain '_' (e.g. linker_stm32h747xi_cm4.ld).
 				reqTag := fname[strings.IndexByte(fname, '_')+1:]
 				if !slices.Contains(p.Config.Tags, reqTag) {
 					return nil
 				}
-			} else if tag := strings.Split(fname, "_"); len(tag) > 1 {
-				if !slices.Contains(p.Config.Tags, tag[len(tag)-1]) {
-					// Stop processing this file
-					return nil
-				}
+			} else if !goodTargetFile(base, knownTags, activeTags) {
+				// Named for a target that is not being built.
+				return nil
+			}
+
+			if !sourceFileConstraintsOK(path, ext, activeTags) {
+				return nil
 			}
 
 			// Insert into respective fileset.
-			ext := strings.ToLower(filepath.Ext(path))
 			files := p.Files[ext]
 			p.Files[ext] = append(files, path)
 		}
