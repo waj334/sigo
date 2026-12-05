@@ -68,6 +68,9 @@ type Builder struct {
 
 	addToModuleMutex sync.Mutex
 	addToModule      map[string]mlir.Operation
+	// addToModuleWeak records which addToModule entries have weak linkage, so a
+	// strong definition of the same link name always replaces a weak default.
+	addToModuleWeak map[string]bool
 
 	forwardDeclarationsMutex sync.Mutex
 	forwardDeclarations      map[string]mlir.Operation
@@ -186,6 +189,7 @@ func NewBuilder(config Config) *Builder {
 		ungeneratedFuncs:    map[string]*ast.FuncDecl{},
 		funcDeclData:        map[string]*funcData{},
 		addToModule:         map[string]mlir.Operation{},
+		addToModuleWeak:     map[string]bool{},
 		forwardDeclarations: map[string]mlir.Operation{},
 
 		diFiles:            map[*token.File]mlir.LLVMDIFileAttr{},

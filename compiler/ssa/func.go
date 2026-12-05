@@ -405,8 +405,17 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 		b.forwardDeclarations[data.linkname] = funcOp
 		b.forwardDeclarationsMutex.Unlock()
 	} else {
+		// Functions are generated concurrently, so a weak default and a strong
+		// override of the same link name (e.g. //sigo:linkage weak in package
+		// cortexm and a platform's //sigo:export) can arrive in either order.
+		// The strong definition must win regardless of order.
+		weak := linkage == "weak" || linkage == "weak_odr" ||
+			linkage == "linkonce" || linkage == "linkonce_odr"
 		b.addToModuleMutex.Lock()
-		b.addToModule[data.linkname] = funcOp
+		if _, exists := b.addToModule[data.linkname]; !exists || !weak || b.addToModuleWeak[data.linkname] {
+			b.addToModule[data.linkname] = funcOp
+			b.addToModuleWeak[data.linkname] = weak
+		}
 		b.addToModuleMutex.Unlock()
 	}
 }
