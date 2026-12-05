@@ -14,8 +14,8 @@ var sharedIPC messages.SharedLayout
 
 func main() {
 	bell := &mps2an521.MHUDoorbell{RemoteCore: 0}
-	var cmdRx ipc.Channel[messages.Command]
-	var telTx ipc.Channel[messages.Telemetry]
+	var cmdRx ipc.Channel[messages.Command, *mps2an521.MHUDoorbell]
+	var telTx ipc.Channel[messages.Telemetry, *mps2an521.MHUDoorbell]
 
 	if err := telTx.InitProducer(&sharedIPC.TelRing.Header, sharedIPC.TelRing.Slots[:], bell); err != nil {
 		panic(err)

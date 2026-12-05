@@ -14,8 +14,8 @@ var sharedIPC messages.SharedSRAM4Layout
 
 func main() {
 	bell := &cm4.Doorbell{TxSemID: 2, RxSemID: 1}
-	var reqRx ipc.Channel[messages.SensorRequest]
-	var respTx ipc.Channel[messages.SensorReading]
+	var reqRx ipc.Channel[messages.SensorRequest, *cm4.Doorbell]
+	var respTx ipc.Channel[messages.SensorReading, *cm4.Doorbell]
 
 	if err := reqRx.AttachConsumer(&sharedIPC.ReqRing.Header, sharedIPC.ReqRing.Slots[:], bell); err != nil {
 		panic(err)

@@ -10,9 +10,9 @@ import (
 	"volatile"
 
 	cm7 "pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal/pin"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal/uart"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal/pin"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal/uart"
 	"pkg.si-go.dev/drivers/ipc"
 	"pkg.si-go.dev/sigo/examples/st/stm32h7/stm32h747/amp-ipc/messages"
 )
@@ -66,8 +66,8 @@ func main() {
 	fmt.Println("[CM7] Initializing SRAM4 + HSEM AMP IPC...")
 
 	bell := &cm7.Doorbell{TxSemID: 1, RxSemID: 2}
-	var reqTx ipc.Channel[messages.SensorRequest]
-	var respRx ipc.Channel[messages.SensorReading]
+	var reqTx ipc.Channel[messages.SensorRequest, *cm7.Doorbell]
+	var respRx ipc.Channel[messages.SensorReading, *cm7.Doorbell]
 
 	if err := reqTx.InitProducer(&sharedIPC.ReqRing.Header, sharedIPC.ReqRing.Slots[:], bell); err != nil {
 		panic(err)

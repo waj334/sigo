@@ -16,8 +16,8 @@ func main() {
 	fmt.Println("[CPU0] Initializing AMP shared-memory IPC rings...")
 
 	bell := &mps2an521.MHUDoorbell{RemoteCore: 1}
-	var cmdTx ipc.Channel[messages.Command]
-	var telRx ipc.Channel[messages.Telemetry]
+	var cmdTx ipc.Channel[messages.Command, *mps2an521.MHUDoorbell]
+	var telRx ipc.Channel[messages.Telemetry, *mps2an521.MHUDoorbell]
 
 	if err := cmdTx.InitProducer(&sharedIPC.CmdRing.Header, sharedIPC.CmdRing.Slots[:], bell); err != nil {
 		panic(err)

@@ -30,10 +30,10 @@ import (
 	"time"
 
 	_ "pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal/pin"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal/rng"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal/uart"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal/pin"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal/rng"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal/uart"
 )
 
 //go:embed root_ca.pem
