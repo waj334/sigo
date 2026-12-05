@@ -30,7 +30,7 @@ chan/fifo.go	run	pass	done
 chan/goroutines.go	run	xfail	qemu_run	qemu_run: timeout after 45s
 chan/nonblock.go	run	pass	done	
 chan/perm.go	errorcheck	pass	done	
-chan/powser1.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+chan/powser1.go	run	pass	done
 chan/powser2.go	run	pass	done	
 chan/select.go	run	pass	done	
 chan/select2.go	run	pass	done	
@@ -108,7 +108,7 @@ devirtualization_with_type_assertions_interleaved.go	errorcheck	skip	skip	skip: 
 directive.go	errorcheck	pass	done	
 directive2.go	errorcheck	pass	done	
 divide.go	run	pass	done	
-divmod.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+divmod.go	run	pass	done
 embedfunc.go	errorcheck	pass	done	
 embedvers.go	errorcheck	skip	skip	skip: gc_flag
 empty.go	compile	pass	done	

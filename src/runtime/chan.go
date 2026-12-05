@@ -303,8 +303,10 @@ func channelSendUnbuffered(c _channel, val unsafe.Pointer) bool {
 	s.broadcast()
 
 	// A zero-capacity send does not complete until a receiver consumes the
-	// value.
-	for s.full && !s.closed {
+	// value. Test delivery by sequence number, not by s.full alone: once our
+	// value is taken, another sender may refill the slot before we run again,
+	// and waiting on that value would block us until it is received too.
+	for int32(s.deliveredSeq-mySeq) < 0 && s.full && !s.closed {
 		s.wait()
 	}
 
