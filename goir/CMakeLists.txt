@@ -1,4 +1,12 @@
 cmake_minimum_required(VERSION 3.13.4)
+
+# Let tablegen record the .td files each output includes (Ninja depfiles), so
+# editing an included file such as Operations/BinOps.td regenerates the .inc
+# files. Under the old policy LLVM's tablegen() only depends on *.td files at
+# the top of each include directory.
+if(POLICY CMP0116)
+  cmake_policy(SET CMP0116 NEW)
+endif()
 project(go-dialect LANGUAGES CXX C)
 
 set(CMAKE_BUILD_WITH_INSTALL_NAME_DIR ON)
