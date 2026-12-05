@@ -2,6 +2,58 @@
 
 package main
 
+// Functions are emitted sorted by symbol name; the checks follow that order.
+// CHECK-LABEL: go.func @main.aliasToInt (!main2Euint8Alias) -> !go.ui8 {
+// CHECK: bitcast %[[#]] : !main2Euint8Alias to !go.ui8
+// CHECK-LABEL: go.func @main.convertExprToAlias (!go.ui8) -> !main2Euint8Alias {
+// CHECK: and %[[#]], %[[#]] : (!go.ui8, !go.ui8) -> !go.ui8
+// CHECK: bitcast %[[#]] : !go.ui8 to !main2Euint8Alias
+// CHECK: shrui %[[#]], %[[#]] : (!main2Euint8Alias, !go.ui) -> !main2Euint8Alias
+// CHECK-LABEL: go.func @main.convertLiteralToAlias () -> !main2Euint8Alias {
+// CHECK-LABEL: go.func @main.convertToAlias (!go.ui8) -> !main2Euint8Alias {
+// CHECK: bitcast %[[#]] : !go.ui8 to !main2Euint8Alias
+// CHECK-LABEL: go.func @main.floatExtend (f32) -> f64 {
+// CHECK: fext %[[#]] : f32 to f64
+// CHECK-LABEL: go.func @main.floatToSignedInt (f64) -> !go.si {
+// CHECK: ftosi %[[#]] : f64 to !go.si
+// CHECK-LABEL: go.func @main.floatToUnsignedInt (f64) -> !go.ui {
+// CHECK: ftoui %[[#]] : f64 to !go.ui
+// CHECK-LABEL: go.func @main.floatTruncate (f64) -> f32 {
+// CHECK: ftrunc %[[#]] : f64 to f32
+// CHECK-LABEL: go.func @main.pointerToUnsafePointer (!go.ptr<!go.si>) -> !go.ptr {
+// CHECK: bitcast %[[#]] : !go.ptr<!go.si> to !go.ptr
+// CHECK-LABEL: go.func @main.runeToString (!go.si32) -> !go.string {
+// CHECK: bitcast %[[#]] : !go.si32 to !go.si32
+// CHECK: inttostr(%[[#]] : !go.si32) : !go.string
+// CHECK-LABEL: go.func @main.sameFloat (f32) -> f32 {
+// CHECK-LABEL: go.func @main.sameInt (!go.si) -> !go.si {
+// CHECK-LABEL: go.func @main.sameUnderlyingType () -> !go.string {
+// CHECK: bitcast %[[#]] : !main2EcustomString$local_{{[0-9]+}} to !go.string
+// CHECK-LABEL: go.func @main.signedIntExtend (!go.si8) -> !go.si32 {
+// CHECK: sext %[[#]] : !go.si8 to !go.si32
+// CHECK-LABEL: go.func @main.signedIntToFloat (!go.si) -> f64 {
+// CHECK: sitof %[[#]] : !go.si to f64
+// CHECK-LABEL: go.func @main.signedIntTrunc (!go.si32) -> !go.si8 {
+// CHECK: itrunc %[[#]] : !go.si32 to !go.si8
+// CHECK-LABEL: go.func @main.sliceToString (!go.slice<!go.ui8>) -> !go.string {
+// CHECK: slicetostr(%[[#]] : !go.slice<!go.ui8>) : !go.string
+// CHECK-LABEL: go.func @main.stringToSlice (!go.string) -> !go.slice<!go.ui8> {
+// CHECK: strtoslice(%[[#]] : !go.string) : !go.slice<!go.ui8>
+// CHECK-LABEL: go.func @main.uintptrToUnsafePointer (!go.uiptr) -> !go.ptr {
+// CHECK: inttoptr %[[#]] : !go.uiptr to !go.ptr
+// CHECK-LABEL: go.func @main.unsafePointerToPointer (!go.ptr) -> !go.ptr<!go.si> {
+// CHECK: bitcast %[[#]] : !go.ptr to !go.ptr<!go.si>
+// CHECK-LABEL: go.func @main.unsafePointerToUintptr (!go.ptr) -> !go.uiptr {
+// CHECK: ptrtoint %[[#]] : !go.ptr to !go.uiptr
+// CHECK-LABEL: go.func @main.unsignedIntExtend (!go.ui8) -> !go.ui32 {
+// CHECK: zext %[[#]] : !go.ui8 to !go.ui32
+// CHECK-LABEL: go.func @main.unsignedIntToFloat (!go.ui) -> f64 {
+// CHECK: uitof %[[#]] : !go.ui to f64
+// CHECK-LABEL: go.func @main.unsignedIntTrunc (!go.ui32) -> !go.ui8 {
+// CHECK: itrunc %[[#]] : !go.ui32 to !go.ui8
+// CHECK-LABEL: go.func @main.unsignedToSigned (!go.ui64) -> !go.si64 {
+// CHECK: bitcast %[[#]] : !go.ui64 to !go.si64
+
 import "unsafe"
 
 func signedIntExtend(v int8) int32 {

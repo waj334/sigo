@@ -2,6 +2,54 @@
 
 package main
 
+// Functions are emitted sorted by symbol name; the checks follow that order.
+// CHECK-LABEL: go.func @main.rangeArray (!go.array<!go.si[4]>, !go.si) {
+// CHECK: cmpi %[[#]] slt %[[#]] : (!go.si, !go.si) -> !go.bool
+// CHECK: addi %[[#]], %[[#]] : (!go.si, !go.si) -> !go.si
+// CHECK-LABEL: go.func @main.rangeArrayKeyValue (!go.array<!go.si[4]>, !go.si, !go.si) {
+// CHECK: cmpi %[[#]] slt %[[#]] : (!go.si, !go.si) -> !go.bool
+// CHECK: addi %[[#]], %[[#]] : (!go.si, !go.si) -> !go.si
+// CHECK-LABEL: go.func @main.rangeArrayLiteral (!go.si) {
+// CHECK: insert(%[[#]] : !go.si) into (%[[#]] : !go.array<!go.si[4]>) at 0 : !go.array<!go.si[4]>
+// CHECK: insert(%[[#]] : !go.si) into (%[[#]] : !go.array<!go.si[4]>) at 1 : !go.array<!go.si[4]>
+// CHECK: insert(%[[#]] : !go.si) into (%[[#]] : !go.array<!go.si[4]>) at 2 : !go.array<!go.si[4]>
+// CHECK: insert(%[[#]] : !go.si) into (%[[#]] : !go.array<!go.si[4]>) at 3 : !go.array<!go.si[4]>
+// CHECK: cmpi %[[#]] slt %[[#]] : (!go.si, !go.si) -> !go.bool
+// CHECK: addi %[[#]], %[[#]] : (!go.si, !go.si) -> !go.si
+// CHECK-LABEL: go.func @main.rangeChan (!go.chan<!go.si>, !go.si) {
+// CHECK: go.chan.range %[[#]], ^bb{{[0-9]+}}, ^bb{{[0-9]+}} : (!go.chan<!go.si>) -> ()
+// CHECK-LABEL: go.func @main.rangeMap (!go.map<!go.si, !go.si>, !go.si) {
+// CHECK: go.map.range %[[#]], ^bb{{[0-9]+}}, ^bb{{[0-9]+}} : (!go.map<!go.si, !go.si>) -> ()
+// CHECK-LABEL: go.func @main.rangeMapKeyValue (!go.map<!go.si, !go.si>, !go.si, !go.si) {
+// CHECK: go.map.range %[[#]], ^bb{{[0-9]+}}, ^bb{{[0-9]+}} : (!go.map<!go.si, !go.si>) -> ()
+// CHECK-LABEL: go.func @main.rangeMapLiteral (!go.si) {
+// CHECK: go.make.map %[[#]] : !go.si : !go.map<!go.si, !go.si>
+// CHECK: go.map.addr %[[#]][%[[#]]] : (!go.map<!go.si, !go.si>, !go.ptr<!go.si>) -> !go.ptr<!go.si>
+// CHECK: go.map.range %[[#]], ^bb{{[0-9]+}}, ^bb{{[0-9]+}} : (!go.map<!go.si, !go.si>) -> ()
+// CHECK-LABEL: go.func @main.rangeSlice (!go.slice<!go.si>, !go.si) {
+// CHECK: call_builtin "unsafe.SliceData"(%[[#]]) : (!go.slice<!go.si>) -> !go.ptr
+// CHECK: call_builtin "len"(%[[#]]) : (!go.slice<!go.si>) -> !go.si
+// CHECK: cmpi %[[#]] slt %[[#]] : (!go.si, !go.si) -> !go.bool
+// CHECK: addi %[[#]], %[[#]] : (!go.si, !go.si) -> !go.si
+// CHECK-LABEL: go.func @main.rangeSliceKeyValue (!go.slice<!go.si>, !go.si, !go.si) {
+// CHECK: call_builtin "unsafe.SliceData"(%[[#]]) : (!go.slice<!go.si>) -> !go.ptr
+// CHECK: call_builtin "len"(%[[#]]) : (!go.slice<!go.si>) -> !go.si
+// CHECK: cmpi %[[#]] slt %[[#]] : (!go.si, !go.si) -> !go.bool
+// CHECK: addi %[[#]], %[[#]] : (!go.si, !go.si) -> !go.si
+// CHECK-LABEL: go.func @main.rangeSliceLiteral (!go.si) {
+// CHECK: go.make.slice(%[[#]] : !go.si, %[[#]] : !go.si) : !go.slice<!go.si>
+// CHECK: go.slice.addr(%[[#]] : !go.slice<!go.si>)[%[[#]] : !go.si] : !go.ptr<!go.si>
+// CHECK: call_builtin "unsafe.SliceData"(%[[#]]) : (!go.slice<!go.si>) -> !go.ptr
+// CHECK: call_builtin "len"(%[[#]]) : (!go.slice<!go.si>) -> !go.si
+// CHECK: cmpi %[[#]] slt %[[#]] : (!go.si, !go.si) -> !go.bool
+// CHECK: addi %[[#]], %[[#]] : (!go.si, !go.si) -> !go.si
+// CHECK-LABEL: go.func @main.rangeString (!go.string, !go.si) {
+// CHECK: go.string.range %[[#]], ^bb{{[0-9]+}}, ^bb{{[0-9]+}} : (!go.string) -> ()
+// CHECK-LABEL: go.func @main.rangeStringKeyValue (!go.string, !go.si, !go.si32) {
+// CHECK: go.string.range %[[#]], ^bb{{[0-9]+}}, ^bb{{[0-9]+}} : (!go.string) -> ()
+// CHECK-LABEL: go.func @main.rangeStringLiteral (!go.si) {
+// CHECK: go.string.range %[[#]], ^bb{{[0-9]+}}, ^bb{{[0-9]+}} : (!go.untyped<string>) -> ()
+
 func rangeArray(arr [4]int, i int) {
 	for i = range arr {
 	}

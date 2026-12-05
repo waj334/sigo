@@ -2,6 +2,43 @@
 
 package main
 
+// Functions are emitted sorted by symbol name; the checks follow that order.
+// CHECK-LABEL: go.func @main.assignAddressToStructMember (!go.ptr<main.opsS2, !main2EopsS2>) {
+// CHECK: insert(%[[#]] : !go.ptr) into (%[[#]] : !main2EopsS) at 0 : !main2EopsS
+// CHECK-LABEL: go.func @main.compareFunc () -> !go.bool {
+// CHECK: addressOf @main.fn$shim : !go.ptr<!go<function(!go.ptr) -> ()>>
+// CHECK: bitcast %[[#]] : !go.ptr<!go<function(!go.ptr) -> ()>> to !go.ptr
+// CHECK: insert(%[[#]] : !go.ptr) into (%[[#]] : !runtime2E_func) at 0 : !runtime2E_func
+// CHECK: extract 0 from (%[[#]] : !runtime2E_func) : !go.ptr
+// CHECK: ptrtoint %[[#]] : !go.ptr to !go.uiptr
+// CHECK: cmpi %[[#]] eq %[[#]] : (!go.uiptr, !go.uiptr) -> !go.bool
+// CHECK: xor %[[#]], %[[#]] : (!go.bool, !go.bool) -> !go.bool
+// CHECK-LABEL: go.func @main.compareFunc2 (!runtime2E_func) -> !go.bool {
+// CHECK: extract 0 from (%[[#]] : !runtime2E_func) : !go.ptr
+// CHECK: ptrtoint %[[#]] : !go.ptr to !go.uiptr
+// CHECK: cmpi %[[#]] eq %[[#]] : (!go.uiptr, !go.uiptr) -> !go.bool
+// CHECK: xor %[[#]], %[[#]] : (!go.bool, !go.bool) -> !go.bool
+// CHECK-LABEL: go.func @main.compareNil (!go.ptr<!go.si>) -> !go.bool {
+// CHECK: ptrtoint %[[#]] : !go.ptr<!go.si> to !go.uiptr
+// CHECK: cmpi %[[#]] eq %[[#]] : (!go.uiptr, !go.uiptr) -> !go.bool
+// CHECK-LABEL: go.func @main.compareNil2 (!go.interface<any>) -> !go.bool {
+// CHECK: go.cmp.interface %[[#]], %[[#]] : (!go.interface<any>, !go.interface<any>) -> !go.bool
+// CHECK-LABEL: go.func @main.fn$shim (%arg0: !go.ptr) {
+// CHECK: call @main.fn() : () -> ()
+// CHECK-LABEL: go.func @main.inferUntypedType (!go.uiptr) -> !go.uiptr {
+// CHECK: constant_decl "constInt"(1 : i64) : !go.untyped<integer>
+// CHECK: addi %[[#]], %[[#]] : (!go.uiptr, !go.uiptr) -> !go.uiptr
+// CHECK: remui %[[#]], %[[#]] : (!go.uiptr, !go.uiptr) -> !go.uiptr
+// CHECK: subi %[[#]], %[[#]] : (!go.uiptr, !go.uiptr) -> !go.uiptr
+// CHECK-LABEL: go.func @main.inferUntypedType2 () -> f64 {
+// CHECK: sitof %[[#]] : !go.si64 to f64
+// CHECK: addf %[[#]], %[[#]] : (f64, f64) -> f64
+// CHECK-LABEL: go.func @main.inferUntypedType3 () -> !go.bool {
+// CHECK: cmpi %[[#]] sgt %[[#]] : (!go.si64, !go.si64) -> !go.bool
+// CHECK-LABEL: go.func @main.inferUntypedType4 (!go.ui8) -> !go.ui8 {
+// CHECK: or %[[#]], %[[#]] : (!go.ui8, !go.ui8) -> !go.ui8
+// CHECK-LABEL: go.func @main.inferUntypedType5 () -> !go.si16 {
+
 import "unsafe"
 
 func inferUntypedType(val uintptr) uintptr {

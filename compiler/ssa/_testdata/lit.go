@@ -2,6 +2,11 @@
 
 package main
 
+// Functions are emitted sorted by symbol name; the checks follow that order.
+// CHECK-LABEL: go.func @main.testAnonymousFn (!runtime2E_func) -> !go.si {
+// CHECK: addressOf @anon_func_{{[0-9A-F]+}} : !go.ptr
+// CHECK: insert(%[[#]] : !go.ptr) into (%[[#]] : !runtime2E_func) at 0 : !runtime2E_func
+
 /*
 var (
 	arrLit    = [4]int{0, 1, 2, 3}

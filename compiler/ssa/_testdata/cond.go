@@ -2,6 +2,53 @@
 
 package main
 
+// Functions are emitted sorted by symbol name; the checks follow that order.
+// CHECK-LABEL: go.func @main.boundedFor () {
+// CHECK: cmpi %[[#]] slt %[[#]] : (!go.si, !go.si) -> !go.bool
+// CHECK: cmpi %[[#]] eq %[[#]] : (!go.si, !go.si) -> !go.bool
+// CHECK: addi %[[#]], %[[#]] : (!go.si, !go.si) -> !go.si
+// CHECK-LABEL: go.func @main.emptyForLoop () {
+// CHECK-LABEL: go.func @main.forLoop () {
+// CHECK-LABEL: go.func @main.forPanic () -> !go.bool {
+// CHECK: go.make.interface %[[#]] {dynamic_type = !go.string} : (!go.ptr<!go.string>) -> !go.interface<any>
+// CHECK: panic(%[[#]] : !go.interface<any>)
+// CHECK-LABEL: go.func @main.ifElseStatement (!go.si) {
+// CHECK-LABEL: go.func @main.ifPanic () -> !go.bool {
+// CHECK: go.make.interface %[[#]] {dynamic_type = !go.string} : (!go.ptr<!go.string>) -> !go.interface<any>
+// CHECK: panic(%[[#]] : !go.interface<any>)
+// CHECK-LABEL: go.func @main.ifStatement () {
+// CHECK-LABEL: go.func @main.logicalAndIfStatement () {
+// CHECK-LABEL: go.func @main.logicalChainIfStatement () {
+// CHECK-LABEL: go.func @main.logicalChainWithParen () {
+// CHECK-LABEL: go.func @main.logicalOrIfStatement () {
+// CHECK-LABEL: go.func @main.loopBreak () {
+// CHECK-LABEL: go.func @main.loopContinue () {
+// CHECK-LABEL: go.func @main.loopGoto () {
+// CHECK-LABEL: go.func @main.nestedBlocks (!go.si, !go.si, !go.si, !go.si, !go.si, !go.si) {
+// CHECK: addi %[[#]], %[[#]] : (!go.si, !go.si) -> !go.si
+// CHECK: cmpi %[[#]] slt %[[#]] : (!go.si, !go.si) -> !go.bool
+// CHECK: cmpi %[[#]] eq %[[#]] : (!go.si, !go.si) -> !go.bool
+// CHECK-LABEL: go.func @main.switchEmptyWithTagAndInt (!go.si) {
+// CHECK: addi %[[#]], %[[#]] : (!go.si, !go.si) -> !go.si
+// CHECK-LABEL: go.func @main.switchPanic () -> !go.bool {
+// CHECK: cmpi %[[#]] eq %[[#]] : (!go.bool, !go.bool) -> !go.bool
+// CHECK: go.make.interface %[[#]] {dynamic_type = !go.string} : (!go.ptr<!go.string>) -> !go.interface<any>
+// CHECK: panic(%[[#]] : !go.interface<any>)
+// CHECK-LABEL: go.func @main.switchStatement () {
+// CHECK: cmpi %[[#]] eq %[[#]] : (!go.si, !go.si) -> !go.bool
+// CHECK-LABEL: go.func @main.switchStatementCompareStruct () {
+// CHECK: insert(%[[#]] : !go.si) into (%[[#]] : !main2Es$local_{{[0-9]+}}) at 0 : !main2Es$local_{{[0-9]+}}
+// CHECK: extract 0 from (%[[#]] : !main2Es$local_{{[0-9]+}}) : !go.si
+// CHECK: cmpi %[[#]] eq %[[#]] : (!go.si, !go.si) -> !go.bool
+// CHECK: and %[[#]], %[[#]] : (!go.bool, !go.bool) -> !go.bool
+// CHECK-LABEL: go.func @main.switchStatementInit () {
+// CHECK: cmpi %[[#]] eq %[[#]] : (!go.bool, !go.bool) -> !go.bool
+// CHECK-LABEL: go.func @main.switchStatementInitNoTag () {
+// CHECK: cmpi %[[#]] eq %[[#]] : (!go.bool, !go.bool) -> !go.bool
+// CHECK-LABEL: go.func @main.switchStatementNoDefault () {
+// CHECK: cmpi %[[#]] eq %[[#]] : (!go.si, !go.si) -> !go.bool
+// CHECK-LABEL: go.func @main.switchStatementNoTag () {
+
 func nestedBlocks(a int, b, c, d, e, f int) {
 	for {
 		a += 1

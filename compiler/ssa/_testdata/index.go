@@ -2,6 +2,36 @@
 
 package main
 
+// Functions are emitted sorted by symbol name; the checks follow that order.
+// CHECK-LABEL: go.func @main.indexArray (!go.array<!go.si[4]>) -> !go.si {
+// CHECK-LABEL: go.func @main.indexArrayPtr (!go.ptr<!go.array<!go.si[4]>>) -> !go.si {
+// CHECK-LABEL: go.func @main.indexSlice (!go.slice<!go.si>) -> !go.si {
+// CHECK: go.slice.addr(%[[#]] : !go.slice<!go.si>)[%[[#]] : !go.si] : !go.ptr<!go.si>
+// CHECK-LABEL: go.func @main.indexString (!go.string) -> !go.ui8 {
+// CHECK: go.string.addr(%[[#]] : !go.string)[%[[#]] : !go.si] : !go.ptr<!go.ui8>
+// CHECK-LABEL: go.func @main.mapIndex (!go.map<!go.si, !go.si>) -> !go.si {
+// CHECK: %result, %ok = go.map.lookup %[[#]][%[[#]]] : (!go.map<!go.si, !go.si>, !go.ptr<!go.si>) -> (!go.si, !go.bool)
+// CHECK: %result_0, %ok_1 = go.map.lookup %[[#]][%[[#]]] : (!go.map<!go.si, !go.si>, !go.ptr<!go.si>) -> (!go.si, !go.bool)
+// CHECK-LABEL: go.func @main.sliceArray (!go.array<!go.si[4]>) -> (!go.slice<!go.si>, !go.slice<!go.si>, !go.slice<!go.si>, !go.slice<!go.si>) {
+// CHECK: slice(%[[#]] : !go.ptr<!go.array<!go.si[4]>>)[(%[[#]] : !go.si):(%[[#]] : !go.si)] : !go.slice<!go.si>
+// CHECK: slice(%[[#]] : !go.ptr<!go.array<!go.si[4]>>)[(%[[#]] : !go.si):] : !go.slice<!go.si>
+// CHECK: slice(%[[#]] : !go.ptr<!go.array<!go.si[4]>>)[:(%[[#]] : !go.si)] : !go.slice<!go.si>
+// CHECK: slice(%[[#]] : !go.ptr<!go.array<!go.si[4]>>)[(%[[#]] : !go.si):(%[[#]] : !go.si):(%[[#]] : !go.si)] : !go.slice<!go.si>
+// CHECK-LABEL: go.func @main.sliceArrayPtr (!go.ptr<!go.array<!go.si[4]>>) -> (!go.slice<!go.si>, !go.slice<!go.si>, !go.slice<!go.si>, !go.slice<!go.si>) {
+// CHECK: slice(%[[#]] : !go.ptr<!go.array<!go.si[4]>>)[(%[[#]] : !go.si):(%[[#]] : !go.si)] : !go.slice<!go.si>
+// CHECK: slice(%[[#]] : !go.ptr<!go.array<!go.si[4]>>)[(%[[#]] : !go.si):] : !go.slice<!go.si>
+// CHECK: slice(%[[#]] : !go.ptr<!go.array<!go.si[4]>>)[:(%[[#]] : !go.si)] : !go.slice<!go.si>
+// CHECK: slice(%[[#]] : !go.ptr<!go.array<!go.si[4]>>)[(%[[#]] : !go.si):(%[[#]] : !go.si):(%[[#]] : !go.si)] : !go.slice<!go.si>
+// CHECK-LABEL: go.func @main.sliceSlice (!go.slice<!go.si>) -> (!go.slice<!go.si>, !go.slice<!go.si>, !go.slice<!go.si>, !go.slice<!go.si>) {
+// CHECK: slice(%[[#]] : !go.slice<!go.si>)[(%[[#]] : !go.si):(%[[#]] : !go.si)] : !go.slice<!go.si>
+// CHECK: slice(%[[#]] : !go.slice<!go.si>)[(%[[#]] : !go.si):] : !go.slice<!go.si>
+// CHECK: slice(%[[#]] : !go.slice<!go.si>)[:(%[[#]] : !go.si)] : !go.slice<!go.si>
+// CHECK: slice(%[[#]] : !go.slice<!go.si>)[(%[[#]] : !go.si):(%[[#]] : !go.si):(%[[#]] : !go.si)] : !go.slice<!go.si>
+// CHECK-LABEL: go.func @main.sliceString (!go.string) -> (!go.string, !go.string, !go.string) {
+// CHECK: slice(%[[#]] : !go.string)[(%[[#]] : !go.si):(%[[#]] : !go.si)] : !go.string
+// CHECK: slice(%[[#]] : !go.string)[(%[[#]] : !go.si):] : !go.string
+// CHECK: slice(%[[#]] : !go.string)[:(%[[#]] : !go.si)] : !go.string
+
 func indexArray(arr [4]int) int {
 	return arr[1]
 }

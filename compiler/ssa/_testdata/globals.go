@@ -2,6 +2,38 @@
 
 package main
 
+// Package-level variables, in initialization order.
+// CHECK: go.global "main.globalBoolDecl" {{.*}} : !go.bool init {
+// CHECK: go.global "main.globalUntypedBoolDecl" {{.*}} : !go.bool init {
+// CHECK: go.global "main.globalComplex64Decl" {{.*}} : complex<f32> init {
+// CHECK: go.global "main.globalComplex128Decl" {{.*}} : complex<f64> init {
+// CHECK: go.global "main.globalUntypedComplexDecl" {{.*}} : complex<f64> init {
+// CHECK: go.global "main.globalFloat32Decl" {{.*}} : f32 init {
+// CHECK: go.global "main.globalFloat64Decl" {{.*}} : f64 init {
+// CHECK: go.global "main.globalFloatDecl" {{.*}} : f64 init {
+// CHECK: go.global "main.globalUntypedFloatDecl" {{.*}} : f64 init {
+// CHECK: go.global "main.globalIntDecl" {{.*}} : !go.si init {
+// CHECK: go.global "main.globalInt8Decl" {{.*}} : !go.si8 init {
+// CHECK: go.global "main.globalInt16Decl" {{.*}} : !go.si16 init {
+// CHECK: go.global "main.globalInt32Decl" {{.*}} : !go.si32 init {
+// CHECK: go.global "main.globalInt64Decl" {{.*}} : !go.si64 init {
+// CHECK: go.global "main.globalUintDecl" {{.*}} : !go.ui init {
+// CHECK: go.global "main.globalUint8Decl" {{.*}} : !go.ui8 init {
+// CHECK: go.global "main.globalUint16Decl" {{.*}} : !go.ui16 init {
+// CHECK: go.global "main.globalUint32Decl" {{.*}} : !go.ui32 init {
+// CHECK: go.global "main.globalUint64Decl" {{.*}} : !go.ui64 init {
+// CHECK: go.global "main.globalUintptrDecl" {{.*}} : !go.uiptr init {
+// CHECK: go.global "main.globalUntypedIntDecl" {{.*}} : !go.si init {
+// CHECK: go.global "main.globalStringDecl" {{.*}} : !go.string init {
+// CHECK: go.global "main.globalUntypedStringDecl" {{.*}} : !go.string init {
+// CHECK: go.global "main.globalunsafePointerDecl" {{.*}} : !go.ptr init {
+// CHECK: go.global "main.globalPointerDecl" {{.*}} : !go.ptr<main.SOME_TYPE, !main2ESOME_TYPE> init {
+// CHECK: go.global "main.globalNilunsafePointerDecl" {{.*}} : !go.ptr init {
+// CHECK: go.global "main.globalStruct" {{.*}} : !go.struct<{(A !go.si), (B f32), (C !go.bool)}> init {
+// CHECK: go.global "main.globalInterface" {{.*}} : !go.interface<any> init {
+// CHECK: go.global "main.globalInterfacePtr" {{.*}} : !go.interface<any> init {
+// CHECK: go.global "main.globalIntializeWithFunc" {{.*}} : !go.si init {
+
 import "unsafe"
 
 type SOME_TYPE struct{}

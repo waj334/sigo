@@ -2,6 +2,24 @@
 
 package main
 
+// Functions are emitted sorted by symbol name; the checks follow that order.
+// CHECK-LABEL: go.func @main.assignDeclareNilError () -> !error {
+// CHECK-LABEL: go.func @main.assignNilError (!error) {
+// CHECK-LABEL: go.func @main.interfaceAssignment (!main2EinterfaceA, !main2EinterfaceB, !main2EinterfaceC) {
+// CHECK: change %[[#]] : !main2EinterfaceB to !main2EinterfaceA
+// CHECK: change %[[#]] : !main2EinterfaceC to !main2EinterfaceA
+// CHECK: change %[[#]] : !main2EinterfaceC to !main2EinterfaceB
+// CHECK: change %[[#]] : !main2EinterfaceB to !main2EinterfaceC
+// CHECK-LABEL: go.func @main.interfaceAssignmentAs (!main2EstructA, !main2EstructAA, !main2EinterfaceA) {
+// CHECK: go.make.interface %[[#]] {dynamic_type = !main2EstructAA} : (!go.ptr<main.structAA, !main2EstructAA>) -> !main2EinterfaceA
+// CHECK-LABEL: go.func @main.interfaceReturn (!main2EinterfaceB) -> (!main2EinterfaceA, !main2EinterfaceC) {
+// CHECK: change %[[#]] : !main2EinterfaceB to !main2EinterfaceA
+// CHECK: change %[[#]] : !main2EinterfaceB to !main2EinterfaceC
+// CHECK-LABEL: go.func @main.interfaceReturnAs (!main2EstructA, !main2EstructAA) -> (!main2EinterfaceA, !main2EinterfaceA) {
+// CHECK: go.make.interface %[[#]] {dynamic_type = !go.ptr<main.structA, !main2EstructA>} : (!go.ptr<main.structA, !main2EstructA>) -> !main2EinterfaceA
+// CHECK: go.make.interface %[[#]] {dynamic_type = !main2EstructAA} : (!go.ptr<main.structAA, !main2EstructAA>) -> !main2EinterfaceA
+// CHECK-LABEL: go.func @main.nilError () -> !error {
+
 type interfaceA interface {
 	a()
 	b()

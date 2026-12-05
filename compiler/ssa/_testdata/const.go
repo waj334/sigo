@@ -2,6 +2,20 @@
 
 package main
 
+// Functions are emitted sorted by symbol name; the checks follow that order.
+// CHECK-LABEL: go.func @main.constBool (!go.bool) {
+// CHECK-LABEL: go.func @main.constComplex128 (complex<f64>) {
+// CHECK-LABEL: go.func @main.constComplex64 (complex<f32>) {
+// CHECK-LABEL: go.func @main.constExpression () -> f64 {
+// CHECK-LABEL: go.func @main.constFloat32 (f32) {
+// CHECK-LABEL: go.func @main.constFloat64 (f64) {
+// CHECK-LABEL: go.func @main.constInt (!go.si) {
+// CHECK-LABEL: go.func @main.constString (!go.string) {
+// CHECK-LABEL: go.func @main.constUint (!go.ui) {
+// CHECK-LABEL: go.func @main.constUnsafePointer (!go.ptr) {
+// CHECK: inttoptr %[[#]] : !go.uiptr to !go.ptr
+// CHECK-LABEL: go.func @main.useItoa (!go.si) {
+
 import "unsafe"
 
 const (

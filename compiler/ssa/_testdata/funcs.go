@@ -2,6 +2,32 @@
 
 package main
 
+// Functions are emitted sorted by symbol name; the checks follow that order.
+// CHECK-LABEL: go.func @main.Exported () {
+// CHECK-LABEL: go.func @main.empty () {
+// CHECK-LABEL: go.func @main.emptyWithReturn () {
+// CHECK-LABEL: go.func @main.funcArg () {
+// CHECK: addressOf @main.funcArg$shim : !go.ptr<!go<function(!go.ptr) -> ()>>
+// CHECK: bitcast %[[#]] : !go.ptr<!go<function(!go.ptr) -> ()>> to !go.ptr
+// CHECK: insert(%[[#]] : !go.ptr) into (%[[#]] : !runtime2E_func) at 0 : !runtime2E_func
+// CHECK: call @main.funcParam(%[[#]]) : (!runtime2E_func) -> ()
+// CHECK-LABEL: go.func @main.funcArg$shim (%arg0: !go.ptr) {
+// CHECK: call @main.funcArg() : () -> ()
+// CHECK-LABEL: go.func @main.funcParam (!runtime2E_func) {
+// CHECK: call @main.funcParam(%[[#]]) : (!runtime2E_func) -> ()
+// CHECK-LABEL: go.func @main.multipleReturnStatements () -> !go.si {
+// CHECK-LABEL: go.func @main.multipleReturns (!go.si, !go.si) -> (!go.si, !go.si) {
+// CHECK-LABEL: go.func @main.multipleWithUnnamedParam (!go.si, !go.si, !go.si) -> (!go.si, !go.si) {
+// CHECK-LABEL: go.func @main.nameResults3 (!go.si, !go.si) -> (!go.si, !go.si) {
+// CHECK: call @main.forwardDeclare() : () -> (!go.si, !go.si)
+// CHECK-LABEL: go.func @main.namedResults (!go.si, !go.si) -> (!go.si, !go.si) {
+// CHECK-LABEL: go.func @main.namedResults2 (!go.si, !go.si) -> (!go.si, !go.si) {
+// CHECK-LABEL: go.func @main.returnBasicLits () -> (!go.si, !go.bool, f32) {
+// CHECK-LABEL: go.func @main.returnNils () -> (!go.ptr<!go.si>, !go.ptr<f32>, !go.ptr<!go.bool>) {
+// CHECK-LABEL: go.func @main.returnNils2 () -> (!go.ptr<!go.si>, !go.ptr<!go.si>, !go.ptr<!go.si>) {
+// CHECK-LABEL: go.func @main.singleReturn (!go.si) -> !go.si {
+// CHECK-LABEL: go.func @main.variadic (!go.si, !go.slice<!go.si>) -> (!go.si, !go.slice<!go.si>) {
+
 func forwardDeclare() (a, b int)
 
 func empty() {}

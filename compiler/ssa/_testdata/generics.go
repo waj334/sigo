@@ -2,6 +2,18 @@
 
 package main
 
+// Functions are emitted sorted by symbol name; the checks follow that order.
+// CHECK-LABEL: go.func @main.genericFn$instance_0 (!go.si) -> !go.si {
+// CHECK-LABEL: go.func @main.genericFn$instance_1 (f64) -> f64 {
+// CHECK-LABEL: go.func @main.testGenericFn () {
+// CHECK: call @main.genericFn$instance_0(%[[#]]) : (!go.si) -> !go.si
+// CHECK: call @main.genericFn$instance_1(%[[#]]) : (f64) -> f64
+// CHECK-LABEL: go.func @main.testGenericStruct () -> (!main2EgenericStruct5Bint5D, !main2EgenericStruct5Bfloat645D) {
+// CHECK: insert(%[[#]] : !go.si) into (%[[#]] : !main2EgenericStruct5Bint5D) at 0 : !main2EgenericStruct5Bint5D
+// CHECK: call @main.genericStruct.genericMember$instance_0(%[[#]]) : (!main2EgenericStruct5Bint5D) -> !main2EgenericStruct5Bint5D
+// CHECK: insert(%[[#]] : f64) into (%[[#]] : !main2EgenericStruct5Bfloat645D) at 0 : !main2EgenericStruct5Bfloat645D
+// CHECK: call @main.genericStruct.genericMember$instance_1(%[[#]]) : (!main2EgenericStruct5Bfloat645D) -> !main2EgenericStruct5Bfloat645D
+
 func genericFn[P any](p P) P {
 	return p
 }
