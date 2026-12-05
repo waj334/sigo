@@ -50,6 +50,33 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
 
   mlir::DenseMap<Operation*, Result> results;
   mlir::DenseSet<Operation*> visited;
+
+  // The block and function of the alloca being analyzed.
+  mlir::Block* rootBlock = nullptr;
+  mlir::Operation* rootFunc = nullptr;
+
+  /// Reports whether control can leave `from` and come back to it without
+  /// passing through `avoid`. A variable declared in `from` is then declared
+  /// again on that path while a container declared in `avoid` keeps its old
+  /// address, so each declaration needs its own storage. (Allocas are hoisted
+  /// into one stack slot per function during lowering.)
+  static bool cyclesAvoiding(mlir::Block* from, mlir::Block* avoid)
+  {
+    if (from == avoid)
+      return false;
+    mlir::SmallVector<mlir::Block*, 16> worklist(from->getSuccessors().begin(), from->getSuccessors().end());
+    mlir::DenseSet<mlir::Block*> seen;
+    while (!worklist.empty())
+    {
+      mlir::Block* block = worklist.pop_back_val();
+      if (block == from)
+        return true;
+      if (block == avoid || !seen.insert(block).second)
+        continue;
+      worklist.append(block->getSuccessors().begin(), block->getSuccessors().end());
+    }
+    return false;
+  }
   std::shared_ptr<ModuleFuncIndex> funcIndex = std::make_shared<ModuleFuncIndex>();
 
   void runOnOperation() override
@@ -98,6 +125,8 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
         }
 
         DenseSet<std::pair<Operation*, unsigned>> visited;
+        rootBlock = allocaOp->getBlock();
+        rootFunc = allocaOp->getParentOfType<FuncOp>();
         if (analyzeOperation(allocaOp, visited, 0) == Result::EscapesToHeap)
         {
           // This stack allocation has been determined to escape to the heap.
@@ -304,6 +333,17 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
 
               if (baseAddrOp)
               {
+                // A container in this function that outlives a loop iteration
+                // in which the analyzed variable is declared again (e.g. &x
+                // for a loop-body x stored into an array declared before the
+                // loop) must see a distinct variable per iteration.
+                if (
+                  rootBlock && baseAddrOp->getParentOfType<FuncOp>() == rootFunc &&
+                  cyclesAvoiding(rootBlock, baseAddrOp->getBlock()))
+                {
+                  return Result::EscapesToHeap;
+                }
+
                 // Storing `op` into another local allocation adds one level of pointer
                 // indirection: loading from `baseAddrOp` recovers `op` at its current
                 // indirectionDepth.
