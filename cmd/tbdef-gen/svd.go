@@ -253,6 +253,11 @@ func generatePeripheral(ctx context.Context, out io.Writer, peripheral svd.Perip
 				}
 
 				if len(namedEnums) > 0 {
+					// Enums are the 6th Field argument; emit an empty description
+					// placeholder when the field itself has none.
+					if fieldDesc == "" {
+						fmt.Fprintf(&builder, ", \"\"")
+					}
 					fmt.Fprintf(&builder, ", [\n")
 					for _, enumStr := range namedEnums {
 						builder.WriteString(enumStr)
@@ -391,11 +396,16 @@ func generateSeries(ctx context.Context, out io.Writer, device svd.DeviceElement
 	}
 	fmt.Fprintf(&builder, "];\n\n")
 
-	// Gather interrupts.
+	// Gather interrupts (deduplicated by line number; derived peripherals may repeat them).
 	interrupts := make([]svd.InterruptElement, 0, len(device.Peripherals.Elements))
+	seenLines := map[int]bool{}
 	for _, peripheral := range device.Peripherals.Elements {
 		if peripheral.Interrupts != nil {
 			for _, interrupt := range *peripheral.Interrupts {
+				if seenLines[interrupt.Value] {
+					continue
+				}
+				seenLines[interrupt.Value] = true
 				interrupts = append(interrupts, interrupt)
 			}
 		}
@@ -415,7 +425,7 @@ func generateSeries(ctx context.Context, out io.Writer, device svd.DeviceElement
 				description := sanitizeDescription(interrupt.Description)
 				fmt.Fprintf(&builder, "  Interrupt<\"%s\", %d, \"%s\">,\n", interruptName, interrupt.Value, description)
 			} else {
-				fmt.Fprintf(&builder, "  Interrupt<\"%s\", %d>,\n", name, interrupt.Value)
+				fmt.Fprintf(&builder, "  Interrupt<\"%s\", %d>,\n", interruptName, interrupt.Value)
 			}
 		}
 		fmt.Fprintf(&builder, "];\n\n")
