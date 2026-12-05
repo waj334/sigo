@@ -140,7 +140,7 @@ func chanCopyToHeap(dst, src unsafe.Pointer, n uintptr) {
 		return
 	}
 
-	if gcMu.tryLock() {
+	if gcBarrierTryLock() {
 		for addr := start; addr < end; addr += gcWordSize {
 			val := *(*uintptr)(unsafe.Pointer(addr))
 			if child := gc.findObject(val); child != nil {

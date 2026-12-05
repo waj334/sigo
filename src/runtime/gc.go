@@ -475,6 +475,22 @@ func gcWriteBarrier(slot *uintptr, val uintptr) {
 	}
 }
 
+// gcBarrierTryLock takes gcMu for a write barrier without blocking. It
+// refuses in exception context or with interrupts masked: gcMu.unlock goes
+// through mutexUnlock, which takes schedLock and may yield, so a barrier run
+// by schedLock's holder (schedule() in PendSV, or any schedLock critical
+// section) would deadlock on the non-reentrant lock. Callers fall back to the
+// per-core barrier queue, which needs neither lock.
+//
+//go:nosplit
+//go:nowritebarrier
+func gcBarrierTryLock() bool {
+	if InInterrupt() || InterruptState() != 0 {
+		return false
+	}
+	return gcMu.tryLock()
+}
+
 // gcTryShade attempts to shade an object without blocking.
 // Returns true if successful, false if the object needs to be queued.
 //
@@ -482,7 +498,7 @@ func gcWriteBarrier(slot *uintptr, val uintptr) {
 //go:nowritebarrier
 func gcTryShade(val uintptr) bool {
 	// Try to acquire the lock without blocking
-	if !gcMu.tryLock() {
+	if !gcBarrierTryLock() {
 		return false
 	}
 
@@ -602,7 +618,7 @@ func gcWriteBarrierCopy(dst, src unsafe.Pointer, n uintptr) {
 		return
 	}
 
-	if gcMu.tryLock() {
+	if gcBarrierTryLock() {
 		// One lock acquisition covers the whole range instead of a
 		// tryLock+findObject round trip per word.
 		for addr := start; addr < end; addr += gcWordSize {
