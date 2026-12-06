@@ -1,0 +1,22 @@
+opt: z
+debug: true
+output: build/amp-rv0-arm1.elf
+flash:
+  programmer: uf2
+cores:
+  - name: rv0
+    package: ./rv0
+    cpu: rp2350-riscv
+    float: softfp
+    tags:
+      - nosmp
+    output: build/rv0.elf
+  - name: arm1
+    package: ./arm1
+    cpu: rp2350
+    float: hardfp
+    tags:
+      - nosmp
+    output: build/arm1.elf
+    flash:
+      reset: false

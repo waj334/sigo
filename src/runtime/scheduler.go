@@ -515,21 +515,27 @@ func runnable(g *goroutine) bool {
 //go:nosplit
 //go:nowritebarrier
 func getg() *goroutine {
-	return cpus[coreID()].currentGoroutine
+	if !smpEnabled {
+		return cpus[0].currentGoroutine
+	}
+	state := DisableInterrupts()
+	g := cpus[coreID()].currentGoroutine
+	EnableInterrupts(state)
+	return g
 }
 
 //go:export getgPtr runtime.getgPtr
 //go:nosplit
 //go:nowritebarrier
 func getgPtr() unsafe.Pointer {
-	return unsafe.Pointer(cpus[coreID()].currentGoroutine)
+	return unsafe.Pointer(getg())
 }
 
 //go:export getgSleepEntry runtime.getgSleepEntry
 //go:nosplit
 //go:nowritebarrier
 func getgSleepEntry() unsafe.Pointer {
-	g := cpus[coreID()].currentGoroutine
+	g := getg()
 	if g == nil {
 		return nil
 	}

@@ -38,7 +38,9 @@ func generateArmInterruptVector(out io.Writer, variant *tablegen.Record) (int, e
 		return 0, nil
 	}
 
-	fmt.Fprintf(&builder, `.syntax unified
+	fmt.Fprintf(&builder, `//go:build arm && !riscv
+
+.syntax unified
 .thumb
 
 .section .text.DefaultHandler
@@ -130,7 +132,7 @@ func generateArmInterruptsSource(out io.Writer, series *tablegen.Record, variant
 		return cmp.Compare(linea, lineb)
 	})
 
-	fmt.Fprintf(&builder, "//go:build %s && %s\n\n", packageName, variantName)
+	fmt.Fprintf(&builder, "//go:build arm && !riscv && %s && %s\n\n", packageName, variantName)
 	fmt.Fprintf(&builder, "package %s\n\n", packageName)
 	fmt.Fprintf(&builder, "import \"pkg.si-go.dev/chip/arm/cortexm\"\n\n")
 	builder.WriteString("const (\n")

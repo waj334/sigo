@@ -66,7 +66,7 @@ func CombineELF(outPath string, inputs []CombineInput) error {
 				}
 			}
 		} else {
-			if f.Class != first.Class || f.Data != first.Data || f.Machine != first.Machine {
+			if f.Class != first.Class || f.Data != first.Data || !compatibleCombineMachines(first.Machine, f.Machine) {
 				return fmt.Errorf("combine: %s (%v %v %v) does not match %s (%v %v %v)",
 					in.Path, f.Class, f.Data, f.Machine, inputs[0].Path, first.Class, first.Data, first.Machine)
 			}
@@ -135,6 +135,17 @@ func CombineELF(outPath string, inputs []CombineInput) error {
 		}
 	}
 	return os.WriteFile(outPath, out, 0o644)
+}
+
+// compatibleCombineMachines reports whether two ELF e_machine values may be
+// merged into a single flashable image. In addition to identical machines,
+// mixed ARM + RISC-V images are permitted for heterogeneous SoCs such as the
+// Raspberry Pi RP2350 (Cortex-M33 + Hazard3 RISC-V).
+func compatibleCombineMachines(a, b elf.Machine) bool {
+	if a == b {
+		return true
+	}
+	return (a == elf.EM_ARM && b == elf.EM_RISCV) || (a == elf.EM_RISCV && b == elf.EM_ARM)
 }
 
 // checkCombineOverlap reports load-address overlaps between different inputs.

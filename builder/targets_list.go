@@ -259,7 +259,7 @@ func inferBootstrapTagsForCPU(moduleDir string, env Env, cpu string) ([]string, 
 						(variant.HasValue("numCores") && variant.GetValueAsInt("numCores") > 1) {
 						addTag("smp")
 					}
-					if arch := series.GetValueAsDef("arch"); arch != nil {
+					if arch := resolveVariantArch(series, variant); arch != nil {
 						if archName == "" {
 							archName = arch.GetValueAsString("arch")
 						}
@@ -372,16 +372,6 @@ func DiscoverTargets(moduleDir string, env Env, filter string) ([]TargetSummary,
 				if len(variants) == 0 {
 					continue
 				}
-				arch := series.GetValueAsDef("arch")
-				fpu := "none"
-				if arch != nil && arch.HasValue("fpu") {
-					if fpuDef := arch.GetValueAsDef("fpu"); fpuDef != nil && fpuDef.HasValue("value") {
-						if val := fpuDef.GetValueAsString("value"); val != "" && val != "nofpu" {
-							fpu = val
-						}
-					}
-				}
-
 				pkgPath := ""
 				if rel, rErr := filepath.Rel(root, filepath.Dir(path)); rErr == nil {
 					relSlash := filepath.ToSlash(rel)
@@ -401,6 +391,15 @@ func DiscoverTargets(moduleDir string, env Env, filter string) ([]TargetSummary,
 				}
 
 				for _, variant := range variants {
+					arch := resolveVariantArch(series, variant)
+					fpu := "none"
+					if arch != nil && arch.HasValue("fpu") {
+						if fpuDef := arch.GetValueAsDef("fpu"); fpuDef != nil && fpuDef.HasValue("value") {
+							if val := fpuDef.GetValueAsString("value"); val != "" && val != "nofpu" {
+								fpu = val
+							}
+						}
+					}
 					rawName := variant.GetValueAsString("name")
 					cpu := strings.ToLower(rawName)
 					meta := extractTargetMetadata(series, variant, arch, cpu, "")

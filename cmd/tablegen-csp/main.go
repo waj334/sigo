@@ -35,6 +35,19 @@ func init() {
 	flag.Parse()
 }
 
+func variantArch(series, variant *tablegen.Record) *tablegen.Record {
+	if variant != nil && variant.HasValue("arch") {
+		if a := variant.GetValueAsDef("arch"); a != nil && a.GetValueAsString(constObjectFieldName) != "" {
+			return a
+		}
+	}
+	return series.GetValueAsDef(constSeriesFieldArchitecture)
+}
+
+func isRiscvArch(arch *tablegen.Record) bool {
+	return arch != nil && arch.GetValueAsDef("family").GetValueAsString(constObjectFieldName) == "riscv"
+}
+
 func main() {
 	// Path of input file to includes.
 	currentFile, err := filepath.Abs(input)
@@ -64,17 +77,26 @@ func main() {
 	peripheralTypes := series.GetValueAsListOfDefs(constSeriesFieldPeripheralTypes)
 	variants := series.GetValueAsListOfDefs(constSeriesFieldVariants)
 	arch := series.GetValueAsDef(constSeriesFieldArchitecture)
-	riscv := arch.GetValueAsDef("family").GetValueAsString(constObjectFieldName) == "riscv"
 
 	peripheralInstances := map[string][]*tablegen.Record{}
 	peripheralGroups := map[string][]*tablegen.Record{}
 
 	requiredTags := arch.GetValueAsListOfStrings(constArchitectureTags)
 	optionalTags := make([]string, 0, len(variants))
+	archFamilies := map[string]*tablegen.Record{}
 	for _, variant := range variants {
 		variantName := variant.GetValueAsString(constObjectFieldName)
 		variantName = strings.ToLower(sanitizeName(variantName, variantName))
 		optionalTags = append(optionalTags, variantName)
+		vArch := variantArch(series, variant)
+		fam := vArch.GetValueAsDef("family").GetValueAsString(constObjectFieldName)
+		if _, exists := archFamilies[fam]; !exists {
+			archFamilies[fam] = vArch
+		}
+	}
+	if len(archFamilies) > 1 {
+		// Peripherals are shared across multiple CPU architectures (e.g. ARM + RISC-V on RP2350).
+		requiredTags = nil
 	}
 
 	// Resolve groups.
@@ -193,11 +215,12 @@ func main() {
 			log.Fatalln(err)
 		}
 
-		if riscv {
+		if isRiscvArch(variantArch(series, variant)) {
 			_, err = generateRiscvInterruptTable(file, variant)
 		} else {
 			_, err = generateArmInterruptVector(file, variant)
 		}
+		file.Close()
 		if err != nil {
 			log.Fatalln(err)
 		}
@@ -228,24 +251,49 @@ func main() {
 		}
 
 		var n int
-		if riscv {
+		if isRiscvArch(variantArch(series, variant)) {
 			n, err = generateRiscvInterruptsSource(file, series, variant)
 		} else {
 			n, err = generateArmInterruptsSource(file, series, variant)
 		}
+		file.Close()
 		if err != nil {
 			log.Fatalln(err)
 		}
 
 		if n == 0 {
-			// Remove this file.
-			file.Close()
 			os.Remove(filename)
 		}
 	}
 
-	// Generate init.go.
-	{
+	// Generate init.go (or per-family init_<family>.go when variants span multiple architectures).
+	if len(archFamilies) > 1 {
+		_ = os.Remove(filepath.Join(outputDir, "init.go"))
+		for fam, famArch := range archFamilies {
+			filename := filepath.Join(outputDir, fmt.Sprintf("init_%s.go", fam))
+			if err := os.MkdirAll(filepath.Dir(filename), os.ModePerm); err != nil {
+				log.Fatalln(err)
+			}
+			file, err := os.Create(filename)
+			if err != nil {
+				log.Fatalln(err)
+			}
+			famReq := []string{fam}
+			if fam == "arm" {
+				// 32-bit RISC-V targets run go list with GOARCH=arm and -tags=riscv
+				// (see compiler/ssa/golist.go), so ARM-only files also exclude riscv.
+				famReq = append(famReq, "!riscv")
+			}
+			n, err := generateSeriesInitForArch(file, series, famArch, famReq, optionalTags)
+			file.Close()
+			if err != nil {
+				log.Fatalln(err)
+			}
+			if n == 0 {
+				_ = os.Remove(filename)
+			}
+		}
+	} else {
 		filename := filepath.Join(outputDir, "init.go")
 
 		// Create the directory where the peripheral API will be placed.
@@ -261,13 +309,12 @@ func main() {
 		}
 
 		n, err := generateSeriesInit(file, series, nil, optionalTags)
+		file.Close()
 		if err != nil {
 			log.Fatalln(err)
 		}
 
 		if n == 0 {
-			// Remove this file.
-			file.Close()
 			os.Remove(filename)
 		}
 	}

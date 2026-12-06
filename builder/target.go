@@ -151,6 +151,15 @@ func embedTargetMetadata(objcopy, buildDir, elfPath string, meta *elfimg.TargetM
 	return nil
 }
 
+func resolveVariantArch(series, variant *tablegen.Record) *tablegen.Record {
+	if variant != nil && variant.HasValue("arch") {
+		if a := variant.GetValueAsDef("arch"); a != nil && a.GetValueAsString("name") != "" {
+			return a
+		}
+	}
+	return series.GetValueAsDef("arch")
+}
+
 func parsePlatformTDForCPU(tdPath string, includeDirs []string, cpu string, floatMode string) (*elfimg.TargetMetadata, bool) {
 	rk := tablegen.NewRecordKeeper()
 	if !tablegen.ParseTableGenFile(tdPath, rk, includeDirs) {
@@ -163,7 +172,7 @@ func parsePlatformTDForCPU(tdPath string, includeDirs []string, cpu string, floa
 	series := allSeries[0]
 	for _, variant := range series.GetValueAsListOfDefs("variants") {
 		if strings.EqualFold(variant.GetValueAsString("name"), cpu) {
-			arch := series.GetValueAsDef("arch")
+			arch := resolveVariantArch(series, variant)
 			return extractTargetMetadata(series, variant, arch, cpu, floatMode), true
 		}
 	}

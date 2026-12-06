@@ -10,11 +10,14 @@ import (
 	"strings"
 )
 
-const platformModule = "pkg.si-go.dev/chip/arm/cortexm/platform"
+const chipModule = "pkg.si-go.dev/chip"
 
 // family describes a chip family's HAL as far as board packages need it.
 type family struct {
-	// halDir is the platform directory, relative to arm/cortexm/platform.
+	// platformPrefix is the directory under chip holding platform packages
+	// (defaults to "arm/cortexm/platform" when empty).
+	platformPrefix string
+	// halDir is the platform directory, relative to platformPrefix.
 	halDir string
 	// pinFile is the HAL pin source, relative to halDir.
 	pinFile string
@@ -49,7 +52,8 @@ var families = map[string]*family{
 		pinPattern: rpPinPattern, derive: deriveRP2,
 	},
 	"rp2350": {
-		halDir: "raspberrypi/rp2350", pinFile: "hal/pin/pin_rp2350.go",
+		platformPrefix: "platform",
+		halDir:         "raspberrypi/rp2350", pinFile: "hal/pin/pin_rp2350.go",
 		pinPattern: rpPinPattern, derive: deriveRP2,
 	},
 	"stm32h7x7": {
@@ -70,13 +74,20 @@ type hal struct {
 	idents map[string]map[string]bool
 }
 
+func (f *family) prefix() string {
+	if f.platformPrefix != "" {
+		return f.platformPrefix
+	}
+	return "arm/cortexm/platform"
+}
+
 func loadHAL(chipRoot, name string) (*hal, error) {
 	f := families[name]
 	if f == nil {
 		return nil, fmt.Errorf("unknown family %q", name)
 	}
 	h := &hal{name: name, family: f, pins: map[string]string{}, chipRoot: chipRoot, idents: map[string]map[string]bool{}}
-	src, err := os.ReadFile(filepath.Join(chipRoot, "arm/cortexm/platform", f.halDir, f.pinFile))
+	src, err := os.ReadFile(filepath.Join(chipRoot, f.prefix(), f.halDir, f.pinFile))
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +105,7 @@ func loadHAL(chipRoot, name string) (*hal, error) {
 }
 
 func (h *hal) importPath(pkg string) string {
-	return platformModule + "/" + h.halDir + "/hal/" + pkg
+	return chipModule + "/" + h.prefix() + "/" + h.halDir + "/hal/" + pkg
 }
 
 var (

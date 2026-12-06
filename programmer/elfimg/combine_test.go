@@ -150,7 +150,7 @@ func TestCombineELFRejectsMismatchedMachines(t *testing.T) {
 		{core: "a", vaddr: 0x1000, paddr: 0x1000, flags: elf.PF_R, align: 4, data: []byte{1}},
 	}, "")
 	hdr := armHeader
-	hdr.machine = elf.EM_RISCV
+	hdr.machine = elf.EM_386
 	data, err := encodeCombinedELF(hdr, []combineSegment{
 		{core: "b", vaddr: 0x2000, paddr: 0x2000, flags: elf.PF_R, align: 4, data: []byte{1}},
 	}, nil, nil)
@@ -162,7 +162,43 @@ func TestCombineELFRejectsMismatchedMachines(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := CombineELF(filepath.Join(dir, "out.elf"), []CombineInput{{"a", a}, {"b", b}}); err == nil {
-		t.Fatal("CombineELF accepted images for different machines")
+		t.Fatal("CombineELF accepted images for incompatible machines")
+	}
+}
+
+func TestCombineELFAcceptsMixedARMRISCV(t *testing.T) {
+	dir := t.TempDir()
+	core0 := writeTestELF(t, dir, "core0.elf", 0x10000101, []combineSegment{
+		{core: "core0", vaddr: 0x10000000, paddr: 0x10000000, flags: elf.PF_R | elf.PF_X, align: 4, data: bytes.Repeat([]byte{0xaa}, 32)},
+	}, `{"cpu":"rp2350"}`)
+	rvHdr := armHeader
+	rvHdr.machine = elf.EM_RISCV
+	rvHdr.flags = 0x0001 // RVC
+	rvHdr.entry = 0x10080000
+	rvData, err := encodeCombinedELF(rvHdr, []combineSegment{
+		{core: "core1", vaddr: 0x10080000, paddr: 0x10080000, flags: elf.PF_R | elf.PF_X, align: 4, data: bytes.Repeat([]byte{0x55}, 32)},
+	}, []byte(`{"cpu":"rp2350-riscv"}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core1 := filepath.Join(dir, "core1.elf")
+	if err := os.WriteFile(core1, rvData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "combined.elf")
+	if err := CombineELF(out, []CombineInput{{"core0", core0}, {"core1", core1}}); err != nil {
+		t.Fatalf("CombineELF(EM_ARM + EM_RISCV): %v", err)
+	}
+	f, err := elf.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if f.Machine != elf.EM_ARM || f.Entry != 0x10000101 {
+		t.Errorf("combined header = (%v, 0x%x), want (EM_ARM, 0x10000101)", f.Machine, f.Entry)
+	}
+	if len(f.Progs) != 2 {
+		t.Fatalf("got %d PT_LOAD segments, want 2", len(f.Progs))
 	}
 }
 

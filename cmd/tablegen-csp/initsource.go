@@ -12,9 +12,11 @@ import (
 )
 
 func generateSeriesInit(out io.Writer, series *tablegen.Record, requiredTags []string, optionalTags []string) (int, error) {
-	var builder strings.Builder
+	return generateSeriesInitForArch(out, series, series.GetValueAsDef(constSeriesFieldArchitecture), requiredTags, optionalTags)
+}
 
-	arch := series.GetValueAsDef(constSeriesFieldArchitecture)
+func generateSeriesInitForArch(out io.Writer, series *tablegen.Record, arch *tablegen.Record, requiredTags []string, optionalTags []string) (int, error) {
+	var builder strings.Builder
 
 	// Gather runtime packages that need to be imported.
 	runtimePackages := series.GetValueAsListOfStrings(constSeriesRuntimePackages)

@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"pkg.si-go.dev/chip/arm/cortexm/platform/raspberrypi/rp2350/hal/pin"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/raspberrypi/rp2350/hal/usb"
+	"pkg.si-go.dev/chip/platform/raspberrypi/rp2350/hal/pin"
+	"pkg.si-go.dev/chip/platform/raspberrypi/rp2350/hal/usb"
 	"pkg.si-go.dev/drivers/arduino/bootloader"
 	"pkg.si-go.dev/drivers/usb/cdc"
 )
@@ -84,11 +84,15 @@ func main() {
 		}()
 	}
 
-	// Spawn a dedicated real-time goroutine pinned strictly to Core 1.
+	// Spawn a dedicated real-time goroutine pinned strictly to Core 1 (or Core 0 when built with -tags nosmp).
 	go func() {
-		runtime.PinToCore(1)
+		pinnedTarget := 0
+		if runtime.NumCPU() > 1 {
+			pinnedTarget = 1
+		}
+		runtime.PinToCore(pinnedTarget)
 		for {
-			if runtime.CoreID() != 1 {
+			if runtime.CoreID() != pinnedTarget {
 				atomic.AddUint32(&pinDrift, 1)
 			}
 			led.Toggle()

@@ -857,10 +857,15 @@ func (p *Program) addPackage(pkg *packages.Package) (err error, failed bool) {
 			fname := strings.TrimSuffix(base, filepath.Ext(base))
 			ext := strings.ToLower(filepath.Ext(path))
 			if strings.HasPrefix(fname, "isr_") || strings.HasPrefix(fname, "linker_") || strings.HasPrefix(fname, "target_") {
-				// These files are named after a whole CPU tag, which may
-				// itself contain '_' (e.g. linker_stm32h747xi_cm4.ld).
+				// These files are named after a whole CPU variant tag, which may
+				// itself contain '_' (e.g. linker_stm32h747xi_cm4.ld or linker_rp2350_riscv.ld).
 				reqTag := fname[strings.IndexByte(fname, '_')+1:]
-				if !slices.Contains(p.Config.Tags, reqTag) {
+				cpuTag := strings.ReplaceAll(strings.ToLower(p.Config.CpuName), "-", "_")
+				if cpuTag != "" {
+					if reqTag != cpuTag {
+						return nil
+					}
+				} else if !slices.Contains(p.Config.Tags, reqTag) {
 					return nil
 				}
 			} else if !goodTargetFile(base, knownTags, activeTags) {

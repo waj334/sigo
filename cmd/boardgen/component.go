@@ -276,7 +276,7 @@ func (h *hal) identifiers(pkg string) (map[string]bool, error) {
 	if ids, ok := h.idents[pkg]; ok {
 		return ids, nil
 	}
-	dir := filepath.Join(h.chipRoot, "arm/cortexm/platform", h.halDir, "hal", pkg)
+	dir := filepath.Join(h.chipRoot, h.prefix(), h.halDir, "hal", pkg)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("the %s HAL has no %s package", h.name, pkg)

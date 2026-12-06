@@ -153,14 +153,33 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		initTags = append(initTags, strings.ReplaceAll(strings.ToLower(options.Cpu), "-", "_"))
 	}
 	initTags = append(initTags, options.BuildTags...)
+	// Pre-populate bootstrap architecture/series tags from --cpu when known so
+	// multi-architecture packages (e.g. rp2350 vs rp2350-riscv) select the
+	// right GOARCH and arch-gated init files on the very first load.
+	initLoadEnv := options.Environment.List()
+	initBuildFlag := "-tags=" + strings.Join(initTags, ",")
+	if options.Cpu != "" {
+		if extraTags, inferredArch := inferBootstrapTagsForCPU(moduleDir, options.Environment, options.Cpu); len(extraTags) > 0 {
+			initTags = append(initTags, extraTags...)
+			bootEnv := make(Env, len(options.Environment)+2)
+			for k, v := range options.Environment {
+				bootEnv[k] = v
+			}
+			if ga := goarch(inferredArch); ga != "" {
+				bootEnv["GOARCH"] = ga
+				bootEnv["GOOS"] = "linux"
+			}
+			listEnv, listTags := ssa.GoListConfig(bootEnv.List(), initTags)
+			initLoadEnv = listEnv
+			initBuildFlag = ssa.GoListTagsFlag(listTags)
+		}
+	}
 	importCfg := &packages.Config{
-		Context: ctx,
-		Dir:     moduleDir,
-		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
-		BuildFlags: []string{
-			"-tags=" + strings.Join(initTags, ","),
-		},
-		Env: options.Environment.List(),
+		Context:    ctx,
+		Dir:        moduleDir,
+		Mode:       packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
+		BuildFlags: []string{initBuildFlag},
+		Env:        initLoadEnv,
 	}
 
 	pkgs, err := packages.Load(importCfg, packageDir)
@@ -271,11 +290,16 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		}
 
 		// Get the architecture information.
-		arch := series.GetValueAsDef("arch")
-		targetMeta = extractTargetMetadata(series, matchedVariant, arch, options.Cpu, options.Float)
-		targetMeta.Optimization = normalizeOptimizationLevel(options.Optimization)
+		arch := resolveVariantArch(series, matchedVariant)
 		archTags := arch.GetValueAsListOfStrings("tags")
 		archFpu := arch.GetValueAsDef("fpu")
+		fpuType = archFpu.GetValueAsString("value")
+		effectiveFloat := options.Float
+		if fpuType == "nofpu" {
+			effectiveFloat = "softfp"
+		}
+		targetMeta = extractTargetMetadata(series, matchedVariant, arch, options.Cpu, effectiveFloat)
+		targetMeta.Optimization = normalizeOptimizationLevel(options.Optimization)
 
 		archType = arch.GetValueAsString("arch")
 		archFamily := arch.GetValueAsDef("family").GetValueAsString("name")
@@ -287,13 +311,12 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		pointerAlignment = arch.GetValueAsInt("pointerAlignment")
 		stackAlignment = arch.GetValueAsInt("stackAlignment")
 
-		fpuType = archFpu.GetValueAsString("value")
 		fpuFeatures := archFpu.GetValueAsListOfStrings("features")
 		if fpuType == "nofpu" {
 			if archFamily == "arm" {
 				fpuFeatures = append(fpuFeatures, "soft-float")
 			}
-		} else if options.Float == "hardfp" {
+		} else if effectiveFloat == "hardfp" {
 			fpuEnabled = true
 			if archFamily == "arm" {
 				fpuFeatures = append(fpuFeatures, "fpregs")
@@ -305,7 +328,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 
 		features = append(features, fpuFeatures...)
 
-		tags = append(tags, strings.ToLower(seriesName), strings.ReplaceAll(strings.ToLower(options.Cpu), "-", "_"), strings.ToLower(options.Float), strings.ToLower(archType))
+		tags = append(tags, strings.ToLower(seriesName), strings.ReplaceAll(strings.ToLower(options.Cpu), "-", "_"), strings.ToLower(effectiveFloat), strings.ToLower(archType))
 		for _, f := range fpuFeatures {
 			tags = append(tags, strings.ReplaceAll(f, "-", "_"))
 		}

@@ -53,7 +53,9 @@ func generateRiscvInterruptTable(out io.Writer, variant *tablegen.Record) (int, 
 		}
 	}
 
-	return fmt.Fprintf(out, `.section .text.DefaultInterruptHandler, "ax", @progbits
+	return fmt.Fprintf(out, `//go:build riscv
+
+.section .text.DefaultInterruptHandler, "ax", @progbits
 .global  DefaultInterruptHandler
 .type    DefaultInterruptHandler, @function
 DefaultInterruptHandler:
@@ -112,7 +114,7 @@ func generateRiscvInterruptsSource(out io.Writer, series *tablegen.Record, varia
 	})
 
 	var builder strings.Builder
-	fmt.Fprintf(&builder, "//go:build %s && %s\n\n", packageName, variantName)
+	fmt.Fprintf(&builder, "//go:build riscv && %s && %s\n\n", packageName, variantName)
 	fmt.Fprintf(&builder, "package %s\n\n", packageName)
 	builder.WriteString("import \"pkg.si-go.dev/chip/riscv/rv32\"\n\n")
 	builder.WriteString("const (\n")

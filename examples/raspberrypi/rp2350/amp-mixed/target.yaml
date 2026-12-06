@@ -1,0 +1,22 @@
+opt: z
+debug: true
+output: build/amp-mixed.elf
+flash:
+  programmer: uf2
+cores:
+  - name: core0
+    package: ./core0
+    cpu: rp2350
+    float: hardfp
+    tags:
+      - nosmp
+    output: build/core0.elf
+  - name: core1
+    package: ./core1
+    cpu: rp2350-riscv
+    float: softfp
+    tags:
+      - nosmp
+    output: build/core1.elf
+    flash:
+      reset: false
