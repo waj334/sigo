@@ -121,11 +121,16 @@ func sendEvent() {
 //go:nosplit
 //go:nowritebarrier
 func gcStopWorld() uint32 {
+	// Mask interrupts before reading the core ID. Callers hold only gcMu, a
+	// sleeping mutex, so PendSV could otherwise migrate this goroutine to
+	// another core after coreID, and it would then wait for itself to stop.
+	// Peers still take the STW IPI: gcMu admits one requester at a time.
+	state := DisableInterrupts()
 	myCore := coreID()
 	online := atomic.LoadUint32(&cpusOnline)
 	peers := online &^ (uint32(1) << myCore)
 	if peers == 0 {
-		return DisableInterrupts()
+		return state
 	}
 
 	for c := uint32(0); c < maxCores; c++ {
@@ -160,7 +165,7 @@ func gcStopWorld() uint32 {
 		}
 	}
 
-	return DisableInterrupts()
+	return state
 }
 
 // gcStartWorld releases peer cores parked by gcStopWorld and restores local
@@ -191,6 +196,13 @@ func handleIPI(reason uint32, savedPSP uintptr, savedMSP uintptr) {
 		archSendEvent()
 
 		for atomic.LoadUint32(&gcSTWRequested) != 0 {
+			// A requester that ended the last pause and began the next one
+			// before this core woke has cleared stwStopped again: this core
+			// is still parked, so acknowledge the new pause too.
+			if atomic.LoadUint32(&cpus[c].stwStopped) == 0 {
+				atomic.StoreUint32(&cpus[c].stwStopped, 1)
+				archSendEvent()
+			}
 			archWaitForEvent()
 		}
 		atomic.StoreUint32(&cpus[c].stwStopped, 0)
