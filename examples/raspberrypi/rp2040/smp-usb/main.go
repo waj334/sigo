@@ -8,11 +8,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"pkg.si-go.dev/chip/arm/cortexm/platform/raspberrypi/rp2040"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/raspberrypi/rp2040/hal/pin"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/raspberrypi/rp2040/hal/usb"
 	"pkg.si-go.dev/drivers/arduino/bootloader"
 	"pkg.si-go.dev/drivers/usb/cdc"
 )
+
+// ledPin is the Raspberry Pi Pico on-board LED.
+const ledPin = pin.GPIO25
 
 var (
 	usbRxBuf  [256]byte
@@ -21,7 +24,7 @@ var (
 )
 
 func init() {
-	rp2040.SetPinOutput(rp2040.DefaultLEDPin)
+	ledPin.SetMode(pin.Output)
 
 	if err := bootloader.InitAutoReset(&usbSerial, &usb.Controller, bootloader.Config{
 		VendorID:     0x2E8A,
@@ -87,7 +90,7 @@ func main() {
 			if runtime.CoreID() != 1 {
 				atomic.AddUint32(&pinDrift, 1)
 			}
-			rp2040.TogglePin(rp2040.DefaultLEDPin)
+			ledPin.Toggle()
 			atomic.AddUint32(&pinnedTicks, 1)
 			time.Sleep(100 * time.Millisecond)
 		}
