@@ -279,6 +279,7 @@ GO_SRCS 					:= $(GO_BUILDER_SRCS) $(GO_PROGRAMMER_SRCS) $(GO_COMPILER_SSA_SRCS)
 GO_CMD_TBDEF_GEN_SRCS       := $(wildcard $(ROOT_DIR)/cmd/tbdef-gen/*.go) \
 							   $(wildcard $(ROOT_DIR)/cmd/tbdef-gen/*/*.go)
 GO_CMD_TABLEGEN_CSP_SRCS    := $(wildcard $(ROOT_DIR)/cmd/tablegen-csp/*.go)
+GO_CMD_BOARDGEN_SRCS        := $(wildcard $(ROOT_DIR)/cmd/boardgen/*.go)
 GO_LLVM_TABLEGEN_SRCS       := $(wildcard $(ROOT_DIR)/llvm/tablegen/*.go) \
 							   $(wildcard $(ROOT_DIR)/llvm/tablegen/*.cxx) \
 							   $(wildcard $(ROOT_DIR)/llvm/tablegen/*.h)
@@ -308,6 +309,7 @@ CSP_GEN_EXE      := $(BINDIR)/csp-gen$(EXECUTABLE_POSTFIX)
 DEF_GEN_EXE      := $(BINDIR)/def-gen$(EXECUTABLE_POSTFIX)
 TBDEF_GEN_EXE    := $(BINDIR)/tbdef-gen$(EXECUTABLE_POSTFIX)
 TABLEGEN_CSP_EXE := $(BINDIR)/tablegen-csp$(EXECUTABLE_POSTFIX)
+BOARDGEN_EXE     := $(BINDIR)/boardgen$(EXECUTABLE_POSTFIX)
 BIN2STR_EXE      := $(BINDIR)/bin2str$(EXECUTABLE_POSTFIX)
 
 SSA_TEST_EXE     := $(BINDIR)/ssa_test$(EXECUTABLE_POSTFIX)
@@ -388,7 +390,7 @@ debug: sigo
 	dlv --listen=:2346 --headless=true --api-version=2 --accept-multiclient exec $(SIGO_EXE) -- $(args)
 
 clean-sigo:
-	rm -f $(SIGO_EXE) $(TBDEF_GEN_EXE) $(TABLEGEN_CSP_EXE) $(_MODE_STAMP_DIR)/.sigo-mode-*
+	rm -f $(SIGO_EXE) $(TBDEF_GEN_EXE) $(TABLEGEN_CSP_EXE) $(BOARDGEN_EXE) $(_MODE_STAMP_DIR)/.sigo-mode-*
 
 # ----------------------------------------------------------------------------
 # Release build & distribution packaging
@@ -584,7 +586,7 @@ clean-tests:
 # ----------------------------------------------------------------------------
 # Codegen tools
 # ----------------------------------------------------------------------------
-.PHONY: tbdef-gen tablegen-csp
+.PHONY: tbdef-gen tablegen-csp boardgen
 
 $(TBDEF_GEN_EXE): $(_MODE_STAMP) $(GO_CMD_TBDEF_GEN_SRCS) $(TARGETS_DEVICE_SRCS)
 	@mkdir -p $(BINDIR)
@@ -615,6 +617,22 @@ tablegen-csp: $(TABLEGEN_CSP_EXE)
 ifeq ($(DEBUG),1)
 	dlv --listen=:2346 --headless=true --api-version=2 --accept-multiclient exec $(TABLEGEN_CSP_EXE) -- $(args)
 endif
+
+# boardgen generates the chip module's board packages from board.td files
+# (make -C <chip> generate-boards). It links the same LLVM TableGen
+# libraries as tablegen-csp.
+$(BOARDGEN_EXE): install-llvm $(_MODE_STAMP) $(GO_CMD_BOARDGEN_SRCS) $(GO_LLVM_TABLEGEN_SRCS)
+	@mkdir -p $(BINDIR)
+	rm -f $(BOARDGEN_EXE)
+ifeq ($(SIGO_BUILD_RELEASE),1)
+	$(GO_CGO_ENV) CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="$(TABLEGEN_CSP_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" \
+		go build -trimpath -o $(BOARDGEN_EXE) -ldflags="-s -w -linkmode external" $(ROOT_DIR)/cmd/boardgen
+else
+	$(GO_CGO_ENV) CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="-g $(TABLEGEN_CSP_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" \
+		go build -o $(BOARDGEN_EXE) -gcflags "all=-N -l" -ldflags="-linkmode external" $(ROOT_DIR)/cmd/boardgen
+endif
+
+boardgen: $(BOARDGEN_EXE)
 
 # ----------------------------------------------------------------------------
 # Sysroots
