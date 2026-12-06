@@ -7,10 +7,12 @@
 # runs `make install-toolchain`.
 #
 # The tools are built from the same llvm-project checkout, for TARGET, with
-# only the ARM backend, in their own LLVM tree: clang and lld are never added
-# to the LLVM/MLIR build sigoc links against. LLVM's distribution install puts
-# the binaries in bin/ and clang's builtin headers in lib/clang/<ver>/include,
-# the layout clang expects relative to its own binary.
+# the same backends as sigoc's LLVM (CMAKE_LLVM_COMPONENTS and
+# CMAKE_LLVM_EXPERIMENTAL_COMPONENTS from the Makefile), in their own LLVM
+# tree: clang and lld are never added to the LLVM/MLIR build sigoc links
+# against. LLVM's distribution install puts the binaries in bin/ and clang's
+# builtin headers in lib/clang/<ver>/include, the layout clang expects
+# relative to its own binary.
 #
 # Required inputs (set by the including Makefile / cross.mk):
 #   ROOT_DIR, LLVM_SRC_DIR, TARGET, EXECUTABLE_POSTFIX, ABS_BINDIR
@@ -59,7 +61,8 @@ $(_BUNDLED_TOOLCHAIN_CACHE): $(BUNDLED_TOOLCHAIN_CONFIGURE_DEPS)
 		$(_LLVM_CMAKE_LINKER_ARGS) \
 		-DCMAKE_INSTALL_PREFIX=$(BUNDLED_TOOLCHAIN_INSTALL_DIR) \
 		-DLLVM_ENABLE_PROJECTS="clang;lld" \
-		-DLLVM_TARGETS_TO_BUILD=ARM \
+		-DLLVM_TARGETS_TO_BUILD="$(CMAKE_LLVM_COMPONENTS)" \
+		-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD="$(CMAKE_LLVM_EXPERIMENTAL_COMPONENTS)" \
 		-DLLVM_DEFAULT_TARGET_TRIPLE=armv7em-none-eabi \
 		-DLLVM_DISTRIBUTION_COMPONENTS="$(_BUNDLED_TOOLCHAIN_COMPONENTS)" \
 		-DLLVM_ENABLE_ASSERTIONS=OFF \

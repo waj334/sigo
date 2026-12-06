@@ -7,7 +7,7 @@
 #   LLVM_BUILD_DIR    — path to a CMake build tree containing bin/llvm-config
 #   LLVM_SRC_DIR      — path to llvm-project source checkout (optional, for
 #                       in-tree headers)
-#   LLVM_COMPONENTS   — components to link (default: all ARM AVR RISCV passes)
+#   LLVM_COMPONENTS   — components to link (default: all-targets plus core components)
 #   LLVM_CXX_STDLIB   — C++ runtime to link (default: -lstdc++)
 #   EXECUTABLE_POSTFIX — set by caller for Windows (.exe)
 #

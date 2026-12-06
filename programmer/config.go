@@ -103,6 +103,9 @@ func mergeFlashYAML(base, over FlashYAMLConfig) FlashYAMLConfig {
 	if over.Reset != nil {
 		out.Reset = over.Reset
 	}
+	if over.WriteBootloader != nil {
+		out.WriteBootloader = over.WriteBootloader
+	}
 	if len(over.SkipRegion) > 0 {
 		out.SkipRegion = append(append([]string(nil), base.SkipRegion...), over.SkipRegion...)
 	}
@@ -252,9 +255,10 @@ type FlashYAMLConfig struct {
 	Speed      int                `yaml:"speed,omitempty"`
 	Address    *uint64            `yaml:"address,omitempty"`
 	Erase      string             `yaml:"erase,omitempty"`
-	Verify     *bool              `yaml:"verify,omitempty"`
-	Reset      *bool              `yaml:"reset,omitempty"`
-	SkipRegion []string           `yaml:"skipRegion,omitempty"`
+	Verify          *bool              `yaml:"verify,omitempty"`
+	Reset           *bool              `yaml:"reset,omitempty"`
+	WriteBootloader *bool              `yaml:"writeBootloader,omitempty"`
+	SkipRegion      []string           `yaml:"skipRegion,omitempty"`
 	Loaders    []LoaderYAMLConfig `yaml:"loaders,omitempty"`
 
 	JLink   JLinkYAMLConfig   `yaml:"jlink,omitempty"`

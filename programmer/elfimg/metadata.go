@@ -50,6 +50,7 @@ type FlashSpec struct {
 	UF2FamilyID       uint32 `json:"uf2FamilyID,omitempty" yaml:"uf2FamilyID,omitempty"`
 	QEMUMachine       string `json:"qemuMachine,omitempty" yaml:"qemuMachine,omitempty"`
 	QEMUCPU           string `json:"qemuCPU,omitempty" yaml:"qemuCPU,omitempty"`
+	ESPChip           string `json:"espChip,omitempty" yaml:"espChip,omitempty"`
 }
 
 // Merge returns a copy of f with non-zero fields from override applied on top.
@@ -93,6 +94,9 @@ func (f FlashSpec) Merge(override FlashSpec) FlashSpec {
 	}
 	if override.QEMUCPU != "" {
 		out.QEMUCPU = override.QEMUCPU
+	}
+	if override.ESPChip != "" {
+		out.ESPChip = override.ESPChip
 	}
 	return out
 }

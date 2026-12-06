@@ -122,7 +122,13 @@ func generateLinkerScript(out io.Writer, variant *tablegen.Record) (int, error) 
 			fmt.Fprintf(&builder, "#define %s\n", def)
 		}
 	}
-	builder.WriteString("#include <program.ld>\n")
+	layout := "program.ld"
+	if variant.HasValue("programLayout") {
+		if l := variant.GetValueAsString("programLayout"); l != "" {
+			layout = l
+		}
+	}
+	fmt.Fprintf(&builder, "#include <%s>\n", layout)
 
 	return fmt.Fprint(out, builder.String())
 }

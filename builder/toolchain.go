@@ -123,14 +123,23 @@ func findVersionedExecutable(cmd string, sep string) (string, error) {
 	return "", fmt.Errorf("could not find executable for %s", cmd)
 }
 
+// clangTargetFlags returns the clang flags that select the target. An
+// architecture that lists its own cflags (Architecture.cflags in the chip
+// module's base.td, e.g. -march/-mabi for RISC-V) gets exactly those after
+// --target; otherwise the flags are derived for Cortex-M.
 func clangTargetFlags(
 	triple string,
 	cpu string,
 	fpu string,
 	floatMode string,
+	cflags []string,
 ) []string {
 	args := []string{
 		"--target=" + triple,
+	}
+
+	if len(cflags) > 0 {
+		return append(args, cflags...)
 	}
 
 	if cpu != "" {

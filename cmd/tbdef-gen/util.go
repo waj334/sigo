@@ -36,5 +36,7 @@ func sanitizeDescription(description string) string {
 	// Replace newlines with spaces
 	description = r.ReplaceAllString(description, " ")
 	description = strings.TrimSpace(description)
+	// Descriptions become TableGen string literals.
+	description = strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(description)
 	return description
 }

@@ -849,6 +849,7 @@ func (b *Builder) addFunctionDecl(ctx context.Context, decl *ast.FuncDecl) *func
 		info:           info,
 		scope:          obj.Scope(),
 		linkage:        symbolInfo.Linkage,
+		section:        symbolInfo.Section,
 		attributes:     maps.Keys(symbolInfo.Attributes),
 	}
 

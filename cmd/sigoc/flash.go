@@ -31,6 +31,7 @@ type flashFlagValues struct {
 	erase           string
 	verify          bool
 	reset           bool
+	writeBootloader bool
 	dryRun          bool
 	flashLoaders    []string
 	skipRegions     []string
@@ -81,6 +82,7 @@ func init() {
 	flashCmd.Flags().StringVar(&flashOpts.erase, "erase", "sector", "flash erase mode (sector, chip, none)")
 	flashCmd.Flags().BoolVar(&flashOpts.verify, "verify", true, "verify flash contents after programming")
 	flashCmd.Flags().BoolVar(&flashOpts.reset, "reset", true, "reset and run target after programming")
+	flashCmd.Flags().BoolVar(&flashOpts.writeBootloader, "write-bootloader", false, "write bundled bootloader and default partition table (opt-in, for blank ESP chips)")
 	flashCmd.Flags().BoolVar(&flashOpts.dryRun, "dry-run", false, "print planned programmer config and commands without executing")
 	flashCmd.Flags().StringArrayVar(&flashOpts.flashLoaders, "flash-loader", nil, "CMSIS .FLM external flash loader path[@base[:size]] (repeatable)")
 	flashCmd.Flags().StringArrayVar(&flashOpts.skipRegions, "skip-region", nil, "skip ELF section, region, or base address (e.g. .qspi_flash or 0x90000000)")
@@ -458,6 +460,7 @@ func runSingleCoreFlash(
 		Target:          targetMeta,
 		Verify:          flashOpts.verify,
 		Reset:           flashOpts.reset,
+		WriteBootloader: flashOpts.writeBootloader,
 		DryRun:          flashOpts.dryRun,
 		WorkDir:         workDir,
 		Env:             env,
@@ -498,6 +501,9 @@ func runSingleCoreFlash(
 		}
 		if !cmd.Flags().Changed("reset") && f.Reset != nil {
 			req.Reset = *f.Reset
+		}
+		if !cmd.Flags().Changed("write-bootloader") && f.WriteBootloader != nil {
+			req.WriteBootloader = *f.WriteBootloader
 		}
 		req.SkipRegions = append(req.SkipRegions, f.SkipRegion...)
 		if f.JLink.Script != "" {
@@ -564,6 +570,9 @@ func runSingleCoreFlash(
 	}
 	if cmd.Flags().Changed("reset") {
 		req.Reset = flashOpts.reset
+	}
+	if cmd.Flags().Changed("write-bootloader") {
+		req.WriteBootloader = flashOpts.writeBootloader
 	}
 	if forceReset != nil {
 		req.Reset = *forceReset

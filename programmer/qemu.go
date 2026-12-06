@@ -19,20 +19,28 @@ func init() {
 
 func (d *qemuDriver) Name() string { return "qemu" }
 
-func (d *qemuDriver) binaryName(req *Request) string {
-	arch := "arm"
+// binaryArch is the qemu-system-<arch> suffix for the target.
+func (d *qemuDriver) binaryArch(req *Request) string {
 	if req != nil && req.Target != nil {
 		switch strings.ToLower(req.Target.Arch) {
-		case "riscv32":
-			arch = "riscv32"
-		case "riscv64":
-			arch = "riscv64"
-		case "avr":
-			arch = "avr"
-		case "xtensa":
-			arch = "xtensa"
+		case "riscv32", "riscv64", "avr", "xtensa":
+			return strings.ToLower(req.Target.Arch)
 		}
 	}
+	return "arm"
+}
+
+func hasArg(args []string, name string) bool {
+	for _, a := range args {
+		if a == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *qemuDriver) binaryName(req *Request) string {
+	arch := d.binaryArch(req)
 	envKey := "QEMU_SYSTEM_" + strings.ToUpper(arch)
 	if req != nil {
 		if v := req.Env[envKey]; v != "" {
@@ -91,6 +99,12 @@ func (d *qemuDriver) Plan(req *Request) (*Plan, error) {
 	}
 	if cpu != "" {
 		args = append(args, "-cpu", cpu)
+	}
+	// RISC-V machines boot firmware (OpenSBI) by default, which owns the
+	// start of DRAM and machine mode. SiGo images run bare-metal in machine
+	// mode, so boot them directly unless the target asks for a BIOS.
+	if arch := d.binaryArch(req); (arch == "riscv32" || arch == "riscv64") && !hasArg(req.QEMUConfig.ExtraArgs, "-bios") {
+		args = append(args, "-bios", "none")
 	}
 	for idx, sec := range req.SecondaryImages {
 		absSec, sErr := filepath.Abs(sec.Path)

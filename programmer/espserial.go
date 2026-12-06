@@ -1,0 +1,1023 @@
+package programmer
+
+import (
+	"bytes"
+	"compress/zlib"
+	"context"
+	"crypto/md5"
+	"encoding/binary"
+	hexpkg "encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"pkg.si-go.dev/sigo/programmer/elfimg"
+)
+
+// ESP ROM serial bootloader protocol constants (per Espressif's Apache-2.0
+// serial protocol specification).
+const (
+	espCmdFlashBegin     = 0x02
+	espCmdFlashData      = 0x03
+	espCmdSync           = 0x08
+	espCmdWriteReg       = 0x09
+	espCmdReadReg        = 0x0A
+	espCmdSPISetParams   = 0x0B
+	espCmdSPIAttach      = 0x0D
+	espCmdReadFlashROM   = 0x0E
+	espCmdChangeBaudrate = 0x0F
+	espCmdFlashDeflBegin = 0x10
+	espCmdFlashDeflData  = 0x11
+	espCmdSPIFlashMD5    = 0x13
+
+	espDirRequest  = 0x00
+	espDirResponse = 0x01
+
+	espSLIPDelimiter = 0xC0
+	espSLIPEscape    = 0xDB
+	espSLIPEscEnd    = 0xDC
+	espSLIPEscEsc    = 0xDD
+
+	espROMFlashBlockSize = 1024
+	espROMReadBlockSize  = 64
+	espSectorSize        = 4096
+	espDefaultBaud       = 115200
+	espFastBaud          = 460800
+	espDefaultFlashSize  = 4 << 20
+
+	espChipMagicRegAddr = 0x40001000
+	espSPIReadIDCmd     = 0x9F
+)
+
+type espPort interface {
+	Read(p []byte) (int, error)
+	Write(p []byte) (int, error)
+	FlushInput() error
+	SetBaud(baud int) error
+	SetDTRRTS(dtr, rts bool) error
+	IsUSBSerialJTAG() bool
+	Close() error
+}
+
+type espTargetSpec struct {
+	name             string
+	magicValues      []uint32
+	efuseBase        uint32
+	spiConfigEfuse   bool
+	spiBase          uint32
+	spiUsrOff        uint32
+	spiUsr1Off       uint32
+	spiUsr2Off       uint32
+	spiMOSIDLenOff   uint32
+	spiMISODLenOff   uint32
+	spiW0Off         uint32
+	encryptBeginFlag bool
+}
+
+var espTargetSpecs = map[string]espTargetSpec{
+	"esp32c3": {
+		name:             "ESP32-C3",
+		magicValues:      []uint32{0x6921506F, 0x1B31506F, 0x4881606F, 0x4361606F},
+		efuseBase:        0x60008800,
+		spiConfigEfuse:   true,
+		spiBase:          0x60002000,
+		spiUsrOff:        0x18,
+		spiUsr1Off:       0x1C,
+		spiUsr2Off:       0x20,
+		spiMOSIDLenOff:   0x24,
+		spiMISODLenOff:   0x28,
+		spiW0Off:         0x58,
+		encryptBeginFlag: true,
+	},
+	"esp32c6": {
+		name:             "ESP32-C6",
+		magicValues:      []uint32{0x2CE0806F},
+		efuseBase:        0,
+		spiConfigEfuse:   false,
+		spiBase:          0x60003000,
+		spiUsrOff:        0x18,
+		spiUsr1Off:       0x1C,
+		spiUsr2Off:       0x20,
+		spiMOSIDLenOff:   0x24,
+		spiMISODLenOff:   0x28,
+		spiW0Off:         0x58,
+		encryptBeginFlag: true,
+	},
+}
+
+// espserialDriver flashes Espressif chips directly over UART or native USB
+// Serial/JTAG using SiGo's built-in Go implementation of the ROM serial
+// bootloader protocol (no Python or esptool required).
+type espserialDriver struct{}
+
+func init() {
+	registerDriver(&espserialDriver{})
+}
+
+func (d *espserialDriver) Name() string { return "espserial" }
+
+func (d *espserialDriver) Available(_ map[string]string) (string, bool) {
+	if !espSerialSupported() {
+		return "", false
+	}
+	return "espserial (built-in)", true
+}
+
+func (d *espserialDriver) resolveChip(req *Request) string {
+	chip := ""
+	if req.Target != nil {
+		chip = req.Target.Flash.ESPChip
+	}
+	if chip == "" && req.DeviceOverride != "" {
+		chip = strings.ToLower(strings.ReplaceAll(req.DeviceOverride, "-", ""))
+	}
+	if chip == "" && req.Target != nil {
+		chip = strings.ToLower(req.Target.CPU)
+	}
+	return chip
+}
+
+func (d *espserialDriver) Plan(req *Request) (*Plan, error) {
+	if req.Image.Format != elfimg.FormatELF {
+		return nil, fmt.Errorf("espserial programmer requires an ELF image (got %s)", req.Image.Format)
+	}
+	chip := d.resolveChip(req)
+	opts, err := espImageOptions(chip)
+	if err != nil {
+		return nil, fmt.Errorf("espserial: unsupported chip %q", chip)
+	}
+	if _, ok := espTargetSpecs[chip]; !ok {
+		return nil, fmt.Errorf("espserial: unsupported chip %q", chip)
+	}
+	port, err := espSerialPort(req)
+	if err != nil {
+		return nil, fmt.Errorf("espserial: %w", err)
+	}
+
+	workDir := req.WorkDir
+	if workDir == "" {
+		workDir = filepath.Dir(req.Image.Path)
+	}
+	appPath := filepath.Join(workDir, "app.bin")
+
+	baudArg := fmt.Sprintf("%d", espFastBaud)
+	if isEspressifUSBPort(port) {
+		baudArg = fmt.Sprintf("%d (USB-Serial/JTAG)", espDefaultBaud)
+	}
+
+	if req.WriteBootloader {
+		bootOff, _, bErr := elfimg.ESPBootloader(chip, opts)
+		if bErr != nil {
+			return nil, bErr
+		}
+		bootPath := filepath.Join(workDir, "bootloader.bin")
+		partPath := filepath.Join(workDir, "partitions.bin")
+		parts := elfimg.DefaultESPPartitions(espDefaultFlashSize)
+		appPart, _ := elfimg.ESPBootApp(parts)
+		steps := []CommandStep{
+			{
+				Binary: "espserial",
+				Args: []string{
+					"--chip", chip, "--port", port, "--baud", baudArg,
+					"write-deflated",
+					hex(bootOff), bootPath,
+					hex(elfimg.ESPPartitionTableOffset), partPath,
+					hex(appPart.Offset), appPath,
+				},
+			},
+		}
+		return &Plan{
+			Driver:     d.Name(),
+			TargetDesc: fmt.Sprintf("%s on %s", chip, port),
+			StagedFiles: []StagedFile{
+				{Path: bootPath, Description: "ESP second-stage bootloader"},
+				{Path: partPath, Description: "ESP default single-app partition table"},
+				{Path: appPath, Description: "ESP app image converted from " + filepath.Base(req.Image.Path)},
+			},
+			Steps: steps,
+		}, nil
+	}
+
+	return &Plan{
+		Driver:     d.Name(),
+		TargetDesc: fmt.Sprintf("%s on %s", chip, port),
+		StagedFiles: []StagedFile{
+			{Path: appPath, Description: "ESP app image converted from " + filepath.Base(req.Image.Path)},
+		},
+		Steps: []CommandStep{
+			{
+				Binary: "espserial",
+				Args:   []string{"--chip", chip, "--port", port, "--baud", baudArg, "read-partitions", hex(elfimg.ESPPartitionTableOffset)},
+			},
+			{
+				Binary: "espserial",
+				Args:   []string{"--chip", chip, "--port", port, "erase-region", "<otadata offset>", "<otadata size>"},
+			},
+			{
+				Binary: "espserial",
+				Args:   []string{"--chip", chip, "--port", port, "write-deflated", "<app partition offset>", appPath},
+			},
+		},
+	}, nil
+}
+
+func (d *espserialDriver) Execute(ctx context.Context, req *Request, plan *Plan) error {
+	chip := d.resolveChip(req)
+	spec := espTargetSpecs[chip]
+	opts, err := espImageOptions(chip)
+	if err != nil {
+		return err
+	}
+	portPath, err := espSerialPort(req)
+	if err != nil {
+		return err
+	}
+
+	usbJTAG := isEspressifUSBPort(portPath)
+	port, err := openESPPort(portPath, espDefaultBaud, usbJTAG)
+	if err != nil {
+		return fmt.Errorf("espserial: opening %s: %w", portPath, err)
+	}
+	defer func() {
+		if port != nil {
+			_ = port.Close()
+		}
+	}()
+
+	session := &espROMSession{
+		port:     port,
+		portPath: portPath,
+		spec:     spec,
+	}
+	if err := session.connect(ctx); err != nil {
+		return fmt.Errorf("espserial: connecting to %s on %s: %w", spec.name, portPath, err)
+	}
+	// Keep session.port in sync with defer Close if USB-Serial/JTAG re-opened on reset.
+	port = session.port
+
+	if !session.port.IsUSBSerialJTAG() {
+		if err := session.changeBaud(ctx, espFastBaud); err != nil {
+			// Fall back to 115200 if the bridge rejects 460800.
+			_ = session.port.SetBaud(espDefaultBaud)
+		}
+	}
+
+	flashSize, err := session.initFlash(ctx)
+	if err != nil {
+		return fmt.Errorf("espserial: initializing SPI flash: %w", err)
+	}
+	opts.FlashSize = elfimg.ESPFlashSizeCode(flashSize)
+
+	appImg, err := elfimg.EncodeESPImage(req.Image.Path, opts)
+	if err != nil {
+		return err
+	}
+
+	if req.EraseMode == EraseChip {
+		return errors.New("espserial: full chip erase requires --write-bootloader or esptool; use --erase sector (default)")
+	}
+
+	type flashRegion struct {
+		label  string
+		offset uint32
+		data   []byte
+	}
+	var regions []flashRegion
+
+	if req.WriteBootloader {
+		bootOff, bootImg, bErr := elfimg.ESPBootloader(chip, opts)
+		if bErr != nil {
+			return bErr
+		}
+		parts := elfimg.DefaultESPPartitions(flashSize)
+		appPart, _ := elfimg.ESPBootApp(parts)
+		if uint32(len(appImg)) > appPart.Size {
+			return fmt.Errorf("espserial: app (%d bytes) exceeds partition %q (%d bytes)", len(appImg), appPart.Label, appPart.Size)
+		}
+		partImg, pErr := elfimg.EncodeESPPartitionTable(parts)
+		if pErr != nil {
+			return pErr
+		}
+		if len(plan.StagedFiles) >= 3 {
+			_ = os.WriteFile(plan.StagedFiles[0].Path, bootImg, 0o644)
+			_ = os.WriteFile(plan.StagedFiles[1].Path, partImg, 0o644)
+			_ = os.WriteFile(plan.StagedFiles[2].Path, appImg, 0o644)
+		}
+		regions = []flashRegion{
+			{label: "bootloader", offset: bootOff, data: bootImg},
+			{label: "partition-table", offset: elfimg.ESPPartitionTableOffset, data: partImg},
+			{label: appPart.Label, offset: appPart.Offset, data: appImg},
+		}
+	} else {
+		if len(plan.StagedFiles) >= 1 {
+			_ = os.WriteFile(plan.StagedFiles[0].Path, appImg, 0o644)
+		}
+		partRaw, rErr := session.readPartitionTable(ctx)
+		if rErr != nil {
+			return fmt.Errorf("espserial: reading partition table: %w", rErr)
+		}
+		parts, pErr := elfimg.ParseESPPartitionTable(partRaw)
+		if pErr != nil {
+			return fmt.Errorf("espserial: %w (pass --write-bootloader to initialize a blank chip)", pErr)
+		}
+		appPart, ok := elfimg.ESPBootApp(parts)
+		if !ok {
+			return errors.New("espserial: partition table has no factory or ota_0 app partition")
+		}
+		if uint32(len(appImg)) > appPart.Size {
+			return fmt.Errorf("espserial: app (%d bytes) exceeds partition %q (%d bytes)", len(appImg), appPart.Label, appPart.Size)
+		}
+		if ota, hasOTA := elfimg.ESPOTAData(parts); hasOTA {
+			if err := session.eraseRegion(ctx, ota.Offset, ota.Size); err != nil {
+				return fmt.Errorf("espserial: erasing otadata at %#x: %w", ota.Offset, err)
+			}
+		}
+		regions = []flashRegion{
+			{label: appPart.Label, offset: appPart.Offset, data: appImg},
+		}
+	}
+
+	for _, reg := range regions {
+		if req.Stdout != nil {
+			fmt.Fprintf(req.Stdout, "Writing %d bytes to %s at %#x\n", len(reg.data), reg.label, reg.offset)
+		}
+		if err := session.writeDeflated(ctx, reg.offset, reg.data); err != nil {
+			return fmt.Errorf("espserial: writing %s at %#x: %w", reg.label, reg.offset, err)
+		}
+		if req.Verify {
+			if err := session.verifyMD5(ctx, reg.offset, reg.data); err != nil {
+				return fmt.Errorf("espserial: verifying %s at %#x: %w", reg.label, reg.offset, err)
+			}
+		}
+	}
+
+	if req.Reset {
+		if err := session.hardReset(); err != nil {
+			return fmt.Errorf("espserial: resetting target: %w", err)
+		}
+	}
+	return nil
+}
+
+// discoverESPSerialPort selects the highest-priority connected USB serial port,
+// preferring Espressif's native USB Serial/JTAG (303a) and common UART bridges
+// (CP210x 10c4, CH34x/CH9102 1a86, FTDI 0403).
+func discoverESPSerialPort() string {
+	patterns := []string{
+		"/dev/ttyACM*",
+		"/dev/ttyUSB*",
+		"/dev/cu.usbmodem*",
+		"/dev/cu.usbserial*",
+		"/dev/cu.SLAB*",
+	}
+	var candidates []string
+	for _, pat := range patterns {
+		if matches, err := filepath.Glob(pat); err == nil {
+			candidates = append(candidates, matches...)
+		}
+	}
+	if len(candidates) == 0 {
+		return ""
+	}
+	best := candidates[0]
+	bestScore := portScore(best)
+	for _, c := range candidates[1:] {
+		if s := portScore(c); s > bestScore {
+			best = c
+			bestScore = s
+		}
+	}
+	return best
+}
+
+func portScore(portPath string) int {
+	switch usbVendorID(portPath) {
+	case "303a": // Espressif native USB Serial/JTAG or USB-OTG
+		return 100
+	case "10c4", "1a86", "0403": // Silicon Labs CP210x, WCH CH34x/CH9102, FTDI
+		return 80
+	default:
+		return 10
+	}
+}
+
+func isEspressifUSBPort(portPath string) bool {
+	return usbVendorID(portPath) == "303a"
+}
+
+func usbVendorID(portPath string) string {
+	base := filepath.Base(portPath)
+	sysDev := filepath.Join("/sys/class/tty", base, "device")
+	resolved, err := filepath.EvalSymlinks(sysDev)
+	if err != nil {
+		return ""
+	}
+	dir := resolved
+	for range 5 {
+		raw, err := os.ReadFile(filepath.Join(dir, "idVendor"))
+		if err == nil {
+			return strings.ToLower(strings.TrimSpace(string(raw)))
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
+}
+
+type espROMSession struct {
+	port     espPort
+	portPath string
+	spec     espTargetSpec
+	rxBuf    []byte
+}
+
+func espChecksum(data []byte) uint32 {
+	c := byte(0xEF)
+	for _, b := range data {
+		c ^= b
+	}
+	return uint32(c)
+}
+
+func slipEncode(pkt []byte) []byte {
+	out := make([]byte, 0, len(pkt)+16)
+	out = append(out, espSLIPDelimiter)
+	for _, b := range pkt {
+		switch b {
+		case espSLIPDelimiter:
+			out = append(out, espSLIPEscape, espSLIPEscEnd)
+		case espSLIPEscape:
+			out = append(out, espSLIPEscape, espSLIPEscEsc)
+		default:
+			out = append(out, b)
+		}
+	}
+	out = append(out, espSLIPDelimiter)
+	return out
+}
+
+func buildESPRequest(cmd byte, payload []byte, data []byte, checksum uint32) []byte {
+	totalPayload := len(payload) + len(data)
+	pkt := make([]byte, 8+totalPayload)
+	pkt[0] = espDirRequest
+	pkt[1] = cmd
+	binary.LittleEndian.PutUint16(pkt[2:4], uint16(totalPayload))
+	binary.LittleEndian.PutUint32(pkt[4:8], checksum)
+	copy(pkt[8:], payload)
+	copy(pkt[8+len(payload):], data)
+	return slipEncode(pkt)
+}
+
+func (s *espROMSession) writeAll(ctx context.Context, raw []byte) error {
+	for len(raw) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := s.port.Write(raw)
+		if err != nil {
+			return err
+		}
+		raw = raw[n:]
+	}
+	return nil
+}
+
+func (s *espROMSession) nextByte(ctx context.Context, deadline time.Time) (byte, error) {
+	var scratch [256]byte
+	for len(s.rxBuf) == 0 {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if time.Now().After(deadline) {
+			return 0, os.ErrDeadlineExceeded
+		}
+		n, err := s.port.Read(scratch[:])
+		if err != nil {
+			return 0, err
+		}
+		if n > 0 {
+			s.rxBuf = append(s.rxBuf, scratch[:n]...)
+		}
+	}
+	b := s.rxBuf[0]
+	s.rxBuf = s.rxBuf[1:]
+	return b, nil
+}
+
+func (s *espROMSession) readSLIPPacket(ctx context.Context, deadline time.Time) ([]byte, error) {
+	// Wait for opening 0xC0 delimiter, ignoring any boot ROM text beforehand.
+	for {
+		b, err := s.nextByte(ctx, deadline)
+		if err != nil {
+			return nil, err
+		}
+		if b == espSLIPDelimiter {
+			break
+		}
+	}
+
+	var pkt []byte
+	for {
+		b, err := s.nextByte(ctx, deadline)
+		if err != nil {
+			return nil, err
+		}
+		switch b {
+		case espSLIPDelimiter:
+			if len(pkt) == 0 {
+				// Consecutive 0xC0 delimiters between frames: stay in frame.
+				continue
+			}
+			return pkt, nil
+		case espSLIPEscape:
+			esc, err := s.nextByte(ctx, deadline)
+			if err != nil {
+				return nil, err
+			}
+			switch esc {
+			case espSLIPEscEnd:
+				pkt = append(pkt, espSLIPDelimiter)
+			case espSLIPEscEsc:
+				pkt = append(pkt, espSLIPEscape)
+			default:
+				return nil, fmt.Errorf("invalid SLIP escape 0x%02x", esc)
+			}
+		default:
+			pkt = append(pkt, b)
+		}
+	}
+}
+
+func (s *espROMSession) sendCommand(
+	ctx context.Context,
+	cmd byte,
+	payload []byte,
+	data []byte,
+	checksum uint32,
+	respDataLen int,
+	timeout time.Duration,
+) (uint32, []byte, error) {
+	frame := buildESPRequest(cmd, payload, data, checksum)
+	if err := s.writeAll(ctx, frame); err != nil {
+		return 0, nil, err
+	}
+
+	deadline := time.Now().Add(timeout)
+	minLen := 8 + respDataLen + 2
+	for {
+		pkt, err := s.readSLIPPacket(ctx, deadline)
+		if err != nil {
+			return 0, nil, err
+		}
+		if len(pkt) < minLen || pkt[0] != espDirResponse || pkt[1] != cmd {
+			continue
+		}
+		val := binary.LittleEndian.Uint32(pkt[4:8])
+		respData := pkt[8 : 8+respDataLen]
+		status := pkt[8+respDataLen:]
+		if status[0] != 0 {
+			return 0, nil, fmt.Errorf("ROM command 0x%02x failed (error code 0x%02x)", cmd, status[1])
+		}
+		return val, respData, nil
+	}
+}
+
+func (s *espROMSession) enterBootloader() error {
+	if s.port.IsUSBSerialJTAG() {
+		// Native USB Serial/JTAG internal reset state machine:
+		// DTR=1,RTS=0 latches IO9 low; DTR=0,RTS=1 pulses chip reset.
+		_ = s.port.SetDTRRTS(false, false)
+		if err := s.port.SetDTRRTS(true, false); err != nil {
+			return err
+		}
+		time.Sleep(100 * time.Millisecond)
+		if err := s.port.SetDTRRTS(false, true); err != nil {
+			return err
+		}
+		time.Sleep(100 * time.Millisecond)
+		_ = s.port.SetDTRRTS(false, false)
+		time.Sleep(150 * time.Millisecond)
+		// If USB CDC ACM re-enumerated across reset, reopen the port handle cleanly.
+		if s.portPath != "" {
+			if reopened, err := openESPPort(s.portPath, espDefaultBaud, true); err == nil {
+				_ = s.port.Close()
+				s.port = reopened
+			}
+		}
+	} else {
+		// Classic dual-transistor UART bridge auto-reset circuit:
+		// DTR=0,RTS=1 holds EN=0; DTR=1,RTS=0 releases EN=1 while holding IO9=0.
+		if err := s.port.SetDTRRTS(false, true); err != nil {
+			return err
+		}
+		time.Sleep(100 * time.Millisecond)
+		if err := s.port.SetDTRRTS(true, false); err != nil {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+		if err := s.port.SetDTRRTS(false, false); err != nil {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	s.rxBuf = s.rxBuf[:0]
+	return s.port.FlushInput()
+}
+
+func (s *espROMSession) hardReset() error {
+	if err := s.port.SetDTRRTS(false, true); err != nil {
+		return err
+	}
+	time.Sleep(100 * time.Millisecond)
+	return s.port.SetDTRRTS(false, false)
+}
+
+func (s *espROMSession) syncOnce(ctx context.Context) error {
+	var syncPayload [36]byte
+	syncPayload[0] = 0x07
+	syncPayload[1] = 0x07
+	syncPayload[2] = 0x12
+	syncPayload[3] = 0x20
+	for i := 4; i < len(syncPayload); i++ {
+		syncPayload[i] = 0x55
+	}
+
+	for range 8 {
+		_, _, err := s.sendCommand(ctx, espCmdSync, syncPayload[:], nil, 0, 0, 150*time.Millisecond)
+		if err == nil {
+			// Drain remaining sync replies emitted by the ROM loader.
+			drainDeadline := time.Now().Add(80 * time.Millisecond)
+			for {
+				if _, dErr := s.readSLIPPacket(ctx, drainDeadline); dErr != nil {
+					break
+				}
+			}
+			s.rxBuf = s.rxBuf[:0]
+			_ = s.port.FlushInput()
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	return errors.New("timed out waiting for ROM bootloader sync")
+}
+
+func (s *espROMSession) connect(ctx context.Context) error {
+	var lastErr error
+	for attempt := range 4 {
+		if attempt > 0 {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if err := s.enterBootloader(); err != nil {
+			lastErr = err
+			continue
+		}
+		if err := s.syncOnce(ctx); err != nil {
+			lastErr = err
+			continue
+		}
+		if len(s.spec.magicValues) > 0 {
+			magic, err := s.readReg(ctx, espChipMagicRegAddr)
+			if err != nil {
+				return err
+			}
+			matched := false
+			for _, want := range s.spec.magicValues {
+				if magic == want {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return fmt.Errorf("unexpected chip magic %#08x (target is not %s)", magic, s.spec.name)
+			}
+		}
+		return nil
+	}
+	return lastErr
+}
+
+func (s *espROMSession) readReg(ctx context.Context, addr uint32) (uint32, error) {
+	var payload [4]byte
+	binary.LittleEndian.PutUint32(payload[:], addr)
+	val, _, err := s.sendCommand(ctx, espCmdReadReg, payload[:], nil, 0, 0, time.Second)
+	return val, err
+}
+
+func (s *espROMSession) writeReg(ctx context.Context, addr, val, mask, delayUs uint32) error {
+	var payload [16]byte
+	binary.LittleEndian.PutUint32(payload[0:], addr)
+	binary.LittleEndian.PutUint32(payload[4:], val)
+	binary.LittleEndian.PutUint32(payload[8:], mask)
+	binary.LittleEndian.PutUint32(payload[12:], delayUs)
+	_, _, err := s.sendCommand(ctx, espCmdWriteReg, payload[:], nil, 0, 0, time.Second)
+	return err
+}
+
+func (s *espROMSession) changeBaud(ctx context.Context, newBaud int) error {
+	var payload [8]byte
+	binary.LittleEndian.PutUint32(payload[0:], uint32(newBaud))
+	// Second word is 0 for ROM bootloader (oldBaud is only used by stub).
+	if _, _, err := s.sendCommand(ctx, espCmdChangeBaudrate, payload[:], nil, 0, 0, time.Second); err != nil {
+		return err
+	}
+	time.Sleep(25 * time.Millisecond)
+	if err := s.port.SetBaud(newBaud); err != nil {
+		return err
+	}
+	time.Sleep(25 * time.Millisecond)
+	s.rxBuf = s.rxBuf[:0]
+	return s.port.FlushInput()
+}
+
+func (s *espROMSession) readSPIConfigFromEfuse(ctx context.Context) (uint32, error) {
+	if !s.spec.spiConfigEfuse || s.spec.efuseBase == 0 {
+		return 0, nil
+	}
+	// ESP32-C3 / ESP32-S3 eFuse SPI pin configuration in RD_MAC_SPI_SYS_3/4 (words 18 & 19).
+	w1, err := s.readReg(ctx, s.spec.efuseBase+0x44+(2*4))
+	if err != nil {
+		return 0, err
+	}
+	w2, err := s.readReg(ctx, s.spec.efuseBase+0x44+(3*4))
+	if err != nil {
+		return 0, err
+	}
+	pins := ((w1 >> 16) | ((w2 & 0xFFFFF) << 16)) & 0x3FFFFFFF
+	if pins == 0 || pins == 0x3FFFFFFF {
+		return 0, nil
+	}
+	return pins, nil
+}
+
+func (s *espROMSession) spiAttach(ctx context.Context) error {
+	cfg, err := s.readSPIConfigFromEfuse(ctx)
+	if err != nil {
+		return err
+	}
+	var payload [8]byte
+	binary.LittleEndian.PutUint32(payload[0:], cfg)
+	_, _, err = s.sendCommand(ctx, espCmdSPIAttach, payload[:], nil, 0, 0, time.Second)
+	return err
+}
+
+func (s *espROMSession) detectFlashSize(ctx context.Context) (uint32, error) {
+	const (
+		spiUsrCmd   = 1 << 31
+		spiUsrMISO  = 1 << 28
+		spiCmdUsr   = 1 << 18
+		cmdLenShift = 28
+	)
+	base := s.spec.spiBase
+	oldUsr, err := s.readReg(ctx, base+s.spec.spiUsrOff)
+	if err != nil {
+		return 0, err
+	}
+	oldUsr2, err := s.readReg(ctx, base+s.spec.spiUsr2Off)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		_ = s.writeReg(ctx, base+s.spec.spiUsrOff, oldUsr, 0xFFFFFFFF, 0)
+		_ = s.writeReg(ctx, base+s.spec.spiUsr2Off, oldUsr2, 0xFFFFFFFF, 0)
+	}()
+
+	if err := s.writeReg(ctx, base+s.spec.spiMOSIDLenOff, 0, 0xFFFFFFFF, 0); err != nil {
+		return 0, err
+	}
+	if err := s.writeReg(ctx, base+s.spec.spiMISODLenOff, 24-1, 0xFFFFFFFF, 0); err != nil {
+		return 0, err
+	}
+	if err := s.writeReg(ctx, base+s.spec.spiUsrOff, spiUsrCmd|spiUsrMISO, 0xFFFFFFFF, 0); err != nil {
+		return 0, err
+	}
+	if err := s.writeReg(ctx, base+s.spec.spiUsr2Off, (7<<cmdLenShift)|espSPIReadIDCmd, 0xFFFFFFFF, 0); err != nil {
+		return 0, err
+	}
+	if err := s.writeReg(ctx, base+s.spec.spiW0Off, 0, 0xFFFFFFFF, 0); err != nil {
+		return 0, err
+	}
+	if err := s.writeReg(ctx, base, spiCmdUsr, 0xFFFFFFFF, 0); err != nil {
+		return 0, err
+	}
+
+	for range 10 {
+		cmdVal, rErr := s.readReg(ctx, base)
+		if rErr != nil {
+			return 0, rErr
+		}
+		if cmdVal&spiCmdUsr == 0 {
+			jedec, wErr := s.readReg(ctx, base+s.spec.spiW0Off)
+			if wErr != nil {
+				return 0, wErr
+			}
+			capID := byte(jedec >> 16)
+			switch capID {
+			case 0x12, 0x32:
+				return 256 << 10, nil
+			case 0x13, 0x33:
+				return 512 << 10, nil
+			case 0x14, 0x34:
+				return 1 << 20, nil
+			case 0x15, 0x35:
+				return 2 << 20, nil
+			case 0x16, 0x36:
+				return 4 << 20, nil
+			case 0x17, 0x37:
+				return 8 << 20, nil
+			case 0x18, 0x38:
+				return 16 << 20, nil
+			case 0x19, 0x39:
+				return 32 << 20, nil
+			}
+			return espDefaultFlashSize, nil
+		}
+	}
+	return espDefaultFlashSize, nil
+}
+
+func (s *espROMSession) spiSetParams(ctx context.Context, totalSize uint32) error {
+	var payload [24]byte
+	binary.LittleEndian.PutUint32(payload[0:], 0)
+	binary.LittleEndian.PutUint32(payload[4:], totalSize)
+	binary.LittleEndian.PutUint32(payload[8:], 64*1024)
+	binary.LittleEndian.PutUint32(payload[12:], 4*1024)
+	binary.LittleEndian.PutUint32(payload[16:], 256)
+	binary.LittleEndian.PutUint32(payload[20:], 0xFFFF)
+	_, _, err := s.sendCommand(ctx, espCmdSPISetParams, payload[:], nil, 0, 0, time.Second)
+	return err
+}
+
+func (s *espROMSession) initFlash(ctx context.Context) (uint32, error) {
+	if err := s.spiAttach(ctx); err != nil {
+		return 0, err
+	}
+	flashSize, err := s.detectFlashSize(ctx)
+	if err != nil || flashSize == 0 {
+		flashSize = espDefaultFlashSize
+	}
+	if err := s.spiSetParams(ctx, flashSize); err != nil {
+		return 0, err
+	}
+	return flashSize, nil
+}
+
+func (s *espROMSession) readFlashROMBlock(ctx context.Context, alignedOffset uint32) ([]byte, error) {
+	var payload [8]byte
+	binary.LittleEndian.PutUint32(payload[0:], alignedOffset)
+	binary.LittleEndian.PutUint32(payload[4:], espROMReadBlockSize)
+	_, data, err := s.sendCommand(ctx, espCmdReadFlashROM, payload[:], nil, 0, espROMReadBlockSize, 2*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, espROMReadBlockSize)
+	copy(out, data)
+	return out, nil
+}
+
+// readPartitionTable reads 64-byte blocks starting at 0x8000 until the MD5 or
+// 0xFFFF terminator entry is reached (avoiding unnecessary reads of trailing
+// 0xFF padding).
+func (s *espROMSession) readPartitionTable(ctx context.Context) ([]byte, error) {
+	out := make([]byte, 0, 256)
+	for off := uint32(0); off < elfimg.ESPPartitionTableSize; off += espROMReadBlockSize {
+		blk, err := s.readFlashROMBlock(ctx, elfimg.ESPPartitionTableOffset+off)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, blk...)
+		// Check both 32-byte entries inside the 64-byte block for terminator magic.
+		for entryOff := 0; entryOff+32 <= len(blk); entryOff += 32 {
+			magic := binary.LittleEndian.Uint16(blk[entryOff:])
+			if magic == 0xEBEB || magic == 0xFFFF {
+				return out, nil
+			}
+		}
+	}
+	return out, nil
+}
+
+func eraseTimeout(size uint32) time.Duration {
+	secs := max(int(size)/(128*1024)+3, 5)
+	return time.Duration(secs) * time.Second
+}
+
+func (s *espROMSession) flashBeginPayload(eraseSize, numBlocks, blockSize, offset uint32) []byte {
+	n := 16
+	if s.spec.encryptBeginFlag {
+		n = 20
+	}
+	payload := make([]byte, n)
+	binary.LittleEndian.PutUint32(payload[0:], eraseSize)
+	binary.LittleEndian.PutUint32(payload[4:], numBlocks)
+	binary.LittleEndian.PutUint32(payload[8:], blockSize)
+	binary.LittleEndian.PutUint32(payload[12:], offset)
+	return payload
+}
+
+func (s *espROMSession) eraseRegion(ctx context.Context, offset, size uint32) error {
+	if offset%espSectorSize != 0 || size%espSectorSize != 0 {
+		return fmt.Errorf("erase region %#x+%#x is not 4 KB sector aligned", offset, size)
+	}
+	payload := s.flashBeginPayload(size, 0, espROMFlashBlockSize, offset)
+	_, _, err := s.sendCommand(ctx, espCmdFlashBegin, payload, nil, 0, 0, eraseTimeout(size))
+	return err
+}
+
+func compressZlib(data []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	zw, err := zlib.NewWriterLevel(&buf, zlib.BestCompression)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := zw.Write(data); err != nil {
+		_ = zw.Close()
+		return nil, err
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func (s *espROMSession) writeDeflated(ctx context.Context, offset uint32, raw []byte) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	if offset%4 != 0 {
+		return fmt.Errorf("flash offset %#x must be 4-byte aligned", offset)
+	}
+
+	compressed, err := compressZlib(raw)
+	if err != nil {
+		return err
+	}
+	uncompressedSize := uint32(len(raw))
+	numBlocks := (uint32(len(compressed)) + espROMFlashBlockSize - 1) / espROMFlashBlockSize
+
+	beginPayload := s.flashBeginPayload(uncompressedSize, numBlocks, espROMFlashBlockSize, offset)
+	if _, _, err := s.sendCommand(ctx, espCmdFlashDeflBegin, beginPayload, nil, 0, 0, eraseTimeout(uncompressedSize)); err != nil {
+		return err
+	}
+
+	// Note: Do NOT send FLASH_DEFL_END afterwards in ROM mode; doing so exits
+	// the ROM command loop and breaks subsequent commands (such as MD5 verify).
+	for seq := uint32(0); seq < numBlocks; seq++ {
+		start := int(seq) * espROMFlashBlockSize
+		end := min(start+espROMFlashBlockSize, len(compressed))
+		chunk := compressed[start:end]
+
+		var dataHdr [16]byte
+		binary.LittleEndian.PutUint32(dataHdr[0:], uint32(len(chunk)))
+		binary.LittleEndian.PutUint32(dataHdr[4:], seq)
+		// dataHdr[8:16] = 0
+
+		var sendErr error
+		for attempt := range 3 {
+			if attempt > 0 {
+				time.Sleep(25 * time.Millisecond)
+			}
+			_, _, sendErr = s.sendCommand(
+				ctx,
+				espCmdFlashDeflData,
+				dataHdr[:],
+				chunk,
+				espChecksum(chunk),
+				0,
+				5*time.Second,
+			)
+			if sendErr == nil {
+				break
+			}
+		}
+		if sendErr != nil {
+			return fmt.Errorf("deflate block %d/%d: %w", seq+1, numBlocks, sendErr)
+		}
+	}
+	return nil
+}
+
+func (s *espROMSession) verifyMD5(ctx context.Context, offset uint32, raw []byte) error {
+	var payload [16]byte
+	binary.LittleEndian.PutUint32(payload[0:], offset)
+	binary.LittleEndian.PutUint32(payload[4:], uint32(len(raw)))
+
+	_, respData, err := s.sendCommand(ctx, espCmdSPIFlashMD5, payload[:], nil, 0, 32, 5*time.Second)
+	if err != nil {
+		return err
+	}
+	sum := md5.Sum(raw)
+	wantHex := hexpkg.EncodeToString(sum[:])
+	gotHex := strings.ToLower(string(respData))
+	if gotHex != wantHex {
+		return fmt.Errorf("MD5 mismatch: device reported %s, expected %s", gotHex, wantHex)
+	}
+	return nil
+}

@@ -196,8 +196,9 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 				retryEnv["GOARCH"] = ga
 				retryEnv["GOOS"] = "linux"
 			}
-			importCfg.BuildFlags = []string{"-tags=" + strings.Join(initTags, ",")}
-			importCfg.Env = retryEnv.List()
+			listEnv, listTags := ssa.GoListConfig(retryEnv.List(), initTags)
+			importCfg.BuildFlags = []string{ssa.GoListTagsFlag(listTags)}
+			importCfg.Env = listEnv
 			if retryPkgs, rErr := packages.Load(importCfg, packageDir); rErr == nil && len(retryPkgs) > 0 {
 				pkgs = retryPkgs
 				allPkgs = collectAllPackages(pkgs)
@@ -213,6 +214,8 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	fpuEnabled := false
 
 	var features []string
+	var archCFlags []string
+	var archSysroot string
 	var triplet string
 	var archType string
 	var cpuType string
@@ -275,8 +278,11 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		archFpu := arch.GetValueAsDef("fpu")
 
 		archType = arch.GetValueAsString("arch")
+		archFamily := arch.GetValueAsDef("family").GetValueAsString("name")
 		cpuType = arch.GetValueAsString("name")
 		features = arch.GetValueAsListOfStrings("features")
+		archCFlags = arch.GetValueAsListOfStrings("cflags")
+		archSysroot = arch.GetValueAsString("sysroot")
 		triplet = arch.GetValueAsString("triple")
 		pointerAlignment = arch.GetValueAsInt("pointerAlignment")
 		stackAlignment = arch.GetValueAsInt("stackAlignment")
@@ -284,12 +290,16 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		fpuType = archFpu.GetValueAsString("value")
 		fpuFeatures := archFpu.GetValueAsListOfStrings("features")
 		if fpuType == "nofpu" {
-			fpuFeatures = append(fpuFeatures, "soft-float")
+			if archFamily == "arm" {
+				fpuFeatures = append(fpuFeatures, "soft-float")
+			}
 		} else if options.Float == "hardfp" {
 			fpuEnabled = true
-			fpuFeatures = append(fpuFeatures, "fpregs")
+			if archFamily == "arm" {
+				fpuFeatures = append(fpuFeatures, "fpregs")
+			}
 			tags = append(tags, "fpu")
-		} else {
+		} else if archFamily == "arm" {
 			fpuFeatures = append(fpuFeatures, "soft-float")
 		}
 
@@ -403,14 +413,8 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 
 	// Compute sysroot include path for CGo preprocessing.
 	sigoRoot := options.Environment.Value("SIGOROOT")
-	abi := strings.Split(triplet, "-")[0]
-	if fpuEnabled {
-		abi += "-fp"
-	} else {
-		abi += "-nofp"
-	}
 	var cIncludePaths []string
-	sysrootInclude := filepath.Join(sigoRoot, "sysroots", abi, "include")
+	sysrootInclude := filepath.Join(sigoRoot, "sysroots", sysrootName(triplet, fpuEnabled, archSysroot), "include")
 	if _, err := os.Stat(sysrootInclude); err == nil {
 		cIncludePaths = append(cIncludePaths, sysrootInclude)
 	}
@@ -543,6 +547,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 			cpuType,
 			fpuType,
 			options.Float,
+			archCFlags,
 		)
 
 		clangArgs = append(
@@ -756,6 +761,8 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		fpu:           fpuType,
 		floatEnabled:  fpuEnabled,
 		features:      features,
+		cflags:        archCFlags,
+		sysroot:       archSysroot,
 		prog:          program,
 		targetMachine: machine,
 		module:        llvmModule,
@@ -792,6 +799,8 @@ type linkOptions struct {
 	fpu           string
 	floatEnabled  bool
 	features      []string
+	cflags        []string // Architecture.cflags: clang target flags
+	sysroot       string   // Architecture.sysroot: sysroot name override
 	prog          *ssa.Program
 	targetMachine mlir.LLVMTargetMachineRef
 	module        mlir.LLVMModuleRef
@@ -808,14 +817,7 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 	sigoRoot := buildOptions.Environment.Value("SIGOROOT")
 
 	// Determine sysroot.
-	abi := strings.Split(options.triplet, "-")[0]
-	if options.floatEnabled {
-		abi += "-fp"
-	} else {
-		abi += "-nofp"
-	}
-
-	sysroot := filepath.Join(sigoRoot, "sysroots", abi)
+	sysroot := filepath.Join(sigoRoot, "sysroots", sysrootName(options.triplet, options.floatEnabled, options.sysroot))
 	if _, err := os.Stat(sysroot); errors.Is(err, os.ErrNotExist) {
 		return errors.Join(ErrCompilerFailed, fmt.Errorf("sysroot not found: %s", sysroot))
 	}
@@ -910,6 +912,7 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 			options.cpu,
 			options.fpu,
 			buildOptions.Float,
+			options.cflags,
 		)
 
 		assemblerArgs = append(
@@ -1251,10 +1254,26 @@ func dumpMLIRModuleToFile(module mlir.Module, filename string) error {
 // goarch maps a .td arch value to a valid Go GOARCH value.
 // The .td files use LLVM-oriented names (e.g. "thumb2") that don't
 // correspond to Go's architecture identifiers.
+// sysrootName names the directory under sysroots/ for a target: the
+// architecture's sysroot override when it sets one, otherwise the triple's
+// architecture plus -fp or -nofp (the Cortex-M sysroots in sysroot.mk).
+func sysrootName(triple string, floatEnabled bool, override string) string {
+	if override != "" {
+		return override
+	}
+	abi := strings.Split(triple, "-")[0]
+	if floatEnabled {
+		return abi + "-fp"
+	}
+	return abi + "-nofp"
+}
+
 func goarch(arch string) string {
 	switch strings.ToLower(arch) {
 	case "arm", "thumb", "thumb2":
 		return "arm"
+	case "riscv", "riscv32":
+		return "riscv"
 	case "riscv64":
 		return "riscv64"
 	default:

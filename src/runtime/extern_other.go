@@ -1,4 +1,4 @@
-//go:build !arm
+//go:build !arm && !riscv
 
 package runtime
 

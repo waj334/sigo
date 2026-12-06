@@ -162,14 +162,15 @@ func (p *Program) Parse(ctx context.Context) error {
 	}
 
 	// Create the parser configuration.
+	listEnv, listTags := GoListConfig(p.Config.Environment, p.Config.Tags)
 	parserConfig := packages.Config{
 		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule | packages.NeedEmbedFiles | packages.NeedEmbedPatterns,
 		Context: ctx,
 		Logf:    nil,
 		Dir:     p.Config.ModuleRoot,
-		Env:     p.Config.Environment,
+		Env:     listEnv,
 		BuildFlags: []string{
-			"-tags=" + strings.Join(p.Config.Tags, ","),
+			GoListTagsFlag(listTags),
 		},
 		Fset:    p.FileSet,
 		Tests:   false,
@@ -1292,6 +1293,9 @@ func (p *Program) parsePragmas(file *ast.File, pkg *types.Package) error {
 					info.IsInterrupt = true
 					info.Exported = true
 					info.Attributes["nowritebarrier"] = struct{}{}
+					if info.Section == "" {
+						info.Section = ".text.interrupt"
+					}
 				} else if count == 2 && targetSymbol != "" {
 					// New style: //go:interrupt linkname
 					info := p.Symbols.GetSymbolInfo(targetSymbol)
@@ -1299,6 +1303,9 @@ func (p *Program) parsePragmas(file *ast.File, pkg *types.Package) error {
 					info.IsInterrupt = true
 					info.Exported = true
 					info.Attributes["nowritebarrier"] = struct{}{}
+					if info.Section == "" {
+						info.Section = ".text.interrupt"
+					}
 				}
 			case "define":
 				if count == 2 {

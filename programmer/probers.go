@@ -102,6 +102,40 @@ func (d *probeRsDriver) Plan(req *Request) (*Plan, error) {
 		commonArgs = append(commonArgs, "--probe", req.Probe)
 	}
 
+	espChip := espChipForRequest(req)
+	if espChip != "" && req.Image.Format == elfimg.FormatELF {
+		regions, espStaged, err := planESPStagedRegions(req, espChip)
+		if err != nil {
+			return nil, err
+		}
+		plan.StagedFiles = append(plan.StagedFiles, espStaged...)
+		for i, r := range regions {
+			var stepArgs []string
+			stepArgs = append(stepArgs, "download")
+			stepArgs = append(stepArgs, commonArgs...)
+			stepArgs = append(stepArgs, "--binary-format", "bin", "--base-address", fmt.Sprintf("0x%x", r.Offset))
+			if i == 0 && req.EraseMode == EraseChip {
+				stepArgs = append(stepArgs, "--chip-erase")
+			}
+			if req.Verify {
+				stepArgs = append(stepArgs, "--verify")
+			}
+			stepArgs = append(stepArgs, r.Path)
+			plan.Steps = append(plan.Steps, CommandStep{
+				Binary: bin,
+				Args:   stepArgs,
+			})
+		}
+		if req.Reset {
+			resetArgs := append([]string{"reset"}, commonArgs...)
+			plan.Steps = append(plan.Steps, CommandStep{
+				Binary: bin,
+				Args:   resetArgs,
+			})
+		}
+		return plan, nil
+	}
+
 	var dlArgs []string
 	dlArgs = append(dlArgs, "download")
 	dlArgs = append(dlArgs, commonArgs...)
@@ -150,6 +184,11 @@ func (d *probeRsDriver) Plan(req *Request) (*Plan, error) {
 }
 
 func (d *probeRsDriver) Execute(ctx context.Context, req *Request, plan *Plan) error {
+	if espChip := espChipForRequest(req); espChip != "" && req.Image.Format == elfimg.FormatELF {
+		if err := writeESPStagedRegions(req, espChip); err != nil {
+			return fmt.Errorf("probe-rs: staging ESP image: %w", err)
+		}
+	}
 	return runSteps(ctx, req, plan.Steps)
 }
 

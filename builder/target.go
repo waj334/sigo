@@ -1,6 +1,8 @@
 package builder
 
 import (
+	"pkg.si-go.dev/sigo/compiler/ssa"
+
 	"context"
 	"errors"
 	"fmt"
@@ -47,6 +49,7 @@ func extractFlashSpec(rec *tablegen.Record) elfimg.FlashSpec {
 		UF2FamilyID:       uint32(getInt("uf2FamilyID")),
 		QEMUMachine:       getStr("qemuMachine"),
 		QEMUCPU:           getStr("qemuCPU"),
+		ESPChip:           getStr("espChip"),
 	}
 }
 
@@ -196,12 +199,13 @@ func ResolveTargetMetadata(ctx context.Context, moduleDir, packageDir, cpuName, 
 						pkgPattern = "."
 					}
 					cfg := &packages.Config{
-						Context:    ctx,
-						Dir:        moduleDir,
-						Mode:       packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
-						BuildFlags: []string{"-tags=" + strings.Join(initTags, ",")},
-						Env:        envCopy.List(),
+						Context: ctx,
+						Dir:     moduleDir,
+						Mode:    packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
 					}
+					listEnv, listTags := ssa.GoListConfig(envCopy.List(), initTags)
+					cfg.BuildFlags = []string{ssa.GoListTagsFlag(listTags)}
+					cfg.Env = listEnv
 					if pkgs, loadErr := packages.Load(cfg, pkgPattern); loadErr == nil {
 						for _, pkg := range collectAllPackages(pkgs) {
 							fname := filepath.Join(pkg.Dir, "platform.td")

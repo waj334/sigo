@@ -9,6 +9,9 @@
 #   ROOT_DIR              — repo root
 #   LLVM_SRC_DIR          — path to llvm-project checkout
 #   CMAKE_LLVM_COMPONENTS — semicolon-separated list of LLVM_TARGETS_TO_BUILD
+#   CMAKE_LLVM_EXPERIMENTAL_COMPONENTS
+#                         — semicolon-separated list of
+#                           LLVM_EXPERIMENTAL_TARGETS_TO_BUILD (may be empty)
 #
 # Optional inputs:
 #   CC, CXX                       — compiler overrides
@@ -97,6 +100,7 @@ $(LLVM_CMAKE_CACHE): $(LLVM_CONFIGURE_DEPS)
 		-DLLVM_ENABLE_EXPENSIVE_CHECKS=$(LLVM_ENABLE_EXPENSIVE_CHECKS) \
 		-DLLVM_ENABLE_UNWIND_TABLES=$(LLVM_ENABLE_UNWIND_TABLES) \
 		-DLLVM_TARGETS_TO_BUILD="$(CMAKE_LLVM_COMPONENTS)" \
+		-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD="$(CMAKE_LLVM_EXPERIMENTAL_COMPONENTS)" \
 		-DLLVM_INSTALL_UTILS=$(LLVM_INSTALL_UTILS) \
 		-DLLVM_INCLUDE_TESTS=OFF \
 		-DMLIR_INCLUDE_TESTS=OFF \

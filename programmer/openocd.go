@@ -34,28 +34,25 @@ func (d *openocdDriver) Available(env map[string]string) (string, bool) {
 
 func (d *openocdDriver) resolveTargetCfg(req *Request) string {
 	if req.OpenOCDConfig.Target != "" {
-		return req.OpenOCDConfig.Target
+		return NormalizeOpenOCDTargetCfg(req.OpenOCDConfig.Target)
 	}
-	if req.DeviceOverride != "" && strings.HasSuffix(req.DeviceOverride, ".cfg") {
-		return req.DeviceOverride
+	if req.DeviceOverride != "" {
+		return NormalizeOpenOCDTargetCfg(req.DeviceOverride)
 	}
 	if req.Target != nil && req.Target.Flash.OpenOCDTarget != "" {
-		return req.Target.Flash.OpenOCDTarget
+		return NormalizeOpenOCDTargetCfg(req.Target.Flash.OpenOCDTarget)
 	}
 	return ""
 }
 
-func (d *openocdDriver) resolveInterfaceCfg(req *Request) string {
+func (d *openocdDriver) resolveInterfaceCfg(req *Request, targetCfg string) string {
 	if req.OpenOCDConfig.Interface != "" {
 		return req.OpenOCDConfig.Interface
 	}
 	if req.Target != nil && req.Target.Flash.OpenOCDInterface != "" {
 		return req.Target.Flash.OpenOCDInterface
 	}
-	if req.Target != nil && strings.HasPrefix(strings.ToLower(req.Target.CPU), "stm32") {
-		return "interface/cmsis-dap.cfg"
-	}
-	return "interface/cmsis-dap.cfg"
+	return DefaultOpenOCDInterfaceCfg(req.Target, targetCfg)
 }
 
 func (d *openocdDriver) Plan(req *Request) (*Plan, error) {
@@ -63,7 +60,7 @@ func (d *openocdDriver) Plan(req *Request) (*Plan, error) {
 	if targetCfg == "" {
 		return nil, errors.New("openocd programmer requires a target config (--device <target.cfg>, --cpu, or flash.openocd.target in target.yaml)")
 	}
-	ifaceCfg := d.resolveInterfaceCfg(req)
+	ifaceCfg := d.resolveInterfaceCfg(req, targetCfg)
 
 	bin := "openocd"
 	if resolved, ok := d.Available(req.Env); ok {
@@ -72,10 +69,12 @@ func (d *openocdDriver) Plan(req *Request) (*Plan, error) {
 
 	var args []string
 	args = append(args, "-f", ifaceCfg)
-	if strings.EqualFold(req.Interface, "swd") {
-		args = append(args, "-c", "transport select swd")
-	} else if strings.EqualFold(req.Interface, "jtag") {
-		args = append(args, "-c", "transport select jtag")
+	if !strings.Contains(strings.ToLower(ifaceCfg), "esp_usb_jtag") {
+		if strings.EqualFold(req.Interface, "swd") {
+			args = append(args, "-c", "transport select swd")
+		} else if strings.EqualFold(req.Interface, "jtag") {
+			args = append(args, "-c", "transport select jtag")
+		}
 	}
 	if req.Probe != "" {
 		args = append(args, "-c", fmt.Sprintf("adapter serial %s", req.Probe))
@@ -104,14 +103,40 @@ func (d *openocdDriver) Plan(req *Request) (*Plan, error) {
 	progSuffix = append(progSuffix, "exit")
 	suffixStr := strings.Join(progSuffix, " ")
 
-	switch req.Image.Format {
-	case elfimg.FormatELF, elfimg.FormatHex:
+	var staged []StagedFile
+	espChip := espChipForRequest(req)
+
+	switch {
+	case espChip != "" && req.Image.Format == elfimg.FormatELF:
+		regions, espStaged, err := planESPStagedRegions(req, espChip)
+		if err != nil {
+			return nil, err
+		}
+		staged = append(staged, espStaged...)
+		for i, r := range regions {
+			var flags []string
+			if req.Verify {
+				flags = append(flags, "verify")
+			}
+			if i == len(regions)-1 {
+				if req.Reset {
+					flags = append(flags, "reset")
+				}
+				flags = append(flags, "exit")
+			}
+			tail := strings.Join(flags, " ")
+			if tail != "" {
+				tail = " " + tail
+			}
+			args = append(args, "-c", fmt.Sprintf("program_esp {%s} 0x%x%s", filepath.ToSlash(r.Path), r.Offset, tail))
+		}
+	case req.Image.Format == elfimg.FormatELF || req.Image.Format == elfimg.FormatHex:
 		absImg, err := filepath.Abs(req.Image.Path)
 		if err != nil {
 			absImg = req.Image.Path
 		}
 		args = append(args, "-c", fmt.Sprintf("program {%s} %s", filepath.ToSlash(absImg), suffixStr))
-	case elfimg.FormatBin:
+	case req.Image.Format == elfimg.FormatBin:
 		segPaths, err := writeSegmentBins(req.WorkDir, req.Image.Segments)
 		if err != nil {
 			return nil, err
@@ -133,12 +158,18 @@ func (d *openocdDriver) Plan(req *Request) (*Plan, error) {
 	}
 
 	return &Plan{
-		Driver:     d.Name(),
-		TargetDesc: targetCfg,
-		Steps:      []CommandStep{{Binary: bin, Args: args}},
+		Driver:      d.Name(),
+		TargetDesc:  targetCfg,
+		StagedFiles: staged,
+		Steps:       []CommandStep{{Binary: bin, Args: args}},
 	}, nil
 }
 
 func (d *openocdDriver) Execute(ctx context.Context, req *Request, plan *Plan) error {
+	if espChip := espChipForRequest(req); espChip != "" && req.Image.Format == elfimg.FormatELF {
+		if err := writeESPStagedRegions(req, espChip); err != nil {
+			return fmt.Errorf("openocd: staging ESP image: %w", err)
+		}
+	}
 	return runSteps(ctx, req, plan.Steps)
 }

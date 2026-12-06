@@ -194,13 +194,18 @@ else
 endif
 
 # ----------------------------------------------------------------------------
-# Targets to build into LLVM (LLVM_TARGETS_TO_BUILD)
+# Targets to build into LLVM: LLVM_BUILD_COMPONENTS become
+# LLVM_TARGETS_TO_BUILD and LLVM_EXPERIMENTAL_COMPONENTS become
+# LLVM_EXPERIMENTAL_TARGETS_TO_BUILD (LLVM refuses an experimental target in
+# the first list). Changing either needs `make reconfigure-llvm`.
 # ----------------------------------------------------------------------------
-LLVM_BUILD_COMPONENTS ?= ARM
+LLVM_BUILD_COMPONENTS        ?= ARM RISCV
+LLVM_EXPERIMENTAL_COMPONENTS ?= Xtensa
 
 empty :=
 space := $(empty) $(empty)
-CMAKE_LLVM_COMPONENTS := $(subst $(space),;,$(strip $(LLVM_BUILD_COMPONENTS)))
+CMAKE_LLVM_COMPONENTS              := $(subst $(space),;,$(strip $(LLVM_BUILD_COMPONENTS)))
+CMAKE_LLVM_EXPERIMENTAL_COMPONENTS := $(subst $(space),;,$(strip $(LLVM_EXPERIMENTAL_COMPONENTS)))
 
 # ----------------------------------------------------------------------------
 # Pull in toolchain plumbing
@@ -579,6 +584,13 @@ test-lang-update: build-tests
 
 test-lang-run-update: build-tests sigo
 	$(call run-lang,run,-lang-update)
+
+# The run stage on 32-bit RISC-V (QEMU virt), against its own baseline.
+test-lang-run-rv32: build-tests sigo
+	export SIGO_LANGTEST_TARGET=rv32virt; $(call run-lang,run,-lang-baseline-dir=langtest/rv32virt)
+
+test-lang-run-rv32-update: build-tests sigo
+	export SIGO_LANGTEST_TARGET=rv32virt; $(call run-lang,run,-lang-baseline-dir=langtest/rv32virt -lang-update)
 
 clean-tests:
 	rm -f $(SSA_TEST_EXE)

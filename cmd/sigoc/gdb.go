@@ -75,19 +75,37 @@ func init() {
 	gdbCmd.Flags().StringArrayVar(&gdbOpts.extraEx, "ex", nil, "additional GDB command to execute on attach (repeatable)")
 }
 
-func findGDBClient(explicit string) (string, error) {
+func qemuBinaryForTarget(meta *elfimg.TargetMetadata) string {
+	arch := "arm"
+	if meta != nil {
+		switch strings.ToLower(meta.Arch) {
+		case "riscv32", "riscv64", "avr", "xtensa":
+			arch = strings.ToLower(meta.Arch)
+		}
+	}
+	if v := os.Getenv("QEMU_SYSTEM_" + strings.ToUpper(arch)); v != "" {
+		return v
+	}
+	return "qemu-system-" + arch
+}
+
+func findGDBClient(explicit string, meta *elfimg.TargetMetadata) (string, error) {
 	if explicit != "" {
 		return exec.LookPath(explicit)
 	}
 	if envGDB := os.Getenv("GDB"); envGDB != "" {
 		return exec.LookPath(envGDB)
 	}
-	for _, cand := range []string{"gdb-multiarch", "arm-none-eabi-gdb", "gdb"} {
+	candidates := []string{"gdb-multiarch", "arm-none-eabi-gdb", "gdb"}
+	if meta != nil && strings.HasPrefix(strings.ToLower(meta.Arch), "riscv") {
+		candidates = []string{"gdb-multiarch", "riscv32-esp-elf-gdb", "riscv32-unknown-elf-gdb", "riscv64-unknown-elf-gdb", "gdb"}
+	}
+	for _, cand := range candidates {
 		if p, err := exec.LookPath(cand); err == nil {
 			return p, nil
 		}
 	}
-	return "", errors.New("no GDB client found on PATH (install gdb-multiarch or arm-none-eabi-gdb, or pass --gdb)")
+	return "", errors.New("no GDB client found on PATH (install gdb-multiarch, or pass --gdb)")
 }
 
 func selectDebugBackend(requested string, meta *elfimg.TargetMetadata) (string, string, error) {
@@ -128,7 +146,7 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata) (string, 
 				}
 			}
 		case "qemu":
-			if p, err := exec.LookPath("qemu-system-arm"); err == nil {
+			if p, err := exec.LookPath(qemuBinaryForTarget(meta)); err == nil {
 				if req != "auto" || (meta != nil && meta.Flash.QEMUMachine != "") {
 					return "qemu", p, nil
 				}
@@ -268,7 +286,7 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 		case "probe-rs":
 			serverBin = "probe-rs"
 		case "qemu":
-			serverBin = "qemu-system-arm"
+			serverBin = qemuBinaryForTarget(targetMeta)
 		default:
 			return fmt.Errorf("unsupported GDB backend %q", backend)
 		}
@@ -367,8 +385,9 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 				ocdTarget = targetMeta.Flash.OpenOCDTarget
 			}
 		}
+		ocdTarget = programmer.NormalizeOpenOCDTargetCfg(ocdTarget)
 		if ocdIface == "" {
-			ocdIface = "interface/cmsis-dap.cfg"
+			ocdIface = programmer.DefaultOpenOCDInterfaceCfg(targetMeta, ocdTarget)
 		}
 		if ocdTarget == "" {
 			return errors.New("missing OpenOCD target config (pass --device or set flash.openocd.target in target.yaml)")
@@ -401,6 +420,9 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 			"-S", "-gdb", fmt.Sprintf("tcp::%d", port),
 			"-kernel", elfPath,
 		}
+		if targetMeta != nil && (strings.EqualFold(targetMeta.Arch, "riscv32") || strings.EqualFold(targetMeta.Arch, "riscv64")) {
+			serverArgs = append([]string{"-bios", "none"}, serverArgs...)
+		}
 		if targetMeta != nil && targetMeta.Flash.QEMUCPU != "" {
 			serverArgs = append([]string{"-cpu", targetMeta.Flash.QEMUCPU}, serverArgs...)
 		}
@@ -409,7 +431,7 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 	var gdbBin string
 	var gdbArgs []string
 	if !gdbOpts.serverOnly {
-		gdbBin, err = findGDBClient(gdbOpts.gdbBin)
+		gdbBin, err = findGDBClient(gdbOpts.gdbBin, targetMeta)
 		if err != nil {
 			if gdbOpts.dryRun {
 				gdbBin = "gdb-multiarch"

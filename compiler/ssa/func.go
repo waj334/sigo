@@ -30,6 +30,7 @@ type funcData struct {
 	isInstance  bool
 	isAnonymous bool
 	linkage     string
+	section     string
 
 	isPackageInit bool
 	priority      int
@@ -389,6 +390,10 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 		state.AddAttributes(b.namedOf(attr, mlir.NewUnitAttr(b.ctx)))
 	}
 
+	if !isForwardDeclaration && len(data.section) > 0 {
+		state.AddAttributes(b.namedOf("go.section", mlir.NewStringAttr(b.ctx, data.section)))
+	}
+
 	if data.isPackageInit {
 		state.AddAttributes(
 			b.namedOf("package_initializer", mlir.NewUnitAttr(b.ctx)),
@@ -486,6 +491,7 @@ func (b *Builder) createFuncInstance(ctx context.Context, signature *types.Signa
 		isInstance:     true,
 		instance:       instanceNo,
 		info:           data.info,
+		section:        data.section,
 		attributes:     data.attributes,
 	}
 

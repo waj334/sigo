@@ -64,6 +64,7 @@ func main() {
 	peripheralTypes := series.GetValueAsListOfDefs(constSeriesFieldPeripheralTypes)
 	variants := series.GetValueAsListOfDefs(constSeriesFieldVariants)
 	arch := series.GetValueAsDef(constSeriesFieldArchitecture)
+	riscv := arch.GetValueAsDef("family").GetValueAsString(constObjectFieldName) == "riscv"
 
 	peripheralInstances := map[string][]*tablegen.Record{}
 	peripheralGroups := map[string][]*tablegen.Record{}
@@ -192,7 +193,11 @@ func main() {
 			log.Fatalln(err)
 		}
 
-		_, err = generateArmInterruptVector(file, variant)
+		if riscv {
+			_, err = generateRiscvInterruptTable(file, variant)
+		} else {
+			_, err = generateArmInterruptVector(file, variant)
+		}
 		if err != nil {
 			log.Fatalln(err)
 		}
@@ -222,7 +227,12 @@ func main() {
 			log.Fatalln(err)
 		}
 
-		n, err := generateArmInterruptsSource(file, series, variant)
+		var n int
+		if riscv {
+			n, err = generateRiscvInterruptsSource(file, series, variant)
+		} else {
+			n, err = generateArmInterruptsSource(file, series, variant)
+		}
 		if err != nil {
 			log.Fatalln(err)
 		}

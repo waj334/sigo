@@ -100,6 +100,7 @@ type Request struct {
 	EraseMode       EraseMode
 	Verify          bool
 	Reset           bool
+	WriteBootloader bool
 	SkipRegions     []string
 	JLinkScript     string
 	ChipDescription string
@@ -132,6 +133,8 @@ var autoPriority = []string{
 	"stlink",
 	"dfu",
 	"bossac",
+	"espserial",
+	"esptool",
 	"uf2",
 	"qemu",
 }
@@ -241,6 +244,8 @@ func driverMatchesTarget(name string, req *Request) bool {
 		return f.DFUVidPid != "" || req.DFUConfig.VidPid != ""
 	case "bossac":
 		return strings.HasPrefix(strings.ToLower(req.Target.CPU), "atsam") || strings.HasPrefix(strings.ToLower(req.Target.CPU), "sam")
+	case "espserial", "esptool":
+		return f.ESPChip != ""
 	case "uf2":
 		return f.UF2FamilyID != 0 || req.Image.Format == elfimg.FormatUF2
 	case "qemu":
@@ -261,16 +266,6 @@ func PrepareAndProgram(ctx context.Context, req *Request) (*Plan, error) {
 	}
 	if req.EraseMode == "" {
 		req.EraseMode = EraseSector
-	}
-	if req.Interface == "" {
-		if req.Target != nil && req.Target.Flash.DebugInterface != "" {
-			req.Interface = req.Target.Flash.DebugInterface
-		} else {
-			req.Interface = "swd"
-		}
-	}
-	if req.SpeedKHz <= 0 && req.Target != nil && req.Target.Flash.DefaultSpeedKHz > 0 {
-		req.SpeedKHz = req.Target.Flash.DefaultSpeedKHz
 	}
 
 	if req.WorkDir == "" {
@@ -300,6 +295,17 @@ func PrepareAndProgram(ctx context.Context, req *Request) (*Plan, error) {
 			return nil, err
 		}
 		req.Target = meta
+	}
+
+	if req.Interface == "" {
+		if req.Target != nil && req.Target.Flash.DebugInterface != "" {
+			req.Interface = req.Target.Flash.DebugInterface
+		} else {
+			req.Interface = "swd"
+		}
+	}
+	if req.SpeedKHz <= 0 && req.Target != nil && req.Target.Flash.DefaultSpeedKHz > 0 {
+		req.SpeedKHz = req.Target.Flash.DefaultSpeedKHz
 	}
 
 	// Enforce target specification requirement: either embedded .sigo.target,

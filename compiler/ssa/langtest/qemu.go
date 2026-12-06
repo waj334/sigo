@@ -3,7 +3,6 @@ package langtest
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,25 +14,55 @@ import (
 	"pkg.si-go.dev/sigo/internal/goroot"
 )
 
-// QEMU target used to execute `// run` tests headlessly.
+// qemuTarget is a QEMU machine that executes `// run` tests headlessly.
+type qemuTarget struct {
+	machine     string   // qemu -machine
+	system      string   // qemu-system-<system>
+	cpu         string   // sigoc --cpu
+	buildFlags  []string // extra sigoc build flags
+	qemuFlags   []string // extra qemu flags
+	platformPkg string   // chip platform package the test imports
+	platformDir string   // its directory below the chip module
+}
+
+// qemuTargets are the targets SIGO_LANGTEST_TARGET selects; mps2an500 is the
+// default.
+var qemuTargets = map[string]qemuTarget{
+	"mps2an500": {
+		machine:     "mps2-an500",
+		system:      "arm",
+		cpu:         "mps2an500",
+		buildFlags:  []string{"--float", "hardfp"},
+		platformPkg: "pkg.si-go.dev/chip/arm/cortexm/platform/qemu/mps2an500",
+		platformDir: "arm/cortexm/platform/qemu/mps2an500",
+	},
+	"rv32virt": {
+		machine:     "virt",
+		system:      "riscv32",
+		cpu:         "rv32virt",
+		qemuFlags:   []string{"-bios", "none"},
+		platformPkg: "pkg.si-go.dev/chip/riscv/platform/qemu/rv32virt",
+		platformDir: "riscv/platform/qemu/rv32virt",
+	},
+}
+
 const (
-	qemuMachine       = "mps2-an500"
-	qemuCPU           = "mps2an500"
-	qemuPlatformPkg   = "pkg.si-go.dev/chip/arm/cortexm/platform/qemu/mps2an500"
-	qemuStackSize     = "16384"  // per-goroutine stack size (fits 1000s of concurrent goroutines in 16MB PSRAM)
-	qemuMainStackSize = 262144   // main goroutine stack size (handles deep recursion tests like grow(10000))
+	qemuStackSize     = "16384" // per-goroutine stack size (fits 1000s of concurrent goroutines in 16MB PSRAM)
+	qemuMainStackSize = 262144  // main goroutine stack size (handles deep recursion tests like grow(10000))
 
 	qemuBuildLimit = 3 * time.Minute
 )
 
-// QEMURunner builds runnable language tests with sigoc for the QEMU
-// mps2-an500 (Cortex-M7) platform and executes them under qemu-system-arm with
+// QEMURunner builds runnable language tests with sigoc for a QEMU platform
+// (by default mps2-an500, a Cortex-M7, under qemu-system-arm; set
+// SIGO_LANGTEST_TARGET=rv32virt for RISC-V) and executes them with
 // semihosting, checking the exit status and output.
 //
-// Tool locations can be overridden with SIGOC, QEMU_SYSTEM_ARM and
+// Tool locations can be overridden with SIGOC, QEMU_SYSTEM_<ARCH> and
 // SIGO_CHIP_DIR (the pkg.si-go.dev/chip checkout; defaults to ../chip next to
 // SIGOROOT).
 type QEMURunner struct {
+	target      qemuTarget
 	sigoc       string
 	stagedSigoc string
 	qemu        string
@@ -43,18 +72,30 @@ type QEMURunner struct {
 	env         []string
 }
 
-// NewQEMURunner locates sigoc, qemu-system-arm and the chip module. It returns
-// an error if any of them is unavailable so callers can skip the run stage.
+// NewQEMURunner locates sigoc, the QEMU system emulator and the chip module.
+// It returns an error if any of them is unavailable so callers can skip the
+// run stage.
 func NewQEMURunner(timeout time.Duration) (*QEMURunner, error) {
 	sigoRoot, err := goroot.FindSigoRoot()
 	if err != nil {
 		return nil, err
 	}
 
-	qemu := os.Getenv("QEMU_SYSTEM_ARM")
+	targetName := os.Getenv("SIGO_LANGTEST_TARGET")
+	if targetName == "" {
+		targetName = "mps2an500"
+	}
+	target, ok := qemuTargets[targetName]
+	if !ok {
+		return nil, fmt.Errorf("unknown SIGO_LANGTEST_TARGET %q", targetName)
+	}
+
+	qemuBin := "qemu-system-" + target.system
+	qemuEnv := "QEMU_SYSTEM_" + strings.ToUpper(target.system)
+	qemu := os.Getenv(qemuEnv)
 	if qemu == "" {
-		if qemu, err = exec.LookPath("qemu-system-arm"); err != nil {
-			return nil, errors.New("qemu-system-arm not found (install it or set QEMU_SYSTEM_ARM)")
+		if qemu, err = exec.LookPath(qemuBin); err != nil {
+			return nil, fmt.Errorf("%s not found (install it or set %s)", qemuBin, qemuEnv)
 		}
 	}
 
@@ -70,7 +111,7 @@ func NewQEMURunner(timeout time.Duration) (*QEMURunner, error) {
 	if chipDir == "" {
 		chipDir = filepath.Join(filepath.Dir(sigoRoot), "chip")
 	}
-	platformDir := filepath.Join(chipDir, "arm", "cortexm", "platform", "qemu", "mps2an500")
+	platformDir := filepath.Join(chipDir, filepath.FromSlash(target.platformDir))
 	if _, err := os.Stat(platformDir); err != nil {
 		return nil, fmt.Errorf("QEMU platform package not found at %s (set SIGO_CHIP_DIR)", platformDir)
 	}
@@ -103,6 +144,7 @@ func NewQEMURunner(timeout time.Duration) (*QEMURunner, error) {
 	}
 
 	return &QEMURunner{
+		target:      target,
 		sigoc:       sigoc,
 		stagedSigoc: stagedSigoc,
 		qemu:        qemu,
@@ -153,9 +195,9 @@ func (q *QEMURunner) Run(tc TestCase, compiled Result) Result {
 	elf := filepath.Join(dir, "test.elf")
 	buildCtx, cancel := context.WithTimeout(context.Background(), qemuBuildLimit)
 	defer cancel()
-	build := exec.CommandContext(buildCtx, q.sigoc, "build",
-		"--cpu", qemuCPU, "--float", "hardfp", "-O0",
-		"--stack-size="+qemuStackSize, "-j", "2", "-o", elf, ".")
+	buildArgs := append([]string{"build", "--cpu", q.target.cpu}, q.target.buildFlags...)
+	buildArgs = append(buildArgs, "-O0", "--stack-size="+qemuStackSize, "-j", "2", "-o", elf, ".")
+	build := exec.CommandContext(buildCtx, q.sigoc, buildArgs...)
 	build.Dir = dir
 	build.Env = q.env
 	out, err := build.CombinedOutput()
@@ -165,10 +207,9 @@ func (q *QEMURunner) Run(tc TestCase, compiled Result) Result {
 
 	runCtx, cancelRun := context.WithTimeout(context.Background(), q.timeout)
 	defer cancelRun()
-	run := exec.CommandContext(runCtx, q.qemu,
-		"-machine", qemuMachine, "-nographic", "-monitor", "none", "-serial", "none",
-		"-semihosting-config", "enable=on,target=native",
-		"-kernel", elf)
+	runArgs := append([]string{"-machine", q.target.machine, "-nographic", "-monitor", "none", "-serial", "none",
+		"-semihosting-config", "enable=on,target=native"}, q.target.qemuFlags...)
+	run := exec.CommandContext(runCtx, q.qemu, append(runArgs, "-kernel", elf)...)
 	var output bytes.Buffer
 	run.Stdout = &output
 	run.Stderr = &output
@@ -301,7 +342,7 @@ func (q *QEMURunner) writeModule(tc TestCase, dir string) error {
 		}
 	}
 
-	platform := fmt.Sprintf("package main\n\nimport (\n\t__sigo_rt \"runtime\"\n\t_ %q\n)\n\nfunc init() {\n\t__sigo_rt.MainStackSize = %d\n}\n", qemuPlatformPkg, qemuMainStackSize)
+	platform := fmt.Sprintf("package main\n\nimport (\n\t__sigo_rt \"runtime\"\n\t_ %q\n)\n\nfunc init() {\n\t__sigo_rt.MainStackSize = %d\n}\n", q.target.platformPkg, qemuMainStackSize)
 	return os.WriteFile(filepath.Join(dir, "zz_sigo_qemu_platform.go"), []byte(platform), 0o644)
 }
 

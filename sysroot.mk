@@ -393,7 +393,8 @@ $(eval $(call build_sysroot,armv7em-fp,       armv7em-none-eabi,        -mthumb 
 $(eval $(call build_sysroot,armv8m.base-nofp, armv8m.base-none-eabi,    -mthumb -march=armv8m.base+nofp,      arm))
 $(eval $(call build_sysroot,armv8m.main-fp,   armv8m.main-none-eabi,    -mthumb -march=armv8m.main+fp,        arm))
 #$(eval $(call build_sysroot,armv81m.main-fp, armv81m.main-none-eabi,   -mthumb -march=armv8.1m.main+fp,      arm))
-#$(eval $(call build_sysroot,riscv32-imac,    riscv32-none-elf,         -march=rv32imac -mabi=ilp32,          riscv32))
+$(eval $(call build_sysroot,rv32imc-ilp32,    riscv32-unknown-elf,      -march=rv32imc_zicsr_zifencei -mabi=ilp32,  riscv))
+$(eval $(call build_sysroot,rv32imac-ilp32,   riscv32-unknown-elf,      -march=rv32imac_zicsr_zifencei -mabi=ilp32, riscv))
 
 # ---------------------------------------------------------------------
 # Aggregate targets

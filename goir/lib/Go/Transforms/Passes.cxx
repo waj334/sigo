@@ -340,6 +340,16 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
     module.walk(
       [&](mlir::LLVM::LLVMFuncOp funcOp)
       {
+        if (auto sectionAttr = funcOp->getAttrOfType<mlir::StringAttr>("go.section"))
+        {
+          if (!sectionAttr.getValue().empty() && !funcOp.isExternal())
+          {
+            funcOp.setSection(sectionAttr.getValue());
+            funcOp.setNoInline(true);
+          }
+          funcOp->removeAttr("go.section");
+        }
+
         if (funcOp.isExternal() || funcOp.getBody().empty())
           return;
         Block& entryBlock = funcOp.getBody().front();

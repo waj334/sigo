@@ -89,6 +89,11 @@ func (d *jlinkDriver) resolveCore(req *Request) string {
 			return "JLINK_CORE_CORTEX_M0"
 		case "cortex-m0":
 			return "JLINK_CORE_CORTEX_M0"
+		case "rv32", "rv32i", "rv32im", "rv32imc", "rv32imac", "riscv", "riscv32":
+			return "JLINK_CORE_RISCV"
+		}
+		if strings.HasPrefix(strings.ToLower(req.Target.Arch), "riscv") {
+			return "JLINK_CORE_RISCV"
 		}
 	}
 	return "JLINK_CORE_CORTEX_M4"
@@ -108,6 +113,8 @@ func (d *jlinkDriver) resolveVendor(req *Request, device string) string {
 		return "Nordic Semi"
 	case strings.HasPrefix(up, "RP2"):
 		return "Raspberry Pi"
+	case strings.HasPrefix(up, "ESP32"):
+		return "Espressif"
 	default:
 		return "Generic"
 	}
@@ -237,8 +244,21 @@ func (d *jlinkDriver) Plan(req *Request) (*Plan, error) {
 		cmdLines = append(cmdLines, "erase")
 	}
 
-	switch req.Image.Format {
-	case elfimg.FormatELF, elfimg.FormatHex:
+	espChip := espChipForRequest(req)
+	switch {
+	case espChip != "" && req.Image.Format == elfimg.FormatELF:
+		regions, espStaged, err := planESPStagedRegions(req, espChip)
+		if err != nil {
+			return nil, err
+		}
+		plan.StagedFiles = append(plan.StagedFiles, espStaged...)
+		for _, r := range regions {
+			cmdLines = append(cmdLines, fmt.Sprintf("loadbin \"%s\", 0x%08X", r.Path, r.Offset))
+			if req.Verify {
+				cmdLines = append(cmdLines, fmt.Sprintf("verifybin \"%s\", 0x%08X", r.Path, r.Offset))
+			}
+		}
+	case req.Image.Format == elfimg.FormatELF || req.Image.Format == elfimg.FormatHex:
 		absImg, err := filepath.Abs(req.Image.Path)
 		if err != nil {
 			absImg = req.Image.Path
@@ -247,7 +267,7 @@ func (d *jlinkDriver) Plan(req *Request) (*Plan, error) {
 			cmdLines = append(cmdLines, "exec SetVerifyDownload=0")
 		}
 		cmdLines = append(cmdLines, fmt.Sprintf("loadfile \"%s\"", absImg))
-	case elfimg.FormatBin:
+	case req.Image.Format == elfimg.FormatBin:
 		segPaths, err := writeSegmentBins(req.WorkDir, req.Image.Segments)
 		if err != nil {
 			return nil, err
@@ -258,7 +278,7 @@ func (d *jlinkDriver) Plan(req *Request) (*Plan, error) {
 				cmdLines = append(cmdLines, fmt.Sprintf("verifybin \"%s\", 0x%08X", segPaths[i], seg.Addr))
 			}
 		}
-	case elfimg.FormatUF2:
+	case req.Image.Format == elfimg.FormatUF2:
 		return nil, errors.New("jlink programmer does not accept .uf2 images directly; pass an .elf, .hex, or .bin image")
 	}
 
@@ -303,6 +323,11 @@ func (d *jlinkDriver) Plan(req *Request) (*Plan, error) {
 }
 
 func (d *jlinkDriver) Execute(ctx context.Context, req *Request, plan *Plan) error {
+	if espChip := espChipForRequest(req); espChip != "" && req.Image.Format == elfimg.FormatELF {
+		if err := writeESPStagedRegions(req, espChip); err != nil {
+			return fmt.Errorf("jlink: staging ESP image: %w", err)
+		}
+	}
 	for _, step := range plan.Steps {
 		var combined bytes.Buffer
 		cmd := exec.CommandContext(ctx, step.Binary, step.Args...)

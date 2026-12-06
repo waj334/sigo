@@ -1,3 +1,5 @@
+//go:build !riscv
+
 package goarch
 
 const (

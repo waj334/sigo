@@ -665,3 +665,138 @@ cores:
 		t.Fatalf("unexpected QEMU multi-ELF args: %s", argsStr)
 	}
 }
+
+func TestESP32C3BackendsPlan(t *testing.T) {
+	dir := t.TempDir()
+	meta := &elfimg.TargetMetadata{
+		CPU:     "esp32c3",
+		Series:  "ESP32C3",
+		Arch:    "riscv32",
+		CPUType: "rv32imc",
+		Memories: []elfimg.MemoryRegion{
+			{Name: "IROM", Origin: 0x42000000, Size: 4 << 20, NonVolatile: true},
+			{Name: "DROM", Origin: 0x3C000000, Size: 4 << 20, NonVolatile: true},
+			{Name: "IRAM", Origin: 0x40380000, Size: 312 << 10},
+			{Name: "DRAM", Origin: 0x3FC80000, Size: 376 << 10},
+		},
+		Flash: elfimg.FlashSpec{
+			DefaultProgrammer: "espserial",
+			DebugInterface:    "jtag",
+			OpenOCDTarget:     "esp32c3",
+			ProbeRsChip:       "esp32c3",
+			JLinkDevice:       "ESP32-C3",
+			ESPChip:           "esp32c3",
+		},
+	}
+	encoded, err := meta.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	elfPath := filepath.Join(dir, "esp32c3.elf")
+	buildSyntheticELF(t, elfPath, []elfimg.Segment{
+		{Addr: 0x3C000020, Data: []byte("rodata")},
+		{Addr: 0x42010020, Data: []byte{0x13, 0x00, 0x00, 0x00}},
+	}, elfimg.TargetMetadataSection, encoded)
+
+	// 1. Default auto-select picks espserial without touching bootloader.
+	autoPlan, err := PrepareAndProgram(context.Background(), &Request{
+		Programmer: "auto",
+		Probe:      "/dev/ttyUSB0",
+		Image:      Image{Path: elfPath},
+		Verify:     true,
+		Reset:      true,
+		DryRun:     true,
+		WorkDir:    filepath.Join(dir, "work-auto"),
+		Stdout:     &bytes.Buffer{},
+		Stderr:     &bytes.Buffer{},
+	})
+	if err != nil {
+		t.Fatalf("espserial auto Plan: %v", err)
+	}
+	if autoPlan.Driver != "espserial" || len(autoPlan.StagedFiles) != 1 {
+		t.Fatalf("expected espserial app-only plan, got driver=%s staged=%d", autoPlan.Driver, len(autoPlan.StagedFiles))
+	}
+
+	// 2. OpenOCD uses interface/esp_usb_jtag.cfg, target/esp32c3.cfg, and program_esp.
+	ocdPlan, err := PrepareAndProgram(context.Background(), &Request{
+		Programmer:      "openocd",
+		Image:           Image{Path: elfPath},
+		Verify:          true,
+		Reset:           true,
+		WriteBootloader: true,
+		DryRun:          true,
+		WorkDir:         filepath.Join(dir, "work-ocd"),
+		Stdout:          &bytes.Buffer{},
+		Stderr:          &bytes.Buffer{},
+	})
+	if err != nil {
+		t.Fatalf("openocd Plan: %v", err)
+	}
+	ocdArgs := strings.Join(ocdPlan.Steps[0].Args, " ")
+	for _, want := range []string{
+		"-f interface/esp_usb_jtag.cfg",
+		"-f target/esp32c3.cfg",
+		"bootloader.bin} 0x0 verify",
+		"partitions.bin} 0x8000 verify",
+		"app.bin} 0x10000 verify reset exit",
+	} {
+		if !strings.Contains(ocdArgs, want) {
+			t.Fatalf("openocd args missing %q in %q", want, ocdArgs)
+		}
+	}
+	if strings.Contains(ocdArgs, "transport select") {
+		t.Fatalf("openocd args should not force transport select on esp_usb_jtag: %q", ocdArgs)
+	}
+
+	// 3. probe-rs flashes only app.bin at 0x10000 by default (leaving bootloader untouched).
+	prsPlan, err := PrepareAndProgram(context.Background(), &Request{
+		Programmer: "probe-rs",
+		Image:      Image{Path: elfPath},
+		Verify:     true,
+		Reset:      true,
+		DryRun:     true,
+		WorkDir:    filepath.Join(dir, "work-probers"),
+		Stdout:     &bytes.Buffer{},
+		Stderr:     &bytes.Buffer{},
+	})
+	if err != nil {
+		t.Fatalf("probe-rs Plan: %v", err)
+	}
+	if len(prsPlan.Steps) != 2 {
+		t.Fatalf("expected download + reset steps in probe-rs plan, got %d", len(prsPlan.Steps))
+	}
+	prsArgs := strings.Join(prsPlan.Steps[0].Args, " ")
+	for _, want := range []string{"--chip esp32c3", "--protocol jtag", "--binary-format bin", "--base-address 0x10000"} {
+		if !strings.Contains(prsArgs, want) {
+			t.Fatalf("probe-rs args missing %q in %q", want, prsArgs)
+		}
+	}
+
+	// 4. J-Link uses JTAG, device ESP32-C3, and loadbin at physical flash offset.
+	jlPlan, err := PrepareAndProgram(context.Background(), &Request{
+		Programmer: "jlink",
+		Image:      Image{Path: elfPath},
+		Verify:     true,
+		Reset:      true,
+		DryRun:     true,
+		WorkDir:    filepath.Join(dir, "work-jlink"),
+		Stdout:     &bytes.Buffer{},
+		Stderr:     &bytes.Buffer{},
+	})
+	if err != nil {
+		t.Fatalf("jlink Plan: %v", err)
+	}
+	jlScript := jlPlan.StagedFiles[len(jlPlan.StagedFiles)-1].Content
+	for _, want := range []string{"si JTAG", "device ESP32-C3", "loadbin", "0x00010000", "verifybin"} {
+		if !strings.Contains(jlScript, want) {
+			t.Fatalf("jlink script missing %q in:\n%s", want, jlScript)
+		}
+	}
+	jDrv := &jlinkDriver{}
+	if gotCore := jDrv.resolveCore(&Request{Target: meta}); gotCore != "JLINK_CORE_RISCV" {
+		t.Fatalf("resolveCore = %q, want JLINK_CORE_RISCV", gotCore)
+	}
+	if gotVendor := jDrv.resolveVendor(&Request{Target: meta}, "ESP32-C3"); gotVendor != "Espressif" {
+		t.Fatalf("resolveVendor = %q, want Espressif", gotVendor)
+	}
+}

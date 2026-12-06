@@ -48,4 +48,5 @@ go.work.sum
 /thirdparty/lwip-build/.idea/vcs.xml
 /compiler/ssa/_tests/bin/
 /compiler/ssa/langtest/failures-*.log
+/compiler/ssa/langtest/**/failures-*.log
 /skills/
