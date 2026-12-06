@@ -11,6 +11,23 @@ import (
 	"pkg.si-go.dev/sigo/llvm/tablegen"
 )
 
+// vectorTableAlign returns the alignment VTOR needs for a vector table with
+// these interrupts: its size rounded up to a power of two, and at least 256
+// bytes (ARMv6-M ignores VTOR bits [7:0]; ARMv7-M and ARMv8-M need at least
+// 128 and the power of two covering the table).
+func vectorTableAlign(interrupts []*tablegen.Record) int {
+	maxLine := int64(-1)
+	for _, interrupt := range interrupts {
+		maxLine = max(maxLine, interrupt.GetValueAsInt(constInterruptFieldLine))
+	}
+	size := int(16+maxLine+1) * 4
+	align := 256
+	for align < size {
+		align <<= 1
+	}
+	return align
+}
+
 func generateArmInterruptVector(out io.Writer, variant *tablegen.Record) (int, error) {
 	var builder strings.Builder
 	var declBuilder strings.Builder
@@ -21,12 +38,12 @@ func generateArmInterruptVector(out io.Writer, variant *tablegen.Record) (int, e
 		return 0, nil
 	}
 
-	fmt.Fprint(&builder, `.syntax unified
+	fmt.Fprintf(&builder, `.syntax unified
 .thumb
 
 .section .text.DefaultHandler
 .global  DefaultHandler
-.type    DefaultHandler, %function
+.type    DefaultHandler, %%function
 .thumb_func
 DefaultHandler:
     wfe
@@ -38,11 +55,12 @@ DefaultHandler:
     .set   \handler, DefaultHandler
 .endm
 
-.section .isr_vector, "a", %progbits
+.section .isr_vector, "a", %%progbits
+.balign  %d
 .global  __isr_vector
 __isr_vector:
     .long __stack
-`)
+`, vectorTableAlign(interrupts))
 
 	// Sort the interrupts.
 	slices.SortFunc(interrupts, func(a, b *tablegen.Record) int {
