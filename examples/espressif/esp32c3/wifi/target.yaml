@@ -1,0 +1,3 @@
+cpu: esp32c3
+opt: z
+output: build/wifi.elf

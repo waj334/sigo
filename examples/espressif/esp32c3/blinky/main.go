@@ -8,11 +8,9 @@ package main
 import (
 	"time"
 
-	"pkg.si-go.dev/chip/riscv/platform/espressif/esp32c3/hal/pin"
+	board "pkg.si-go.dev/board/espressif/esp32c3devkitm1"
 	"pkg.si-go.dev/chip/riscv/platform/espressif/esp32c3/hal/rmt"
 )
-
-const ledPin = pin.GPIO8
 
 // WS2812 bit timing in 50 ns ticks (80 MHz / 4).
 const (
@@ -40,13 +38,13 @@ func setColor(r, g, b uint8) {
 			items[i] = zero
 		}
 	}
-	if err := rmt.TX0.Transmit(items[:]); err != nil {
+	if err := board.NeoPixelRMT.Transmit(items[:]); err != nil {
 		println("rmt:", err.Error())
 	}
 }
 
 func main() {
-	if err := rmt.TX0.Configure(rmt.TxConfig{Pin: ledPin, ClockDivider: clockDivider}); err != nil {
+	if err := board.NeoPixelRMT.Configure(rmt.TxConfig{Pin: board.NeoPixel, ClockDivider: clockDivider}); err != nil {
 		println("rmt configure:", err.Error())
 		return
 	}

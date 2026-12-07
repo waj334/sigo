@@ -975,8 +975,20 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 
 	// CGo archives come after object files and before libc/compiler-rt so
 	// static libraries (e.g. liblwip, libsigo_tls, libmbed*) can resolve
-	// libc and compiler-rt symbols.
-	args = append(args, options.prog.CGOLDFlags...)
+	// libc and compiler-rt symbols. Since we invoke ld.lld directly rather
+	// than the clang driver, unwrap any -Wl,a,b driver flags into raw
+	// linker arguments.
+	for _, flag := range options.prog.CGOLDFlags {
+		if strings.HasPrefix(flag, "-Wl,") {
+			for _, part := range strings.Split(flag[4:], ",") {
+				if part != "" {
+					args = append(args, part)
+				}
+			}
+		} else {
+			args = append(args, flag)
+		}
+	}
 
 	// Standard libraries come last.
 	args = append(args, "-lc", "-lclang_rt.builtins")

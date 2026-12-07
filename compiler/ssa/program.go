@@ -1466,14 +1466,27 @@ func (p *Program) scanCGoFiles() (map[string][]byte, error) {
 	// Aggregate #cgo compiler and linker flags from all preambles.
 	for _, result := range scanResults {
 		for _, pre := range result.preambles {
+			srcDir := ""
+			if pre.GoFile != "" {
+				srcDir = filepath.Dir(pre.GoFile)
+			}
+			expand := func(flag string) string {
+				if srcDir != "" {
+					flag = strings.ReplaceAll(flag, "${SRCDIR}", srcDir)
+				}
+				return flag
+			}
 			for _, flag := range pre.CFlags {
+				flag = expand(flag)
 				if strings.HasPrefix(flag, "-I") {
 					p.CGOIncludePaths = append(p.CGOIncludePaths, flag[2:])
 				} else if strings.HasPrefix(flag, "-D") {
 					p.CGODefines = append(p.CGODefines, flag[2:])
 				}
 			}
-			p.CGOLDFlags = append(p.CGOLDFlags, pre.LDFlags...)
+			for _, flag := range pre.LDFlags {
+				p.CGOLDFlags = append(p.CGOLDFlags, expand(flag))
+			}
 		}
 	}
 	extraIncludePaths := p.CGOIncludePaths

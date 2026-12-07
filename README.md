@@ -6,10 +6,14 @@ A Go compiler and language implementation for embedded systems.
 
 ## Supported architectures
 
-- **ARM Cortex-M0 / M0+** (`armv6m`)
+- **ARM Cortex-M0 / M0+ / M1** (`armv6m`)
 - **ARM Cortex-M3** (`armv7m`)
 - **ARM Cortex-M4 / M7** (`armv7em`, `softfp` and `hardfp`)
-- **ARM Cortex-M23 / M33** (`armv8m.base`, `armv8m.main`)
+- **ARM Cortex-M23 / M33 / M35P** (`armv8m.base`, `armv8m.main`, `softfp` and `hardfp`)
+- **ARM Cortex-M52 / M55 / M85** (`armv8.1m.main`, `softfp` and `hardfp`)
+- **RISC-V RV32IMC** (`rv32imc_zicsr_zifencei`, e.g. ESP32-C3)
+- **RISC-V RV32IMAC** (`rv32imac_zicsr_zifencei`, e.g. QEMU `virt`, ESP32-C6)
+- **RISC-V Hazard3** (`rp2350-hazard3` — `rv32imac` + `Zba`/`Zbb`/`Zbs`/`Zbkb` + `Zca`/`Zcb`/`Zcmp`, Raspberry Pi RP2350 single-core, dual-core SMP, and mixed Cortex-M33 + Hazard3 AMP)
 
 ## Prerequisites
 
@@ -66,7 +70,7 @@ GoIR and sigoc are rebuilt in the same mode (Debug or Release), but LLVM is shar
 Release archives bundle all three in `bin/` (with clang's builtin headers in `lib/clang/`), built from the same `llvm-project` checkout. A development build uses whatever is on `PATH` until you build the bundled ones too:
 
 ```sh
-make install-toolchain      # build clang, ld.lld, llvm-objcopy (ARM only) and symlink them into ./bin/
+make install-toolchain      # build clang, ld.lld, llvm-objcopy (ARM and RISC-V) and symlink them into ./bin/
 make clean-toolchain        # remove the symlinks and build/toolchain/
 ```
 
@@ -131,7 +135,7 @@ If these are omitted, CMake picks the host system default.
 
 ### Sysroot toolchain
 
-The sysroots are cross-compiled to bare-metal ARM Cortex-M targets, so they need a clang (GCC isn't a cross-compiler in the same way). By default, the sysroot build follows `CC` if it's clang-flavored, otherwise it falls back to `which clang`. You can override independently:
+The sysroots are cross-compiled to bare-metal ARM Cortex-M and 32-bit RISC-V targets, so they need a clang (GCC isn't a cross-compiler in the same way). By default, the sysroot build follows `CC` if it's clang-flavored, otherwise it falls back to `which clang`. You can override independently:
 
 ```sh
 make SYSROOT_CC=clang-20 SYSROOT_CXX=clang++-20 SYSROOT_LD=lld-20 sysroots
@@ -149,7 +153,7 @@ This skips `install-llvm` entirely. Run `make env` first to confirm what got res
 
 ## Cross-compiling releases (Windows & macOS)
 
-SiGo can cross-compile release archives (`sigoc`, `tbdef-gen`, `tablegen-csp`, and the bundled `clang`, `ld.lld`, and `llvm-objcopy`, together with the prebuilt ARM Cortex-M `sysroots/`) from Linux for **Windows** (`windows/amd64`, `windows/arm64`) and **macOS** (`darwin/arm64`, `darwin/amd64`) using Clang:
+SiGo can cross-compile release archives (`sigoc`, `tbdef-gen`, `tablegen-csp`, and the bundled `clang`, `ld.lld`, and `llvm-objcopy`, together with the prebuilt ARM Cortex-M and RISC-V `sysroots/`) from Linux for **Windows** (`windows/amd64`, `windows/arm64`) and **macOS** (`darwin/arm64`, `darwin/amd64`) using Clang:
 
 - **Windows (`windows-amd64`, `windows-arm64`)**: Automatically downloads a prebuilt [`llvm-mingw`](https://github.com/mstorsjo/llvm-mingw) (Clang + `lld` + UCRT + `libc++`) toolchain into `build/toolchains/` on first use (override with `WINDOWS_TOOLCHAIN_DIR=/path/to/llvm-mingw`), statically linking `libc++`, `libunwind`, and `winpthreads` so the resulting `.exe` binaries have no external runtime DLL dependencies:
   ```sh

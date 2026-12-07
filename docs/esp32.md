@@ -17,8 +17,8 @@ This file is the plan as of 2026-12-06.
 | 1 | RV32 on QEMU `virt`: builder, sysroots, `chip/riscv` runtime, tablegen-csp emitter | Done | Go language parity suite passes on rv32 in QEMU |
 | 2 | ESP32-C3 bring-up: registers, memory map, atomics, boot image, all flashing paths | Done (JTAG/USB-device host test open) | Blinky and serial `fmt` output on the DevKitM-1 |
 | 3 | ESP32-C3 HAL: pins, UART, timers, watchdogs, SPI, I2C, LEDC, GDMA, ADC, RMT | Done (usbserial host test open) | HAL test program passes on hardware, like the RP2040 HAL test |
-| 4 | Boards and ESP32-C6: boardgen families, board packages, C6 port | Not started | Board packages compile; C6 blinky |
-| 5 | Wi-Fi: Go driver for the ESP32-C3 radio | Not started | Scan, WPA2 join, DHCP and a TCP connection through lwIP |
+| 4 | Boards and ESP32-C6: plain Go board packages, C6 port | In progress (`esp32c3devkitm1` done; `boardgen` retired) | Board packages compile; C6 blinky |
+| 5 | Wi-Fi: Go driver for the ESP32-C3 radio | Implemented (init, scan, SoftAP, lwIP netif verified on hardware; live AP credentials needed for WPA2/DHCP/TCP) | Scan, WPA2 join, DHCP and a TCP connection through lwIP |
 | 6 | Xtensa: ESP32 and ESP32-S3 | Not started | Language parity suite and blinky on an Xtensa board |
 
 ## Decisions
@@ -116,8 +116,8 @@ ADC1), with no external wiring.
 
 ### Phase 4: Boards and ESP32-C6
 
-- [ ] boardgen: `esp32c3`/`esp32c6` families; HAL import path from the family; explicit instances (GPIO matrix)
-- [ ] Board packages: ESP32-C3-DevKitM-1 (first), Seeed XIAO ESP32C3/C6, ESP32-C6-DevKitC-1
+- [x] Retire `boardgen` and `.td` definitions in `board` in favor of plain Go board packages
+- [ ] Board packages: [x] ESP32-C3-DevKitM-1 (`pkg.si-go.dev/board/espressif/esp32c3devkitm1`), [ ] Seeed XIAO ESP32C3/C6, [ ] ESP32-C6-DevKitC-1
 - [ ] ESP32-C6 port: RV32IMAC, its interrupt controller, LP core left idle
 
 ### Phase 5: Wi-Fi
@@ -145,7 +145,7 @@ this section come from memory and are marked for checking.
 | MAC and 802.11 state machine | Closed: `libnet80211`, `libpp` (esp32-wifi-lib, C3 build) | Link as-is |
 | PHY and RF calibration | Closed: `libphy`, plus ROM functions | Link; supply calibration storage |
 | OS adapter (about 100 callbacks: locks, queues, timers, tasks, ISR install, heap) | Interface published in ESP-IDF headers | Implement in Go on goroutines |
-| WPA supplicant | Source in ESP-IDF (check whether the current blobs still need it) | Port, or link with mbedTLS crypto |
+| WPA supplicant | Bundled `libwpa_supplicant.a` (`esp-wifi-sys-esp32c3` v0.3.0) | Linked as-is with weak `__atomic_*` helpers on RV32IMC |
 | Network interface | lwIP already in SiGo sysroots | Reuse the CYW4343W path to `net.NetInterface` |
 
 ### Options
@@ -157,19 +157,19 @@ this section come from memory and are marked for checking.
 
 ### Work breakdown (option A)
 
-- [ ] Pin the esp32-wifi-lib and ESP-IDF versions the driver targets (the library ABI follows ESP-IDF)
-- [ ] Link the C3 radio archives and ROM symbol files into a SiGo image; check the licence allows redistributing them with SiGo
-- [ ] Radio power-up: modem clocks, RF power domain, PHY enable with calibration data
-- [ ] Go OS adapter: mutexes, semaphores, queues, timers, task creation, ISR registration through the interrupt matrix, DMA-capable heap, random, time
-- [ ] Event dispatch from the libraries to Go (start, scan done, connected, disconnected, got IP)
-- [ ] Station API: init, scan, WPA2/WPA3 join, disconnect, power save
-- [ ] lwIP glue: TX/RX buffers and `net.NetInterface`, matching the CYW4343W driver
-- [ ] Board component: an `ESP32WiFi` class in the board module, like `CYW4343WSDIO`
-- [ ] Soft AP (after station mode)
+- [x] Pin the esp32-wifi-lib and ESP-IDF versions the driver targets (`esp-rs/esp-wifi-sys` commit `34d9bb19fba5ec5fa8a68d340a1081877bd88c97`, `esp-wifi-sys-esp32c3` v0.3.0; Wi-Fi firmware `e12a754`, coex `a830d28`, ROM `9387209`)
+- [x] Link the C3 radio archives and ROM symbol files into a SiGo image; dual-licensed Apache-2.0 / MIT archives, headers, `ld/esp32c3_rom.ld`, `LICENSE-APACHE`, `LICENSE-MIT`, and `NOTICE` bundled in `drivers/espressif/esp32/wifi/` (with `${SRCDIR}` expansion in `compiler/ssa` and `-Wl,` unwrapping in `builder`)
+- [x] Radio power-up: modem clocks (`APB_CTRL.WIFI_CLK_EN`), RF power/isolation (`RTC_CNTL.DIG_PWC`/`DIG_ISO`), MAC reset, eFuse factory MAC readout, PHY enable with full RF calibration (`register_chipv7_phy`)
+- [x] Go OS adapter: mutexes/recursive mutexes, counting/binary semaphores, queues, event groups, microsecond `ets_timer` loop, Wi-Fi task goroutine with matching task-handle identity, ISR registration through the interrupt matrix (`CPU_INTR_FROM_CPU_0` line 1), GC-cooperative heap (`runtime.cCalloc`/`runtime.cFree`), hardware RNG, microsecond time
+- [x] Event dispatch from the libraries to Go (`WIFI_EVENT` start/stop, scan done, STA connected/disconnected, AP start/stop, AP client join/leave)
+- [x] Station API: `Init`, `Close`, `Scan`/`ScanFunc`, WPA/WPA2/WPA3 `Connect`, `Disconnect`, `SetPowerSave`, `SetMaxTxPower`, `RSSI`
+- [x] lwIP glue: zero-copy RX callback (`esp_wifi_internal_reg_rxcb` + `esp_wifi_internal_free_rx_buffer`), TX flow-control retry on `WIFI_EVENT_TX_DONE`, and `net.NetDevice` for both Station (`*wifi.Device`) and SoftAP (`drv.APDevice()`)
+- [x] Board package integration: `WiFi`, `WiFiConfig`, `NewWiFi`, and `NewDefaultWiFi` in `pkg.si-go.dev/board/espressif/esp32c3devkitm1`
+- [x] Soft AP (`StartAP`, `StopAP`, concurrent `APSTA` mode, verified over the air on channel 6 WPA2)
 
 ### Wi-Fi risks
 
-- RAM: the radio stack needs a large share of the C3's 400 KB SRAM (figure to measure).
+- RAM: measured with `examples/espressif/esp32c3/wifi` (Wi-Fi + WPA supplicant + coexistence + lwIP): `.iram.text` 7.6 KB, `.data` 5.7 KB, `.bss` 72.2 KB, leaving **278.5 KB** of `.heap` (`0x3FC9_6600`..`0x3FCD_C000`); flash footprint is 131.0 KB DROM (`.rodata`) + 509.0 KB IROM (`.text`). Routing OS-adapter allocations through `runtime.cCalloc`/`runtime.cFree` reclaims uncollected Go heap objects automatically under memory pressure.
 - Library code and interrupt handlers must sit in IRAM while flash is busy.
 - Library releases change the OS-adapter ABI; pin versions and test on each upgrade.
 - The test board's ESP32-C3-MINI-1 has a built-in PCB antenna; keep the antenna end clear of metal and cables during RF testing.
@@ -190,10 +190,10 @@ target-neutral, and its ARM-only workarounds in
 | sigo | `src/runtime` | `extern_arm.go`; arch hooks via `//sigo:extern` | `extern_riscv.go`; hooks implemented in chip |
 | sigo | `cmd/tablegen-csp` (`arm.go`) | ARM vector tables and linker scripts | `riscv.go` emitter |
 | sigo | `programmer/elfimg`, `programmer/*` | UF2, J-Link, OpenOCD, probe-rs, QEMU | ESP app image, ROM serial loader, ESP flash settings |
-| sigo | `cmd/boardgen` (`platformModule`) | Hard-coded `chip/arm/cortexm/platform` | Family supplies its HAL import path |
+| sigo | `cmd/boardgen` | Retired | Board packages in `board` are written directly in Go |
 | chip | `arm/family.td`, `arm/cortexm` | Cortex-M family and runtime glue (about 1.8k lines) | `riscv/family.td`, `riscv/rv32` |
 | chip | `riscv/platform/espressif/esp32c3` | none | Registers, HAL, linker script |
-| board | `components/`, boards | Cortex-M boards | C3/C6 boards; `ESP32WiFi` component |
+| board | boards | Cortex-M boards | Plain Go packages; `espressif/esp32c3devkitm1` added; C6 boards next |
 | drivers | new `espressif/esp32/wifi` | none | Go Wi-Fi driver |
 
 ## Risks and open issues
@@ -219,6 +219,8 @@ Newest first. The tracker linked above holds the current log.
 
 | Date | Area | Note |
 | --- | --- | --- |
+| 2026-12-06 | Phase 4 | Retired `cmd/boardgen` and `.td` specs in `board` in favor of plain Go board packages; added `pkg.si-go.dev/board/espressif/esp32c3devkitm1` with header/onboard pins, buses, RMT NeoPixel channel, and Wi-Fi helpers; updated `blinky` and `wifi` examples to use it |
+| 2026-12-06 | Phase 5 | Go Wi-Fi driver (`pkg.si-go.dev/drivers/espressif/esp32/wifi`, Option A) implemented and verified on the ESP32-C3-DevKitM-1 (`/dev/ttyUSB0`): bundled Apache-2.0/MIT `esp-wifi-sys-esp32c3` v0.3.0 archives/headers/ROM script + licenses; `${SRCDIR}` CGo flag expansion and `-Wl,` `ld.lld` unwrapping in `sigoc`; weak `__atomic_compare_exchange_1`/`__atomic_fetch_sub_4` in `sync/atomic`; Wi-Fi/PHY section placement in `esp32c3.ld`; Go OS adapter, radio/PHY init, Station + SoftAP APIs, `net.NetDevice` lwIP integration, and `ESP32WiFi` board component (`board/components/espressif/esp32.td`). Hardware test (`examples/espressif/esp32c3/wifi`) passes `Init` (10 ms), 2.4 GHz `Scan` (32 APs in 1.75 s), WPA2 `StartAP`/`StopAP` (`SiGo-ESP32C3` verified over the air on channel 6 at 135 Mbit/s), and lwIP `RegisterNetDevice` with 278.5 KB `.heap` available |
 | 2026-12-06 | Phase 2 | Follow-ups done: `//sigo:section` (`noinline`) and automatic `.text.interrupt` IRAM placement; `esp32c3` ROM console/delay/flash wrappers (`rom.go`); embedded Apache-2.0 bootloader and partition-table encoder (`--write-bootloader`); built-in Go `espserial` ROM serial programmer (460800 baud + zlib + MD5 verify, plus USB-Serial/JTAG reset support); OpenOCD/probe-rs/J-Link/`sigoc gdb` ESP32-C3 plans wired and unit-tested. Flashed via `espserial` (no `esptool`) and verified 52/52 in `haltest` |
 | 2026-12-06 | Phase 3 | Done: `examples/espressif/esp32c3/haltest` passes 47/47 on the DevKitM-1 at 160 MHz (live 80/160 MHz `SetCPUFrequency` switching, multi-channel/chained/unaligned GDMA M2M copies, 512-byte SPI2 peripheral DMA loopback). GDMA failed earlier because `0x3F` disconnects `PERI_SEL` and slot 1 is reserved; M2M now picks a free ID from valid mask `0x1CD`. Also cleared open-drain state in `pin.Disconnect` and `spi.Configure` |
 | 2026-12-06 | Phase 3 | GDMA mem2mem fails with descriptor errors on both halves; addresses, PMS and peripheral select ruled out (see Phase 3 status) |
