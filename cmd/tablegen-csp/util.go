@@ -41,21 +41,34 @@ func sanitizeDescription(description string) string {
 }
 
 func formatGoIdentifier(identifier string, exported bool) string {
+	if len(identifier) == 0 {
+		return ""
+	}
+	if identifier[0] >= '0' && identifier[0] <= '9' {
+		if exported {
+			return "N" + identifier
+		}
+		return "n" + identifier
+	}
 	if exported {
 		return strings.ToUpper(identifier[:1]) + identifier[1:]
-	} else {
-		return strings.ToLower(identifier[:1]) + identifier[1:]
 	}
+	return strings.ToLower(identifier[:1]) + identifier[1:]
 }
 
 func formatCamelCase(s ...string) string {
 	var builder strings.Builder
-	for i, term := range s {
+	first := true
+	for _, term := range s {
+		if len(term) == 0 {
+			continue
+		}
 		term = strings.ToLower(term)
-		if i > 0 {
+		if !first {
 			// Upper case the following terms.
 			term = strings.ToUpper(term[:1]) + term[1:]
 		}
+		first = false
 		builder.WriteString(term)
 	}
 	return builder.String()

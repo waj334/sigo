@@ -117,6 +117,8 @@ type FieldElement struct {
 	Description      string                  `xml:"description"`
 	BitOffset        common.Address          `xml:"bitOffset"`
 	BitWidth         common.Address          `xml:"bitWidth"`
+	LSB              *common.Address         `xml:"lsb"`
+	MSB              *common.Address         `xml:"msb"`
 	BitRange         string                  `xml:"bitRange"`
 	Access           string                  `xml:"access"`
 	EnumeratedValues EnumeratedValuesElement `xml:"enumeratedValues"`

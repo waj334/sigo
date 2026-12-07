@@ -17,13 +17,13 @@ var (
 	usbRxBuf [256]byte
 	usbTxBuf [256]byte
 	echoBuf  [64]byte
-	serial   cdc.Device[*usb.Controller]
+	serial   cdc.Device[*usb.OTG]
 )
 
 func init() {
 	hal.ConfigureClocks()
 
-	uart.UART1.Configure(uart.Config{
+	uart.USART1.Configure(uart.Config{
 		Enable:          true,
 		TX:              pin.PA9,
 		RX:              pin.PB7,
@@ -34,13 +34,13 @@ func init() {
 		TransmitEnabled: true,
 	})
 
-	os.Stdin = uart.UART1
-	os.Stdout = uart.UART1
-	os.Stderr = uart.UART1
+	os.Stdin = uart.USART1
+	os.Stdout = uart.USART1
+	os.Stderr = uart.USART1
 }
 
 func main() {
-	serial.Init(usb.USB2, cdc.Config{
+	serial.Init(usb.OTG2_FS, cdc.Config{
 		VendorID:     0x0483,
 		ProductID:    0x5740,
 		Manufacturer: "SiGo",
@@ -64,8 +64,8 @@ func main() {
 			fmt.Println("USB CDC host disconnected")
 		}
 
-		n, _ := serial.Read(echoBuf[:])
-		if n > 0 {
+		if serial.Buffered() > 0 {
+			n, _ := serial.Read(echoBuf[:])
 			_, _ = serial.Write(echoBuf[:n])
 		} else {
 			runtime.Gosched()

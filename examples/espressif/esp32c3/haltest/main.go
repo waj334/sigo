@@ -147,7 +147,10 @@ func testUART() {
 	uart.UART1.Flush()
 	time.Sleep(5 * time.Millisecond)
 	buf := make([]byte, 64)
-	n, _ := uart.UART1.Read(buf)
+	n := 0
+	if uart.UART1.Buffered() > 0 { // Read blocks; don't hang if loopback failed
+		n, _ = uart.UART1.Read(buf)
+	}
 	check("uart.loopback", bytes.Equal(buf[:n], msg), n)
 	pB.Disconnect()
 }
@@ -268,20 +271,22 @@ func testRNG() {
 }
 
 func testSPI() {
-	err := spi.SPI2.Configure(spi.Config{SCK: pC, SDO: pB, SDI: pB, CS: pin.NoPin, BaudHz: 8_000_000})
+	err := spi.SPI2.Configure(spi.Config{SCK: pC, SDO: pB, SDI: pB, BaudHz: 8_000_000})
 	check("spi.configure", err == nil, err, spi.SPI2.Baud())
 	tx := make([]byte, 150)
 	for i := range tx {
 		tx[i] = byte(i*7 + 3)
 	}
 	rx := make([]byte, 150)
-	err = spi.SPI2.Transact(rx, tx)
+	err = spi.SPI2.Transfer(tx, rx)
 	check("spi.loopback", err == nil && bytes.Equal(rx, tx), err, int(rx[0]), int(rx[149]))
+	hz, err := spi.SPI2.SetFrequency(1_000_000)
+	check("spi.frequency", err == nil && hz <= 1_000_000 && hz > 900_000, err, hz)
 	for _, m := range []spi.Mode{spi.Mode1, spi.Mode2, spi.Mode3} {
-		spi.SPI2.Configure(spi.Config{SCK: pC, SDO: pB, SDI: pB, CS: pin.NoPin, BaudHz: 1_000_000, Mode: m})
+		err := spi.SPI2.SetMode(m)
 		rx := make([]byte, 4)
-		spi.SPI2.Transact(rx, []byte{0xA5, 0x3C, 0x0F, 0xF0})
-		check("spi.mode", bytes.Equal(rx, []byte{0xA5, 0x3C, 0x0F, 0xF0}), int(m))
+		spi.SPI2.Transfer([]byte{0xA5, 0x3C, 0x0F, 0xF0}, rx)
+		check("spi.mode", err == nil && bytes.Equal(rx, []byte{0xA5, 0x3C, 0x0F, 0xF0}), int(m))
 	}
 	pB.Disconnect()
 	pC.Disconnect()
@@ -289,18 +294,20 @@ func testSPI() {
 
 func testI2C() {
 	err := i2c.I2C0.Configure(i2c.Config{SDA: pA, SCL: pB, ClockFrequency: 100_000})
-	check("i2c.configure", err == nil, err, i2c.I2C0.GetClockFrequency())
+	check("i2c.configure", err == nil, err, i2c.I2C0.Frequency())
 	found := 0
 	for a := uint16(0x08); a < 0x78; a++ {
-		if i2c.I2C0.Probe(a << 1) {
+		if i2c.I2C0.Probe(a) {
 			found++
 		}
 	}
 	check("i2c.scan.empty", found == 0, found)
-	_, err = i2c.I2C0.WriteAddress(0x50<<1, []byte{1, 2, 3})
+	err = i2c.I2C0.Tx(0x50, []byte{1, 2, 3}, nil)
 	check("i2c.nack", err == i2c.ErrNACK, err)
-	n, err := i2c.I2C0.ReadAddress(0x50<<1, nil)
-	check("i2c.read.empty", n == 0 && err == nil)
+	err = i2c.I2C0.Tx(0x50, []byte{0}, make([]byte, 2))
+	check("i2c.nack.writeread", err == i2c.ErrNACK, err)
+	err = i2c.I2C0.Tx(0x80, nil, nil)
+	check("i2c.badaddr", err == corehal.ErrInvalidParameter, err)
 	pA.Disconnect()
 	pB.Disconnect()
 }
@@ -343,7 +350,7 @@ func testDMA() {
 	ch1.Release()
 
 	// Peripheral-mode GDMA: 512-byte full-duplex SPI2 loopback (> 64B FIFO).
-	err = spi.SPI2.Configure(spi.Config{SCK: pC, SDO: pB, SDI: pB, CS: pin.NoPin, BaudHz: 8_000_000})
+	err = spi.SPI2.Configure(spi.Config{SCK: pC, SDO: pB, SDI: pB, BaudHz: 8_000_000})
 	txBuf := src[:512]
 	rxBuf := make([]byte, 512)
 	var txDesc, rxDesc dma.Descriptor
@@ -399,15 +406,15 @@ func testADC() {
 	time.Sleep(time.Millisecond)
 	lo, err2 := ch.Average(16)
 	check("adc.pulls", err1 == nil && err2 == nil && hi > 3000 && lo < 500, hi, lo)
-	pin.GPIO3.SetPullMode(pin.NoPull)
+	pin.GPIO3.SetPullMode(pin.PullNone)
 }
 
 func testUSB() {
-	usbserial.Serial.Configure(10 * time.Millisecond)
-	conn := usbserial.Serial.Connected()
+	usbserial.USB_SERIAL_JTAG.Configure(10 * time.Millisecond)
+	conn := usbserial.USB_SERIAL_JTAG.Connected()
 	check("usb.connected", true, conn)
 	t0 := esp32c3.Micros()
-	usbserial.Serial.WriteString("hello from sigo over usb-serial-jtag, padding to exceed one packet......\r\n")
+	usbserial.USB_SERIAL_JTAG.WriteString("hello from sigo over usb-serial-jtag, padding to exceed one packet......\r\n")
 	d := esp32c3.Micros() - t0
 	check("usb.write.bounded", d < 30_000, d)
 }

@@ -39,6 +39,7 @@ func queueOperation(fn func()) {
 	<-op.done
 }
 
+//sigo:stacksize 16384
 func Poll() {
 	ticker := time.NewTicker(timerServiceInterval)
 	for {

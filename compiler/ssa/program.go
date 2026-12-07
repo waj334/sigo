@@ -48,6 +48,7 @@ type ProgramConfig struct {
 	DependencyDirs     map[string]string // pkgPath -> absolute directory (from first packages.Load)
 	TargetTriplet      string            // target triple for C preprocessing
 	CpuName            string
+	NoBootloader       bool
 	IncludePaths       []string // system include paths for C preprocessing
 }
 
@@ -120,6 +121,8 @@ type Program struct {
 	// and function literals live here.
 	NodeStackSize map[ast.Node]uint64
 
+	mainTextOffset  *uint64
+	depTextOffsets  map[string]uint64
 	defaultImporter types.Importer
 	failedPackages  map[string]bool
 }
@@ -148,9 +151,62 @@ func NewProgram(config *ProgramConfig) *Program {
 		Symbols:         NewSymbolInfoStore(),
 		Config:          config,
 		NodeStackSize:   map[ast.Node]uint64{},
+		depTextOffsets:  map[string]uint64{},
 		defaultImporter: importer.Default(),
 		failedPackages:  map[string]bool{},
 	}
+}
+
+func (p *Program) hasBuildTag(want string) bool {
+	if p.Config == nil {
+		return false
+	}
+	for _, t := range p.Config.Tags {
+		if strings.EqualFold(t, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Program) noBootloader() bool {
+	return (p.Config != nil && p.Config.NoBootloader) || p.hasBuildTag("no_bootloader")
+}
+
+// TextOffset returns the effective //sigo:textoffset byte offset declared by
+// the main package or an imported board/dependency package. When --no-bootloader
+// (or bootloader: false / the "no_bootloader" build tag) is active, package
+// //sigo:textoffset pragmas are ignored so the image links at the bare flash origin.
+func (p *Program) TextOffset() (uint64, bool) {
+	if p.noBootloader() {
+		return 0, false
+	}
+	if p.mainTextOffset != nil {
+		return *p.mainTextOffset, true
+	}
+	if len(p.depTextOffsets) == 0 {
+		return 0, false
+	}
+	var chosen uint64
+	var found bool
+	for _, pkg := range p.OrderedPackages {
+		if pkg == nil || pkg.Name == "main" {
+			continue
+		}
+		if off, ok := p.depTextOffsets[pkg.PkgPath]; ok {
+			chosen = off
+			found = true
+		}
+	}
+	if found {
+		return chosen, true
+	}
+	keys := make([]string, 0, len(p.depTextOffsets))
+	for k := range p.depTextOffsets {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return p.depTextOffsets[keys[len(keys)-1]], true
 }
 
 func (p *Program) Parse(ctx context.Context) error {
@@ -891,7 +947,9 @@ func (p *Program) addPackage(pkg *packages.Package) (err error, failed bool) {
 	// Collect various information from this package.
 	for _, file := range pkg.Syntax {
 		// Parse all comments for pragma
-		p.parsePragmas(file, pkg.Types)
+		if pErr := p.parsePragmas(file, pkg.Types); pErr != nil {
+			err = errors.Join(err, pErr)
+		}
 
 		// Collect all declared types in this package.
 		for _, decl := range file.Decls {
@@ -1317,6 +1375,21 @@ func (p *Program) parsePragmas(file *ast.File, pkg *types.Package) error {
 					p.Defines[parts[1]] = ""
 				} else if count >= 3 {
 					p.Defines[parts[1]] = strings.Join(parts[2:], " ")
+				}
+			case "textoffset":
+				if count != 2 {
+					return fmt.Errorf("//sigo:textoffset requires a single byte-offset argument, got %q", strings.Join(parts[1:], " "))
+				}
+				off, err := strconv.ParseUint(parts[1], 0, 64)
+				if err != nil {
+					return fmt.Errorf("invalid //sigo:textoffset value %q: %w", parts[1], err)
+				}
+				if !p.noBootloader() && pkg != nil {
+					if pkg.Name() == "main" {
+						p.mainTextOffset = &off
+					} else {
+						p.depTextOffsets[pkg.Path()] = off
+					}
 				}
 			case "linkname":
 				if count == 3 {

@@ -9,7 +9,15 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
+
+func findNRFSerialDFUPort() string { return "" }
+
+func listCandidateSerialPortsForTarget(_ *elfimg.TargetMetadata) []string {
+	return listCandidateBossacPorts()
+}
 
 func listCandidateBossacPorts() []string {
 	matches, _ := filepath.Glob("/dev/cu.usbmodem*")

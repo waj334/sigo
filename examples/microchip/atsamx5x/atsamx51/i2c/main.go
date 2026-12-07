@@ -13,10 +13,10 @@ import (
 	"pkg.si-go.dev/chip/arm/cortexm/platform/microchip/atsamx5x/hal/uart"
 )
 
-const atecc608Addr uint16 = 0xC0
+const atecc608Addr uint16 = 0x60 // 7-bit
 
 var (
-	bus       = i2c.I2C4
+	bus       = i2c.SERCOM4
 	wakePulse = [1]byte{0x00}
 	wakeResp  [4]byte
 )
@@ -24,7 +24,7 @@ var (
 func init() {
 	atsamx5x.DefaultClocks()
 
-	if err := uart.UART5.Configure(uart.Config{
+	if err := uart.SERCOM5.Configure(uart.Config{
 		TXD:             pin.PB02,
 		RXD:             pin.PB03,
 		FrameFormat:     uart.UsartFrame,
@@ -37,9 +37,9 @@ func init() {
 		panic(err)
 	}
 
-	os.Stdin = uart.UART5
-	os.Stdout = uart.UART5
-	os.Stderr = uart.UART5
+	os.Stdin = uart.SERCOM5
+	os.Stdout = uart.SERCOM5
+	os.Stderr = uart.SERCOM5
 }
 
 func main() {
@@ -54,10 +54,10 @@ func main() {
 	}
 
 	for {
-		_, _ = bus.WriteAddress(0x00, wakePulse[:])
+		_ = bus.Tx(0x00, wakePulse[:], nil)
 		time.Sleep(1500 * time.Microsecond)
 
-		if _, err := bus.ReadAddress(atecc608Addr, wakeResp[:]); err != nil {
+		if err := bus.Tx(atecc608Addr, nil, wakeResp[:]); err != nil {
 			fmt.Println("I2C read error:", err)
 			time.Sleep(500 * time.Millisecond)
 			continue

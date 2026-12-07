@@ -42,6 +42,7 @@ type BuildOptions struct {
 	Optimization      string
 	StackSize         int
 	CoroStackSize     int
+	NoBootloader      bool
 	KeepWorkDir       bool
 	DebugLowering     bool
 	PrintSize         bool

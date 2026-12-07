@@ -153,6 +153,9 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		initTags = append(initTags, strings.ReplaceAll(strings.ToLower(options.Cpu), "-", "_"))
 	}
 	initTags = append(initTags, options.BuildTags...)
+	if options.NoBootloader {
+		initTags = append(initTags, "no_bootloader")
+	}
 	// Pre-populate bootstrap architecture/series tags from --cpu when known so
 	// multi-architecture packages (e.g. rp2350 vs rp2350-riscv) select the
 	// right GOARCH and arch-gated init files on the very first load.
@@ -228,6 +231,9 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	// Find the platform TableGen file.
 	platformFound := false
 	tags := append([]string{"baremetal"}, options.BuildTags...)
+	if options.NoBootloader {
+		tags = append(tags, "no_bootloader")
+	}
 	pointerAlignment := int64(4)
 	stackAlignment := int64(8)
 	fpuEnabled := false
@@ -466,6 +472,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		DependencyDirs: depDirs,
 		TargetTriplet:  triplet,
 		CpuName:        options.Cpu,
+		NoBootloader:   options.NoBootloader,
 		IncludePaths:   cIncludePaths,
 	})
 

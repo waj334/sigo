@@ -42,7 +42,7 @@ var rootCAPEM []byte
 func init() {
 	hal.ConfigureClocks()
 
-	uart.UART1.Configure(uart.Config{
+	uart.USART1.Configure(uart.Config{
 		Enable:          true,
 		TX:              pin.PA9,
 		RX:              pin.PB7,
@@ -53,9 +53,9 @@ func init() {
 		TransmitEnabled: true,
 	})
 
-	os.Stdin = uart.UART1
-	os.Stdout = uart.UART1
-	os.Stderr = uart.UART1
+	os.Stdin = uart.USART1
+	os.Stdout = uart.USART1
+	os.Stderr = uart.USART1
 }
 
 func main() {

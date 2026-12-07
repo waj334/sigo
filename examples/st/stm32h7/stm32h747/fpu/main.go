@@ -14,17 +14,14 @@ import (
 func main() {
 	hal.ConfigureClocks()
 
-	dac.DAC1.Configure(dac.Config{
-		Enable:     true,
-		Resolution: dac.Resolution12Bit,
-	})
+	dac.DAC1.Configure(1, dac.Config{Enable: true})
 
 	phase := 0.0
 	const step = 2.0 * math.Pi / 128.0
 
 	for {
-		sample := (math.Sin(phase) + 1.0) * 0.5 * 4095.0
-		_ = dac.DAC1.Write(uint(sample))
+		sample := (math.Sin(phase) + 1.0) * 0.5 * 65535.0
+		_ = dac.DAC1.Write(1, uint16(sample))
 
 		phase += step
 		if phase >= 2.0*math.Pi {

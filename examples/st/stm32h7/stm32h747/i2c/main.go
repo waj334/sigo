@@ -17,7 +17,7 @@ const (
 	standardTiming     = 0x307075B1 // 100 kHz
 	fastModePlusTiming = 0x301027FF // 1 MHz
 
-	atecc608Addr = 0xC0
+	atecc608Addr = 0x60 // 7-bit
 
 	ledR = pin.PI12
 	ledG = pin.PJ13
@@ -32,7 +32,7 @@ var (
 func init() {
 	hal.ConfigureClocks()
 
-	uart.UART1.Configure(uart.Config{
+	uart.USART1.Configure(uart.Config{
 		Enable:          true,
 		TX:              pin.PA9,
 		RX:              pin.PB7,
@@ -43,9 +43,9 @@ func init() {
 		TransmitEnabled: true,
 	})
 
-	os.Stdin = uart.UART1
-	os.Stdout = uart.UART1
-	os.Stderr = uart.UART1
+	os.Stdin = uart.USART1
+	os.Stdout = uart.USART1
+	os.Stderr = uart.USART1
 }
 
 func main() {
@@ -66,11 +66,11 @@ func main() {
 
 	for {
 		bus.SetTiming(100_000, standardTiming)
-		_, _ = bus.WriteAddress(0x00, wakePulse[:])
+		_ = bus.Tx(0x00, wakePulse[:], nil)
 		time.Sleep(1500 * time.Microsecond)
 		bus.SetTiming(1_000_000, fastModePlusTiming)
 
-		if _, err := bus.ReadAddress(atecc608Addr, wakeResp[:]); err != nil {
+		if err := bus.Tx(atecc608Addr, nil, wakeResp[:]); err != nil {
 			fmt.Println("I2C read error:", err)
 			time.Sleep(500 * time.Millisecond)
 			continue

@@ -15,7 +15,7 @@ import (
 func init() {
 	atsamx5x.DefaultClocks()
 
-	if err := uart.UART5.Configure(uart.Config{
+	if err := uart.SERCOM5.Configure(uart.Config{
 		TXD:             pin.PB02,
 		RXD:             pin.PB03,
 		FrameFormat:     uart.UsartFrame,
@@ -28,9 +28,9 @@ func init() {
 		panic(err)
 	}
 
-	os.Stdin = uart.UART5
-	os.Stdout = uart.UART5
-	os.Stderr = uart.UART5
+	os.Stdin = uart.SERCOM5
+	os.Stdout = uart.SERCOM5
+	os.Stderr = uart.SERCOM5
 }
 
 func main() {

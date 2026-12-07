@@ -388,6 +388,18 @@ func (d *uf2Driver) Plan(req *Request) (*Plan, error) {
 		if len(req.Image.Segments) == 0 {
 			return nil, errors.New("no loadable segments available for UF2 conversion")
 		}
+		if minOff := requiredBootloaderOffset(req.Target); minOff > 0 && req.Image.Segments[0].Addr < minOff {
+			return nil, fmt.Errorf(
+				"image starts at 0x%08x which overlaps the bootloader region (< 0x%x); import your board package or rebuild with --text-offset=0x%x",
+				req.Image.Segments[0].Addr, minOff, minOff,
+			)
+		}
+		if isNRF52Target(req.Target) && req.Image.Segments[0].Addr < 0x1000 {
+			return nil, fmt.Errorf(
+				"image starts at 0x%08x which overlaps the nRF52 MBR/SoftDevice region (< 0x1000); import your board package or rebuild with --text-offset",
+				req.Image.Segments[0].Addr,
+			)
+		}
 		var familyID uint32
 		if req.Target != nil {
 			familyID = req.Target.Flash.UF2FamilyID
@@ -428,7 +440,7 @@ func tryMountUF2BlockByLabel(ctx context.Context) string {
 	if runtime.GOOS != "linux" {
 		return ""
 	}
-	for _, label := range []string{"RPI-RP2", "RP2350"} {
+	for _, label := range []string{"RPI-RP2", "RP2350", "XIAO-SENSE", "XIAO-BOOT", "NRF52BOOT", "FTHR840BOOT", "FEATHERBOOT", "ADAFRUIT"} {
 		devPath := filepath.Join("/dev/disk/by-label", label)
 		if _, err := os.Stat(devPath); err != nil {
 			continue
@@ -460,12 +472,12 @@ func resolveOrResetUF2Mount(ctx context.Context, req *Request) (string, error) {
 	}
 
 	// Attempt 1200-bps USB CDC auto-reset into UF2 bootloader (e.g. RP2040 / Adafruit UF2).
-	if ports := listCandidateBossacPorts(); len(ports) > 0 {
+	if ports := listCandidateSerialPortsForTarget(req.Target); len(ports) > 0 {
 		if req.Stdout != nil {
 			fmt.Fprintf(req.Stdout, "Triggering 1200-bps UF2 bootloader reset on %s...\n", ports[0])
 		}
 		_ = touchSerial1200bps(ports[0])
-		deadline := time.Now().Add(6500 * time.Millisecond)
+		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {
 			select {
 			case <-ctx.Done():
@@ -492,6 +504,12 @@ func (d *uf2Driver) Execute(ctx context.Context, req *Request, plan *Plan) error
 	if strings.HasPrefix(dst, uf2AutoVolumePlaceholder) {
 		mountDir, err := resolveOrResetUF2Mount(ctx, req)
 		if err != nil {
+			// Adafruit_nRF52_Bootloader enters Serial-Only DFU mode (no UF2 volume)
+			// when Arduino/mbed firmware responds to a 1200-bps touch with GPREGRET=0x4E.
+			// Transparently stream the image over Serial DFU when detected.
+			if isNRF52Target(req.Target) && len(req.Image.Segments) > 0 && findNRFSerialDFUPort() != "" {
+				return executeNRFSerialDFU(ctx, req)
+			}
 			return err
 		}
 		dst = filepath.Join(mountDir, "firmware.uf2")

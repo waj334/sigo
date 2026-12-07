@@ -130,6 +130,128 @@ func translateSVD(ctx context.Context, inputFilename string) error {
 	return nil
 }
 
+func hasRegistersOrClusters(p svd.PeripheralElement) bool {
+	if p.Registers == nil {
+		return false
+	}
+	return len(p.Registers.RegisterElements) > 0 || len(p.Registers.ClusterElements) > 0
+}
+
+func writeRegistersList(builder *strings.Builder, regs []svd.RegisterElement) {
+	if len(regs) == 0 {
+		return
+	}
+	slices.SortFunc(regs, func(a, b svd.RegisterElement) int {
+		return cmp.Compare(a.AddressOffset, b.AddressOffset)
+	})
+
+	fmt.Fprintf(builder, "  let registers = [\n")
+	for _, reg := range regs {
+		regName := strings.ToUpper(sanitizeName(reg.DisplayName, reg.Name))
+		offset := reg.AddressOffset.Value()
+		width := 32 // fallback default
+
+		if reg.Size != 0 {
+			width = int(reg.Size.Value())
+		}
+
+		count := 1
+		if reg.Count > 1 {
+			count = int(reg.Count.Value())
+		}
+
+		regDesc := ""
+		if len(reg.Description) > 0 {
+			regDesc = sanitizeDescription(reg.Description)
+		}
+
+		if count > 1 {
+			fmt.Fprintf(builder, "    RepeatingRegister<\"%s\", %d, %#x, %d, [\n", regName, count, offset, width)
+		} else {
+			fmt.Fprintf(builder, "    Register<\"%s\", %#x, %d, [\n", regName, offset, width)
+		}
+
+		// Sort fields by offset.
+		fieldOffsetWidth := func(field svd.FieldElement) (int, int) {
+			if len(field.BitRange) > 0 {
+				return bitRangeToOffsetWidth(field.BitRange)
+			}
+			if field.LSB != nil && field.MSB != nil {
+				lo := int(field.LSB.Value())
+				hi := int(field.MSB.Value())
+				return lo, hi - lo + 1
+			}
+			return int(field.BitOffset.Value()), int(field.BitWidth.Value())
+		}
+		slices.SortFunc(reg.Fields.Elements, func(a, b svd.FieldElement) int {
+			oa, _ := fieldOffsetWidth(a)
+			ob, _ := fieldOffsetWidth(b)
+			return cmp.Compare(oa, ob)
+		})
+
+		// Fields
+		for _, field := range reg.Fields.Elements {
+			fieldName := strings.ToUpper(sanitizeName(field.Name, ""))
+			fieldDesc := ""
+			if len(field.Description) > 0 {
+				fieldDesc = sanitizeDescription(field.Description)
+			}
+
+			offset, width := fieldOffsetWidth(field)
+
+			rawAccess := field.Access
+			if rawAccess == "" {
+				rawAccess = reg.Access
+			}
+			access := accessMode(rawAccess)
+
+			fmt.Fprintf(builder, "      Field<\"%s\", %d, %d, %s", fieldName, offset, width, access)
+
+			if fieldDesc != "" {
+				fmt.Fprintf(builder, ", \"%s\"", fieldDesc)
+			}
+
+			namedEnums := []string{}
+			for _, enum := range field.EnumeratedValues.Elements {
+				enumName := sanitizeName(enum.Name, "")
+				if enumName == "" {
+					continue // skip unnamed enums
+				}
+				enumDesc := ""
+				if len(enum.Description) > 0 {
+					enumDesc = sanitizeDescription(enum.Description)
+				}
+				val := enum.Value.Value()
+
+				var enumBuilder strings.Builder
+				fmt.Fprintf(&enumBuilder, "        Enum<\"%s\", %d", enumName, val)
+				if enumDesc != "" {
+					fmt.Fprintf(&enumBuilder, ", \"%s\"", enumDesc)
+				}
+				fmt.Fprintf(&enumBuilder, ">,\n")
+
+				namedEnums = append(namedEnums, enumBuilder.String())
+			}
+
+			if len(namedEnums) > 0 {
+				if fieldDesc == "" {
+					fmt.Fprintf(builder, ", \"\"")
+				}
+				fmt.Fprintf(builder, ", [\n")
+				for _, enumStr := range namedEnums {
+					builder.WriteString(enumStr)
+				}
+				fmt.Fprintf(builder, "      ]")
+			}
+
+			fmt.Fprintf(builder, ">,\n")
+		}
+
+		fmt.Fprintf(builder, "    ], \"%s\">,\n", regDesc)
+	}
+	fmt.Fprintf(builder, "  ];\n")
+}
+
 func generatePeripheral(ctx context.Context, out io.Writer, peripheral svd.PeripheralElement, instances []svd.PeripheralElement) (int, error) {
 	var builder strings.Builder
 
@@ -140,13 +262,31 @@ func generatePeripheral(ctx context.Context, out io.Writer, peripheral svd.Perip
 		description = sanitizeDescription(*peripheral.Description)
 	}
 
-	if len(peripheral.Registers.RegisterElements) == 0 {
+	if !hasRegistersOrClusters(peripheral) {
 		return 0, nil
 	}
 
 	fmt.Fprintf(&builder, "#ifndef _PERIPHERALS_%s_TD\n", strings.ToUpper(name))
 	fmt.Fprintf(&builder, "#define _PERIPHERALS_%s_TD\n\n", strings.ToUpper(name))
 	fmt.Fprintf(&builder, "include \"base.td\"\n\n")
+
+	clusters := slices.Clone(peripheral.Registers.ClusterElements)
+	slices.SortFunc(clusters, func(a, b svd.ClusterElement) int {
+		return cmp.Compare(a.AddressOffset, b.AddressOffset)
+	})
+
+	for _, cluster := range clusters {
+		clusterName := strings.ToUpper(sanitizeName(cluster.Name, cluster.Name))
+		clusterDefName := fmt.Sprintf("%s_%sPeripheral", peripheral.Name, clusterName)
+		clusterDesc := sanitizeDescription(cluster.Description)
+		fmt.Fprintf(&builder, "def %s : PeripheralType<\"%s\", \"%s\"> {\n", clusterDefName, clusterName, clusterDesc)
+		fmt.Fprintf(&builder, "  let accessWidth = 32;\n")
+		if cluster.Increment > 0 {
+			fmt.Fprintf(&builder, "  let size = %#x;\n", cluster.Increment.Value())
+		}
+		writeRegistersList(&builder, cluster.Registers)
+		fmt.Fprintf(&builder, "}\n\n")
+	}
 
 	if description != "" {
 		fmt.Fprintf(&builder, "def %s : PeripheralType<\"%s\", \"%s\"> {\n", defName, name, description)
@@ -155,123 +295,25 @@ func generatePeripheral(ctx context.Context, out io.Writer, peripheral svd.Perip
 	}
 
 	fmt.Fprintf(&builder, "  let accessWidth = 32;\n")
-
-	if len(peripheral.Registers.RegisterElements) > 0 {
-		// Sort registers by offset.
-		slices.SortFunc(peripheral.Registers.RegisterElements, func(a, b svd.RegisterElement) int {
-			return cmp.Compare(a.AddressOffset, b.AddressOffset)
-		})
-
-		fmt.Fprintf(&builder, "  let registers = [\n")
-		for _, reg := range peripheral.Registers.RegisterElements {
-			regName := strings.ToUpper(sanitizeName(reg.DisplayName, reg.Name))
-			offset := reg.AddressOffset.Value()
-			width := 32 // fallback default
-
-			if reg.Size != 0 {
-				width = int(reg.Size.Value())
-			}
-
+	if len(clusters) > 0 {
+		fmt.Fprintf(&builder, "  let subgroups = [\n")
+		for _, cluster := range clusters {
+			clusterName := strings.ToUpper(sanitizeName(cluster.Name, cluster.Name))
+			clusterDefName := fmt.Sprintf("%s_%sPeripheral", peripheral.Name, clusterName)
 			count := 1
-			if reg.Count > 1 {
-				count = int(reg.Count.Value())
+			if cluster.Count > 1 {
+				count = int(cluster.Count.Value())
 			}
-
-			regDesc := ""
-			if len(reg.Description) > 0 {
-				regDesc = sanitizeDescription(reg.Description)
+			stride := 0
+			if cluster.Increment > 0 {
+				stride = int(cluster.Increment.Value())
 			}
-
-			if count > 1 {
-				fmt.Fprintf(&builder, "    RepeatingRegister<\"%s\", %d, %#x, %d, [\n", regName, count, offset, width)
-			} else {
-				fmt.Fprintf(&builder, "    Register<\"%s\", %#x, %d, [\n", regName, offset, width)
-			}
-
-			// Sort fields by offset.
-			slices.SortFunc(reg.Fields.Elements, func(a, b svd.FieldElement) int {
-				offsetOf := func(field svd.FieldElement) int {
-					var offset int
-					if len(field.BitRange) > 0 {
-						offset, _ = bitRangeToOffsetWidth(field.BitRange)
-					} else {
-						offset = int(field.BitOffset.Value())
-					}
-					return offset
-				}
-				return cmp.Compare(offsetOf(a), offsetOf(b))
-			})
-
-			// Fields
-			for _, field := range reg.Fields.Elements {
-				fieldName := strings.ToUpper(sanitizeName(field.Name, ""))
-				fieldDesc := ""
-				if len(field.Description) > 0 {
-					fieldDesc = sanitizeDescription(field.Description)
-				}
-
-				var offset int
-				var width int
-				if len(field.BitRange) > 0 {
-					offset, width = bitRangeToOffsetWidth(field.BitRange)
-				} else {
-					offset = int(field.BitOffset.Value())
-					width = int(field.BitWidth.Value())
-				}
-
-				access := accessMode(field.Access)
-
-				// TODO: Implement repeating register fields.
-				// TODO: Repeating register fields must respect the register's access width.
-
-				fmt.Fprintf(&builder, "      Field<\"%s\", %d, %d, %s", fieldName, offset, width, access)
-
-				if fieldDesc != "" {
-					fmt.Fprintf(&builder, ", \"%s\"", fieldDesc)
-				}
-
-				namedEnums := []string{}
-				for _, enum := range field.EnumeratedValues.Elements {
-					enumName := sanitizeName(enum.Name, "")
-					if enumName == "" {
-						continue // skip unnamed enums
-					}
-					enumDesc := ""
-					if len(enum.Description) > 0 {
-						enumDesc = sanitizeDescription(enum.Description)
-					}
-					val := enum.Value.Value()
-
-					var enumBuilder strings.Builder
-					fmt.Fprintf(&enumBuilder, "        Enum<\"%s\", %d", enumName, val)
-					if enumDesc != "" {
-						fmt.Fprintf(&enumBuilder, ", \"%s\"", enumDesc)
-					}
-					fmt.Fprintf(&enumBuilder, ">,\n")
-
-					namedEnums = append(namedEnums, enumBuilder.String())
-				}
-
-				if len(namedEnums) > 0 {
-					// Enums are the 6th Field argument; emit an empty description
-					// placeholder when the field itself has none.
-					if fieldDesc == "" {
-						fmt.Fprintf(&builder, ", \"\"")
-					}
-					fmt.Fprintf(&builder, ", [\n")
-					for _, enumStr := range namedEnums {
-						builder.WriteString(enumStr)
-					}
-					fmt.Fprintf(&builder, "      ]")
-				}
-
-				fmt.Fprintf(&builder, ">,\n")
-			}
-
-			fmt.Fprintf(&builder, "    ], \"%s\">,\n", regDesc)
+			fmt.Fprintf(&builder, "    PeripheralSubgroup<\"%s\", %#x, %d, %s, %d>,\n",
+				clusterName, cluster.AddressOffset.Value(), count, clusterDefName, stride)
 		}
 		fmt.Fprintf(&builder, "  ];\n")
 	}
+	writeRegistersList(&builder, peripheral.Registers.RegisterElements)
 
 	fmt.Fprintf(&builder, "}\n\n")
 
@@ -386,7 +428,7 @@ func generateSeries(ctx context.Context, out io.Writer, device svd.DeviceElement
 	// Generate peripheral list.
 	fmt.Fprintf(&builder, "defvar peripherals = [\n")
 	for _, peripheral := range device.Peripherals.Elements {
-		if peripheral.Registers == nil || len(peripheral.Registers.RegisterElements) == 0 {
+		if !hasRegistersOrClusters(peripheral) {
 			// Skip peripherals that don't have registers.
 			continue
 		}

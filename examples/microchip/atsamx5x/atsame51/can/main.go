@@ -14,7 +14,6 @@ import (
 
 var (
 	bus        = can.CAN0
-	messageBuf [8]byte
 	stdFilters = [1]can.Filter{
 		{ID1: 1, ID2: 7, Type: can.Range, Config: can.StoreInFIFO0},
 	}
@@ -23,7 +22,7 @@ var (
 func init() {
 	atsamx5x.DefaultClocks()
 
-	if err := uart.UART5.Configure(uart.Config{
+	if err := uart.SERCOM5.Configure(uart.Config{
 		TXD:             pin.PB02,
 		RXD:             pin.PB03,
 		FrameFormat:     uart.UsartFrame,
@@ -36,17 +35,9 @@ func init() {
 		panic(err)
 	}
 
-	os.Stdin = uart.UART5
-	os.Stdout = uart.UART5
-	os.Stderr = uart.UART5
-}
-
-func onCANMessage(fifo can.FIFO) {
-	frame, err := bus.ReceiveFrame(fifo, messageBuf[:])
-	if err != nil {
-		return
-	}
-	_ = bus.SendFrame(frame)
+	os.Stdin = uart.SERCOM5
+	os.Stdout = uart.SERCOM5
+	os.Stderr = uart.SERCOM5
 }
 
 func main() {
@@ -55,9 +46,9 @@ func main() {
 		RX:                 pin.PA23,
 		TXQueueMode:        can.FIFOMode,
 		TXNumElements:      1,
-		TXDataLength:       can.DLC8,
+		TXElementSize:      can.Data8,
 		RX0NumElements:     1,
-		RX0DataLength:      can.DLC8,
+		RX0ElementSize:     can.Data8,
 		StandardFilters:    stdFilters[:],
 		StandardFilterMode: can.RejectAll,
 		ExtendedFilterMode: can.RejectAll,
@@ -72,12 +63,22 @@ func main() {
 			AfterSample:  29,
 			BeforeSample: 88,
 		},
-		OnNewMessage: onCANMessage,
 	}); err != nil {
 		fmt.Println("CAN configure failed:", err)
 		panic(err)
 	}
 
 	fmt.Println("CAN-FD echo ready")
-	select {}
+
+	// Echo every received frame back onto the bus.
+	var frame can.Frame
+	for {
+		if err := bus.Receive(&frame); err != nil {
+			fmt.Println("CAN receive failed:", err)
+			continue
+		}
+		if err := bus.Send(&frame); err != nil {
+			fmt.Println("CAN send failed:", err)
+		}
+	}
 }

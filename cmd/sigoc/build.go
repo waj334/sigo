@@ -31,6 +31,7 @@ type buildFlagValues struct {
 	stackSize     int
 	coroStackSize int
 	textOffset    uint64
+	noBootloader  bool
 	keepWorkDir   bool
 	debugLowering bool
 	printSize     bool
@@ -189,6 +190,7 @@ func bindBuildFlags(cmd *cobra.Command, opts *buildFlagValues) {
 	cmd.Flags().IntVarP(&opts.stackSize, "stack-size", "s", 4096, "stack size of each goroutine")
 	cmd.Flags().IntVar(&opts.coroStackSize, "coro-stack-size", 512, "default stack size of each coroutine (iter.Pull)")
 	cmd.Flags().Uint64Var(&opts.textOffset, "text-offset", 0, "byte offset from start of TEXT flash region (e.g. 0x2000 for SAM-BA bootloader)")
+	cmd.Flags().BoolVar(&opts.noBootloader, "no-bootloader", false, "ignore board/package bootloader text offset and build for bare flash origin (0x0)")
 	cmd.Flags().BoolVar(&opts.keepWorkDir, "work", false, "do not delete the work directory upon build")
 	cmd.Flags().BoolVar(&opts.debugLowering, "debug-lowering", false, "output the IR before and after each lowering pass")
 	cmd.Flags().BoolVar(&opts.printSize, "size", false, "print Flash and RAM memory usage summary after linking")
@@ -349,6 +351,14 @@ func resolveBuildOptions(
 		coroStackSize = cfg.CoroStackSize
 	}
 
+	noBootloader := false
+	if cfg != nil && cfg.Bootloader != nil {
+		noBootloader = !*cfg.Bootloader
+	}
+	if cmd.Flags().Changed("no-bootloader") {
+		noBootloader = opts.noBootloader
+	}
+
 	builderOptions := builder.BuildOptions{
 		Output:            output,
 		DumpIR:            opts.dumpIR,
@@ -361,6 +371,7 @@ func resolveBuildOptions(
 		Optimization:      optimizeLevel,
 		StackSize:         stackSize,
 		CoroStackSize:     coroStackSize,
+		NoBootloader:      noBootloader,
 		KeepWorkDir:       opts.keepWorkDir,
 		Packages:          map[string]string{},
 		DebugLowering:     opts.debugLowering,
@@ -370,10 +381,8 @@ func resolveBuildOptions(
 	}
 
 	if cmd.Flags().Changed("text-offset") {
-		if opts.textOffset > 0 {
-			builderOptions.LinkerDefines["TEXT_OFFSET"] = fmt.Sprintf("0x%x", opts.textOffset)
-		}
-	} else if cfg != nil && cfg.TextOffset != nil && *cfg.TextOffset > 0 {
+		builderOptions.LinkerDefines["TEXT_OFFSET"] = fmt.Sprintf("0x%x", opts.textOffset)
+	} else if cfg != nil && cfg.TextOffset != nil {
 		builderOptions.LinkerDefines["TEXT_OFFSET"] = fmt.Sprintf("0x%x", *cfg.TextOffset)
 	}
 

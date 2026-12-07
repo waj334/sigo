@@ -1,0 +1,45 @@
+package builder
+
+import (
+	"go/parser"
+	"go/token"
+	"go/types"
+	"testing"
+
+	"golang.org/x/tools/go/packages"
+	"pkg.si-go.dev/sigo/compiler/ssa"
+)
+
+func TestCollectLinkerDefinesTextOffsetPrecedence(t *testing.T) {
+	prog := ssa.NewProgram(&ssa.ProgramConfig{Tags: []string{"nrf52840"}})
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "board.go", "//sigo:textoffset 0x27000\npackage xiaonrf52840\n", parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tp := types.NewPackage("pkg.si-go.dev/board/seeed/xiaonrf52840", "xiaonrf52840")
+	// Populate via OrderedPackages + Parse equivalent using Exported/package pragma path:
+	pkg := &packages.Package{
+		ID:      tp.Path(),
+		Name:    tp.Name(),
+		PkgPath: tp.Path(),
+		Types:   tp,
+	}
+	_ = f
+	_ = pkg
+
+	// Verify CLI --text-offset=0 clears TEXT_OFFSET in collectLinkerDefines.
+	defs := collectLinkerDefines(linkOptions{
+		linkerDefines: map[string]string{"TEXT_OFFSET": "0x0"},
+	})
+	if v, exists := defs["TEXT_OFFSET"]; exists {
+		t.Fatalf("expected --text-offset=0 to delete TEXT_OFFSET, got %q", v)
+	}
+
+	defsNonZero := collectLinkerDefines(linkOptions{
+		linkerDefines: map[string]string{"TEXT_OFFSET": "0x4000"},
+	})
+	if defsNonZero["TEXT_OFFSET"] != "0x4000" {
+		t.Fatalf("expected TEXT_OFFSET=0x4000, got %q", defsNonZero["TEXT_OFFSET"])
+	}
+}

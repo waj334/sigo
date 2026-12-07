@@ -6,7 +6,15 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
+
+func findNRFSerialDFUPort() string { return "" }
+
+func listCandidateSerialPortsForTarget(_ *elfimg.TargetMetadata) []string {
+	return listCandidateBossacPorts()
+}
 
 func listCandidateBossacPorts() []string {
 	out, err := exec.Command("reg", "query", `HKLM\HARDWARE\DEVICEMAP\SERIALCOMM`).Output()

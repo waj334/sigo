@@ -30,7 +30,7 @@ func main() {
 	})
 
 	for {
-		value, err := a0.Value()
+		value, err := adc.ADC1.Read(a0.ADCChannel())
 		if err != nil {
 			panic(err)
 		}

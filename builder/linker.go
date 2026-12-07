@@ -1,8 +1,10 @@
 package builder
 
 import (
+	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 // collectLinkerIncludePaths returns directories to search for #include in
@@ -62,11 +64,42 @@ func collectLinkerDefines(options linkOptions) map[string]string {
 		defines["STACK_REGION"] = options.stackRegion
 	}
 
-	// User overrides from build flags (e.g., --ram=SRAM1).
-	// These take precedence by being applied after the TableGen defaults.
+	// Package-level //sigo:textoffset and //sigo:define pragmas (from board or main packages).
+	if options.prog != nil {
+		if off, ok := options.prog.TextOffset(); ok {
+			if off > 0 {
+				defines["TEXT_OFFSET"] = fmt.Sprintf("0x%x", off)
+			} else {
+				delete(defines, "TEXT_OFFSET")
+			}
+		}
+		for k, v := range options.prog.Defines {
+			if k == "TEXT_OFFSET" && isZeroTextOffset(v) {
+				delete(defines, "TEXT_OFFSET")
+				continue
+			}
+			defines[k] = v
+		}
+	}
+
+	// User overrides from target.yaml or build flags (e.g., --text-offset=0, --ram=SRAM1).
+	// These take precedence by being applied after TableGen and package pragma defaults.
 	for k, v := range options.linkerDefines {
+		if k == "TEXT_OFFSET" && isZeroTextOffset(v) {
+			delete(defines, "TEXT_OFFSET")
+			continue
+		}
 		defines[k] = v
 	}
 
 	return defines
+}
+
+func isZeroTextOffset(v string) bool {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return true
+	}
+	n, err := strconv.ParseUint(v, 0, 64)
+	return err == nil && n == 0
 }

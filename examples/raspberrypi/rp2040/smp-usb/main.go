@@ -20,13 +20,13 @@ const ledPin = pin.GPIO25
 var (
 	usbRxBuf  [256]byte
 	usbTxBuf  [512]byte
-	usbSerial cdc.Device[*usb.DeviceController]
+	usbSerial cdc.Device[*usb.UsbCtrl]
 )
 
 func init() {
 	ledPin.SetMode(pin.Output)
 
-	if err := bootloader.InitAutoReset(&usbSerial, &usb.Controller, bootloader.Config{
+	if err := bootloader.InitAutoReset(&usbSerial, &usb.USBCTRL, bootloader.Config{
 		VendorID:     0x2E8A,
 		ProductID:    0x000A,
 		Manufacturer: "SiGo",

@@ -376,20 +376,11 @@ func dashboardCoreParams(params tui.BuildRequestParams, core *programmer.TargetC
 }
 
 // buildDashboardFlashImage builds the image that flashing params programs and
-// returns its path. It applies the default bootloader TEXT_OFFSET for
-// programmers that need one.
+// returns its path.
 func buildDashboardFlashImage(ctx context.Context, params tui.BuildRequestParams, sink tui.PipelineSink, env builder.Env) (*elfimg.SizeReport, string, error) {
 	opts, elfOut, err := buildOptionsFromDashboardParams(params, env)
 	if err != nil {
 		return nil, "", err
-	}
-	effectiveProg := strings.ToLower(strings.TrimSpace(params.Programmer))
-	if cfg := dashboardConfig(params); (cfg == nil || cfg.TextOffset == nil) &&
-		(effectiveProg == "bossac" || effectiveProg == "uf2") &&
-		!hasCustomTargetLinkerScript(opts.Packages, opts.Cpu) {
-		if defOff := defaultBootloaderTextOffset(opts.Cpu); defOff != "" {
-			opts.LinkerDefines["TEXT_OFFSET"] = defOff
-		}
 	}
 
 	var report *elfimg.SizeReport
@@ -627,7 +618,10 @@ func buildOptionsFromDashboardParams(params tui.BuildRequestParams, env builder.
 	}
 
 	if cfg != nil {
-		if cfg.TextOffset != nil && *cfg.TextOffset > 0 {
+		if cfg.Bootloader != nil {
+			opts.NoBootloader = !*cfg.Bootloader
+		}
+		if cfg.TextOffset != nil {
 			opts.LinkerDefines["TEXT_OFFSET"] = fmt.Sprintf("0x%x", *cfg.TextOffset)
 		}
 		for _, tag := range cfg.Tags {
@@ -642,6 +636,9 @@ func buildOptionsFromDashboardParams(params tui.BuildRequestParams, env builder.
 func applyYAMLFlashConfig(cfg *programmer.TargetConfigFile, req *programmer.Request) {
 	if cfg == nil || req == nil {
 		return
+	}
+	if cfg.Bootloader != nil {
+		req.NoBootloader = !*cfg.Bootloader
 	}
 	f := cfg.Flash
 	if f.Device != "" {

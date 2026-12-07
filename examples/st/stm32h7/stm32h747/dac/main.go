@@ -19,27 +19,21 @@ func main() {
 		Enable:     true,
 		Resolution: adc.Resolution16Bit,
 	})
-	dac.DAC1.Configure(dac.Config{
-		Enable:     true,
-		Resolution: dac.Resolution12Bit,
-	})
-	dac.DAC2.Configure(dac.Config{
-		Enable:     true,
-		Resolution: dac.Resolution12Bit,
-	})
+	dac.DAC1.Configure(1, dac.Config{Enable: true})
+	dac.DAC1.Configure(2, dac.Config{Enable: true})
 
 	for {
-		value, err := a0.Value()
+		value, err := adc.ADC1.Read(a0.ADCChannel())
 		if err != nil {
 			panic(err)
 		}
 
-		// Scale 16-bit ADC reading down to 12-bit DAC output.
-		out := (value * 0xFFF) / 0xFFFF
-		if err := dac.DAC1.Write(out); err != nil {
+		// ADC readings and DAC values share the 16-bit left-justified scale.
+		out := uint16(value)
+		if err := dac.DAC1.Write(1, out); err != nil {
 			panic(err)
 		}
-		if err := dac.DAC2.Write(out); err != nil {
+		if err := dac.DAC1.Write(2, out); err != nil {
 			panic(err)
 		}
 	}

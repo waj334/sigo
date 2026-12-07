@@ -100,6 +100,7 @@ type Request struct {
 	EraseMode       EraseMode
 	Verify          bool
 	Reset           bool
+	NoBootloader    bool
 	WriteBootloader bool
 	SkipRegions     []string
 	JLinkScript     string
@@ -135,6 +136,7 @@ var autoPriority = []string{
 	"bossac",
 	"espserial",
 	"esptool",
+	"nrfdfu",
 	"uf2",
 	"qemu",
 }
@@ -162,6 +164,8 @@ func normalizeDriverName(name string) string {
 		return "dfu"
 	case "bossa":
 		return "bossac"
+	case "adafruit-nrfutil", "nrfutil", "nrf-dfu":
+		return "nrfdfu"
 	default:
 		return strings.ToLower(strings.TrimSpace(name))
 	}
@@ -172,6 +176,35 @@ func DriverNames() []string {
 	return append([]string(nil), autoPriority...)
 }
 
+func hasMaskROMUF2(meta *elfimg.TargetMetadata) bool {
+	if meta == nil {
+		return false
+	}
+	cpu := strings.ToLower(meta.CPU)
+	series := strings.ToLower(meta.Series)
+	if strings.HasPrefix(cpu, "rp2040") || strings.HasPrefix(cpu, "rp2350") ||
+		series == "rp2040" || series == "rp2350" {
+		return true
+	}
+	switch meta.Flash.UF2FamilyID {
+	case 0xE48BFF56, 0xE48BFF57, 0xE48BFF58, 0xE48BFF59, 0xE48BFF5A:
+		return true
+	default:
+		return false
+	}
+}
+
+func requiresFlashBootloader(driverName string, meta *elfimg.TargetMetadata) bool {
+	switch driverName {
+	case "bossac", "nrfdfu":
+		return true
+	case "uf2":
+		return !hasMaskROMUF2(meta)
+	default:
+		return false
+	}
+}
+
 // SelectDriver resolves the programmer driver when req.Programmer is "auto"/empty
 // or validates an explicit driver name.
 func SelectDriver(req *Request) (Driver, error) {
@@ -179,14 +212,19 @@ func SelectDriver(req *Request) (Driver, error) {
 	if name == "" || name == "auto" {
 		if req.Target != nil && req.Target.Flash.DefaultProgrammer != "" {
 			defName := normalizeDriverName(req.Target.Flash.DefaultProgrammer)
-			if d, ok := LookupDriver(defName); ok {
-				return d, nil
+			if !(req.NoBootloader && requiresFlashBootloader(defName, req.Target)) {
+				if d, ok := LookupDriver(defName); ok {
+					return d, nil
+				}
 			}
 		}
 		// Prefer tools that match available target metadata AND exist on PATH.
 		for _, cand := range autoPriority {
 			if cand == "qemu" {
 				// Never auto-select QEMU unless Target.Flash.DefaultProgrammer == "qemu".
+				continue
+			}
+			if req.NoBootloader && requiresFlashBootloader(cand, req.Target) {
 				continue
 			}
 			d, ok := drivers[cand]
@@ -206,6 +244,9 @@ func SelectDriver(req *Request) (Driver, error) {
 				if cand == "qemu" {
 					continue
 				}
+				if req.NoBootloader && requiresFlashBootloader(cand, req.Target) {
+					continue
+				}
 				if d, ok := drivers[cand]; ok {
 					if _, avail := d.Available(req.Env); avail {
 						return d, nil
@@ -213,12 +254,18 @@ func SelectDriver(req *Request) (Driver, error) {
 				}
 			}
 		}
+		if req.NoBootloader {
+			return nil, errors.New("no compatible hardware debug probe tool found on PATH for --no-bootloader (install JLinkExe, probe-rs, or openocd, or specify --programmer)")
+		}
 		return nil, errors.New("no compatible programmer tool found on PATH (install JLinkExe, probe-rs, openocd, STM32_Programmer_CLI, st-flash, dfu-util, or bossac, or specify --programmer)")
 	}
 
 	d, ok := LookupDriver(name)
 	if !ok {
 		return nil, fmt.Errorf("unknown programmer %q (supported: %s)", req.Programmer, strings.Join(autoPriority, ", "))
+	}
+	if req.NoBootloader && requiresFlashBootloader(d.Name(), req.Target) {
+		return nil, fmt.Errorf("programmer %q requires a flash-resident bootloader on target and cannot be used with --no-bootloader (use jlink, probe-rs, or openocd)", d.Name())
 	}
 	return d, nil
 }
@@ -246,6 +293,8 @@ func driverMatchesTarget(name string, req *Request) bool {
 		return strings.HasPrefix(strings.ToLower(req.Target.CPU), "atsam") || strings.HasPrefix(strings.ToLower(req.Target.CPU), "sam")
 	case "espserial", "esptool":
 		return f.ESPChip != ""
+	case "nrfdfu":
+		return isNRF52Target(req.Target)
 	case "uf2":
 		return f.UF2FamilyID != 0 || req.Image.Format == elfimg.FormatUF2
 	case "qemu":

@@ -10,22 +10,113 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
 
 func listCandidateBossacPorts() []string {
-	matches, _ := filepath.Glob("/dev/ttyACM*")
-	if len(matches) <= 1 {
-		return matches
+	return listCandidateSerialPortsForTarget(nil)
+}
+
+func usbPortVIDPID(devPath string) (string, string) {
+	name := filepath.Base(devPath)
+	sysDev, err := filepath.EvalSymlinks(filepath.Join("/sys/class/tty", name, "device"))
+	if err != nil {
+		return "", ""
 	}
-	// Prefer known SAM-BA / Arduino / Adafruit USB VIDs (239a Adafruit, 2341 Arduino, 03eb Atmel) first.
+	dir := sysDev
+	for depth := 0; depth < 3; depth++ {
+		if b, rErr := os.ReadFile(filepath.Join(dir, "idVendor")); rErr == nil {
+			vid := strings.ToLower(strings.TrimSpace(string(b)))
+			pidBytes, _ := os.ReadFile(filepath.Join(dir, "idProduct"))
+			pid := strings.ToLower(strings.TrimSpace(string(pidBytes)))
+			return vid, pid
+		}
+		dir = filepath.Dir(dir)
+	}
+	return "", ""
+}
+
+// findNRFSerialDFUPort returns an attached USB CDC port already running an
+// Adafruit/Nordic nRF52 Serial DFU bootloader (e.g. Seeed XIAO 2886:0045/0044
+// or Adafruit 239a:0029/002a/0051), or "" if none is detected.
+func findNRFSerialDFUPort() string {
+	matches, _ := filepath.Glob("/dev/ttyACM*")
+	sort.Strings(matches)
+	for _, devPath := range matches {
+		vid, pid := usbPortVIDPID(devPath)
+		switch vid {
+		case "2886":
+			if pid == "0045" || pid == "0044" {
+				return devPath
+			}
+		case "239a":
+			if strings.HasPrefix(pid, "00") {
+				return devPath
+			}
+		case "1915":
+			if pid == "521f" {
+				return devPath
+			}
+		}
+	}
+	return ""
+}
+
+func listCandidateSerialPortsForTarget(meta *elfimg.TargetMetadata) []string {
+	matches, _ := filepath.Glob("/dev/ttyACM*")
+	if len(matches) == 0 {
+		return nil
+	}
+	wantNRF := isNRF52Target(meta)
+	wantRP := false
+	if meta != nil {
+		cpu := strings.ToLower(meta.CPU)
+		wantRP = strings.HasPrefix(cpu, "rp2040") || strings.HasPrefix(cpu, "rp2350")
+	}
+
+	prio := func(devPath string) int {
+		vid, _ := usbPortVIDPID(devPath)
+		if wantNRF {
+			switch vid {
+			case "2886", "239a", "1915", "2341":
+				return 0
+			case "2e8a":
+				return 4 // Never prefer an attached RP2040/RP2350 when targeting nRF52.
+			default:
+				return 2
+			}
+		}
+		if wantRP {
+			switch vid {
+			case "2e8a":
+				return 0
+			default:
+				return 3
+			}
+		}
+		return usbPortVendorPriority(devPath)
+	}
+
 	sort.SliceStable(matches, func(i, j int) bool {
-		pi := usbPortVendorPriority(matches[i])
-		pj := usbPortVendorPriority(matches[j])
+		pi := prio(matches[i])
+		pj := prio(matches[j])
 		if pi != pj {
 			return pi < pj
 		}
 		return matches[i] < matches[j]
 	})
+
+	if wantNRF {
+		var filtered []string
+		for _, m := range matches {
+			if vid, _ := usbPortVIDPID(m); vid != "2e8a" {
+				filtered = append(filtered, m)
+			}
+		}
+		if len(filtered) > 0 {
+			return filtered
+		}
+	}
 	return matches
 }
 

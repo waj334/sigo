@@ -17,13 +17,13 @@ const led = pin.PA17 // Red user LED (D13) on Adafruit Feather M0 WiFi
 var (
 	usbRxBuf [128]byte
 	usbTxBuf [256]byte
-	serial   cdc.Device[*usb.Controller]
+	serial   cdc.Device[*usb.Usb]
 )
 
 func init() {
 	atsamd21.DefaultClocks()
 
-	_ = bootloader.InitAutoReset(&serial, usb.USB0, bootloader.Config{
+	_ = bootloader.InitAutoReset(&serial, usb.USB, bootloader.Config{
 		VendorID:     0x239A,
 		ProductID:    0x800B,
 		Manufacturer: "Adafruit",

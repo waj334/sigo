@@ -25,7 +25,63 @@ type overlapAccessor struct {
 	offset    int64
 }
 
-func emitPeripheralBody(builder *strings.Builder, peripheralType *tablegen.Record, structTypeName string) ([]*tablegen.Record, bool, error) {
+type taggedRegister struct {
+	effectiveName string
+	rec           *tablegen.Record
+}
+
+func registerFieldSignature(r *tablegen.Record) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "%d:", r.GetValueAsInt(constRangeFieldWidth))
+	for _, f := range r.GetValueAsListOfDefs(constRegisterFieldFields) {
+		fmt.Fprintf(&sb, "%s@%d+%d/%s;",
+			f.GetValueAsString(constObjectFieldName),
+			f.GetValueAsInt(constRangeFieldOffset),
+			f.GetValueAsInt(constRangeFieldWidth),
+			f.GetValueAsDef(constFieldFieldAccess).GetValueAsString(constAccessModeValue))
+		for _, e := range f.GetValueAsListOfDefs(constFieldFieldEnums) {
+			fmt.Fprintf(&sb, "%s=%d,", e.GetValueAsString(constObjectFieldName), e.GetValueAsInt(constEnumFieldValue))
+		}
+	}
+	return sb.String()
+}
+
+func collectCollidingRegisterTypeNames(peripheralType *tablegen.Record) map[string]bool {
+	sigsByType := map[string]map[string]bool{}
+	var walk func(pt *tablegen.Record)
+	walk = func(pt *tablegen.Record) {
+		for _, r := range pt.GetValueAsListOfDefs(constPeripheralTypeFieldRegisters) {
+			tn := formatRegisterTypeName(r)
+			if sigsByType[tn] == nil {
+				sigsByType[tn] = map[string]bool{}
+			}
+			sigsByType[tn][registerFieldSignature(r)] = true
+		}
+		if pt.HasValue(constPeripheralTypeFieldSubgroups) {
+			for _, sg := range pt.GetValueAsListOfDefs(constPeripheralTypeFieldSubgroups) {
+				walk(sg.GetValueAsDef(constPeripheralSubgroupFieldType))
+			}
+		}
+	}
+	walk(peripheralType)
+	collisions := map[string]bool{}
+	for tn, sigs := range sigsByType {
+		if len(sigs) > 1 {
+			collisions[tn] = true
+		}
+	}
+	return collisions
+}
+
+func effectiveRegName(register *tablegen.Record, prefix string, collisions map[string]bool) string {
+	baseName := register.GetValueAsString(constObjectFieldName)
+	if prefix != "" && collisions[formatRegisterTypeName(register)] {
+		return prefix + "_" + baseName
+	}
+	return baseName
+}
+
+func emitPeripheralBody(builder *strings.Builder, peripheralType *tablegen.Record, structTypeName string, regPrefix string, collisions map[string]bool) ([]taggedRegister, bool, error) {
 	registers := peripheralType.GetValueAsListOfDefs(constPeripheralTypeFieldRegisters)
 	var subgroups []*tablegen.Record
 	if peripheralType.HasValue(constPeripheralTypeFieldSubgroups) {
@@ -51,7 +107,7 @@ func emitPeripheralBody(builder *strings.Builder, peripheralType *tablegen.Recor
 	})
 
 	position := int64(0)
-	var allRegisters []*tablegen.Record
+	var allRegisters []taggedRegister
 	var subTypes []*tablegen.Record
 	var overlaps []overlapAccessor
 	usedUnsafe := false
@@ -66,7 +122,8 @@ func emitPeripheralBody(builder *strings.Builder, peripheralType *tablegen.Recor
 			count := register.GetValueAsInt(constRegisterFieldCount)
 			width := (register.GetValueAsInt(constRangeFieldWidth) / 8) * count
 			fieldName := formatRegisterFieldName(register)
-			typeName := formatRegisterTypeName(register)
+			effName := effectiveRegName(register, regPrefix, collisions)
+			typeName := formatRegisterTypeNameByString(effName)
 			if item.offset < position {
 				overlaps = append(overlaps, overlapAccessor{
 					recvType:  structTypeName,
@@ -75,7 +132,7 @@ func emitPeripheralBody(builder *strings.Builder, peripheralType *tablegen.Recor
 					offset:    item.offset,
 				})
 				usedUnsafe = true
-				allRegisters = append(allRegisters, register)
+				allRegisters = append(allRegisters, taggedRegister{effectiveName: effName, rec: register})
 				continue
 			}
 			if count > 1 {
@@ -84,7 +141,7 @@ func emitPeripheralBody(builder *strings.Builder, peripheralType *tablegen.Recor
 				fmt.Fprintf(builder, "%s %s\n", fieldName, typeName)
 			}
 			position = item.offset + width
-			allRegisters = append(allRegisters, register)
+			allRegisters = append(allRegisters, taggedRegister{effectiveName: effName, rec: register})
 		} else {
 			sg := item.rec
 			sgName := sg.GetValueAsString(constObjectFieldName)
@@ -142,8 +199,12 @@ func emitPeripheralBody(builder *strings.Builder, peripheralType *tablegen.Recor
 		}
 		emittedSubStructs[subStructName] = true
 		sgType := sg.GetValueAsDef(constPeripheralSubgroupFieldType)
+		nextPrefix := sgName
+		if regPrefix != "" {
+			nextPrefix = regPrefix + "_" + sgName
+		}
 		fmt.Fprintf(builder, "type %s struct {\n", subStructName)
-		subRegs, subUnsafe, err := emitPeripheralBody(builder, sgType, subStructName)
+		subRegs, subUnsafe, err := emitPeripheralBody(builder, sgType, subStructName, nextPrefix, collisions)
 		if err != nil {
 			return nil, false, err
 		}
@@ -196,7 +257,8 @@ func generatePeripheralType(out io.Writer, peripheralType *tablegen.Record, inst
 		bodyStructName = regsClassName
 	}
 
-	allRegisters, bodyUsedUnsafe, err := emitPeripheralBody(&bodyBuilder, peripheralType, bodyStructName)
+	collisions := collectCollidingRegisterTypeNames(peripheralType)
+	allRegisters, bodyUsedUnsafe, err := emitPeripheralBody(&bodyBuilder, peripheralType, bodyStructName, "", collisions)
 	if err != nil {
 		return 0, err
 	}
@@ -250,13 +312,13 @@ func generatePeripheralType(out io.Writer, peripheralType *tablegen.Record, inst
 
 	// Generate register types (deduplicated by register type name).
 	emittedRegTypes := map[string]bool{}
-	for _, register := range allRegisters {
-		rtName := formatRegisterTypeName(register)
+	for _, tr := range allRegisters {
+		rtName := formatRegisterTypeNameByString(tr.effectiveName)
 		if emittedRegTypes[rtName] {
 			continue
 		}
 		emittedRegTypes[rtName] = true
-		_, err := generateRegister(&builder, register)
+		_, err := generateRegister(&builder, tr.rec, tr.effectiveName)
 		if err != nil {
 			return 0, err
 		}
@@ -272,11 +334,11 @@ func generatePeripheralType(out io.Writer, peripheralType *tablegen.Record, inst
 	return fmt.Fprint(out, string(src))
 }
 
-func generateRegister(out io.Writer, register *tablegen.Record) (int, error) {
+func generateRegister(out io.Writer, register *tablegen.Record, regName string) (int, error) {
 	var builder strings.Builder
 
 	registerWidth := register.GetValueAsInt(constRangeFieldWidth)
-	registerTypeName := formatRegisterTypeName(register)
+	registerTypeName := formatRegisterTypeNameByString(regName)
 	registerDescription := register.GetValueAsString(constObjectFieldDescription)
 	registerUnderlyingType, err := typeForWidth(registerWidth)
 	if err != nil {
@@ -324,14 +386,14 @@ func generateRegister(out io.Writer, register *tablegen.Record) (int, error) {
 		fieldOffset := field.GetValueAsInt(constRangeFieldOffset)
 		fieldWidth := field.GetValueAsInt(constRangeFieldWidth)
 		fieldEnums := field.GetValueAsListOfDefs(constFieldFieldEnums)
-		fieldEnumType := formatRegisterFieldEnumTypeName(register, field)
+		fieldEnumType := formatRegisterFieldEnumTypeNameByString(regName, field)
 		fieldUnderlyingType, err := typeForWidth(fieldWidth)
 		if err != nil {
 			return 0, err
 		}
 
 		// Generate constants.
-		constPrefix := formatRegisterConstPrefix(register, field)
+		constPrefix := formatRegisterConstPrefixByString(regName, field)
 		constShift := fmt.Sprintf("%sShift", constPrefix)
 		constMask := fmt.Sprintf("%sMask", constPrefix)
 		mask := ((1 << fieldWidth) - 1) << fieldOffset
@@ -350,7 +412,7 @@ func generateRegister(out io.Writer, register *tablegen.Record) (int, error) {
 		if len(fieldEnums) > 0 {
 			for _, enum := range fieldEnums {
 				paramType = fieldEnumType
-				enumName := formatRegisterFieldEnumValueName(register, field, enum)
+				enumName := formatRegisterFieldEnumValueNameByString(regName, field, enum)
 				enumDescription := enum.GetValueAsString(constObjectFieldDescription)
 				enumValue := enum.GetValueAsInt(constEnumFieldValue)
 
@@ -429,8 +491,7 @@ func generateRegister(out io.Writer, register *tablegen.Record) (int, error) {
 	return fmt.Fprint(out, builder.String())
 }
 
-func formatRegisterConstPrefix(register, field *tablegen.Record) string {
-	registerName := register.GetValueAsString(constObjectFieldName)
+func formatRegisterConstPrefixByString(registerName string, field *tablegen.Record) string {
 	registerName = formatCamelCase(strings.Split(registerName, "_")...)
 
 	fieldName := field.GetValueAsString(constObjectFieldName)
@@ -445,22 +506,23 @@ func formatRegisterFieldName(def *tablegen.Record) string {
 }
 
 func formatRegisterTypeName(def *tablegen.Record) string {
-	registerName := def.GetValueAsString(constObjectFieldName)
+	return formatRegisterTypeNameByString(def.GetValueAsString(constObjectFieldName))
+}
+
+func formatRegisterTypeNameByString(registerName string) string {
 	registerName = formatCamelCase(strings.Split(registerName, "_")...)
 
 	return formatGoIdentifier(formatCamelCase("register", registerName, "Type"), true)
 }
 
-func formatRegisterFieldEnumTypeName(register, field *tablegen.Record) string {
-	registerName := register.GetValueAsString(constObjectFieldName)
+func formatRegisterFieldEnumTypeNameByString(registerName string, field *tablegen.Record) string {
 	registerName = formatCamelCase(strings.Split(registerName, "_")...)
 
 	fieldName := field.GetValueAsString(constObjectFieldName)
 	return formatGoIdentifier(formatCamelCase("Register", registerName, "Field", fieldName, "Enum", "Type"), true)
 }
 
-func formatRegisterFieldEnumValueName(register, field, enum *tablegen.Record) string {
-	registerName := register.GetValueAsString(constObjectFieldName)
+func formatRegisterFieldEnumValueNameByString(registerName string, field, enum *tablegen.Record) string {
 	registerName = formatCamelCase(strings.Split(registerName, "_")...)
 
 	fieldName := field.GetValueAsString(constObjectFieldName)

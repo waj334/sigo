@@ -22,6 +22,7 @@ type TargetConfigFile struct {
 	StackSize     int      `yaml:"stackSize,omitempty"`
 	CoroStackSize int      `yaml:"coroStackSize,omitempty"`
 	TextOffset    *uint64  `yaml:"textOffset,omitempty"`
+	Bootloader    *bool    `yaml:"bootloader,omitempty"`
 	Tags          []string `yaml:"tags,omitempty"`
 	Output        string   `yaml:"output,omitempty"`
 
@@ -49,6 +50,7 @@ type CoreTargetYAMLConfig struct {
 	StackSize     int             `yaml:"stackSize,omitempty"`
 	CoroStackSize int             `yaml:"coroStackSize,omitempty"`
 	TextOffset    *uint64         `yaml:"textOffset,omitempty"`
+	Bootloader    *bool           `yaml:"bootloader,omitempty"`
 	Tags          []string        `yaml:"tags,omitempty"`
 	Output        string          `yaml:"output,omitempty"`
 	Flash         FlashYAMLConfig `yaml:"flash,omitempty"`
@@ -201,6 +203,7 @@ func (c *TargetConfigFile) ExpandCores(coreFilter string) ([]*TargetConfigFile, 
 			StackSize:     c.StackSize,
 			CoroStackSize: c.CoroStackSize,
 			TextOffset:    c.TextOffset,
+			Bootloader:    c.Bootloader,
 			Tags:          append([]string(nil), c.Tags...),
 			Output:        core.Output,
 			Flash:         mergeFlashYAML(c.Flash, core.Flash),
@@ -230,6 +233,9 @@ func (c *TargetConfigFile) ExpandCores(coreFilter string) ([]*TargetConfigFile, 
 		}
 		if core.TextOffset != nil {
 			merged.TextOffset = core.TextOffset
+		}
+		if core.Bootloader != nil {
+			merged.Bootloader = core.Bootloader
 		}
 		if len(core.Tags) > 0 {
 			merged.Tags = append(merged.Tags, core.Tags...)

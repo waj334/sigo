@@ -48,14 +48,16 @@ static inline void _go_netif_set_linkoutput(struct netif *n) {
     n->linkoutput = go_netif_linkoutput;
 }
 
-// Allocate a netif struct on the C heap so its lifetime is independent of any
-// Go stack frame.
+// Allocate a zero-initialized netif struct on the C heap so its lifetime is
+// independent of any Go stack frame and client_data[] (including DHCP state)
+// starts clean even when recycled heap memory is returned.
 static inline struct netif* _go_netif_alloc(void) {
-    return (struct netif*)malloc(sizeof(struct netif));
+    return (struct netif*)calloc(1, sizeof(struct netif));
 }
 */
 import "C"
 import (
+	"runtime"
 	"unsafe"
 )
 
@@ -64,6 +66,10 @@ import (
 func (ni *NetInterface) init() {
 	// Allocate the C netif struct and register it with LWIP.
 	raw := C._go_netif_alloc()
+	if raw == nil {
+		runtime.GC()
+		raw = C._go_netif_alloc()
+	}
 	n := (*netif)(C._go_netif_add(raw, unsafe.Pointer(ni)))
 	ni.iface = n
 	n.SetDefault()

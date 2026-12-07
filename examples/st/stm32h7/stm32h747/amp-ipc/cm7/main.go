@@ -47,7 +47,7 @@ func init() {
 	gigaLedGreen.SetMode(pin.Output)
 	gigaLedBlue.SetMode(pin.Output)
 
-	uart.UART1.Configure(uart.Config{
+	uart.USART1.Configure(uart.Config{
 		Enable:          true,
 		TX:              pin.PA9,
 		RX:              pin.PB7,
@@ -57,8 +57,8 @@ func init() {
 		ReceiveEnabled:  true,
 		TransmitEnabled: true,
 	})
-	os.Stdout = uart.UART1
-	os.Stderr = uart.UART1
+	os.Stdout = uart.USART1
+	os.Stderr = uart.USART1
 }
 
 func main() {

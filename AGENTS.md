@@ -17,6 +17,17 @@ operation in `goir/include/Go/IR/Operations/` (with C API bindings in
 `goir/binding/goir/`) and lower that operation to runtime calls in the GoIR C++
 transforms.
 
+## Drivers & Core HAL Generics (`pkg.si-go.dev/drivers`)
+
+In `pkg.si-go.dev/drivers`, **ALWAYS** use Go generics (type parameters) to
+eliminate interface call dispatch with standardized
+`pkg.si-go.dev/chip/core/hal/*` interfaces (`i2c.I2C`, `spi.SPI`, `uart.UART`,
+`pin.Pin[PinT]`, `usb.DeviceController`, `sdio.Host`, `crc.CRC`, `hash.Hash`,
+`ipc.Doorbell`, etc.) and transport interfaces (e.g.
+`type Device[BusT i2c.I2C] struct { bus BusT ... }`). Never store bare HAL
+interface values on driver structs or box generic HAL values into `any` for
+runtime type assertions.
+
 ## Committing
 
 Commit messages must not contain any trailers. Do not add `Co-Authored-By:`,

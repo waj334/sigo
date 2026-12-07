@@ -18,7 +18,7 @@ This file is the plan as of 2026-12-06.
 | 2 | ESP32-C3 bring-up: registers, memory map, atomics, boot image, all flashing paths | Done (JTAG/USB-device host test open) | Blinky and serial `fmt` output on the DevKitM-1 |
 | 3 | ESP32-C3 HAL: pins, UART, timers, watchdogs, SPI, I2C, LEDC, GDMA, ADC, RMT | Done (usbserial host test open) | HAL test program passes on hardware, like the RP2040 HAL test |
 | 4 | Boards and ESP32-C6: plain Go board packages, C6 port | In progress (`esp32c3devkitm1` done; `boardgen` retired) | Board packages compile; C6 blinky |
-| 5 | Wi-Fi: Go driver for the ESP32-C3 radio | Implemented (init, scan, SoftAP, lwIP netif verified on hardware; live AP credentials needed for WPA2/DHCP/TCP) | Scan, WPA2 join, DHCP and a TCP connection through lwIP |
+| 5 | Wi-Fi & BLE 5.0: Go drivers for the ESP32-C3 radio | Done (scan, WPA2 SoftAP, WPA2 join, lwIP DHCPv4, lwIP TCP, BLE 5.0 HCI/advertising/scan, and Wi-Fi + BLE coexistence verified over the air against CYW43439) | Scan, WPA2 join, DHCP and a TCP connection through lwIP |
 | 6 | Xtensa: ESP32 and ESP32-S3 | Not started | Language parity suite and blinky on an Xtensa board |
 
 ## Decisions
@@ -108,9 +108,9 @@ ADC1), with no external wiring.
 - [x] Interrupt matrix routing to CPU interrupt lines (Phase 2)
 - [x] RMT (`hal/rmt`): TX0/TX1 with streaming refill past one 48-word block, carrier; RX2/RX3 with idle threshold and filter
 - [x] LEDC (`hal/pwm`): four timers (`corepwm.Group`), six channels (`corepwm.Channel`), up to 14-bit resolution
-- [x] SPI (`hal/spi`): GPSPI2 master, modes 0-3, 64-byte buffer chunks, GPIO chip select (push-pull on SCK/SDO/CS)
-- [x] I2C (`hal/i2c`): I2C0 master on the command list, `corei2c.I2C` (8-bit left-aligned addresses), NACK/arbitration/timeout recovery
-- [x] ADC (`hal/adc`): SAR ADC1 one-shot on GPIO0-4; offset self-calibrated per attenuation through the ROM's regi2c routines (`regi2c.go`, ROM addresses in `esp32c3.ld`); eFuse gain calibration not applied
+- [x] SPI (`hal/spi`): GPSPI2 master (`SPI2`), modes 0-3 with runtime `SetMode`/`SetFrequency`, 64-byte buffer chunks; chip select is driven by the device driver
+- [x] I2C (`hal/i2c`): I2C0 master on the command list, `corei2c.I2C` (7-bit addresses, repeated-START `Tx`), NACK/arbitration/timeout recovery
+- [x] ADC (`hal/adc`): SAR ADC1 one-shot on GPIO0-4; offset self-calibrated per attenuation through the ROM's regi2c routines (`regi2c.go`, ROM addresses in `esp32c3.ld`); eFuse gain calibration not applied; `adc.ADC1` implements `coreadc.ADC` (16-bit left-justified)
 - [x] GDMA (`hal/dma`): memory-to-memory (`Copy`, 4092-byte word-aligned chained chunks, unaligned slices, SRAM bounds check, free peripheral ID from valid mask `0x1CD` rather than `0x3F` disconnect) and peripheral mode (`Attach`, `OUT_AUTO_WRBACK`, verified with 512-byte SPI2 full-duplex DMA loopback)
 - [x] HAL test program (`examples/espressif/esp32c3/haltest`): 52/52 checks pass on the DevKitM-1
 
@@ -194,7 +194,7 @@ target-neutral, and its ARM-only workarounds in
 | chip | `arm/family.td`, `arm/cortexm` | Cortex-M family and runtime glue (about 1.8k lines) | `riscv/family.td`, `riscv/rv32` |
 | chip | `riscv/platform/espressif/esp32c3` | none | Registers, HAL, linker script |
 | board | boards | Cortex-M boards | Plain Go packages; `espressif/esp32c3devkitm1` added; C6 boards next |
-| drivers | new `espressif/esp32/wifi` | none | Go Wi-Fi driver |
+| drivers | `espressif/esp32/{wifi,bluetooth,internal/radio}` | none | Go Wi-Fi & BLE 5.0 drivers with shared PHY/coexistence/OS adapter |
 
 ## Risks and open issues
 
@@ -219,6 +219,7 @@ Newest first. The tracker linked above holds the current log.
 
 | Date | Area | Note |
 | --- | --- | --- |
+| 2026-12-07 | Phase 5 | Added ESP32-C3 BLE 5.0 H4 HCI driver (`pkg.si-go.dev/drivers/espressif/esp32/bluetooth`) and shared PHY/coexistence/OS-adapter package (`internal/radio`), plus `CYW43439` shared-bus `wifi.BluetoothBus`; bound `memset`/`memcpy`/`memmove`/`memcmp` to ESP32-C3 Mask ROM (required for 32-bit word writes to hardware WPA2-CCMP key MMIO `0x60034408`), hardened thread-mode interrupt-masked OS-adapter paths, and decoupled Wi-Fi RX delivery. Validated dual-board over-the-air WPA2-AES join, lwIP DHCPv4, lwIP TCP echo, 3-way BLE discovery, and concurrent 2.4 GHz Wi-Fi + BLE 5.0 coexistence between ESP32-C3-DevKitM-1 and Pimoroni Plasma 2350 W (`CYW43439`) |
 | 2026-12-06 | Phase 4 | Retired `cmd/boardgen` and `.td` specs in `board` in favor of plain Go board packages; added `pkg.si-go.dev/board/espressif/esp32c3devkitm1` with header/onboard pins, buses, RMT NeoPixel channel, and Wi-Fi helpers; updated `blinky` and `wifi` examples to use it |
 | 2026-12-06 | Phase 5 | Go Wi-Fi driver (`pkg.si-go.dev/drivers/espressif/esp32/wifi`, Option A) implemented and verified on the ESP32-C3-DevKitM-1 (`/dev/ttyUSB0`): bundled Apache-2.0/MIT `esp-wifi-sys-esp32c3` v0.3.0 archives/headers/ROM script + licenses; `${SRCDIR}` CGo flag expansion and `-Wl,` `ld.lld` unwrapping in `sigoc`; weak `__atomic_compare_exchange_1`/`__atomic_fetch_sub_4` in `sync/atomic`; Wi-Fi/PHY section placement in `esp32c3.ld`; Go OS adapter, radio/PHY init, Station + SoftAP APIs, `net.NetDevice` lwIP integration, and `ESP32WiFi` board component (`board/components/espressif/esp32.td`). Hardware test (`examples/espressif/esp32c3/wifi`) passes `Init` (10 ms), 2.4 GHz `Scan` (32 APs in 1.75 s), WPA2 `StartAP`/`StopAP` (`SiGo-ESP32C3` verified over the air on channel 6 at 135 Mbit/s), and lwIP `RegisterNetDevice` with 278.5 KB `.heap` available |
 | 2026-12-06 | Phase 2 | Follow-ups done: `//sigo:section` (`noinline`) and automatic `.text.interrupt` IRAM placement; `esp32c3` ROM console/delay/flash wrappers (`rom.go`); embedded Apache-2.0 bootloader and partition-table encoder (`--write-bootloader`); built-in Go `espserial` ROM serial programmer (460800 baud + zlib + MD5 verify, plus USB-Serial/JTAG reset support); OpenOCD/probe-rs/J-Link/`sigoc gdb` ESP32-C3 plans wired and unit-tested. Flashed via `espserial` (no `esptool`) and verified 52/52 in `haltest` |
