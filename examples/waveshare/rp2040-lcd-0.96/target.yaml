@@ -1,0 +1,6 @@
+cpu: rp2040
+float: softfp
+opt: z
+output: build/rp2040-lcd-0.96.elf
+flash:
+  programmer: uf2
