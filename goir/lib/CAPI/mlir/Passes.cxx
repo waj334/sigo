@@ -1,5 +1,6 @@
 #include "Go-c/mlir/Passes.h"
 
+#include <llvm/Target/TargetMachine.h>
 #include <mlir/CAPI/IR.h>
 #include <mlir/CAPI/Pass.h>
 #include <mlir/CAPI/Support.h>
@@ -8,3 +9,11 @@
 
 using namespace mlir::go;
 #include "Go/Transforms/Passes.capi.cpp.inc"
+
+extern "C" void mlirGoEnableTargetSectionGC(void *targetMachine) {
+  auto *tm = reinterpret_cast<llvm::TargetMachine *>(targetMachine);
+  if (tm) {
+    tm->Options.FunctionSections = true;
+    tm->Options.DataSections = true;
+  }
+}

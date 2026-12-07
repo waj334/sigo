@@ -142,10 +142,10 @@ func main() {
 	json.Warmup[ledCommand]()
 	json.Warmup[commandAck]()
 
-	// Register your board's Wi-Fi / Ethernet net.Device and start net.Poll()
-	// prior to dialing TCP:
-	//   net.RegisterDevice(wifiDev, net.StaticIPv4(...))
-	//   go net.Poll()
+	// Select a network backend (for example `import _ "net/backend/lwip/bind"`)
+	// and register your board's Wi-Fi / Ethernet device.NetDevice prior to
+	// dialing TCP (lwIP polling starts automatically):
+	//   lwip.RegisterNetDevice(wifiDev)
 
 	sessionStore.Init(storageEntries[:], storageArena[:], storageInbound[:])
 	mqttClient.Init(nil, &sessionStore, mqtt.Config{

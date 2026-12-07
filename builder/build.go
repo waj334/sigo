@@ -404,6 +404,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 			codeGenLevel,
 			mlir.LLVMRelocStatic,
 			mlir.LLVMCodeModelDefault)
+		goir.EnableTargetSectionGC(machine)
 		break
 	}
 
@@ -585,6 +586,8 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 			"-c", preambleC,
 			"-o", preambleObjFile,
 			"-fno-builtin",
+			"-ffunction-sections",
+			"-fdata-sections",
 		)
 
 		for _, inc := range preambleIncludePaths {

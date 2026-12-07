@@ -50,3 +50,4 @@ go.work.sum
 /compiler/ssa/langtest/failures-*.log
 /compiler/ssa/langtest/**/failures-*.log
 /skills/
+/.local/

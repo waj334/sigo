@@ -25,7 +25,25 @@ func (timeoutError) Timeout() bool   { return true }
 func (timeoutError) Temporary() bool { return true }
 func (timeoutError) Unwrap() error   { return os.ErrDeadlineExceeded }
 
-var errDeadlineExceeded error = timeoutError{}
+// ErrDeadlineExceeded is returned when a network dial or I/O deadline expires.
+// It implements Error (Timeout() == true) and wraps os.ErrDeadlineExceeded.
+var ErrDeadlineExceeded error = timeoutError{}
+
+var errDeadlineExceeded = ErrDeadlineExceeded
+
+func isTimeoutErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if err == errDeadlineExceeded || err == os.ErrDeadlineExceeded {
+		return true
+	}
+	var ne Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	return errors.Is(err, os.ErrDeadlineExceeded)
+}
 
 // Addr represents a network end point address.
 //
@@ -44,6 +62,17 @@ type Listener interface {
 	Addr() Addr
 }
 
+// PacketConn is a generic packet-oriented network connection.
+type PacketConn interface {
+	ReadFrom(p []byte) (n int, addr Addr, err error)
+	WriteTo(p []byte, addr Addr) (n int, err error)
+	Close() error
+	LocalAddr() Addr
+	SetDeadline(t time.Time) error
+	SetReadDeadline(t time.Time) error
+	SetWriteDeadline(t time.Time) error
+}
+
 // Conn is a generic stream-oriented network connection.
 //
 // Multiple goroutines may invoke methods on a Conn simultaneously.
@@ -60,8 +89,6 @@ type Conn interface {
 
 	// Close closes the connection.
 	// Any blocked Read or Write operations will be unblocked and return errors.
-	// Close may or may not block until any buffered data is sent;
-	// for TCP connections see [*TCPConn.SetLinger].
 	Close() error
 
 	// LocalAddr returns the local network address, if known.
@@ -73,24 +100,6 @@ type Conn interface {
 	// SetDeadline sets the read and write deadlines associated
 	// with the connection. It is equivalent to calling both
 	// SetReadDeadline and SetWriteDeadline.
-	//
-	// A deadline is an absolute time after which I/O operations
-	// fail instead of blocking. The deadline applies to all future
-	// and pending I/O, not just the immediately following call to
-	// Read or Write. After a deadline has been exceeded, the
-	// connection can be refreshed by setting a deadline in the future.
-	//
-	// If the deadline is exceeded a call to Read or Write or to other
-	// I/O methods will return an error that wraps os.ErrDeadlineExceeded.
-	// This can be tested using errors.Is(err, os.ErrDeadlineExceeded).
-	// The error's Timeout method will return true, but note that there
-	// are other possible errors for which the Timeout method will
-	// return true even if the deadline has not been exceeded.
-	//
-	// An idle timeout can be implemented by repeatedly extending
-	// the deadline after successful Read or Write calls.
-	//
-	// A zero value for t means I/O operations will not time out.
 	SetDeadline(t time.Time) error
 
 	// SetReadDeadline sets the deadline for future Read calls
@@ -100,8 +109,6 @@ type Conn interface {
 
 	// SetWriteDeadline sets the deadline for future Write calls
 	// and any currently-blocked Write call.
-	// Even if write times out, it may return n > 0, indicating that
-	// some of the data was successfully written.
 	// A zero value for t means Write will not time out.
 	SetWriteDeadline(t time.Time) error
 }
@@ -115,11 +122,14 @@ type TCPAddr struct {
 func (a *TCPAddr) Network() string { return "tcp" }
 
 func (a *TCPAddr) String() string {
+	if a == nil {
+		return "<nil>"
+	}
 	return formatIP(a.IP) + ":" + itoa(a.Port)
 }
 
 // ResolveTCPAddr parses an address string into a TCPAddr.
-// Only literal IPv4 addresses are supported (no DNS).
+// Only literal IPv4 addresses (or an empty host such as ":80") are parsed here.
 func ResolveTCPAddr(network, address string) (*TCPAddr, error) {
 	switch network {
 	case "tcp", "tcp4":
@@ -132,29 +142,43 @@ func ResolveTCPAddr(network, address string) (*TCPAddr, error) {
 		return nil, err
 	}
 
-	ip, err := parseIPv4(host)
-	if err != nil {
-		return nil, err
+	var ip [4]byte
+	if host != "" {
+		ip, err = parseIPv4(host)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	return &TCPAddr{IP: ip, Port: port}, nil
 }
 
-// splitHostPort splits "host:port" into host and numeric port.
-func splitHostPort(address string) (string, int, error) {
+// SplitHostPort splits a network address of the form "host:port" into host and port.
+func SplitHostPort(hostport string) (host, port string, err error) {
 	colon := -1
-	for i := len(address) - 1; i >= 0; i-- {
-		if address[i] == ':' {
+	for i := len(hostport) - 1; i >= 0; i-- {
+		if hostport[i] == ':' {
 			colon = i
 			break
 		}
 	}
 	if colon < 0 {
-		return "", 0, errors.New("net: missing port in address " + address)
+		return "", "", errors.New("net: missing port in address " + hostport)
 	}
+	return hostport[:colon], hostport[colon+1:], nil
+}
 
-	host := address[:colon]
-	portStr := address[colon+1:]
+// JoinHostPort combines host and port into a network address of the form "host:port".
+func JoinHostPort(host, port string) string {
+	return host + ":" + port
+}
+
+// splitHostPort splits "host:port" into host and numeric port.
+func splitHostPort(address string) (string, int, error) {
+	host, portStr, err := SplitHostPort(address)
+	if err != nil {
+		return "", 0, err
+	}
 	port, err := atoi(portStr)
 	if err != nil || port < 0 || port > 65535 {
 		return "", 0, errors.New("net: invalid port " + portStr)
@@ -204,11 +228,14 @@ type UDPAddr struct {
 func (a *UDPAddr) Network() string { return "udp" }
 
 func (a *UDPAddr) String() string {
+	if a == nil {
+		return "<nil>"
+	}
 	return formatIP(a.IP) + ":" + itoa(a.Port)
 }
 
 // ResolveUDPAddr parses an address string into a UDPAddr.
-// Only literal IPv4 addresses are supported (no DNS).
+// Only literal IPv4 addresses (or an empty host such as ":53") are parsed here.
 func ResolveUDPAddr(network, address string) (*UDPAddr, error) {
 	switch network {
 	case "udp", "udp4":
@@ -221,9 +248,12 @@ func ResolveUDPAddr(network, address string) (*UDPAddr, error) {
 		return nil, err
 	}
 
-	ip, err := parseIPv4(host)
-	if err != nil {
-		return nil, err
+	var ip [4]byte
+	if host != "" {
+		ip, err = parseIPv4(host)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	return &UDPAddr{IP: ip, Port: port}, nil
@@ -234,7 +264,7 @@ func formatIP(ip [4]byte) string {
 	return itoa(int(ip[0])) + "." + itoa(int(ip[1])) + "." + itoa(int(ip[2])) + "." + itoa(int(ip[3]))
 }
 
-// itoa converts a non-negative integer to its decimal string representation.
+// itoa converts an integer to its decimal string representation.
 func itoa(n int) string {
 	if n == 0 {
 		return "0"

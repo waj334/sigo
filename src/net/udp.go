@@ -1,29 +1,50 @@
 package net
 
-import "C"
 import (
+	"errors"
 	"sync"
 	"time"
-	"unsafe"
 )
 
+// UDPConn is an implementation of the Conn and PacketConn interfaces for UDP
+// network connections backed by an opaque uint32 stack handle.
 type UDPConn struct {
-	// pcb points at lwIP's real udp_pcb. Same reasoning as TCPConn.pcb:
-	// the pcb is owned by lwIP and a Go-side value copy would diverge.
-	pcb        *udpControlBlock
-	rxBuf      chan []byte
-	rxErr      chan error
-	readErr    error
-	closed     bool
-	localAddr  *UDPAddr
-	remoteAddr *UDPAddr
+	h          uint32
+	localAddr  UDPAddr
+	remoteAddr UDPAddr
+	hasRemote  bool
 
-	// Deadlines and change-notification channels, matching TCPConn.
+	stateMu sync.Mutex
+	closed  bool
+	closeCh chan struct{}
+
 	deadlineMu      sync.Mutex
 	readDeadline    time.Time
 	writeDeadline   time.Time
 	readDeadlineCh  chan struct{}
 	writeDeadlineCh chan struct{}
+}
+
+func newUDPConn(h uint32, local UDPAddr, remote *UDPAddr) *UDPConn {
+	c := &UDPConn{
+		h:               h,
+		localAddr:       local,
+		closeCh:         make(chan struct{}),
+		readDeadlineCh:  make(chan struct{}),
+		writeDeadlineCh: make(chan struct{}),
+	}
+	if remote != nil {
+		c.remoteAddr = *remote
+		c.hasRemote = true
+	}
+	return c
+}
+
+func (conn *UDPConn) isClosed() bool {
+	conn.stateMu.Lock()
+	closed := conn.closed
+	conn.stateMu.Unlock()
+	return closed
 }
 
 func (conn *UDPConn) readDeadlineState() (time.Time, <-chan struct{}) {
@@ -50,115 +71,163 @@ func (conn *UDPConn) writeDeadlineState() (time.Time, <-chan struct{}) {
 	return d, ch
 }
 
-func (conn *UDPConn) Read(b []byte) (n int, err error) {
+// ReadFromUDP acts like ReadFrom but returns a *UDPAddr.
+func (conn *UDPConn) ReadFromUDP(b []byte) (int, *UDPAddr, error) {
 	for {
+		if conn.isClosed() {
+			return 0, nil, ErrClosed
+		}
+
 		deadline, deadlineCh := conn.readDeadlineState()
-		var rem time.Duration
-		if !deadline.IsZero() {
-			rem = time.Until(deadline)
-			if rem <= 0 {
-				return 0, errDeadlineExceeded
-			}
+		if !deadline.IsZero() && time.Until(deadline) <= 0 {
+			return 0, nil, errDeadlineExceeded
 		}
 
-		if conn.readErr != nil {
-			return 0, conn.readErr
+		waitCh := NotifySnapshot()
+		n, from, err := stackUDPReadFrom(conn.h, b, deadline)
+		if err == nil {
+			if conn.hasRemote && from == (UDPAddr{}) {
+				from = conn.remoteAddr
+			}
+			addrCopy := from
+			return n, &addrCopy, nil
 		}
 
-		// Deliver any already-queued datagram before blocking or reporting
-		// a pending error. Each Read consumes one datagram.
-		select {
-		case data := <-conn.rxBuf:
-			return copy(b, data), nil
-		default:
+		if err == errWouldBlock {
+			if conn.isClosed() {
+				return 0, nil, ErrClosed
+			}
+			stackWake()
+			werr := Wait(waitCh, conn.closeCh, deadline, deadlineCh)
+			if werr == ErrClosed {
+				return 0, nil, ErrClosed
+			}
+			if werr == errDeadlineExceeded {
+				d, _ := conn.readDeadlineState()
+				if !d.IsZero() && time.Until(d) <= 0 {
+					return 0, nil, errDeadlineExceeded
+				}
+			}
+			continue
 		}
 
-		var ticker *time.Ticker
-		var timerC <-chan time.Time
-		if !deadline.IsZero() {
-			ticker = time.NewTicker(rem)
-			timerC = ticker.C
+		if conn.isClosed() {
+			return 0, nil, ErrClosed
 		}
-
-		select {
-		case data := <-conn.rxBuf:
-			if ticker != nil {
-				ticker.Stop()
-			}
-			return copy(b, data), nil
-		case err := <-conn.rxErr:
-			if ticker != nil {
-				ticker.Stop()
-			}
-			conn.readErr = err
-			return 0, err
-		case <-timerC:
-			ticker.Stop()
-			// Re-check in case the deadline was extended or cleared concurrently.
-			d, _ := conn.readDeadlineState()
-			if !d.IsZero() && time.Until(d) <= 0 {
-				return 0, errDeadlineExceeded
-			}
-		case <-deadlineCh:
-			if ticker != nil {
-				ticker.Stop()
-			}
-		}
+		return 0, nil, err
 	}
 }
 
-func (conn *UDPConn) Write(b []byte) (n int, err error) {
-	deadline, _ := conn.writeDeadlineState()
-	if !deadline.IsZero() && time.Until(deadline) <= 0 {
-		return 0, errDeadlineExceeded
+// ReadFrom implements the PacketConn interface.
+func (conn *UDPConn) ReadFrom(b []byte) (int, Addr, error) {
+	n, addr, err := conn.ReadFromUDP(b)
+	if err != nil {
+		return 0, nil, err
+	}
+	return n, addr, nil
+}
+
+// Read implements the Conn Read method.
+func (conn *UDPConn) Read(b []byte) (int, error) {
+	n, _, err := conn.ReadFromUDP(b)
+	return n, err
+}
+
+// WriteToUDP acts like WriteTo but takes a *UDPAddr.
+func (conn *UDPConn) WriteToUDP(b []byte, addr *UDPAddr) (int, error) {
+	if addr == nil {
+		if !conn.hasRemote {
+			return 0, errors.New("net: missing destination UDP address")
+		}
+		addr = &conn.remoteAddr
 	}
 
-	queueOperation(func() {
-		if conn.closed || conn.pcb == nil {
-			err = ErrClosed
-			return
+	for {
+		if conn.isClosed() {
+			return 0, ErrClosed
 		}
-		err = conn.pcb.Send(b)
+
+		deadline, deadlineCh := conn.writeDeadlineState()
+		if !deadline.IsZero() && time.Until(deadline) <= 0 {
+			return 0, errDeadlineExceeded
+		}
+
+		waitCh := NotifySnapshot()
+		n, err := stackUDPWriteTo(conn.h, b, addr, deadline)
 		if err == nil {
-			n = len(b)
+			return n, nil
 		}
-	})
-	return
+
+		if err == errWouldBlock {
+			if conn.isClosed() {
+				return 0, ErrClosed
+			}
+			stackWake()
+			werr := Wait(waitCh, conn.closeCh, deadline, deadlineCh)
+			if werr == ErrClosed {
+				return 0, ErrClosed
+			}
+			if werr == errDeadlineExceeded {
+				d, _ := conn.writeDeadlineState()
+				if !d.IsZero() && time.Until(d) <= 0 {
+					return 0, errDeadlineExceeded
+				}
+			}
+			continue
+		}
+
+		if conn.isClosed() {
+			return 0, ErrClosed
+		}
+		return n, err
+	}
+}
+
+// WriteTo implements the PacketConn interface.
+func (conn *UDPConn) WriteTo(b []byte, addr Addr) (int, error) {
+	uaddr, ok := addr.(*UDPAddr)
+	if !ok || uaddr == nil {
+		return 0, errors.New("net: invalid UDP destination address")
+	}
+	return conn.WriteToUDP(b, uaddr)
+}
+
+// Write implements the Conn Write method for connected UDP sockets.
+func (conn *UDPConn) Write(b []byte) (int, error) {
+	if !conn.hasRemote {
+		return 0, errors.New("net: write on unconnected UDP connection")
+	}
+	return conn.WriteToUDP(b, &conn.remoteAddr)
 }
 
 func (conn *UDPConn) Close() error {
-	queueOperation(func() {
-		if conn.pcb == nil {
-			conn.closed = true
-			return
-		}
-		conn.pcb.Recv(nil, nil)
-		conn.pcb.Remove()
-		conn.pcb = nil
-		conn.closed = true
-	})
-
-	// Wake any reader parked waiting for a datagram.
-	select {
-	case conn.rxErr <- ErrClosed:
-	default:
+	conn.stateMu.Lock()
+	if conn.closed {
+		conn.stateMu.Unlock()
+		return nil
 	}
+	conn.closed = true
+	if conn.closeCh != nil {
+		close(conn.closeCh)
+	}
+	h := conn.h
+	conn.stateMu.Unlock()
 
-	return nil
+	err := stackUDPClose(h)
+	notify()
+	stackWake()
+	return err
 }
 
 func (conn *UDPConn) LocalAddr() Addr {
-	if conn.localAddr != nil {
-		return conn.localAddr
-	}
-	return nil
+	return &conn.localAddr
 }
 
 func (conn *UDPConn) RemoteAddr() Addr {
-	if conn.remoteAddr != nil {
-		return conn.remoteAddr
+	if !conn.hasRemote {
+		return nil
 	}
-	return nil
+	return &conn.remoteAddr
 }
 
 func (conn *UDPConn) SetDeadline(t time.Time) error {
@@ -197,26 +266,4 @@ func (conn *UDPConn) SetWriteDeadline(t time.Time) error {
 	conn.writeDeadlineCh = make(chan struct{})
 	conn.deadlineMu.Unlock()
 	return nil
-}
-
-//go:export udpRecvCallback udp_recv_callback
-func udpRecvCallback(arg unsafe.Pointer, pcb *udpControlBlock, pbuf *packetBuffer, addr *ipAddr, port uint16) {
-	conn := (*UDPConn)(arg)
-	if pbuf == nil {
-		return
-	}
-
-	length := pbuf.TotalLen()
-	buf := make([]byte, length)
-	if length > 0 {
-		pbuf.CopyPartial(unsafe.Pointer(&buf[0]), length, 0)
-	}
-	pbuf.Free()
-
-	// Never block the Poll goroutine; UDP is unreliable, so drop if the
-	// receiver queue is full.
-	select {
-	case conn.rxBuf <- buf:
-	default:
-	}
 }

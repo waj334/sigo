@@ -1,5 +1,3 @@
-//go:build enable_tls
-
 package tls
 
 import (
@@ -7,75 +5,45 @@ import (
 	"time"
 )
 
-// Dial connects to the given network address using net.Dial and then initiates
-// a TLS handshake, returning the resulting TLS connection.
+// Dial connects to the given network address and initiates a TLS handshake,
+// returning the resulting TLS connection.
 func Dial(network, addr string, config *Config) (*Conn, error) {
-	return DialWithDialer(new(net.Dialer), network, addr, config)
+	return DialWithDialer(nil, network, addr, config)
 }
 
-// DialWithDialer connects to the given network address using dialer.Dial and
-// then initiates a TLS handshake, returning the resulting TLS connection.
-//
-// Any Timeout or Deadline specified in dialer is applied as a single budget
-// across both the TCP dial and the TLS handshake, and cleared once the
-// handshake succeeds.
+// DialWithDialer connects to the given network address honoring dialer's
+// Timeout or Deadline across the dial and TLS handshake.
 func DialWithDialer(dialer *net.Dialer, network, addr string, config *Config) (*Conn, error) {
-	if dialer == nil {
-		dialer = new(net.Dialer)
-	}
-
 	var deadline time.Time
-	if dialer.Timeout > 0 {
-		deadline = time.Now().Add(dialer.Timeout)
-	}
-	if !dialer.Deadline.IsZero() && (deadline.IsZero() || dialer.Deadline.Before(deadline)) {
-		deadline = dialer.Deadline
-	}
-
-	// Copy the dialer with an absolute Deadline so the TCP dial and TLS
-	// handshake share one timeout budget without double-counting Timeout.
-	d := *dialer
-	if !deadline.IsZero() {
-		d.Timeout = 0
-		d.Deadline = deadline
+	if dialer != nil {
+		if dialer.Timeout > 0 {
+			deadline = time.Now().Add(dialer.Timeout)
+		}
+		if !dialer.Deadline.IsZero() && (deadline.IsZero() || dialer.Deadline.Before(deadline)) {
+			deadline = dialer.Deadline
+		}
+		if !deadline.IsZero() && time.Until(deadline) <= 0 {
+			return nil, net.ErrDeadlineExceeded
+		}
 	}
 
-	rawConn, err := d.Dial(network, addr)
+	cfg := config
+	if cfg == nil {
+		cfg = &Config{ServerName: extractHost(addr)}
+	} else if cfg.ServerName == "" {
+		cfg = cfg.Clone()
+		cfg.ServerName = extractHost(addr)
+	}
+
+	h, err := implDial(network, addr, cfg, deadline)
 	if err != nil {
 		return nil, err
 	}
 
-	if config == nil {
-		config = &Config{}
-	}
-
-	serverName := config.ServerName
-	if serverName == "" {
-		serverName = extractHost(addr)
-	}
-
-	c := newClientConn(rawConn, config, serverName, addr)
-
-	if !deadline.IsZero() {
-		if err := rawConn.SetDeadline(deadline); err != nil {
-			_ = rawConn.Close()
-			return nil, err
-		}
-	}
-
-	if err := c.Handshake(); err != nil {
-		_ = c.Close()
-		return nil, err
-	}
-
-	if !deadline.IsZero() {
-		if err := rawConn.SetDeadline(time.Time{}); err != nil {
-			_ = c.Close()
-			return nil, err
-		}
-	}
-
-	return c, nil
+	return &Conn{
+		h:          h,
+		remoteAddr: stringAddr{network: network, addr: addr},
+	}, nil
 }
 
 // extractHost returns the host portion of a "host:port" (or "[ipv6]:port") address.

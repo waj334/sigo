@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"sync"
+	"unsafe"
 )
 
 // TLS protocol version constants.
@@ -15,8 +16,11 @@ const (
 // Sentinel errors returned by crypto/tls operations.
 var (
 	// ErrTLSNotEnabled is returned when TLS is invoked in a binary built
-	// without -tags=enable_tls.
+	// without -tags=enable_tls and no offload backend is linked.
 	ErrTLSNotEnabled = errors.New("tls: support not enabled (rebuild with -tags=enable_tls)")
+
+	// ErrTLSDisabled is an alias for ErrTLSNotEnabled.
+	ErrTLSDisabled = ErrTLSNotEnabled
 
 	// ErrNoEntropySource is returned when a handshake or key operation is
 	// attempted before SetEntropySource has been configured, or when the
@@ -232,6 +236,63 @@ func (c *Config) Clone() *Config {
 		Time:                  c.Time,
 		SessionCache:          c.SessionCache,
 	}
+}
+
+type compiledConfig struct {
+	mu           sync.Mutex
+	raw          unsafe.Pointer
+	signerHandle uint32
+	refCount     int
+	freeFn       func(unsafe.Pointer)
+}
+
+func (cc *compiledConfig) retain() {
+	cc.mu.Lock()
+	cc.refCount++
+	cc.mu.Unlock()
+}
+
+func (cc *compiledConfig) release() {
+	if cc == nil {
+		return
+	}
+	cc.mu.Lock()
+	cc.refCount--
+	if cc.refCount > 0 {
+		cc.mu.Unlock()
+		return
+	}
+	raw := cc.raw
+	handle := cc.signerHandle
+	freeFn := cc.freeFn
+	cc.raw = nil
+	cc.signerHandle = 0
+	cc.freeFn = nil
+	cc.mu.Unlock()
+
+	if raw != nil && freeFn != nil {
+		freeFn(raw)
+	}
+	if handle != 0 {
+		unregisterSigner(handle)
+	}
+}
+
+// Close releases cached native TLS configuration resources associated with c.
+// Active connections already using c keep their own reference until closed.
+func (c *Config) Close() error {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	cc := c.compiled
+	c.compiled = nil
+	c.mu.Unlock()
+
+	if cc != nil {
+		cc.release()
+	}
+	return nil
 }
 
 // ConnectionState records basic TLS details about a connection.

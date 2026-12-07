@@ -45,29 +45,34 @@ func runtimeCalloc(nmemb, size uintptr) unsafe.Pointer
 //sigo:extern runtimeFree runtime.cFree
 func runtimeFree(ptr unsafe.Pointer)
 
-var rngMu sync.Mutex
+var (
+	rngMu        sync.Mutex
+	mbedInitOnce sync.Once
+)
 
-func init() {
-	C.sigo_tls_init(
-		nonstandard.PointerOf(tlsCalloc),
-		nonstandard.PointerOf(tlsFree),
-		nonstandard.PointerOf(tlsEntropyPoll),
-		nonstandard.PointerOf(tlsCurrentTime),
-		nonstandard.PointerOf(tlsMonotonicMs),
-	)
-	C.sigo_tls_set_rng_lock(
-		nonstandard.PointerOf(tlsRNGLock),
-		nonstandard.PointerOf(tlsRNGUnlock),
-	)
-	C.sigo_tls_set_crypto_hooks(
-		nonstandard.PointerOf(tlsOpaqueSign),
-		nonstandard.PointerOf(tlsOpaquePubkey),
-		nonstandard.PointerOf(tlsVerifyP256),
-		nonstandard.PointerOf(tlsECDHGen),
-		nonstandard.PointerOf(tlsECDHAgree),
-		nonstandard.PointerOf(tlsECDHFree),
-		nonstandard.PointerOf(tlsSHA256),
-	)
+func ensureMbedInit() {
+	mbedInitOnce.Do(func() {
+		C.sigo_tls_init(
+			nonstandard.PointerOf(tlsCalloc),
+			nonstandard.PointerOf(tlsFree),
+			nonstandard.PointerOf(tlsEntropyPoll),
+			nonstandard.PointerOf(tlsCurrentTime),
+			nonstandard.PointerOf(tlsMonotonicMs),
+		)
+		C.sigo_tls_set_rng_lock(
+			nonstandard.PointerOf(tlsRNGLock),
+			nonstandard.PointerOf(tlsRNGUnlock),
+		)
+		C.sigo_tls_set_crypto_hooks(
+			nonstandard.PointerOf(tlsOpaqueSign),
+			nonstandard.PointerOf(tlsOpaquePubkey),
+			nonstandard.PointerOf(tlsVerifyP256),
+			nonstandard.PointerOf(tlsECDHGen),
+			nonstandard.PointerOf(tlsECDHAgree),
+			nonstandard.PointerOf(tlsECDHFree),
+			nonstandard.PointerOf(tlsSHA256),
+		)
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -339,7 +344,7 @@ func tlsSHA256(input *byte, inputLen uint32, hashOut *byte, hashSize uint32, has
 
 //go:export tlsBioSend sigo_tls_go_bio_send
 func tlsBioSend(bioCtx unsafe.Pointer, buf *byte, length uint32) int32 {
-	c := (*Conn)(bioCtx)
+	c := (*mbedSession)(bioCtx)
 	if c == nil || c.conn == nil || buf == nil {
 		return sigoTLSErrIO
 	}
@@ -365,7 +370,7 @@ func tlsBioSend(bioCtx unsafe.Pointer, buf *byte, length uint32) int32 {
 
 //go:export tlsBioRecv sigo_tls_go_bio_recv
 func tlsBioRecv(bioCtx unsafe.Pointer, buf *byte, length uint32) int32 {
-	c := (*Conn)(bioCtx)
+	c := (*mbedSession)(bioCtx)
 	if c == nil || c.conn == nil || buf == nil {
 		return sigoTLSErrIO
 	}
@@ -394,7 +399,7 @@ func tlsBioRecv(bioCtx unsafe.Pointer, buf *byte, length uint32) int32 {
 
 //go:export tlsPeerVerify sigo_tls_go_peer_verify
 func tlsPeerVerify(bioCtx unsafe.Pointer, der *byte, derLen uint32, depth int32, flags *uint32) int32 {
-	c := (*Conn)(bioCtx)
+	c := (*mbedSession)(bioCtx)
 	if c == nil || c.config == nil || depth < 0 {
 		return sigoTLSErrVerify
 	}
@@ -430,58 +435,8 @@ func tlsPeerVerify(bioCtx unsafe.Pointer, der *byte, derLen uint32, depth int32,
 // Compiled native Config lifecycle
 // ---------------------------------------------------------------------------
 
-type compiledConfig struct {
-	mu           sync.Mutex
-	raw          unsafe.Pointer
-	signerHandle uint32
-	refCount     int
-}
-
-func (cc *compiledConfig) retain() {
-	cc.mu.Lock()
-	cc.refCount++
-	cc.mu.Unlock()
-}
-
-func (cc *compiledConfig) release() {
-	if cc == nil {
-		return
-	}
-	cc.mu.Lock()
-	cc.refCount--
-	if cc.refCount > 0 {
-		cc.mu.Unlock()
-		return
-	}
-	raw := cc.raw
-	handle := cc.signerHandle
-	cc.raw = nil
-	cc.signerHandle = 0
-	cc.mu.Unlock()
-
-	if raw != nil {
-		C.sigo_tls_config_free(raw)
-	}
-	if handle != 0 {
-		unregisterSigner(handle)
-	}
-}
-
-// Close releases cached native Mbed TLS configuration resources associated with c.
-// Active connections already using c keep their own reference until closed.
-func (c *Config) Close() error {
-	if c == nil {
-		return nil
-	}
-	c.mu.Lock()
-	cc := c.compiled
-	c.compiled = nil
-	c.mu.Unlock()
-
-	if cc != nil {
-		cc.release()
-	}
-	return nil
+func freeRawConfig(raw unsafe.Pointer) {
+	C.sigo_tls_config_free(raw)
 }
 
 func (c *Config) acquireCompiled(serverName string) (*compiledConfig, error) {
@@ -509,6 +464,7 @@ func (c *Config) acquireCompiled(serverName string) (*compiledConfig, error) {
 }
 
 func (c *Config) buildCompiled(serverName string, initialRefs int) (*compiledConfig, error) {
+	ensureMbedInit()
 	raw := C.sigo_tls_config_new()
 	if raw == nil {
 		return nil, errors.New("tls: failed to allocate native config")
@@ -660,6 +616,7 @@ func (c *Config) buildCompiled(serverName string, initialRefs int) (*compiledCon
 		raw:          raw,
 		signerHandle: signerHandle,
 		refCount:     initialRefs,
+		freeFn:       freeRawConfig,
 	}, nil
 }
 

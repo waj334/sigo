@@ -119,7 +119,10 @@ Every phase ends with verify.sh passing. The phases run in order.
     `stackTCPWrite`, `stackTCPClose`.
   - UDP: `stackUDPOpen`, `stackUDPReadFrom`, `stackUDPWriteTo`,
     `stackUDPClose`.
-  - Other: `stackLookupIPv4`, `stackWake`.
+  - Other: `stackLookupIPv4`, `stackEnsureStartPoll`, `stackWake`.
+  - `net` invokes `stackEnsureStartPoll` automatically before opening sockets or
+    resolving hostnames so backends with a background poller start idempotently
+    without requiring manual `go Poll()` calls in firmware.
 - Blocking reads, writes and accepts take a deadline and return
   `errWouldBlock` when they cannot finish. `net` then waits on a channel shared
   by all connections. The backend signals it by calling `net.notify()`, an
@@ -146,13 +149,15 @@ Every phase ends with verify.sh passing. The phases run in order.
 - `net/backend/lwip/bind` holds the strong `net.stack*` definitions, each a
   one-line forwarder. Firmware selects lwIP with
   `import _ "net/backend/lwip/bind"`.
-- `lwip.RegisterNetDevice(dev)` starts lwIP, registers the device and starts
-  DHCP, as `net.RegisterNetDevice` does today.
+- `lwip.RegisterNetDevice(dev)` starts lwIP (and its background poller via
+  `lwip.EnsureStartPoll`), registers the device and starts DHCP, as
+  `net.RegisterNetDevice` does today.
 - `stackTCPListen` returns unsupported. An lwIP listener is a separate effort.
-- Breaking change: applications change `net.RegisterNetDevice` and
-  `go net.Poll()` to the `lwip.` versions and add the `lwip/bind` import. This affects the GIGA R1 main
-  application, the esp32c3 Wi-Fi example, and the comments in the giga
-  mqtt/https examples.
+- Breaking change: applications change `net.RegisterNetDevice` to
+  `lwip.RegisterNetDevice` and add the `lwip/bind` import (`go lwip.Poll()` is
+  optional since `EnsureStartPoll` starts it automatically). This affects the
+  GIGA R1 main application, the esp32c3 Wi-Fi example, and the comments in the
+  giga mqtt/https examples.
 - Check: GIGA R1 firmware size before and after, and the esp32c3 Wi-Fi example
   build.
 

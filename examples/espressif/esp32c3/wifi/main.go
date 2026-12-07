@@ -8,6 +8,8 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/backend/lwip"
+	_ "net/backend/lwip/bind"
 	"runtime"
 	"time"
 
@@ -85,11 +87,10 @@ func main() {
 	}
 	fmt.Printf("PASS StopAP (up=%v)\n", drv.IsAPUp())
 
-	// 3. Start lwIP poll loop and verify station net.NetDevice + optional live
-	// WPA2/WPA3 join, DHCP lease, and TCP connection.
-	go net.Poll()
+	// 3. Verify station net.NetDevice + optional live WPA2/WPA3 join, DHCP
+	// lease, and TCP connection (lwIP polling starts automatically).
 	if wifiSSID == "" {
-		_ = net.RegisterNetDevice(drv)
+		_ = lwip.RegisterNetDevice(drv)
 		fmt.Println("PASS RegisterNetDevice (lwIP netif ready)")
 	} else {
 		fmt.Printf("Connecting to %q...\n", wifiSSID)
@@ -107,7 +108,7 @@ func main() {
 		fmt.Printf("PASS Connect: ssid=%q bssid=%s ch=%d auth=%s aid=%d rssi=%d dBm\n",
 			info.SSID, formatMAC(info.BSSID), info.Channel, info.AuthMode.String(), info.AID, rssi)
 
-		ni := net.RegisterNetDevice(drv)
+		ni := lwip.RegisterNetDevice(drv)
 		fmt.Println("PASS RegisterNetDevice (lwIP DHCP started)")
 
 		fmt.Println("Waiting for DHCP IPv4 lease...")

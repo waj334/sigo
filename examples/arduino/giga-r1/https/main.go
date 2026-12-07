@@ -80,10 +80,11 @@ func main() {
 	//    tls.SetCryptoProvider(se.CryptoProvider())
 	var certStore tls.CertStore // set to `se` when hardware element is wired
 
-	// 4. Register your board's Ethernet/Wi-Fi net.Device and start net.Poll().
+	// 4. Select a network backend (e.g. `import _ "net/backend/lwip/bind"`) and
+	//    register your board's Ethernet/Wi-Fi device.NetDevice (lwIP polling
+	//    starts automatically).
 	//    Example:
-	//      net.RegisterDevice(wifiDev, net.StaticIPv4(...))
-	//      go net.Poll()
+	//      lwip.RegisterNetDevice(wifiDev)
 
 	// Run TLS/HTTPS requests on a goroutine with an 8 KiB stack.
 	done := make(chan struct{})

@@ -14,6 +14,10 @@ func RegisterGoPasses() {
 	C.mlirRegisterGoPasses()
 }
 
+func EnableTargetSectionGC(tm mlir.LLVMTargetMachineRef) {
+	C.mlirGoEnableTargetSectionGC(unsafe.Pointer(tm.C))
+}
+
 func NewAttachDebugInfoToAllocaPass() mlir.Pass {
 	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoAttachDebugInfoToAllocaPass().ptr))
 }
