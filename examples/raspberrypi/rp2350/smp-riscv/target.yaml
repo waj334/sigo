@@ -1,0 +1,8 @@
+# Both RP2350 cores as Hazard3 RISC-V in one SMP image. Hazard3 has no FPU,
+# so floating point is software-emulated (ilp32 soft-float).
+cpu: rp2350-riscv
+float: softfp
+opt: z
+output: build/smp-riscv.elf
+flash:
+  programmer: uf2
