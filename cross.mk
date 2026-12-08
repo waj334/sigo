@@ -25,8 +25,28 @@
 ifndef CROSS_MK_INCLUDED
 CROSS_MK_INCLUDED := 1
 
-HOST_GOOS   := $(shell go env GOHOSTOS)
-HOST_GOARCH := $(shell go env GOHOSTARCH)
+HOST_GOOS   := $(shell go env GOHOSTOS 2>/dev/null)
+HOST_GOARCH := $(shell go env GOHOSTARCH 2>/dev/null)
+# Without Go (CI computes cache keys before installing it), map uname's names
+# to Go's.
+ifeq ($(HOST_GOOS),)
+    _HOST_UNAME_S := $(shell uname -s)
+    ifeq ($(_HOST_UNAME_S),Darwin)
+        HOST_GOOS := darwin
+    else ifeq ($(_HOST_UNAME_S),Linux)
+        HOST_GOOS := linux
+    else ifneq ($(filter MINGW% MSYS% CYGWIN%,$(_HOST_UNAME_S)),)
+        HOST_GOOS := windows
+    endif
+endif
+ifeq ($(HOST_GOARCH),)
+    _HOST_UNAME_M := $(shell uname -m)
+    ifneq ($(filter x86_64 amd64,$(_HOST_UNAME_M)),)
+        HOST_GOARCH := amd64
+    else ifneq ($(filter aarch64 arm64,$(_HOST_UNAME_M)),)
+        HOST_GOARCH := arm64
+    endif
+endif
 HOST_TARGET := $(HOST_GOOS)-$(HOST_GOARCH)
 
 TARGET ?= $(HOST_TARGET)
