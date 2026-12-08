@@ -1,5 +1,12 @@
 # Debugging SiGo Firmware (GDB & SEGGER Ozone)
 
+<!-- toc -->
+**Contents**
+
+- [1. One-Command GDB Debugging (`sigoc gdb`)](#1-one-command-gdb-debugging-sigoc-gdb)
+- [2. SEGGER Ozone Goroutine-Aware Debugging (`rtos.js`)](#2-segger-ozone-goroutine-aware-debugging-rtosjs)
+<!-- /toc -->
+
 SiGo generates DWARF debug symbols (`-g` / `debug: true` in `target.yaml`) and ships runtime-aware debugger extensions at the repository root:
 - **`gdb.py`**: GDB pretty-printer for SiGo `string` values (`runtime._string`, which are explicit-length UTF-8 slices rather than NUL-terminated C strings).
 - **`rtos.js`**: SEGGER Ozone RTOS awareness plugin providing per-goroutine call stacks, saved CPU/FPU register contexts, per-goroutine stack high-water usage, and live picolibc heap usage.

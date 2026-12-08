@@ -1,5 +1,21 @@
 # Compiler Directives, Embedded Packages & Standard Library
 
+<!-- toc -->
+**Contents**
+
+- [Compiler Directives (`//sigo:*` and `//go:*`)](#compiler-directives-sigo-and-go)
+  - [Examples](#examples)
+- [Embedded Intrinsics & Low-Level Packages](#embedded-intrinsics--low-level-packages)
+  - [`volatile` — Memory-Mapped I/O (MMIO)](#volatile--memory-mapped-io-mmio)
+  - [`asm` & `asm/register` — Checked Inline Assembly](#asm--asmregister--checked-inline-assembly)
+  - [`nonstandard`](#nonstandard)
+  - [`sync` Extensions](#sync-extensions)
+- [Stack Sizing & Custom Linker Scripts](#stack-sizing--custom-linker-scripts)
+- [Supported Standard Library Packages](#supported-standard-library-packages)
+  - [Native SiGo Implementations (`src/`)](#native-sigo-implementations-src)
+  - [Host Go Standard Library Packages Staged Automatically (`src/index.yaml`)](#host-go-standard-library-packages-staged-automatically-srcindexyaml)
+<!-- /toc -->
+
 SiGo compiles Go 1.24+ syntax (including generics, closures, goroutines, channels, `defer`/`panic`/`recover`, range-over-func iterators, and CGo) to bare-metal machine code via MLIR (`GoIR`) and LLVM.
 
 ---

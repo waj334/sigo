@@ -1,5 +1,23 @@
 # Device Programming (`sigoc flash`)
 
+<!-- toc -->
+**Contents**
+
+- [Quick Start](#quick-start)
+  - [Build and Flash a Package](#build-and-flash-a-package)
+  - [Flash a Prebuilt Image](#flash-a-prebuilt-image)
+- [How Target Metadata Is Resolved](#how-target-metadata-is-resolved)
+- [Project Configuration (`target.yaml` or Custom YAML)](#project-configuration-targetyaml-or-custom-yaml)
+- [Supported Programmer Backends](#supported-programmer-backends)
+  - [Backend Examples](#backend-examples)
+- [External Flash, QSPI & Multi-Bank Images](#external-flash-qspi--multi-bank-images)
+  - [Zero-Install CMSIS `.FLM` Loaders](#zero-install-cmsis-flm-loaders)
+  - [Disjoint Segment Extraction & Safety Checks](#disjoint-segment-extraction--safety-checks)
+  - [Fast Code-Only Iteration (`--skip-region`)](#fast-code-only-iteration---skip-region)
+- [Defining Programmer Metadata in TableGen (`platform.td`)](#defining-programmer-metadata-in-tablegen-platformtd)
+- [CLI Reference](#cli-reference)
+<!-- /toc -->
+
 `sigoc flash` programs target hardware (or runs emulated targets in QEMU) either by building a Go package from source and immediately flashing it, or by flashing a prebuilt `.elf`, `.bin`, `.hex`, or `.uf2` image directly.
 
 ---
