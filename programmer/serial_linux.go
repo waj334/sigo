@@ -5,12 +5,12 @@ package programmer
 import (
 	"os"
 	"path/filepath"
+	"pkg.si-go.dev/sigo/programmer/elfimg"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
 	"unsafe"
-	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
 
 func listCandidateBossacPorts() []string {

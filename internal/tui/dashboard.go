@@ -133,14 +133,14 @@ type dashboardModel struct {
 	lastErr    error
 
 	// Memory report tab
-	sizeReport  *elfimg.SizeReport
-	secOffset   int
-	sortByAddr  bool
+	sizeReport *elfimg.SizeReport
+	secOffset  int
+	sortByAddr bool
 
 	// Toolchain tab
-	doctor      []DoctorItem
-	envVars     []EnvItem
-	toolScroll  int
+	doctor     []DoctorItem
+	envVars    []EnvItem
+	toolScroll int
 
 	// Text input for search/probe/output editing
 	mode  inputMode

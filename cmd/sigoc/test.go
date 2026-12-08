@@ -797,11 +797,11 @@ func runTestCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	activeTags := map[string]bool{
-		"baremetal":                             true,
-		cpu:                                     true,
-		strings.ReplaceAll(cpu, "-", "_"):       true,
-		"linux":                                 true,
-		"arm":                                   true,
+		"baremetal":                       true,
+		cpu:                               true,
+		strings.ReplaceAll(cpu, "-", "_"): true,
+		"linux":                           true,
+		"arm":                             true,
 	}
 	if matchedTarget != nil && matchedTarget.NumCores > 1 {
 		activeTags["smp"] = true

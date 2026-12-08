@@ -253,19 +253,19 @@ func (c *TargetConfigFile) ExpandCores(coreFilter string) ([]*TargetConfigFile, 
 }
 
 type FlashYAMLConfig struct {
-	Image      string             `yaml:"image,omitempty"`
-	Programmer string             `yaml:"programmer,omitempty"`
-	Probe      string             `yaml:"probe,omitempty"`
-	Device     string             `yaml:"device,omitempty"`
-	Interface  string             `yaml:"interface,omitempty"`
-	Speed      int                `yaml:"speed,omitempty"`
-	Address    *uint64            `yaml:"address,omitempty"`
-	Erase      string             `yaml:"erase,omitempty"`
+	Image           string             `yaml:"image,omitempty"`
+	Programmer      string             `yaml:"programmer,omitempty"`
+	Probe           string             `yaml:"probe,omitempty"`
+	Device          string             `yaml:"device,omitempty"`
+	Interface       string             `yaml:"interface,omitempty"`
+	Speed           int                `yaml:"speed,omitempty"`
+	Address         *uint64            `yaml:"address,omitempty"`
+	Erase           string             `yaml:"erase,omitempty"`
 	Verify          *bool              `yaml:"verify,omitempty"`
 	Reset           *bool              `yaml:"reset,omitempty"`
 	WriteBootloader *bool              `yaml:"writeBootloader,omitempty"`
 	SkipRegion      []string           `yaml:"skipRegion,omitempty"`
-	Loaders    []LoaderYAMLConfig `yaml:"loaders,omitempty"`
+	Loaders         []LoaderYAMLConfig `yaml:"loaders,omitempty"`
 
 	JLink   JLinkYAMLConfig   `yaml:"jlink,omitempty"`
 	ProbeRs ProbeRsYAMLConfig `yaml:"probeRs,omitempty"`

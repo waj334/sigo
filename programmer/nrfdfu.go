@@ -113,12 +113,12 @@ func nrfDFUCRC16(data []byte, crc uint16) uint16 {
 func buildNRFDFUInitPacket(appFirmware []byte) []byte {
 	crc := nrfDFUCRC16(appFirmware, 0xFFFF)
 	pkt := make([]byte, 14)
-	binary.LittleEndian.PutUint16(pkt[0:2], 0xFFFF)       // device_type
-	binary.LittleEndian.PutUint16(pkt[2:4], 0xFFFF)       // device_revision
-	binary.LittleEndian.PutUint32(pkt[4:8], 0xFFFFFFFF)   // app_version
-	binary.LittleEndian.PutUint16(pkt[8:10], 1)           // softdevice_req len
-	binary.LittleEndian.PutUint16(pkt[10:12], 0xFFFE)     // any / none softdevice
-	binary.LittleEndian.PutUint16(pkt[12:14], crc)        // firmware CRC-16
+	binary.LittleEndian.PutUint16(pkt[0:2], 0xFFFF)     // device_type
+	binary.LittleEndian.PutUint16(pkt[2:4], 0xFFFF)     // device_revision
+	binary.LittleEndian.PutUint32(pkt[4:8], 0xFFFFFFFF) // app_version
+	binary.LittleEndian.PutUint16(pkt[8:10], 1)         // softdevice_req len
+	binary.LittleEndian.PutUint16(pkt[10:12], 0xFFFE)   // any / none softdevice
+	binary.LittleEndian.PutUint16(pkt[12:14], crc)      // firmware CRC-16
 	return pkt
 }
 
@@ -309,7 +309,7 @@ func executeNRFSerialDFU(ctx context.Context, req *Request) error {
 	}
 
 	pages := len(appBytes)/nrfDFUFlashPageSize + 1
-	eraseWait := time.Duration(pages)*90*time.Millisecond
+	eraseWait := time.Duration(pages) * 90 * time.Millisecond
 	if eraseWait < 500*time.Millisecond {
 		eraseWait = 500 * time.Millisecond
 	}
