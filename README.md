@@ -106,7 +106,6 @@ make clean-toolchain        # remove the symlinks and build/toolchain/
 - **[Device Programming (`docs/flashing.md`)](docs/flashing.md)** — `sigoc flash`, `target.yaml`, CMSIS `.FLM` external QSPI loaders, and programmer backends
 - **[Language, Directives & Packages (`docs/language-and-directives.md`)](docs/language-and-directives.md)** — `//sigo:*` pragmas, inline `asm`, `volatile`, stack sizing, and supported standard library
 - **[Debugging Guide (`docs/debugging.md`)](docs/debugging.md)** — `sigoc gdb`, `gdb.py`, and SEGGER Ozone goroutine-aware debugging (`rtos.js`)
-- **[Language Feature Progress (`docs/progress.md`)](docs/progress.md)** — Supported Go language specification checklist
 
 ## Toolchain selection
 
