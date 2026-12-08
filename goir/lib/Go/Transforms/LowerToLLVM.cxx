@@ -1612,7 +1612,6 @@ struct ChanSelectOpLowering : ConvertOpToLLVMPattern<ChanSelectOp>
       "channelSelect",
       this->getTypeConverter(),
       { chanArr, sendArr, readyArr, waiterArr, arrSize, hasDefault })[0];
-    rewriter.eraseOp(op);
 
     // Create a compare block for each case.
     SmallVector<mlir::Block*> caseCmpBlocks;
@@ -1674,6 +1673,8 @@ struct ChanSelectOpLowering : ConvertOpToLLVMPattern<ChanSelectOp>
       mlir::LLVM::CondBrOp::create(rewriter, loc, condition, dest, successor);
     }
 
+    // Erase last: the code above still reads the op's successors and block.
+    rewriter.eraseOp(op);
     return success();
   }
 };
@@ -3471,7 +3472,6 @@ struct StringRangeOpLowering : public ConvertOpToLLVMPattern<StringRangeOp>
     // Replace the range op with the respective runtime call.
     auto results =
       createRuntimeCall(rewriter, loc, "stringRange", this->getTypeConverter(), { itAddr });
-    rewriter.eraseOp(op);
 
     // Conditionally branch to the body block if the range iteration was successful. Otherwise,
     // branch to the exit block.
@@ -3484,6 +3484,8 @@ struct StringRangeOpLowering : public ConvertOpToLLVMPattern<StringRangeOp>
       op.getExitBlock(),
       SmallVector<mlir::Value>{});
 
+    // Erase last: the branch above reads the op's successors.
+    rewriter.eraseOp(op);
     return success();
   }
 };

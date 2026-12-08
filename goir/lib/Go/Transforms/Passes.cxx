@@ -272,7 +272,10 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
     //target.addIllegalOp<mlir::UnrealizedConversionCastOp>();
 
     // Add the required patterns already in MLIR
-    populateFuncToLLVMConversionPatterns(typeConverter, patterns);
+    // Without a symbol table collection, func.call lowering finds each callee
+    // with a linear scan of the module.
+    SymbolTableCollection symbolTables;
+    populateFuncToLLVMConversionPatterns(typeConverter, patterns, &symbolTables);
     cf::populateControlFlowToLLVMConversionPatterns(typeConverter, patterns);
     populateComplexToLLVMConversionPatterns(typeConverter, patterns);
     arith::populateArithToLLVMConversionPatterns(typeConverter, patterns);
@@ -282,8 +285,11 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
 
     populateGoToLLVMConversionPatterns(typeConverter, patterns);
 
-    // Completely lower
-    if (failed(applyFullConversion(module, target, std::move(patterns))))
+    // Completely lower. One-shot conversion skips the bookkeeping rollback needs,
+    // so no pattern may modify IR and then fail to match.
+    ConversionConfig config;
+    config.allowPatternRollback = false;
+    if (failed(applyFullConversion(module, target, std::move(patterns), config)))
     {
       signalPassFailure();
       return;
