@@ -387,6 +387,13 @@ func startLangWorker(exe string, stage langtest.Stage, testDir string) (*langWor
 		langWorkerStageEnv+"="+string(stage),
 		langWorkerDirEnv+"="+testDir,
 	)
+	if os.Getenv("MALLOC_ARENA_MAX") == "" {
+		// cgo calls run on whichever OS thread Go picks, and glibc gives each
+		// thread its own malloc arena. MLIR memory freed after a test stays
+		// cached in those arenas, so a long-lived worker grows by megabytes
+		// per test. Two arenas keep it flat (no effect outside glibc).
+		cmd.Env = append(cmd.Env, "MALLOC_ARENA_MAX=2")
+	}
 	cmd.ExtraFiles = []*os.File{pw}
 	out := &tailBuffer{headMax: 4096, max: 8192}
 	cmd.Stdout = out
@@ -998,7 +1005,11 @@ func runLangCase(env *stdlibEnv, tc langtest.TestCase, stage langtest.Stage, pro
 	mlirCtx.EnableMultithreading(false)
 	defer mlirCtx.Destroy()
 
+	// The context owns types and attributes but not operations: the module
+	// and all its IR must be destroyed separately, before the context (defers
+	// run in reverse order).
 	module := env.NewMLIRModule(mlirCtx)
+	defer module.Destroy()
 	builder := NewBuilder(Config{
 		NumWorkers:        1,
 		Fset:              env.fset,
