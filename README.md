@@ -161,12 +161,13 @@ SiGo can cross-compile release archives (`sigoc`, `tbdef-gen`, `tablegen-csp`, a
   make SIGO_VERSION=v0.1.0 release-windows-arm64
   make SIGO_VERSION=v0.1.0 release-windows          # builds both (.zip)
   ```
-- **macOS (`darwin-arm64`, `darwin-amd64`)**: Automatically downloads `MacOSX15.4.sdk.tar.xz` into `build/toolchains/` on first use and wraps host Clang + `ld64.lld` (override with `MACOS_SDK=/path/to/MacOSX.sdk`, `MACOS_SDK_ARCHIVE=...`, `MACOS_SDK_VERSION=...`, or `MACOS_SDK_URL=...`):
+- **macOS (`darwin-arm64`, `darwin-amd64`)**: Wraps host Clang + `ld64.lld` around an Apple `MacOSX.sdk` that **you supply**. Nothing is downloaded. Pass `MACOS_SDK=/path/to/MacOSX.sdk`, `MACOS_SDK_ARCHIVE=/path/to/MacOSX15.sdk.tar.xz`, or `MACOS_SDK_URL=...` (a copy you host), or place `MacOSX*.sdk` / `MacOSX*.sdk.tar.xz` in `build/toolchains/`:
   ```sh
-  make SIGO_VERSION=v0.1.0 release-darwin-arm64
-  make SIGO_VERSION=v0.1.0 release-darwin-amd64
-  make SIGO_VERSION=v0.1.0 release-darwin           # builds both (.tar.gz)
+  make SIGO_VERSION=v0.1.0 MACOS_SDK=/path/to/MacOSX.sdk release-darwin-arm64
+  make SIGO_VERSION=v0.1.0 MACOS_SDK=/path/to/MacOSX.sdk release-darwin-amd64
+  make SIGO_VERSION=v0.1.0 MACOS_SDK=/path/to/MacOSX.sdk release-darwin    # builds both (.tar.gz)
   ```
+  Apple's Xcode and SDKs Agreement permits using the SDK only on Apple-branded computers and forbids redistributing it, so check that your use is licensed before cross-building on another OS. On a Mac, `make release` builds natively and needs no SDK setup; the official macOS releases are built that way on GitHub's macOS runners.
 
 Cross-build artifacts are isolated per target under `build/cross/<target>/` and `./bin/<target>/`, leaving your native host build untouched.
 

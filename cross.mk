@@ -12,9 +12,14 @@
 # Toolchains are provisioned on demand under $(TOOLCHAIN_DIR) (build/toolchains):
 #   - Windows: downloads prebuilt llvm-mingw (UCRT + libc++) automatically
 #              unless WINDOWS_TOOLCHAIN_DIR points to an existing install.
-#   - macOS:   uses MACOS_SDK (directory), MACOS_SDK_ARCHIVE (local tarball/zip),
-#              MACOS_SDK_URL (remote tarball/zip), or any MacOSX*.sdk* placed in
-#              $(TOOLCHAIN_DIR), and generates Clang + ld64.lld wrapper scripts.
+#   - macOS:   needs an Apple MacOSX.sdk that YOU supply: MACOS_SDK (directory),
+#              MACOS_SDK_ARCHIVE (local tarball/zip), MACOS_SDK_URL (a
+#              tarball/zip you host), or any MacOSX*.sdk* placed in
+#              $(TOOLCHAIN_DIR). Nothing is downloaded by default. Apple's
+#              Xcode and SDKs Agreement limits the SDK to Apple-branded
+#              computers and forbids redistributing it, so make sure your use
+#              is licensed (official releases build natively on macOS
+#              instead). Generates Clang + ld64.lld wrapper scripts.
 # ============================================================================
 
 ifndef CROSS_MK_INCLUDED
@@ -101,10 +106,9 @@ WINDOWS_TOOLCHAIN_DIR ?= $(TOOLCHAIN_DIR)/$(LLVM_MINGW_DIST)
 _WINDOWS_TC_STAMP  := $(WINDOWS_TOOLCHAIN_DIR)/bin/x86_64-w64-mingw32-clang
 
 MACOS_MIN_VERSION  ?= 13.0
-MACOS_SDK_VERSION  ?= 15.4
 MACOS_SDK          ?=
 MACOS_SDK_ARCHIVE  ?=
-MACOS_SDK_URL      ?= https://github.com/joseluisq/macosx-sdks/releases/download/$(MACOS_SDK_VERSION)/MacOSX$(MACOS_SDK_VERSION).sdk.tar.xz
+MACOS_SDK_URL      ?=
 MACOS_SDK_ROOT     ?= $(TOOLCHAIN_DIR)/macos-sdk
 _MACOS_SDK_STAMP   := $(MACOS_SDK_ROOT)/.sdk-path
 _DARWIN_WRAP_DIR   := $(TOOLCHAIN_DIR)/wrappers
@@ -355,11 +359,14 @@ $(_MACOS_SDK_STAMP):
 	fi; \
 	if [ -z "$$sdk_dir" ] || [ ! -d "$$sdk_dir/usr/include" ]; then \
 		echo "ERROR: No Apple MacOSX.sdk found for Darwin Clang cross-compilation." >&2; \
-		echo "Provide an SDK via one of:" >&2; \
+		echo "SiGo does not download one: Apple's Xcode and SDKs Agreement limits the" >&2; \
+		echo "SDK to Apple-branded computers and forbids redistributing it. Supply your" >&2; \
+		echo "own (e.g. from Xcode: xcrun --sdk macosx --show-sdk-path) via one of:" >&2; \
 		echo "  1. make MACOS_SDK=/path/to/MacOSX.sdk release-darwin" >&2; \
 		echo "  2. make MACOS_SDK_ARCHIVE=/path/to/MacOSX15.sdk.tar.xz release-darwin" >&2; \
 		echo "  3. make MACOS_SDK_URL=https://.../MacOSX15.sdk.tar.xz release-darwin" >&2; \
 		echo "  4. Place MacOSX*.sdk or MacOSX*.sdk.tar.xz in $(TOOLCHAIN_DIR)/" >&2; \
+		echo "On a Mac, building natively (make release) needs no SDK setup." >&2; \
 		exit 1; \
 	fi; \
 	printf '%s\n' "$$sdk_dir" > "$@"; \
