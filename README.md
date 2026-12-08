@@ -205,9 +205,9 @@ reconfigure             Force re-configure (useful after toolchain changes)
 
 ### Device Drivers, Chip Support, and Board Support
 
-- **[https://github.com/waj334/chip](https://github.com/waj334/chip)**: This repository contains the chip definition files and low-level hardware abstractions used by SiGo.
-- **[https://github.com/waj334/board](https://github.com/waj334/board)**: Board support packages (`pkg.si-go.dev/board`) that map each board's silkscreen pin labels, on-board LEDs and buttons, default UART/SPI/I2C buses, and integrated radios onto the `chip` HAL and `drivers`. Boards from Adafruit, Arduino, Espressif, Pimoroni, Raspberry Pi, Seeed, and Waveshare are covered.
-- **[https://github.com/waj334/drivers](https://github.com/waj334/drivers)**: A collection of device drivers written in Go for various peripherals, designed to work with the SiGo compiler and the `chip` repository.
+- **[https://github.com/waj334/chip](https://github.com/waj334/chip)** (`pkg.si-go.dev/chip`): This repository contains the chip definition files and low-level hardware abstractions used by SiGo.
+- **[https://github.com/waj334/board](https://github.com/waj334/board)** (`pkg.si-go.dev/board`): Board support packages that map each board's silkscreen pin labels, on-board LEDs and buttons, default UART/SPI/I2C buses, and integrated radios onto the `chip` HAL and `drivers`. Boards from Adafruit, Arduino, Espressif, Pimoroni, Raspberry Pi, Seeed, and Waveshare are covered.
+- **[https://github.com/waj334/drivers](https://github.com/waj334/drivers)** (`pkg.si-go.dev/drivers`): A collection of device drivers written in Go for various peripherals, designed to work with the SiGo compiler and the `chip` repository.
 
 ### Example Firmware
 
