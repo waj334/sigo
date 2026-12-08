@@ -6,114 +6,79 @@
 #include <mlir/CAPI/IR.h>
 #include <mlir/CAPI/Support.h>
 
+#include <llvm/Support/ErrorHandling.h>
+
 MlirAttribute mlirGoCreateCmpFPredicate(MlirContext context, mlirGoCmpFPredicate predicate) {
-    ::mlir::go::CmpFPredicate _predicate;
     switch (predicate) {
         case mlirGoCmpFPredicate_eq:
-            _predicate = ::mlir::go::CmpFPredicate::eq;
-            break;
+            return wrap(::mlir::go::CmpFPredicateAttr::get(unwrap(context), ::mlir::go::CmpFPredicate::eq));
         case mlirGoCmpFPredicate_gt:
-            _predicate = ::mlir::go::CmpFPredicate::gt;
-            break;
+            return wrap(::mlir::go::CmpFPredicateAttr::get(unwrap(context), ::mlir::go::CmpFPredicate::gt));
         case mlirGoCmpFPredicate_ge:
-            _predicate = ::mlir::go::CmpFPredicate::ge;
-            break;
+            return wrap(::mlir::go::CmpFPredicateAttr::get(unwrap(context), ::mlir::go::CmpFPredicate::ge));
         case mlirGoCmpFPredicate_lt:
-            _predicate = ::mlir::go::CmpFPredicate::lt;
-            break;
+            return wrap(::mlir::go::CmpFPredicateAttr::get(unwrap(context), ::mlir::go::CmpFPredicate::lt));
         case mlirGoCmpFPredicate_le:
-            _predicate = ::mlir::go::CmpFPredicate::le;
-            break;
+            return wrap(::mlir::go::CmpFPredicateAttr::get(unwrap(context), ::mlir::go::CmpFPredicate::le));
         case mlirGoCmpFPredicate_ne:
-            _predicate = ::mlir::go::CmpFPredicate::ne;
-            break;
-        default:
-            assert(false&&"unreachable");
+            return wrap(::mlir::go::CmpFPredicateAttr::get(unwrap(context), ::mlir::go::CmpFPredicate::ne));
     }
-    return wrap(::mlir::go::CmpFPredicateAttr::get(unwrap(context), _predicate));
+    llvm_unreachable("unknown CmpFPredicate value");
 }
 
 MlirAttribute mlirGoCreateCmpIPredicate(MlirContext context, mlirGoCmpIPredicate predicate) {
-    ::mlir::go::CmpIPredicate _predicate;
     switch (predicate) {
         case mlirGoCmpIPredicate_eq:
-            _predicate = ::mlir::go::CmpIPredicate::eq;
-            break;
+            return wrap(::mlir::go::CmpIPredicateAttr::get(unwrap(context), ::mlir::go::CmpIPredicate::eq));
         case mlirGoCmpIPredicate_ne:
-            _predicate = ::mlir::go::CmpIPredicate::ne;
-            break;
+            return wrap(::mlir::go::CmpIPredicateAttr::get(unwrap(context), ::mlir::go::CmpIPredicate::ne));
         case mlirGoCmpIPredicate_slt:
-            _predicate = ::mlir::go::CmpIPredicate::slt;
-            break;
+            return wrap(::mlir::go::CmpIPredicateAttr::get(unwrap(context), ::mlir::go::CmpIPredicate::slt));
         case mlirGoCmpIPredicate_sle:
-            _predicate = ::mlir::go::CmpIPredicate::sle;
-            break;
+            return wrap(::mlir::go::CmpIPredicateAttr::get(unwrap(context), ::mlir::go::CmpIPredicate::sle));
         case mlirGoCmpIPredicate_sgt:
-            _predicate = ::mlir::go::CmpIPredicate::sgt;
-            break;
+            return wrap(::mlir::go::CmpIPredicateAttr::get(unwrap(context), ::mlir::go::CmpIPredicate::sgt));
         case mlirGoCmpIPredicate_sge:
-            _predicate = ::mlir::go::CmpIPredicate::sge;
-            break;
+            return wrap(::mlir::go::CmpIPredicateAttr::get(unwrap(context), ::mlir::go::CmpIPredicate::sge));
         case mlirGoCmpIPredicate_ult:
-            _predicate = ::mlir::go::CmpIPredicate::ult;
-            break;
+            return wrap(::mlir::go::CmpIPredicateAttr::get(unwrap(context), ::mlir::go::CmpIPredicate::ult));
         case mlirGoCmpIPredicate_ule:
-            _predicate = ::mlir::go::CmpIPredicate::ule;
-            break;
+            return wrap(::mlir::go::CmpIPredicateAttr::get(unwrap(context), ::mlir::go::CmpIPredicate::ule));
         case mlirGoCmpIPredicate_ugt:
-            _predicate = ::mlir::go::CmpIPredicate::ugt;
-            break;
+            return wrap(::mlir::go::CmpIPredicateAttr::get(unwrap(context), ::mlir::go::CmpIPredicate::ugt));
         case mlirGoCmpIPredicate_uge:
-            _predicate = ::mlir::go::CmpIPredicate::uge;
-            break;
-        default:
-            assert(false&&"unreachable");
+            return wrap(::mlir::go::CmpIPredicateAttr::get(unwrap(context), ::mlir::go::CmpIPredicate::uge));
     }
-    return wrap(::mlir::go::CmpIPredicateAttr::get(unwrap(context), _predicate));
+    llvm_unreachable("unknown CmpIPredicate value");
 }
 
 MlirAttribute mlirGoCreateCmpPredicate(MlirContext context, enum mlirGoCmpPredicate predicate)
 {
-  ::mlir::go::CmpPredicate _predicate;
   switch (predicate) {
     case mlirGoCmpPredicate_eq:
-      _predicate = ::mlir::go::CmpPredicate::eq;
-      break;
+      return wrap(::mlir::go::CmpPredicateAttr::get(unwrap(context), ::mlir::go::CmpPredicate::eq));
     case mlirGoCmpPredicate_ne:
-      _predicate = ::mlir::go::CmpPredicate::ne;
-      break;
+      return wrap(::mlir::go::CmpPredicateAttr::get(unwrap(context), ::mlir::go::CmpPredicate::ne));
     case mlirGoCmpPredicate_lt:
-      _predicate = ::mlir::go::CmpPredicate::lt;
-      break;
+      return wrap(::mlir::go::CmpPredicateAttr::get(unwrap(context), ::mlir::go::CmpPredicate::lt));
     case mlirGoCmpPredicate_le:
-      _predicate = ::mlir::go::CmpPredicate::le;
-      break;
+      return wrap(::mlir::go::CmpPredicateAttr::get(unwrap(context), ::mlir::go::CmpPredicate::le));
     case mlirGoCmpPredicate_gt:
-      _predicate = ::mlir::go::CmpPredicate::gt;
-      break;
+      return wrap(::mlir::go::CmpPredicateAttr::get(unwrap(context), ::mlir::go::CmpPredicate::gt));
     case mlirGoCmpPredicate_ge:
-      _predicate = ::mlir::go::CmpPredicate::ge;
-      break;
-    default:
-      assert(false&&"unreachable");
+      return wrap(::mlir::go::CmpPredicateAttr::get(unwrap(context), ::mlir::go::CmpPredicate::ge));
   }
-  return wrap(::mlir::go::CmpPredicateAttr::get(unwrap(context), _predicate));
+  llvm_unreachable("unknown CmpPredicate value");
 }
 
 MlirAttribute mlirGoCreateChanDirection(MlirContext context, mlirGoChanDirection direction) {
-    ::mlir::go::ChanDirection _direction;
     switch (direction) {
         case mlirGoChanDirection_SendRecv:
-            _direction = ::mlir::go::ChanDirection::SendRecv;
-            break;
+            return wrap(::mlir::go::ChanDirectionAttr::get(unwrap(context), ::mlir::go::ChanDirection::SendRecv));
         case mlirGoChanDirection_SendOnly:
-            _direction = ::mlir::go::ChanDirection::SendOnly;
-            break;
+            return wrap(::mlir::go::ChanDirectionAttr::get(unwrap(context), ::mlir::go::ChanDirection::SendOnly));
         case mlirGoChanDirection_RecvOnly:
-            _direction = ::mlir::go::ChanDirection::RecvOnly;
-            break;
-        default:
-            assert(false&&"unreachable");
+            return wrap(::mlir::go::ChanDirectionAttr::get(unwrap(context), ::mlir::go::ChanDirection::RecvOnly));
     }
-    return wrap(::mlir::go::ChanDirectionAttr::get(unwrap(context), _direction));
+    llvm_unreachable("unknown ChanDirection value");
 }

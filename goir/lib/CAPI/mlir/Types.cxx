@@ -9,6 +9,9 @@
 #include "Go/IR/GoTypes.h"
 #include "Go/Util.h"
 
+#include <llvm/ADT/STLExtras.h>
+#include <llvm/Support/ErrorHandling.h>
+
 MlirType mlirGoCreateUntypedType(MlirContext context, enum mlirGoBasicType basicType)
 {
   auto _context = unwrap(context);
@@ -59,9 +62,8 @@ enum mlirGoBasicType mlirGoUntypedTypeGetHBasicKind(MlirType type)
       return mlirGoBasicType::mlirGoBasicTypeRune;
     case mlir::go::UntypedBasicKind::String:
       return mlirGoBasicType::mlirGoBasicTypeString;
-    default:
-      assert(false && "unreachable");
   }
+  llvm_unreachable("unknown untyped basic kind");
 }
 
 MlirType mlirGoCreateNamedType(MlirType underlying, MlirStringRef name, MlirAttribute methods)
@@ -70,10 +72,7 @@ MlirType mlirGoCreateNamedType(MlirType underlying, MlirStringRef name, MlirAttr
   const auto ctx = _underlying.getContext();
   const auto _name = mlir::StringAttr::get(ctx, unwrap(name));
   const auto _methods = mlir::cast<mlir::ArrayAttr>(unwrap(methods));
-  for (const auto& attr : _methods)
-  {
-    assert(mlir::isa<mlir::FlatSymbolRefAttr>(attr));
-  }
+  assert(llvm::all_of(_methods, llvm::IsaPred<mlir::FlatSymbolRefAttr>));
   return wrap(mlir::go::NamedType::get(ctx, _underlying, _name, _methods));
 }
 
@@ -109,7 +108,7 @@ MlirType mlirGoCreateArrayType(MlirType elementType, int length)
 
 MlirType mlirGoCreateChanType(MlirType elementType, enum mlirGoChanDirection direction)
 {
-  ::mlir::go::ChanDirection dir;
+  ::mlir::go::ChanDirection dir = {};
   auto _elementType = unwrap(elementType);
   switch (direction)
   {
@@ -122,8 +121,6 @@ MlirType mlirGoCreateChanType(MlirType elementType, enum mlirGoChanDirection dir
     case mlirGoChanDirection_RecvOnly:
       dir = ::mlir::go::ChanDirection::RecvOnly;
       break;
-    default:
-      assert(false && "unreachable");
   }
   return wrap(mlir::go::ChanType::get(_elementType.getContext(), _elementType, dir));
 }
@@ -144,10 +141,8 @@ MlirType mlirGoCreateInterfaceType(
   (void)unwrapList(nMethods, methods, _methods);
 
   // Assert that all methods are functions
-  for (const auto& method : _methods)
-  {
-    assert(mlir::isa<mlir::go::FunctionType>(method) && "type must be a function");
-  }
+  assert(
+    llvm::all_of(_methods, llvm::IsaPred<mlir::go::FunctionType>) && "type must be a function");
 
   // Assert that all methods have a corresponding name
   assert(_methodNames.size() == _methods.size());
@@ -189,10 +184,8 @@ void mlirGoSetNamedInterfaceMethods(
   (void)unwrapList(nMethods, methods, _methods);
 
   // Assert that all methods are functions
-  for (const auto& method : _methods)
-  {
-    assert(mlir::isa<mlir::go::FunctionType>(method) && "type must be a Go function");
-  }
+  assert(
+    llvm::all_of(_methods, llvm::IsaPred<mlir::go::FunctionType>) && "type must be a Go function");
 
   // Assert that all methods have a corresponding name
   assert(_methodNames.size() == _methods.size());
@@ -204,7 +197,8 @@ void mlirGoSetNamedInterfaceMethods(
     _methodsMap[_methodNames[i].str()] = mlir::cast<mlir::go::FunctionType>(_methods[i]);
   }
 
-  _interface.setMethods(_methodsMap);
+  [[maybe_unused]] const auto result = _interface.setMethods(_methodsMap);
+  assert(succeeded(result));
 }
 
 MlirType mlirGoCreateMapType(MlirType keyType, MlirType valueType)
@@ -250,7 +244,7 @@ MlirType mlirGoCreateDeferredPointerType(MlirContext context, MlirStringRef id)
 void mlirGoSetPointerElementType(MlirType pointerType, MlirType elementType)
 {
   auto ptr = mlir::cast<mlir::go::PointerType>(unwrap(pointerType));
-  const auto result = ptr.setElementType(unwrap(elementType));
+  [[maybe_unused]] const auto result = ptr.setElementType(unwrap(elementType));
   assert(succeeded(result));
 }
 

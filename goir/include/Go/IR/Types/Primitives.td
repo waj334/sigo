@@ -46,6 +46,9 @@ def UntypedType : GoDialect_Type<"Untyped", "untyped"> {
             case mlir::go::UntypedBasicKind::String:
                 result = mlir::go::StringType::get(context);
                 break;
+            case mlir::go::UntypedBasicKind::Nil:
+                // Untyped nil has no default type.
+                break;
             }
             return result;
         }

@@ -239,7 +239,7 @@ mlir::LLVM::GlobalOp createSignatureDataGlobal(
       {
         SmallVector<Value> inputTypeDataValues;
         inputTypeDataValues.reserve(numInputs);
-        for (auto i = 0; i < type.getNumInputs(); i++)
+        for (size_t i = 0; i < type.getNumInputs(); i++)
         {
           // Create the type info for the input type.
           auto inputTypeInfoGlobalOp =
@@ -305,7 +305,6 @@ mlir::LLVM::GlobalOp createTypeInfo(
   mlir::OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToStart(module.getBody());
   const auto i8Type = builder.getI8Type();
-  const auto i16Type = builder.getI16Type();
   const auto ptrType = mlir::LLVM::LLVMPointerType::get(builder.getContext());
   const auto infoType = converter.convertType(converter.lookupRuntimeType("type"));
   const auto uintptrType = builder.getIntegerType(converter.getPointerBitwidth());
@@ -424,9 +423,11 @@ mlir::LLVM::GlobalOp createTypeInfo(
               // Create data for each interface method.
               SmallVector<mlir::LLVM::GlobalOp> interfaceMethodDataGlobalOps;
               interfaceMethodDataGlobalOps.reserve(methods.size());
-              for (auto [name, _func] : methods)
+              for (const auto& method : methods)
               {
-                const auto func = mlir::cast<FunctionType>(_func);
+                // Named, not a structured binding: the lambda below captures it.
+                const std::string& name = method.first;
+                const auto func = mlir::cast<FunctionType>(method.second);
                 const auto id = computeMethodHash(name, func.getInputs(), func.getResults());
                 const auto interfaceMethodSymbol =
                   typeInfoSymbol(type, "_interface_method_" + name + "_" + std::to_string(id));

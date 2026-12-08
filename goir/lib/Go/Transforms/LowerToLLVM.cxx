@@ -2914,9 +2914,6 @@ struct MapAddrOpLowering : ConvertOpToLLVMPattern<MapAddrOp>
     ConversionPatternRewriter& rewriter) const override
   {
     const auto loc = op.getLoc();
-    const auto mapType = mlir::go::cast<mlir::go::MapType>(op.getMap().getType());
-    const auto keyType = this->getTypeConverter()->convertType(mapType.getKeyType());
-    const auto elementType = this->getTypeConverter()->convertType(mapType.getValueType());
 
     // Create a runtime call to perform the map lookup and return the address of the respective
     // slot.
@@ -2944,7 +2941,6 @@ struct MapLookupOpLowering : ConvertOpToLLVMPattern<MapLookupOp>
   {
     const auto loc = op.getLoc();
     const auto mapType = mlir::go::cast<mlir::go::MapType>(op.getMap().getType());
-    const auto keyType = this->getTypeConverter()->convertType(mapType.getKeyType());
     const auto elementType = this->getTypeConverter()->convertType(mapType.getValueType());
 
     // Create the runtime call to perform the map lookup.

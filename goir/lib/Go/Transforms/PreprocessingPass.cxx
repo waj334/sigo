@@ -18,7 +18,6 @@ struct PreprocessingPass final
 
   void runOnOperation() override
   {
-    auto context = &this->getContext();
     auto module = getOperation();
 
     mlir::DenseMap<mlir::StringRef, mlir::SmallVector<mlir::go::FuncOp>> definedFunctions;

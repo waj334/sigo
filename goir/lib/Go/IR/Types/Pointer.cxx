@@ -20,7 +20,8 @@ PointerType PointerType::get(MLIRContext* context, std::optional<Type> elementTy
       auto ptrType = getDeferred(context, name);
       if (!ptrType.getElementType())
       {
-        ptrType.setElementType(elementType);
+        [[maybe_unused]] const auto result = ptrType.setElementType(elementType);
+        assert(succeeded(result));
       }
       return ptrType;
     }

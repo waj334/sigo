@@ -41,7 +41,10 @@ include_directories(${PROJECT_BINARY_DIR}/include)
 include_directories(${LLVM_INCLUDE_DIRS})
 include_directories(${MLIR_INCLUDE_DIRS})
 link_directories(${LLVM_BUILD_LIBRARY_DIR})
-add_definitions(${LLVM_DEFINITIONS})
+# LLVM_DEFINITIONS is one space-separated string; split it so each flag is its
+# own definition instead of a single quoted -D.
+separate_arguments(GOIR_LLVM_DEFINITIONS NATIVE_COMMAND "${LLVM_DEFINITIONS}")
+add_definitions(${GOIR_LLVM_DEFINITIONS})
 
 add_subdirectory(include)
 add_subdirectory(lib)

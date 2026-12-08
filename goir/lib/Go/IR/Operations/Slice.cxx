@@ -25,7 +25,7 @@ Value convertToInt(
     if (inputType == uintT || inputType == uintPtrT)
     {
       // Bitcast these values to !go.i.
-      result = rewriter.create<BitcastOp>(loc, preferredT, input);
+      result = BitcastOp::create(rewriter, loc, preferredT, input);
     }
     else
     {
@@ -33,19 +33,19 @@ Value convertToInt(
       const auto indexBitWidth = layout.getTypeSizeInBits(preferredT);
       if (indexT.getWidth() == indexBitWidth)
       {
-        result = rewriter.create<BitcastOp>(loc, preferredT, input);
+        result = BitcastOp::create(rewriter, loc, preferredT, input);
       }
       else if (indexT.getWidth() > indexBitWidth)
       {
-        result = rewriter.create<IntTruncateOp>(loc, preferredT, input);
+        result = IntTruncateOp::create(rewriter, loc, preferredT, input);
       }
       else if (indexT.isSigned())
       {
-        result = rewriter.create<SignedExtendOp>(loc, preferredT, input);
+        result = SignedExtendOp::create(rewriter, loc, preferredT, input);
       }
       else
       {
-        result = rewriter.create<ZeroExtendOp>(loc, preferredT, input);
+        result = ZeroExtendOp::create(rewriter, loc, preferredT, input);
       }
     }
   }

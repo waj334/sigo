@@ -240,19 +240,6 @@ private:
 };
 
 /// -------------------------------------------------------------------------
-/// Runtime helper declaration
-/// -------------------------------------------------------------------------
-
-mlir::go::FuncOp getOrCreateBarrierDecl(const mlir::go::FuncOp op)
-{
-  auto module = op->getParentOfType<mlir::ModuleOp>();
-  constexpr StringRef name = "runtime.gcWriteBarrier";
-  if (const auto fn = module.lookupSymbol<mlir::go::FuncOp>(name))
-    return fn;
-  assert(false && "missing required runtime function");
-}
-
-/// -------------------------------------------------------------------------
 /// Value materialization helpers
 /// -------------------------------------------------------------------------
 ///

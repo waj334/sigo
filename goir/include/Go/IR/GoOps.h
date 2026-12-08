@@ -36,7 +36,7 @@ MlirOperation _createBinOp(
   auto _location = unwrap(location);
 
   mlir::OpBuilder builder(_context);
-  mlir::Operation* op = builder.create<T>(_location, _resultType, _x, _y);
+  mlir::Operation* op = T::create(builder, _location, _resultType, _x, _y);
   return wrap(op);
 }
 
@@ -48,7 +48,7 @@ MlirOperation _createUnOp(MlirContext context, MlirValue x, MlirLocation locatio
   auto _location = unwrap(location);
 
   mlir::OpBuilder builder(_context);
-  mlir::Operation* op = builder.create<T>(_location, _x.getType(), _x);
+  mlir::Operation* op = T::create(builder, _location, _x.getType(), _x);
   return wrap(op);
 }
 

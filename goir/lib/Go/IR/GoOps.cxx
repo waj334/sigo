@@ -22,7 +22,6 @@ ParseResult parseGEPIndices(
 {
   SmallVector<bool> indexFlags;
   SmallVector<int32_t> constantIndices;
-  int32_t index = 0;
   if (parser.parseCommaSeparatedList(
         [&]() -> ParseResult
         {

@@ -10,7 +10,7 @@ StructBuilder::StructBuilder(mlir::OpBuilder& builder, mlir::Location loc, mlir:
   , m_loc(loc)
 {
   // Create a zero value of the struct.
-  m_currentValue = m_builder.create<ZeroOp>(this->m_loc, baseType(this->m_structT));
+  m_currentValue = ZeroOp::create(m_builder, this->m_loc, baseType(this->m_structT));
 }
 
 StructBuilder::StructBuilder(mlir::OpBuilder& builder, mlir::Location loc, mlir::Value value)
@@ -25,7 +25,7 @@ StructBuilder::StructBuilder(mlir::OpBuilder& builder, mlir::Location loc, mlir:
 void StructBuilder::Insert(uint64_t index, mlir::Value value)
 {
   auto T = mlir::go::cast<LLVM::LLVMStructType>(m_structT);
-  m_currentValue = this->m_builder.create<InsertOp>(this->m_loc, T, value, index, m_currentValue);
+  m_currentValue = InsertOp::create(this->m_builder, this->m_loc, T, value, index, m_currentValue);
 }
 
 mlir::Value StructBuilder::Value() const

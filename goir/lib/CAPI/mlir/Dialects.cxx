@@ -170,7 +170,7 @@ MlirOperation mlirCreateUnrealizedConversionCastOp(
   auto _location = unwrap(location);
 
   mlir::OpBuilder builder(_context);
-  mlir::Operation* op = builder.create<mlir::UnrealizedConversionCastOp>(_location, _type, _value);
+  mlir::Operation* op = mlir::UnrealizedConversionCastOp::create(builder, _location, _type, _value);
   return wrap(op);
 }
 
@@ -403,7 +403,7 @@ MlirAttribute mlirGetLLVMLinkageAttr(MlirContext context, MlirStringRef linkage)
   {
     return wrap(mlir::LLVM::LinkageAttr::get(_context, *value));
   }
-  assert(false && "unreachable");
+  llvm_unreachable("unknown LLVM linkage");
 }
 
 void mlirInitModuleTranslation(MlirContext context)
