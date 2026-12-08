@@ -193,6 +193,9 @@ jobs:
     name: Draft GitHub Release
     if: github.ref_type == 'tag'
     needs: build
+    # The release environment holds the job for a reviewer's approval and
+    # only accepts v* tags.
+    environment: release
     runs-on: ubuntu-24.04
     permissions:
       contents: write
