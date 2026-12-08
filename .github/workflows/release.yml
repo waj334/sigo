@@ -1,6 +1,7 @@
 # Build release archives for every host platform and attach them to a draft
 # GitHub Release. Push a v* tag to run it; review and publish the draft by
-# hand. workflow_dispatch builds the archives as artifacts without releasing.
+# hand. workflow_dispatch builds the archives as artifacts without releasing,
+# for the targets checked in the run form.
 #
 # Linux and macOS build natively, macOS on GitHub's macOS runners (Apple
 # hardware with Xcode, as Apple's SDK license requires). Windows is
@@ -15,6 +16,33 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    # One checkbox per target (the run form has no multi-select). Input IDs
+    # are the target names with "_" for "-".
+    inputs:
+      linux_amd64:
+        description: linux-amd64
+        type: boolean
+        default: true
+      linux_arm64:
+        description: linux-arm64
+        type: boolean
+        default: true
+      windows_amd64:
+        description: windows-amd64
+        type: boolean
+        default: true
+      windows_arm64:
+        description: windows-arm64
+        type: boolean
+        default: true
+      darwin_arm64:
+        description: darwin-arm64
+        type: boolean
+        default: true
+      darwin_amd64:
+        description: darwin-amd64
+        type: boolean
+        default: true
 
 concurrency:
   group: release-${{ github.ref }}
@@ -30,24 +58,55 @@ env:
   MACOSX_DEPLOYMENT_TARGET: "13.0"
 
 jobs:
+  # Picks the build matrix entries for the checked targets. A tag push has no
+  # inputs and builds every target.
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - id: plan
+        env:
+          INPUTS: ${{ toJSON(inputs) }}
+        run: |
+          all='[
+            {"target": "linux-amd64",   "runner": "ubuntu-24.04",     "cross": false, "make": "CC=clang CXX=clang++ LD=lld release"},
+            {"target": "linux-arm64",   "runner": "ubuntu-24.04-arm", "cross": false, "make": "CC=clang CXX=clang++ LD=lld release"},
+            {"target": "windows-amd64", "runner": "ubuntu-24.04",     "cross": true,  "make": "release-windows-amd64"},
+            {"target": "windows-arm64", "runner": "ubuntu-24.04",     "cross": true,  "make": "release-windows-arm64"},
+            {"target": "darwin-arm64",  "runner": "macos-15",         "cross": false, "make": "CC=clang CXX=clang++ release"},
+            {"target": "darwin-amd64",  "runner": "macos-15-intel",   "cross": false, "make": "CC=clang CXX=clang++ release"}
+          ]'
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            sel=$(jq -cn --argjson all "$all" --argjson in "$INPUTS" \
+              '$all | map(select($in[.target | gsub("-"; "_")] | tostring == "true"))')
+            if [ "$sel" = '[]' ]; then
+              echo "::error::no targets checked"
+              exit 1
+            fi
+          else
+            sel=$(jq -c . <<<"$all")
+          fi
+          echo "matrix=$sel" >> "$GITHUB_OUTPUT"
+          echo "targets=$(jq -r 'map(.target) | join(",")' <<<"$sel")" >> "$GITHUB_OUTPUT"
+          jq . <<<"$sel"
+
   llvm:
+    needs: plan
     uses: ./.github/workflows/llvm.yml
     with:
       scope: release
+      targets: ${{ needs.plan.outputs.targets }}
 
   build:
     name: ${{ matrix.target }}
-    needs: llvm
+    needs: [plan, llvm]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { target: linux-amd64,   runner: ubuntu-24.04,     cross: false, make: "CC=clang CXX=clang++ LD=lld release" }
-          - { target: linux-arm64,   runner: ubuntu-24.04-arm, cross: false, make: "CC=clang CXX=clang++ LD=lld release" }
-          - { target: windows-amd64, runner: ubuntu-24.04,     cross: true,  make: "release-windows-amd64" }
-          - { target: windows-arm64, runner: ubuntu-24.04,     cross: true,  make: "release-windows-arm64" }
-          - { target: darwin-arm64,  runner: macos-15,         cross: false, make: "CC=clang CXX=clang++ release" }
-          - { target: darwin-amd64,  runner: macos-15-intel,   cross: false, make: "CC=clang CXX=clang++ release" }
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 355
     steps:

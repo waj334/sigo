@@ -19,7 +19,8 @@
 #
 # scope "host" (ci.yml) builds only the x64 Linux host LLVM and sysroots;
 # "release" (release.yml, pushes, the schedule and manual runs) builds
-# everything.
+# everything. With scope "release", targets (comma-separated release targets,
+# empty or "all" for every one) limits the build to what those targets need.
 #
 # Cache scope: a run can restore entries saved on its own branch/tag or on the
 # default branch. Entries a tag run saves are not seen by the next tag, so the
@@ -36,6 +37,10 @@ on:
         description: host or release.
         type: string
         default: host
+      targets:
+        description: Comma-separated release targets (scope release only); empty or all for every one.
+        type: string
+        default: all
   workflow_dispatch:
     inputs:
       scope:
@@ -71,12 +76,66 @@ env:
   MACOSX_DEPLOYMENT_TARGET: "13.0"
 
 jobs:
+  # Works out which caches the scope and targets need, as job matrices.
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    outputs:
+      host: ${{ steps.plan.outputs.host }}
+      cross: ${{ steps.plan.outputs.cross }}
+      toolchain: ${{ steps.plan.outputs.toolchain }}
+    steps:
+      - id: plan
+        env:
+          # Empty on push and schedule runs, which build everything.
+          SCOPE: ${{ inputs.scope }}
+          TARGETS: ${{ inputs.targets }}
+        run: |
+          # Each release target and the runner that builds it. Windows is
+          # cross-built on x64 Linux, which also needs that runner's host LLVM.
+          all='[
+            {"target": "linux-amd64",   "runner": "ubuntu-24.04"},
+            {"target": "linux-arm64",   "runner": "ubuntu-24.04-arm"},
+            {"target": "windows-amd64", "runner": "ubuntu-24.04"},
+            {"target": "windows-arm64", "runner": "ubuntu-24.04"},
+            {"target": "darwin-arm64",  "runner": "macos-15"},
+            {"target": "darwin-amd64",  "runner": "macos-15-intel"}
+          ]'
+          if [ "$SCOPE" = host ]; then
+            host='["ubuntu-24.04"]'
+            cross='[]'
+            toolchain='[]'
+          else
+            want=$(jq -cn --arg t "$TARGETS" '$t | gsub("\\s"; "") | split(",") | map(select(. != ""))')
+            unknown=$(jq -cn --argjson all "$all" --argjson want "$want" \
+              '$want - ($all | map(.target)) - ["all"]')
+            if [ "$unknown" != '[]' ]; then
+              echo "::error::unknown targets $unknown"
+              exit 1
+            fi
+            sel=$(jq -cn --argjson all "$all" --argjson want "$want" \
+              'if ($want | length) == 0 or ($want | index("all")) then $all
+               else $all | map(select(.target as $t | $want | index($t))) end')
+            host=$(jq -c 'map(.runner) | unique' <<<"$sel")
+            cross=$(jq -c 'map(select(.target | startswith("windows-")) | .target)' <<<"$sel")
+            toolchain="$sel"
+          fi
+          {
+            echo "host=$host"
+            echo "cross=$cross"
+            echo "toolchain=$toolchain"
+          } >> "$GITHUB_OUTPUT"
+          echo "host: $host"
+          echo "cross: $cross"
+          echo "toolchain: $toolchain"
+
   host:
     name: Host LLVM/MLIR (${{ matrix.runner }})
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(inputs.scope == 'host' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel"]') }}
+        runner: ${{ fromJSON(needs.plan.outputs.host) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 355
     steps:
@@ -119,12 +178,12 @@ jobs:
   # host LLVM's tablegen tools, so it needs the host entry first.
   cross-llvm:
     name: Cross LLVM/MLIR (${{ matrix.target }})
-    if: inputs.scope != 'host'
-    needs: host
+    if: needs.plan.outputs.cross != '[]'
+    needs: [plan, host]
     strategy:
       fail-fast: false
       matrix:
-        target: [windows-amd64, windows-arm64]
+        target: ${{ fromJSON(needs.plan.outputs.cross) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     steps:
@@ -179,17 +238,12 @@ jobs:
   # LLVM tree (it builds its own native tablegen), so it doesn't wait on host.
   toolchain:
     name: Toolchain (${{ matrix.target }})
-    if: inputs.scope != 'host'
+    if: needs.plan.outputs.toolchain != '[]'
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { target: linux-amd64,   runner: ubuntu-24.04 }
-          - { target: linux-arm64,   runner: ubuntu-24.04-arm }
-          - { target: windows-amd64, runner: ubuntu-24.04 }
-          - { target: windows-arm64, runner: ubuntu-24.04 }
-          - { target: darwin-arm64,  runner: macos-15 }
-          - { target: darwin-amd64,  runner: macos-15-intel }
+        include: ${{ fromJSON(needs.plan.outputs.toolchain) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 355
     steps:
@@ -234,10 +288,11 @@ jobs:
   # release jobs run on x64 Linux and share the x64 Linux entry.
   sysroots:
     name: Sysroots (${{ matrix.runner }})
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(inputs.scope == 'host' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel"]') }}
+        runner: ${{ fromJSON(needs.plan.outputs.host) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
