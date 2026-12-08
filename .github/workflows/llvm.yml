@@ -101,12 +101,10 @@ jobs:
         if: steps.lookup.outputs.cache-hit != 'true'
         run: git submodule update --init --depth 1 thirdparty/llvm-project
 
-      # Linux links with lld; macOS uses Xcode's clang and linker.
+      # make-args is the configuration the key was computed from.
       - name: Build and install LLVM/MLIR
         if: steps.lookup.outputs.cache-hit != 'true'
-        env:
-          LINKER_ARGS: ${{ runner.os == 'Linux' && 'LD=lld' || '' }}
-        run: make CC=clang CXX=clang++ $LINKER_ARGS NUM_JOBS=$(getconf _NPROCESSORS_ONLN) install-llvm
+        run: make ${{ steps.key.outputs.make-args }} NUM_JOBS=$(getconf _NPROCESSORS_ONLN) install-llvm
 
       # Another run (e.g. CI and a release at once) may have saved the same key
       # first; losing that race is harmless.
@@ -168,7 +166,7 @@ jobs:
 
       - name: Build and install LLVM/MLIR for ${{ matrix.target }}
         if: steps.lookup.outputs.cache-hit != 'true'
-        run: make TARGET=${{ matrix.target }} NUM_JOBS=$(getconf _NPROCESSORS_ONLN) install-llvm
+        run: make TARGET=${{ matrix.target }} ${{ steps.key.outputs.make-args }} NUM_JOBS=$(getconf _NPROCESSORS_ONLN) install-llvm
 
       - if: steps.lookup.outputs.cache-hit != 'true'
         continue-on-error: true
@@ -186,12 +184,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: linux-amd64,   runner: ubuntu-24.04,     make: "CC=clang CXX=clang++ LD=lld" }
-          - { target: linux-arm64,   runner: ubuntu-24.04-arm, make: "CC=clang CXX=clang++ LD=lld" }
-          - { target: windows-amd64, runner: ubuntu-24.04,     make: "" }
-          - { target: windows-arm64, runner: ubuntu-24.04,     make: "" }
-          - { target: darwin-arm64,  runner: macos-15,         make: "CC=clang CXX=clang++" }
-          - { target: darwin-amd64,  runner: macos-15-intel,   make: "CC=clang CXX=clang++" }
+          - { target: linux-amd64,   runner: ubuntu-24.04 }
+          - { target: linux-arm64,   runner: ubuntu-24.04-arm }
+          - { target: windows-amd64, runner: ubuntu-24.04 }
+          - { target: windows-arm64, runner: ubuntu-24.04 }
+          - { target: darwin-arm64,  runner: macos-15 }
+          - { target: darwin-amd64,  runner: macos-15-intel }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 355
     steps:
@@ -221,7 +219,7 @@ jobs:
 
       - name: Build and install the toolchain for ${{ matrix.target }}
         if: steps.lookup.outputs.cache-hit != 'true'
-        run: make TARGET=${{ matrix.target }} ${{ matrix.make }} NUM_JOBS=$(getconf _NPROCESSORS_ONLN) toolchain
+        run: make TARGET=${{ matrix.target }} ${{ steps.key.outputs.make-args }} NUM_JOBS=$(getconf _NPROCESSORS_ONLN) toolchain
 
       - if: steps.lookup.outputs.cache-hit != 'true'
         continue-on-error: true
@@ -271,9 +269,7 @@ jobs:
       # On macOS, setup-build-host points SYSROOT_CC at Homebrew's clang.
       - name: Build sysroots
         if: steps.lookup.outputs.cache-hit != 'true'
-        env:
-          TOOL_ARGS: ${{ runner.os == 'Linux' && 'CC=clang CXX=clang++ LD=lld' || '' }}
-        run: make $TOOL_ARGS sysroots
+        run: make ${{ steps.key.outputs.make-args }} sysroots
 
       - if: steps.lookup.outputs.cache-hit != 'true'
         continue-on-error: true

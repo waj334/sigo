@@ -11,13 +11,18 @@ description: >-
                 lwIP, Mbed TLS) for the runner's OS and architecture
                 (sysroots/)
 
-  The sysroots key changes when sysroot.mk, the picolibc, lwip, mbedtls or
-  llvm-project submodules, or thirdparty/lwip-build or mbedtls-build change.
-  The other keys change when the llvm-project submodule moves, when a makefile that
-  configures that build changes, or when the LLVM target lists in the Makefile
-  change, or (on macOS) when MACOSX_DEPLOYMENT_TARGET changes. Bump
-  KEY_VERSION to force rebuilds for any other reason (e.g. a new host compiler
-  or a different runner image).
+  The host, cross-llvm and toolchain keys hash the llvm-project commit and
+  the resolved CMake configure command (make print-llvm-config or
+  print-toolchain-config, run with the make-args output), plus
+  MACOSX_DEPLOYMENT_TARGET on macOS. Editing a makefile only changes the key
+  when it changes what the build would run. The sysroots key changes when
+  sysroot.mk, the picolibc, lwip, mbedtls or llvm-project submodules, or
+  thirdparty/lwip-build or mbedtls-build change. Bump LLVM_KEY_VERSION or
+  SYSROOTS_KEY_VERSION to force rebuilds for any other reason (e.g. a new
+  host compiler or a different runner image).
+
+  Build steps must pass the make-args output to make, so they build exactly
+  the configuration the key describes.
 
 inputs:
   kind:
@@ -34,48 +39,85 @@ outputs:
   path:
     description: The directory the cache entry holds.
     value: ${{ steps.key.outputs.path }}
+  make-args:
+    description: The make arguments (compilers, linker) for building this entry.
+    value: ${{ steps.key.outputs.make-args }}
 
 runs:
   using: composite
   steps:
     - id: key
       shell: bash
+      # Not KIND/TARGET: make reads the environment, and an empty TARGET
+      # breaks its host-target default.
       env:
-        KIND: ${{ inputs.kind }}
-        TARGET: ${{ inputs.target }}
+        KEY_KIND: ${{ inputs.kind }}
+        KEY_TARGET: ${{ inputs.target }}
       run: |
-        KEY_VERSION=v1
+        LLVM_KEY_VERSION=v2
+        SYSROOTS_KEY_VERSION=v1
         llvm_sha=$(git ls-tree HEAD thirdparty/llvm-project | awk '{print $3}')
-        components=$(grep -E '^LLVM_(BUILD|EXPERIMENTAL)_COMPONENTS' Makefile)
-        # macOS builds bake the minimum OS version into every object file.
-        if [ "$RUNNER_OS" = macOS ]; then
-          components="${components} MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}"
-        fi
-        cfg() { { cat "$@"; echo "$components"; } | shasum -a 256 | cut -c1-16; }
 
-        case "$KIND" in
+        # cfg <make args...>: sets cfg_hash to the hash of the configure
+        # command make would run, and logs that command.
+        cfg() {
+          local out
+          out=$(make -s "$@") || { echo "::error::make -s $* failed"; exit 1; }
+          # macOS builds bake the minimum OS version into every object file.
+          if [ "$RUNNER_OS" = macOS ]; then
+            out="${out} MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}"
+          fi
+          echo "::group::${KEY_KIND} configuration"
+          echo "$out"
+          echo "::endgroup::"
+          cfg_hash=$(printf '%s' "$out" | shasum -a 256 | cut -c1-16)
+        }
+
+        # Linux builds with the distro clang and lld; macOS with Xcode's clang
+        # and linker; Windows cross builds with llvm-mingw (set by cross.mk).
+        case "$RUNNER_OS" in
+          Linux) host_args="CC=clang CXX=clang++ LD=lld" ;;
+          *)     host_args="CC=clang CXX=clang++" ;;
+        esac
+
+        case "$KEY_KIND" in
           host)
-            key="llvm-${KEY_VERSION}-${RUNNER_OS}-${RUNNER_ARCH}-${llvm_sha:0:12}-$(cfg llvm-build.mk)"
+            make_args="$host_args"
+            cfg $make_args print-llvm-config
+            key="llvm-${LLVM_KEY_VERSION}-${RUNNER_OS}-${RUNNER_ARCH}-${llvm_sha:0:12}-${cfg_hash}"
             path=build/llvm/install ;;
           cross-llvm)
-            [ -n "$TARGET" ] || { echo "::error::cross-llvm needs a target"; exit 1; }
-            key="llvm-cross-${KEY_VERSION}-${TARGET}-${llvm_sha:0:12}-$(cfg llvm-build.mk cross.mk)"
-            path="build/cross/${TARGET}/llvm-install" ;;
+            [ -n "$KEY_TARGET" ] || { echo "::error::cross-llvm needs a target"; exit 1; }
+            make_args=""
+            cfg TARGET="$KEY_TARGET" print-llvm-config
+            key="llvm-cross-${LLVM_KEY_VERSION}-${KEY_TARGET}-${llvm_sha:0:12}-${cfg_hash}"
+            path="build/cross/${KEY_TARGET}/llvm-install" ;;
           toolchain)
-            [ -n "$TARGET" ] || { echo "::error::toolchain needs a target"; exit 1; }
-            key="toolchain-${KEY_VERSION}-${RUNNER_OS}-${TARGET}-${llvm_sha:0:12}-$(cfg toolchain-build.mk llvm-build.mk cross.mk)"
-            path="build/toolchain/${TARGET}/install" ;;
+            [ -n "$KEY_TARGET" ] || { echo "::error::toolchain needs a target"; exit 1; }
+            case "$KEY_TARGET" in
+              windows-*) make_args="" ;;
+              *)         make_args="$host_args" ;;
+            esac
+            cfg TARGET="$KEY_TARGET" $make_args print-toolchain-config
+            key="toolchain-${LLVM_KEY_VERSION}-${RUNNER_OS}-${KEY_TARGET}-${llvm_sha:0:12}-${cfg_hash}"
+            path="build/toolchain/${KEY_TARGET}/install" ;;
           sysroots)
+            # macOS sysroots use SYSROOT_CC from setup-build-host.
+            case "$RUNNER_OS" in
+              Linux) make_args="$host_args" ;;
+              *)     make_args="" ;;
+            esac
             # Tree/commit IDs cover the sources; sysroot.mk the build flags.
             inputs=$( { git ls-tree HEAD thirdparty/picolibc thirdparty/lwip thirdparty/mbedtls \
                           thirdparty/llvm-project thirdparty/lwip-build thirdparty/mbedtls-build; \
                         cat sysroot.mk; } | shasum -a 256 | cut -c1-16)
-            key="sysroots-${KEY_VERSION}-${RUNNER_OS}-${RUNNER_ARCH}-${inputs}"
+            key="sysroots-${SYSROOTS_KEY_VERSION}-${RUNNER_OS}-${RUNNER_ARCH}-${inputs}"
             path=sysroots ;;
           *)
-            echo "::error::unknown kind '$KIND'"; exit 1 ;;
+            echo "::error::unknown kind '$KEY_KIND'"; exit 1 ;;
         esac
 
         echo "key=${key}" >> "$GITHUB_OUTPUT"
         echo "path=${path}" >> "$GITHUB_OUTPUT"
-        echo "${KIND} cache: ${key} -> ${path}"
+        echo "make-args=${make_args}" >> "$GITHUB_OUTPUT"
+        echo "${KEY_KIND} cache: ${key} -> ${path}"
