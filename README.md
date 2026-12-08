@@ -54,14 +54,15 @@ make CC=clang-20 CXX=clang++-20 LD=mold install-llvm   # mold, often even faster
 make sigo
 ```
 
-This builds GoIR, the sysroots (picolibc + compiler-rt + lwIP + Mbed TLS for each target architecture), and finally the `sigoc` binary at `./bin/sigoc`. A debug build is the default; for an optimized release binary or a self-contained release archive in `./dist/`:
+This builds GoIR, the sysroots (picolibc + compiler-rt + lwIP + Mbed TLS for each target architecture), and finally the `sigoc` binary at `./bin/sigoc`. The build is optimized by default. To work on the compiler itself, build it in debug mode instead, or package a self-contained release archive in `./dist/`:
 
 ```sh
-make release-bin            # build optimized, stripped ./bin/{sigoc,tbdef-gen,tablegen-csp}
-make release                # build release-bin and package dist/sigo-<ver>-<os>-<arch>.tar.gz + .sha256
+make SIGO_BUILD_DEBUG=1 sigo   # unoptimized sigoc and GoIR with debug info (much slower to compile firmware)
+make debug args="build ..."    # debug build, then run sigoc under Delve on port 2346
+make release                   # package dist/sigo-<ver>-<os>-<arch>.tar.gz + .sha256
 ```
 
-GoIR and sigoc are rebuilt in the same mode (Debug or Release), but LLVM is shared between them. Switching modes does not trigger an LLVM rebuild.
+GoIR and sigoc are rebuilt in the same mode (debug or release), but LLVM is shared between them. Switching modes does not trigger an LLVM rebuild. `sigoc version` reports `(debug build)` for a debug binary.
 
 ### C toolchain used by sigoc
 
@@ -174,7 +175,8 @@ Cross-build artifacts are isolated per target under `build/cross/<target>/` and 
 
 ```
 install-llvm            Build and install host LLVM (one-time)
-sigo                    Build sigoc in debug mode (default target)
+sigo                    Build sigoc, optimized (default target; SIGO_BUILD_DEBUG=1 for a debug build)
+debug                   Build sigoc in debug mode and run it under Delve (args="...")
 release-bin             Build optimized, stripped sigoc, tbdef-gen, and tablegen-csp
 release (dist)          Build release-bin and package a self-contained archive + .sha256 in dist/
 release-windows         Cross-build windows-amd64 and windows-arm64 .zip release archives

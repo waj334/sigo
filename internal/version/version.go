@@ -12,12 +12,16 @@ var (
 	Version   = "dev"
 	Commit    = ""
 	BuildDate = ""
+	// BuildMode is "release" or "debug", set by the Makefile; empty for a
+	// plain go build.
+	BuildMode = ""
 )
 
 type Info struct {
 	Version   string `json:"version"`
 	Commit    string `json:"commit,omitempty"`
 	BuildDate string `json:"buildDate,omitempty"`
+	BuildMode string `json:"buildMode,omitempty"`
 	GoVersion string `json:"goVersion"`
 	Platform  string `json:"platform"`
 }
@@ -63,6 +67,7 @@ func Resolve() Info {
 		Version:   ver,
 		Commit:    commit,
 		BuildDate: date,
+		BuildMode: strings.TrimSpace(BuildMode),
 		GoVersion: runtime.Version(),
 		Platform:  runtime.GOOS + "/" + runtime.GOARCH,
 	}
@@ -97,5 +102,8 @@ func Full() string {
 		parts = append(parts, "built "+info.BuildDate)
 	}
 	parts = append(parts, info.Platform)
+	if info.BuildMode == "debug" {
+		parts = append(parts, "(debug build)")
+	}
 	return strings.Join(parts, " ")
 }

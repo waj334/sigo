@@ -1,15 +1,24 @@
 ROOT_DIR := $(patsubst %/,%,$(dir $(realpath $(lastword $(MAKEFILE_LIST)))))
 
 # ----------------------------------------------------------------------------
-# Build mode (applies to sigo and GoIR; LLVM is always Release)
+# Build mode (applies to sigo and GoIR; LLVM's build type is set separately)
+#
+# Release is the default. SIGO_BUILD_DEBUG=1 builds GoIR and the cgo code at
+# -O0 -g and sigo's Go code without optimizations or inlining, for debugging
+# the compiler itself (see `make debug`).
 # ----------------------------------------------------------------------------
-SIGO_BUILD_RELEASE ?= 0
-ifeq ($(SIGO_BUILD_RELEASE),0)
+ifneq ($(origin SIGO_BUILD_RELEASE),undefined)
+    $(error SIGO_BUILD_RELEASE was removed: release is now the default; use SIGO_BUILD_DEBUG=1 for a debug build)
+endif
+SIGO_BUILD_DEBUG ?= 0
+ifeq ($(SIGO_BUILD_DEBUG),1)
     CMAKE_BUILD_TYPE := Debug
+    SIGO_BUILD_MODE  := debug
     CGO_CFLAGS  += -O0 -g
     CGO_LDFLAGS += -g
 else
     CMAKE_BUILD_TYPE := Release
+    SIGO_BUILD_MODE  := release
     CGO_CFLAGS  += -Oz -DNDEBUG -fno-unwind-tables -fno-asynchronous-unwind-tables
 endif
 
@@ -366,7 +375,8 @@ SIGO_COMMIT     ?= $(shell git -C "$(ROOT_DIR)" rev-parse --short=12 HEAD 2>/dev
 SIGO_BUILD_DATE ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || true)
 SIGO_VERSION_LDFLAGS := -X pkg.si-go.dev/sigo/internal/version.Version=$(SIGO_VERSION) \
 	-X pkg.si-go.dev/sigo/internal/version.Commit=$(SIGO_COMMIT) \
-	-X pkg.si-go.dev/sigo/internal/version.BuildDate=$(SIGO_BUILD_DATE)
+	-X pkg.si-go.dev/sigo/internal/version.BuildDate=$(SIGO_BUILD_DATE) \
+	-X pkg.si-go.dev/sigo/internal/version.BuildMode=$(SIGO_BUILD_MODE)
 
 _MODE_STAMP_DIR := $(if $(filter 1,$(IS_CROSS)),$(CROSS_ROOT),$(ROOT_DIR)/build)
 _MODE_STAMP     := $(_MODE_STAMP_DIR)/.sigo-mode-$(CMAKE_BUILD_TYPE)
@@ -379,7 +389,7 @@ $(_MODE_STAMP):
 $(SIGO_EXE): install-goir sysroots $(_MODE_STAMP) $(GO_SRCS)
 	@mkdir -p $(BINDIR)
 	rm -f $(SIGO_EXE)
-ifeq ($(SIGO_BUILD_RELEASE),1)
+ifneq ($(SIGO_BUILD_DEBUG),1)
 	$(GO_CGO_ENV) CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" \
 		go build -trimpath -o $(SIGO_EXE) -ldflags="-s -w -linkmode external $(SIGO_VERSION_LDFLAGS)" $(ROOT_DIR)/cmd/sigoc
 else
@@ -389,7 +399,9 @@ endif
 
 sigo: $(SIGO_EXE)
 
-debug: sigo
+# Runs sigoc under Delve, rebuilding it in debug mode first.
+debug:
+	+$(MAKE) TARGET="$(TARGET)" SIGO_BUILD_DEBUG=1 sigo
 	dlv --listen=:2346 --headless=true --api-version=2 --accept-multiclient exec $(SIGO_EXE) -- $(args)
 
 clean-sigo:
@@ -427,11 +439,11 @@ RELEASE_STAGE_DIR  := $(DIST_DIR)/$(RELEASE_NAME)
 RELEASE_ARCHIVE    := $(DIST_DIR)/$(RELEASE_NAME).$(RELEASE_ARCHIVE_FMT)
 RELEASE_KEEP_STAGE ?= 0
 
-ifeq ($(SIGO_BUILD_RELEASE)_$(HAVE_LLVM),1_1)
+ifeq ($(SIGO_BUILD_DEBUG)_$(HAVE_LLVM),0_1)
 release-bin: sigo tbdef-gen tablegen-csp
 else
 release-bin: install-llvm
-	+$(MAKE) TARGET="$(TARGET)" SIGO_BUILD_RELEASE=1 sigo tbdef-gen tablegen-csp
+	+$(MAKE) TARGET="$(TARGET)" SIGO_BUILD_DEBUG=0 sigo tbdef-gen tablegen-csp
 endif
 
 stage-release: release-bin toolchain
@@ -601,7 +613,7 @@ clean-tests:
 $(TBDEF_GEN_EXE): $(_MODE_STAMP) $(GO_CMD_TBDEF_GEN_SRCS) $(TARGETS_DEVICE_SRCS)
 	@mkdir -p $(BINDIR)
 	rm -f $(TBDEF_GEN_EXE)
-ifeq ($(SIGO_BUILD_RELEASE),1)
+ifneq ($(SIGO_BUILD_DEBUG),1)
 	$(GO_PURE_ENV) go build -trimpath -ldflags="-s -w" -o $(TBDEF_GEN_EXE) $(ROOT_DIR)/cmd/tbdef-gen
 else
 	$(GO_PURE_ENV) go build -o $(TBDEF_GEN_EXE) -gcflags "all=-N -l" $(ROOT_DIR)/cmd/tbdef-gen
@@ -615,7 +627,7 @@ endif
 $(TABLEGEN_CSP_EXE): install-llvm $(_MODE_STAMP) $(GO_CMD_TABLEGEN_CSP_SRCS) $(GO_LLVM_TABLEGEN_SRCS)
 	@mkdir -p $(BINDIR)
 	rm -f $(TABLEGEN_CSP_EXE)
-ifeq ($(SIGO_BUILD_RELEASE),1)
+ifneq ($(SIGO_BUILD_DEBUG),1)
 	$(GO_CGO_ENV) CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="$(TABLEGEN_CSP_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" \
 		go build -trimpath -o $(TABLEGEN_CSP_EXE) -ldflags="-s -w -linkmode external" $(ROOT_DIR)/cmd/tablegen-csp
 else

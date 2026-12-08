@@ -2,8 +2,9 @@
 # goir-build.mk — CMake-driven build of the GoIR MLIR dialect for sigo
 #
 # GoIR is developed alongside sigo, so it follows sigo's build mode:
-# Debug builds of sigo get a Debug GoIR, Release gets Release GoIR. The
-# install location varies accordingly.
+# a debug build of sigo (SIGO_BUILD_DEBUG=1) gets a Debug GoIR, and the
+# default release build gets a Release GoIR. The install location varies
+# accordingly.
 #
 # GoIR depends on a fully installed LLVM/MLIR (see llvm-build.mk).
 # install-llvm must run before configure-goir.

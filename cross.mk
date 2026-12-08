@@ -281,7 +281,7 @@ endif
 ifeq ($(IS_CROSS),1)
 $(HOST_LLVM_CONFIG):
 	@echo "---- Building host LLVM native tools first ($(HOST_TARGET)) ----"
-	+$(MAKE) TARGET=$(HOST_TARGET) SIGO_BUILD_RELEASE=0 install-llvm
+	+$(MAKE) TARGET=$(HOST_TARGET) install-llvm
 endif
 
 $(_WINDOWS_TC_STAMP):
