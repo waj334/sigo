@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 env:
-  GO_VERSION: "1.26.0"
+  GO_VERSION: "1.27.4"
   # Oldest macOS the darwin archives run on; must match llvm.yml, whose
   # cached macOS LLVM trees are built for it.
   MACOSX_DEPLOYMENT_TARGET: "13.0"

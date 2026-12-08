@@ -116,12 +116,15 @@ func TestBaselineRoundTripAndStageComparison(t *testing.T) {
 		{Path: "ken/b.go", Suite: "ken", Action: ActionRun, Status: StatusXFail, Step: StepGoIRLower, Signature: "goir_lower: boom"},
 		{Path: "ken/c.go", Suite: "ken", Action: ActionRun, Status: StatusXFail, Step: StepSSA, Signature: "ssa: todo"},
 	}
-	if err := SaveBaseline(path, StageLower, initial); err != nil {
+	if err := SaveBaseline(path, StageLower, "go1.99.0", initial); err != nil {
 		t.Fatalf("SaveBaseline: %v", err)
 	}
-	loaded, err := LoadBaseline(path)
+	loaded, goVersion, err := LoadBaseline(path)
 	if err != nil {
 		t.Fatalf("LoadBaseline: %v", err)
+	}
+	if goVersion != "go1.99.0" {
+		t.Fatalf("loaded Go version %q, want go1.99.0", goVersion)
 	}
 	if len(loaded) != 3 {
 		t.Fatalf("loaded %d entries, want 3", len(loaded))

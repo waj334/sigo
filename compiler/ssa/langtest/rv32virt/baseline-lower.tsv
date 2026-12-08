@@ -1,4 +1,5 @@
 # Go language parity baseline (stage=lower)
+# go: go1.27.4
 # path	action	status	step	signature
 235.go	run	pass	done	
 64bit.go	runoutput	skip	skip	skip: meta_output

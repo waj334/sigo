@@ -131,16 +131,21 @@ type BaselineEntry struct {
 	Signature string
 }
 
-// LoadBaseline reads a sorted TSV baseline file. If the file does not exist,
-// an empty map and nil error are returned.
-func LoadBaseline(path string) (map[string]BaselineEntry, error) {
-	entries := map[string]BaselineEntry{}
+// baselineGoVersionPrefix starts the header line that records the Go version
+// whose $GOROOT/test produced the baseline.
+const baselineGoVersionPrefix = "# go: "
+
+// LoadBaseline reads a sorted TSV baseline file and the Go version recorded in
+// its header ("" if it records none). If the file does not exist, an empty map,
+// an empty version and a nil error are returned.
+func LoadBaseline(path string) (entries map[string]BaselineEntry, goVersion string, err error) {
+	entries = map[string]BaselineEntry{}
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return entries, nil
+			return entries, "", nil
 		}
-		return nil, err
+		return nil, "", err
 	}
 	defer f.Close()
 
@@ -149,12 +154,16 @@ func LoadBaseline(path string) (map[string]BaselineEntry, error) {
 	for scanner.Scan() {
 		lineNo++
 		line := scanner.Text()
+		if v, ok := strings.CutPrefix(line, baselineGoVersionPrefix); ok {
+			goVersion = strings.TrimSpace(v)
+			continue
+		}
 		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		parts := strings.Split(line, "\t")
 		if len(parts) < 4 {
-			return nil, fmt.Errorf("%s:%d: malformed baseline row (%d columns)", path, lineNo, len(parts))
+			return nil, "", fmt.Errorf("%s:%d: malformed baseline row (%d columns)", path, lineNo, len(parts))
 		}
 		var sig string
 		if len(parts) >= 5 {
@@ -168,11 +177,12 @@ func LoadBaseline(path string) (map[string]BaselineEntry, error) {
 			Signature: sig,
 		}
 	}
-	return entries, scanner.Err()
+	return entries, goVersion, scanner.Err()
 }
 
-// SaveBaseline writes results to path in sorted, git-diff-friendly TSV format.
-func SaveBaseline(path string, targetStage Stage, results []Result) error {
+// SaveBaseline writes results to path in sorted, git-diff-friendly TSV format,
+// recording goVersion as the Go version the results were produced with.
+func SaveBaseline(path string, targetStage Stage, goVersion string, results []Result) error {
 	sorted := make([]Result, len(results))
 	copy(sorted, results)
 	sort.Slice(sorted, func(i, j int) bool {
@@ -181,6 +191,7 @@ func SaveBaseline(path string, targetStage Stage, results []Result) error {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Go language parity baseline (stage=%s)\n", targetStage)
+	fmt.Fprintf(&b, "%s%s\n", baselineGoVersionPrefix, goVersion)
 	b.WriteString("# path\taction\tstatus\tstep\tsignature\n")
 	for _, r := range sorted {
 		sig := strings.ReplaceAll(r.Signature, "\t", " ")

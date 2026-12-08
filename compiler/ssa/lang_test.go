@@ -135,7 +135,8 @@ func TestGoLanguageSuite(t *testing.T) {
 
 	baselinePath := filepath.Join(*langBaselineDir, "baseline-"+string(stage)+".tsv")
 	reportPath := filepath.Join(*langBaselineDir, "PARITY-"+string(stage)+".md")
-	baseline, err := langtest.LoadBaseline(baselinePath)
+	loadedBaselinePath := baselinePath
+	baseline, baselineGoVersion, err := langtest.LoadBaseline(baselinePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,10 +145,30 @@ func TestGoLanguageSuite(t *testing.T) {
 		// that passed lowering, or failed after the requested stage, must still
 		// pass this stage.
 		if stage != langtest.StageRun {
-			baseline, err = langtest.LoadBaseline(filepath.Join(*langBaselineDir, "baseline-lower.tsv"))
+			loadedBaselinePath = filepath.Join(*langBaselineDir, "baseline-lower.tsv")
+			baseline, baselineGoVersion, err = langtest.LoadBaseline(loadedBaselinePath)
 			if err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+
+	// A baseline only describes the $GOROOT/test it was recorded from. Against
+	// another Go version, cases it lists may not exist and new ones go
+	// unchecked, so the comparison would pass without meaning anything.
+	versionMismatch := len(baseline) > 0 && baselineGoVersion != goVersion
+	if versionMismatch {
+		recorded := baselineGoVersion
+		if recorded == "" {
+			recorded = "an unrecorded Go version"
+		}
+		if !*langUpdate {
+			t.Fatalf("%s was recorded with %s, but %s is from %s: run the suite with %s, or re-record the baseline with -lang-update",
+				loadedBaselinePath, recorded, testDir, goVersion, recorded)
+		}
+		if *langSuites != "" || *langFilter != "" || *langList != "" {
+			t.Fatalf("%s was recorded with %s; re-recording it for %s needs the full suite (drop -lang-suite, -lang-filter and -lang-list)",
+				loadedBaselinePath, recorded, goVersion)
 		}
 	}
 
@@ -207,8 +228,13 @@ func TestGoLanguageSuite(t *testing.T) {
 		default:
 			t.Fatalf("-lang-update is only supported for -lang-stage=lower or run (got %s)", stage)
 		}
-		merged := langtest.MergeBaseline(baseline, results)
-		if err := langtest.SaveBaseline(baselinePath, stage, merged); err != nil {
+		mergeBase := baseline
+		if versionMismatch {
+			// Entries for cases the new suite no longer has must not carry over.
+			mergeBase = nil
+		}
+		merged := langtest.MergeBaseline(mergeBase, results)
+		if err := langtest.SaveBaseline(baselinePath, stage, goVersion, merged); err != nil {
 			t.Fatal(err)
 		}
 		if err := langtest.WriteMarkdownReport(reportPath, stage, goVersion, merged); err != nil {

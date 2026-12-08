@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  GO_VERSION: "1.26.0"
+  GO_VERSION: "1.27.4"
 
 jobs:
   # Pure-Go checks that need neither LLVM nor the GoIR libraries.

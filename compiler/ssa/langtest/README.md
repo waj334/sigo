@@ -57,6 +57,12 @@ After fixing the compiler, refresh the baseline with `make test-lang-update`
 and commit the `.tsv` and `PARITY-*.md` changes. When updating from a partial
 run (`SUITE`/`FILTER`), rows for tests that were not run are kept.
 
+Each baseline records the Go version whose `$GOROOT/test` produced it (the
+`# go:` header line). A run against a different Go version fails, since the
+two test suites differ. To move to a new Go version, re-record every baseline
+with a full update run under that version, and change `GO_VERSION` in
+`.github/workflows/ci.yml` and `release.yml` to match.
+
 `PARITY-<stage>.md` is generated: parity per suite, failures per pipeline step,
 the most common failure signatures, and skip reasons (including standard
 library packages SiGo does not provide yet).
