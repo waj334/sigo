@@ -1,0 +1,69 @@
+name: LLVM cache key
+description: >-
+  Compute the cache key and path for one of the LLVM builds kept in the
+  Actions cache:
+
+    host        the host LLVM/MLIR sigoc links against (build/llvm/install)
+    cross-llvm  a cross target's LLVM/MLIR (build/cross/<target>/llvm-install)
+    toolchain   the bundled clang/lld/llvm-objcopy for a target
+                (build/toolchain/<target>/install)
+
+  A key changes when the llvm-project submodule moves, when a makefile that
+  configures that build changes, or when the LLVM target lists in the Makefile
+  change, or (on macOS) when MACOSX_DEPLOYMENT_TARGET changes. Bump
+  KEY_VERSION to force rebuilds for any other reason (e.g. a new host compiler
+  or a different runner image).
+
+inputs:
+  kind:
+    description: host, cross-llvm or toolchain.
+    default: host
+  target:
+    description: <os>-<arch> TARGET for cross-llvm and toolchain.
+    default: ""
+
+outputs:
+  key:
+    description: The cache key.
+    value: ${{ steps.key.outputs.key }}
+  path:
+    description: The directory the cache entry holds.
+    value: ${{ steps.key.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      env:
+        KIND: ${{ inputs.kind }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        KEY_VERSION=v1
+        llvm_sha=$(git ls-tree HEAD thirdparty/llvm-project | awk '{print $3}')
+        components=$(grep -E '^LLVM_(BUILD|EXPERIMENTAL)_COMPONENTS' Makefile)
+        # macOS builds bake the minimum OS version into every object file.
+        if [ "$RUNNER_OS" = macOS ]; then
+          components="${components} MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}"
+        fi
+        cfg() { { cat "$@"; echo "$components"; } | shasum -a 256 | cut -c1-16; }
+
+        case "$KIND" in
+          host)
+            key="llvm-${KEY_VERSION}-${RUNNER_OS}-${RUNNER_ARCH}-${llvm_sha:0:12}-$(cfg llvm-build.mk)"
+            path=build/llvm/install ;;
+          cross-llvm)
+            [ -n "$TARGET" ] || { echo "::error::cross-llvm needs a target"; exit 1; }
+            key="llvm-cross-${KEY_VERSION}-${TARGET}-${llvm_sha:0:12}-$(cfg llvm-build.mk cross.mk)"
+            path="build/cross/${TARGET}/llvm-install" ;;
+          toolchain)
+            [ -n "$TARGET" ] || { echo "::error::toolchain needs a target"; exit 1; }
+            key="toolchain-${KEY_VERSION}-${RUNNER_OS}-${TARGET}-${llvm_sha:0:12}-$(cfg toolchain-build.mk llvm-build.mk cross.mk)"
+            path="build/toolchain/${TARGET}/install" ;;
+          *)
+            echo "::error::unknown kind '$KIND'"; exit 1 ;;
+        esac
+
+        echo "key=${key}" >> "$GITHUB_OUTPUT"
+        echo "path=${path}" >> "$GITHUB_OUTPUT"
+        echo "${KIND} cache: ${key} -> ${path}"

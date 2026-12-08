@@ -1,0 +1,141 @@
+# Build release archives for every host platform and attach them to a draft
+# GitHub Release. Push a v* tag to run it; review and publish the draft by
+# hand. workflow_dispatch builds the archives as artifacts without releasing.
+#
+# Linux and macOS build natively, macOS on GitHub's macOS runners (Apple
+# hardware with Xcode, as Apple's SDK license requires). Windows is
+# cross-built from Linux with llvm-mingw (release-windows-*). The LLVM
+# trees they need (host LLVM/MLIR, each cross target's LLVM/MLIR and each
+# target's bundled clang/lld) come from the Actions cache that llvm.yml keeps
+# warm on development; the llvm job below builds any that are missing, each in
+# its own job, before the release builds start.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.26.0"
+  # Oldest macOS the darwin archives run on; must match llvm.yml, whose
+  # cached macOS LLVM trees are built for it.
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
+
+jobs:
+  llvm:
+    uses: ./.github/workflows/llvm.yml
+    with:
+      scope: release
+
+  build:
+    name: ${{ matrix.target }}
+    needs: llvm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-amd64,   runner: ubuntu-24.04,     cross: false, make: "CC=clang CXX=clang++ LD=lld release" }
+          - { target: linux-arm64,   runner: ubuntu-24.04-arm, cross: false, make: "CC=clang CXX=clang++ LD=lld release" }
+          - { target: windows-amd64, runner: ubuntu-24.04,     cross: true,  make: "release-windows-amd64" }
+          - { target: windows-arm64, runner: ubuntu-24.04,     cross: true,  make: "release-windows-arm64" }
+          - { target: darwin-arm64,  runner: macos-15,         cross: false, make: "CC=clang CXX=clang++ release" }
+          - { target: darwin-amd64,  runner: macos-15-intel,   cross: false, make: "CC=clang CXX=clang++ release" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      - uses: ./.github/actions/setup-build-host
+        with:
+          free-disk: "true"
+          go-version: ${{ env.GO_VERSION }}
+
+      # The host LLVM: linked into sigoc for Linux, and the source of the
+      # native tablegen tools for the cross builds.
+      - id: host-key
+        uses: ./.github/actions/llvm-cache-key
+
+      - name: Restore host LLVM/MLIR
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.host-key.outputs.path }}
+          key: ${{ steps.host-key.outputs.key }}
+          fail-on-cache-miss: true
+
+      - id: cross-key
+        if: matrix.cross
+        uses: ./.github/actions/llvm-cache-key
+        with:
+          kind: cross-llvm
+          target: ${{ matrix.target }}
+
+      - name: Restore ${{ matrix.target }} LLVM/MLIR
+        if: matrix.cross
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.cross-key.outputs.path }}
+          key: ${{ steps.cross-key.outputs.key }}
+          fail-on-cache-miss: true
+
+      - id: toolchain-key
+        uses: ./.github/actions/llvm-cache-key
+        with:
+          kind: toolchain
+          target: ${{ matrix.target }}
+
+      - name: Restore ${{ matrix.target }} toolchain
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.toolchain-key.outputs.path }}
+          key: ${{ steps.toolchain-key.outputs.key }}
+          fail-on-cache-miss: true
+
+      # LLVM_PREBUILT/TOOLCHAIN_PREBUILT make the restored installs count as
+      # built, since their CMake build trees aren't cached.
+      - name: Build release archive
+        env:
+          SIGO_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.sha) }}
+        run: >-
+          make LLVM_PREBUILT=1 TOOLCHAIN_PREBUILT=1 ${{ matrix.make }}
+          NUM_JOBS=$(getconf _NPROCESSORS_ONLN) SIGO_VERSION="$SIGO_VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sigo-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Draft GitHub Release
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l artifacts
+          gh release create "$TAG" artifacts/* \
+            --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --title "$TAG"

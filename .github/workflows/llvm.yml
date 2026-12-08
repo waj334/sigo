@@ -1,0 +1,221 @@
+# Build the LLVM trees sigo needs and keep them in the Actions cache. Each is
+# a long build (hours on a hosted runner), so a job only builds when its cache
+# key has no entry; otherwise it finishes in seconds.
+#
+#   host        LLVM/MLIR that GoIR and sigoc link against, for each runner
+#               that builds sigoc (CI, and the Linux and macOS releases)
+#   cross-llvm  LLVM/MLIR for the Windows release targets (cross-built on
+#               Linux with llvm-mingw)
+#   toolchain   the bundled clang/lld/llvm-objcopy for each release target
+#
+# macOS trees are built natively on GitHub's macOS runners (Apple hardware with
+# Xcode), as Apple's SDK license requires, never cross-built on Linux.
+#
+# Each build is its own job, so none of them has to fit in the same 6-hour
+# job limit as the release build that uses it.
+#
+# scope "host" (ci.yml) builds only the x64 Linux host LLVM; "release"
+# (release.yml, pushes, the schedule and manual runs) builds everything.
+#
+# Cache scope: a run can restore entries saved on its own branch/tag or on the
+# default branch. Entries a tag run saves are not seen by the next tag, so the
+# push trigger below warms the release caches on development whenever the
+# LLVM build inputs change, and tag runs find them there. The weekly schedule
+# rebuilds anything GitHub has evicted (unused for 7 days, or over the repo's
+# 10 GB cache limit).
+name: LLVM
+
+on:
+  workflow_call:
+    inputs:
+      scope:
+        description: host or release.
+        type: string
+        default: host
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Which caches to build.
+        type: choice
+        options: [release, host]
+        default: release
+  push:
+    branches: [development]
+    paths:
+      - thirdparty/llvm-project
+      - Makefile
+      - llvm-build.mk
+      - toolchain-build.mk
+      - cross.mk
+      - .github/actions/llvm-cache-key/**
+      - .github/workflows/llvm.yml
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  # Oldest macOS the release binaries run on. Matches MACOS_MIN_VERSION in
+  # cross.mk; release.yml must use the same value.
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
+
+jobs:
+  host:
+    name: Host LLVM/MLIR (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.scope == 'host' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel"]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v5
+
+      - id: key
+        uses: ./.github/actions/llvm-cache-key
+
+      - id: lookup
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.key.outputs.path }}
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - if: steps.lookup.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-build-host
+        with:
+          free-disk: "true"
+
+      - name: Check out llvm-project
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: git submodule update --init --depth 1 thirdparty/llvm-project
+
+      # Linux links with lld; macOS uses Xcode's clang and linker.
+      - name: Build and install LLVM/MLIR
+        if: steps.lookup.outputs.cache-hit != 'true'
+        env:
+          LINKER_ARGS: ${{ runner.os == 'Linux' && 'LD=lld' || '' }}
+        run: make CC=clang CXX=clang++ $LINKER_ARGS NUM_JOBS=$(getconf _NPROCESSORS_ONLN) install-llvm
+
+      # Another run (e.g. CI and a release at once) may have saved the same key
+      # first; losing that race is harmless.
+      - if: steps.lookup.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.key.outputs.path }}
+          key: ${{ steps.key.outputs.key }}
+
+  # Cross LLVM/MLIR for the Windows releases. Built on x64 Linux with the
+  # host LLVM's tablegen tools, so it needs the host entry first.
+  cross-llvm:
+    name: Cross LLVM/MLIR (${{ matrix.target }})
+    if: inputs.scope != 'host'
+    needs: host
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [windows-amd64, windows-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v5
+
+      - id: key
+        uses: ./.github/actions/llvm-cache-key
+        with:
+          kind: cross-llvm
+          target: ${{ matrix.target }}
+
+      - id: lookup
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.key.outputs.path }}
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - if: steps.lookup.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-build-host
+        with:
+          free-disk: "true"
+
+      - id: host-key
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: ./.github/actions/llvm-cache-key
+
+      - name: Restore host LLVM/MLIR
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.host-key.outputs.path }}
+          key: ${{ steps.host-key.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Check out llvm-project
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: git submodule update --init --depth 1 thirdparty/llvm-project
+
+      - name: Build and install LLVM/MLIR for ${{ matrix.target }}
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: make TARGET=${{ matrix.target }} NUM_JOBS=$(getconf _NPROCESSORS_ONLN) install-llvm
+
+      - if: steps.lookup.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.key.outputs.path }}
+          key: ${{ steps.key.outputs.key }}
+
+  # The clang, ld.lld and llvm-objcopy each release archive bundles. Its own
+  # LLVM tree (it builds its own native tablegen), so it doesn't wait on host.
+  toolchain:
+    name: Toolchain (${{ matrix.target }})
+    if: inputs.scope != 'host'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-amd64,   runner: ubuntu-24.04,     make: "CC=clang CXX=clang++ LD=lld" }
+          - { target: linux-arm64,   runner: ubuntu-24.04-arm, make: "CC=clang CXX=clang++ LD=lld" }
+          - { target: windows-amd64, runner: ubuntu-24.04,     make: "" }
+          - { target: windows-arm64, runner: ubuntu-24.04,     make: "" }
+          - { target: darwin-arm64,  runner: macos-15,         make: "CC=clang CXX=clang++" }
+          - { target: darwin-amd64,  runner: macos-15-intel,   make: "CC=clang CXX=clang++" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v5
+
+      - id: key
+        uses: ./.github/actions/llvm-cache-key
+        with:
+          kind: toolchain
+          target: ${{ matrix.target }}
+
+      - id: lookup
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.key.outputs.path }}
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - if: steps.lookup.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-build-host
+        with:
+          free-disk: "true"
+
+      - name: Check out llvm-project
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: git submodule update --init --depth 1 thirdparty/llvm-project
+
+      - name: Build and install the toolchain for ${{ matrix.target }}
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: make TARGET=${{ matrix.target }} ${{ matrix.make }} NUM_JOBS=$(getconf _NPROCESSORS_ONLN) toolchain
+
+      - if: steps.lookup.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.key.outputs.path }}
+          key: ${{ steps.key.outputs.key }}

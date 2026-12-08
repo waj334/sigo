@@ -20,6 +20,12 @@
 #   BUNDLED_TOOLCHAIN_CROSS_CMAKE_ARGS, BUNDLED_TOOLCHAIN_CONFIGURE_DEPS
 #                                       (cross.mk, cross targets only)
 #
+# Optional inputs:
+#   TOOLCHAIN_PREBUILT — 1 to use tools already installed at
+#                        BUNDLED_TOOLCHAIN_INSTALL_DIR (e.g. restored by CI)
+#                        without a build tree: `toolchain` only checks that
+#                        they are there.
+#
 # Outputs:
 #   BUNDLED_TOOLCHAIN_INSTALL_DIR — install prefix (bin/, lib/clang/)
 #
@@ -90,7 +96,15 @@ $(_BUNDLED_TOOLCHAIN_STAMP): $(_BUNDLED_TOOLCHAIN_CACHE)
 
 .PHONY: toolchain install-toolchain clean-toolchain
 
+ifeq ($(TOOLCHAIN_PREBUILT),1)
+toolchain:
+	@for t in $(BUNDLED_TOOLCHAIN_TOOLS); do \
+		test -e "$(BUNDLED_TOOLCHAIN_INSTALL_DIR)/bin/$$t$(EXECUTABLE_POSTFIX)" || \
+		{ echo "TOOLCHAIN_PREBUILT=1 but $(BUNDLED_TOOLCHAIN_INSTALL_DIR)/bin/$$t$(EXECUTABLE_POSTFIX) is missing" >&2; exit 1; }; \
+	done
+else
 toolchain: $(_BUNDLED_TOOLCHAIN_STAMP)
+endif
 
 # Symlinks keep the dev checkout pointing at the build tree: clang resolves
 # its real path to find lib/clang, so builtin headers still work.

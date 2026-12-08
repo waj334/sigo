@@ -25,6 +25,14 @@
 #   CMAKE_CXX_STANDARD_LIBRARIES  — extra link libs for the LLVM build
 #   LD                            — linker selection (ld, lld, gold, mold)
 #   NUM_JOBS                      — parallelism (passed to cmake --build via -j)
+#   LLVM_PREBUILT                 — 1 to use an LLVM/MLIR already installed
+#                                   at $(LLVM_INSTALL_DIR) (e.g. restored by
+#                                   CI) without a build tree: configure-llvm,
+#                                   build-llvm and install-llvm only check that
+#                                   the install is there. Passed on the command
+#                                   line it reaches sub-makes too, so for a
+#                                   cross target both the host and the target
+#                                   LLVM must already be installed.
 #
 # Outputs:
 #   LLVM_INSTALL_DIR  — install prefix for the built LLVM
@@ -117,6 +125,11 @@ $(LLVM_CMAKE_CACHE): $(LLVM_CONFIGURE_DEPS)
 
 .PHONY: configure-llvm build-llvm install-llvm reconfigure-llvm clean-llvm
 
+ifeq ($(LLVM_PREBUILT),1)
+configure-llvm build-llvm install-llvm:
+	@test -f "$(LLVM_INSTALL_DIR)/lib/cmake/mlir/MLIRConfig.cmake" || \
+		{ echo "LLVM_PREBUILT=1 but no LLVM/MLIR install at $(LLVM_INSTALL_DIR)" >&2; exit 1; }
+else
 configure-llvm: $(LLVM_CMAKE_CACHE)
 
 build-llvm: configure-llvm
@@ -124,6 +137,7 @@ build-llvm: configure-llvm
 
 install-llvm: build-llvm
 	cmake --install $(LLVM_BUILD_DIR) --prefix $(LLVM_INSTALL_DIR)
+endif
 
 reconfigure-llvm:
 	rm -f $(LLVM_CMAKE_CACHE)

@@ -1,0 +1,81 @@
+name: Set up build host
+description: >-
+  Install the host packages and Go toolchain needed to build LLVM/MLIR, GoIR,
+  the sysroots and sigoc on a Linux or macOS runner, optionally freeing
+  runner disk space first.
+
+  On macOS, LLVM, GoIR and sigoc are built with Xcode's Apple clang. The
+  bare-metal sysroots need targets Apple clang lacks (RISC-V) and llvm-ar, so
+  SYSROOT_CC/SYSROOT_CXX are pointed at Homebrew's LLVM through the job
+  environment. Homebrew's LLVM stays off PATH so it doesn't replace Apple
+  clang for the host builds.
+
+inputs:
+  free-disk:
+    description: Remove preinstalled SDKs the build doesn't use.
+    default: "false"
+  extra-packages:
+    description: Additional packages to install (apt on Linux, Homebrew on macOS).
+    default: ""
+  go-version:
+    description: Go toolchain version. The language parity baselines are tied to it.
+    default: "1.26.0"
+
+runs:
+  using: composite
+  steps:
+    - name: Free disk space (Linux)
+      if: inputs.free-disk == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        df -h / | tail -1
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+                    /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+        sudo docker image prune --all --force >/dev/null 2>&1 || true
+        df -h / | tail -1
+
+    - name: Free disk space (macOS)
+      if: inputs.free-disk == 'true' && runner.os == 'macOS'
+      shell: bash
+      run: |
+        df -h / | tail -1
+        xcrun simctl delete all >/dev/null 2>&1 || true
+        sudo rm -rf "$HOME/Library/Android" /usr/local/share/dotnet "$HOME/.dotnet" \
+                    /Library/Developer/CoreSimulator/Profiles/Runtimes
+        df -h / | tail -1
+
+    - name: Install host packages (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y -q --no-install-recommends \
+          clang lld llvm cmake ninja-build ccache python3 xz-utils zstd zip \
+          ${{ inputs.extra-packages }}
+        clang --version | head -1
+        cmake --version | head -1
+
+    - name: Install host packages (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      run: |
+        brew install ninja ccache llvm lld zstd ${{ inputs.extra-packages }}
+        command -v cmake >/dev/null || brew install cmake
+        llvm_prefix=$(brew --prefix llvm)
+        {
+          echo "SYSROOT_CC=${llvm_prefix}/bin/clang"
+          echo "SYSROOT_CXX=${llvm_prefix}/bin/clang++"
+        } >> "$GITHUB_ENV"
+        clang --version | head -1
+        "${llvm_prefix}/bin/clang" --version | head -1
+        cmake --version | head -1
+        echo "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-<unset>}"
+
+    - name: Set up Go
+      uses: actions/setup-go@v6
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache-dependency-path: go.sum

@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [development]
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.26.0"
+
+jobs:
+  # Pure-Go checks that need neither LLVM nor the GoIR libraries.
+  quick:
+    name: Quick checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: go.sum
+
+      - name: gofmt
+        run: |
+          files=$(gofmt -l $(git ls-files '*.go' | grep -vE '^(src|thirdparty|examples)/'))
+          if [ -n "$files" ]; then
+            echo "::error::These files need gofmt:"; echo "$files"; exit 1
+          fi
+
+      - name: Unit tests (pure Go)
+        run: go test ./compiler/ssa/langtest ./compiler/diag
+
+  llvm:
+    uses: ./.github/workflows/llvm.yml
+
+  # Build GoIR + sigoc against the cached LLVM, then run the compiler tests and
+  # the Go language parity suite through lowering and on QEMU.
+  test:
+    name: Build and test
+    needs: llvm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      MAKE_ARGS: LLVM_PREBUILT=1 CC=clang CXX=clang++ LD=lld
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 1G
+      SIGO_CHIP_DIR: ${{ github.workspace }}/_deps/chip
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      # The QEMU run tier builds against the chip module's QEMU platforms.
+      - uses: actions/checkout@v5
+        with:
+          repository: waj334/chip
+          path: _deps/chip
+
+      - uses: ./.github/actions/setup-build-host
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          extra-packages: qemu-system-arm qemu-system-misc
+
+      - id: llvm-key
+        uses: ./.github/actions/llvm-cache-key
+
+      - name: Restore LLVM/MLIR
+        uses: actions/cache/restore@v4
+        with:
+          path: build/llvm/install
+          key: ${{ steps.llvm-key.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-test-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: ccache-test-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build sigoc and test binaries
+        run: make $MAKE_ARGS NUM_JOBS=$(nproc) sigo build-tests
+
+      - name: Compiler tests
+        run: make $MAKE_ARGS test
+
+      - name: Language parity (lower)
+        run: make $MAKE_ARGS test-lang-lower
+
+      - name: Language parity (run, Cortex-M7 on QEMU)
+        run: make $MAKE_ARGS test-lang-run
+
+      - name: Language parity (run, RV32 on QEMU)
+        run: make $MAKE_ARGS test-lang-run-rv32
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: langtest-failures
+          path: compiler/ssa/langtest/**/failures-*.log
+          if-no-files-found: ignore
