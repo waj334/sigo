@@ -260,11 +260,12 @@ jobs:
       - if: steps.lookup.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-build-host
 
-      # compiler-rt's builtins come from llvm-project.
+      # compiler-rt's builtins come from llvm-project. --recursive pulls Mbed
+      # TLS's own framework submodule, which its CMake build requires.
       - name: Check out sysroot sources
         if: steps.lookup.outputs.cache-hit != 'true'
         run: >-
-          git submodule update --init --depth 1
+          git submodule update --init --recursive --depth 1
           thirdparty/llvm-project thirdparty/picolibc thirdparty/lwip thirdparty/mbedtls
 
       # On macOS, setup-build-host points SYSROOT_CC at Homebrew's clang.

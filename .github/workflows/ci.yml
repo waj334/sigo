@@ -62,7 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: recursive
 
       # The QEMU run tier builds against the chip module's QEMU platforms.
       - uses: actions/checkout@v5
