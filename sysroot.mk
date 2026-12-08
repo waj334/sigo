@@ -401,7 +401,26 @@ $(eval $(call build_sysroot,rv32imac-ilp32,   riscv32-unknown-elf,      -march=r
 # ---------------------------------------------------------------------
 .PHONY: sysroots clean-sysroots print-sysroot-toolchain
 
+# SYSROOTS_PREBUILT=1 uses sysroots already in $(SYSROOT_OUT) (e.g. restored
+# by CI) without their build trees, which would otherwise make every library
+# rebuild. It checks each sysroot's libraries are present and re-points its
+# clang-resource-dir/include symlink at this machine's clang, since the one
+# that built the sysroot may have been installed elsewhere.
+ifeq ($(SYSROOTS_PREBUILT),1)
+sysroots:
+	@for t in $(patsubst sysroot-%,%,$(ALL_SYSROOT_TARGETS)); do \
+		root="$(SYSROOT_OUT)/$$t"; \
+		for f in libc.a libclang_rt.builtins.a liblwip.a libsigo_tls.a; do \
+			test -e "$$root/lib/$$f" || \
+			{ echo "SYSROOTS_PREBUILT=1 but $$root/lib/$$f is missing" >&2; exit 1; }; \
+		done; \
+		mkdir -p "$$root/lib/clang-resource-dir" && \
+		ln -sfn "$(SYSROOT_CLANG_RESOURCE_DIR)/include" "$$root/lib/clang-resource-dir/include" || exit 1; \
+	done
+	@echo "---- sysroots ready (prebuilt): $(SYSROOT_OUT) ----"
+else
 sysroots: $(ALL_SYSROOT_TARGETS)
+endif
 
 clean-sysroots:
 	rm -rf $(BUILD_DIR) $(SYSROOT_OUT)

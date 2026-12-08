@@ -53,7 +53,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
-      MAKE_ARGS: LLVM_PREBUILT=1 CC=clang CXX=clang++ LD=lld
+      MAKE_ARGS: LLVM_PREBUILT=1 SYSROOTS_PREBUILT=1 CC=clang CXX=clang++ LD=lld
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -83,6 +83,18 @@ jobs:
         with:
           path: build/llvm/install
           key: ${{ steps.llvm-key.outputs.key }}
+          fail-on-cache-miss: true
+
+      - id: sysroots-key
+        uses: ./.github/actions/llvm-cache-key
+        with:
+          kind: sysroots
+
+      - name: Restore sysroots
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.sysroots-key.outputs.path }}
+          key: ${{ steps.sysroots-key.outputs.key }}
           fail-on-cache-miss: true
 
       - name: Restore ccache

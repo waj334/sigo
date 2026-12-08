@@ -7,6 +7,9 @@
 #   cross-llvm  LLVM/MLIR for the Windows release targets (cross-built on
 #               Linux with llvm-mingw)
 #   toolchain   the bundled clang/lld/llvm-objcopy for each release target
+#   sysroots    the bare-metal sysroots (picolibc, compiler-rt builtins, lwIP,
+#               Mbed TLS) for each runner that builds sigoc. Minutes, not
+#               hours, but they rarely change.
 #
 # macOS trees are built natively on GitHub's macOS runners (Apple hardware with
 # Xcode), as Apple's SDK license requires, never cross-built on Linux.
@@ -14,8 +17,9 @@
 # Each build is its own job, so none of them has to fit in the same 6-hour
 # job limit as the release build that uses it.
 #
-# scope "host" (ci.yml) builds only the x64 Linux host LLVM; "release"
-# (release.yml, pushes, the schedule and manual runs) builds everything.
+# scope "host" (ci.yml) builds only the x64 Linux host LLVM and sysroots;
+# "release" (release.yml, pushes, the schedule and manual runs) builds
+# everything.
 #
 # Cache scope: a run can restore entries saved on its own branch/tag or on the
 # default branch. Entries a tag run saves are not seen by the next tag, so the
@@ -47,6 +51,12 @@ on:
       - llvm-build.mk
       - toolchain-build.mk
       - cross.mk
+      - sysroot.mk
+      - thirdparty/picolibc
+      - thirdparty/lwip
+      - thirdparty/mbedtls
+      - thirdparty/lwip-build/**
+      - thirdparty/mbedtls-build/**
       - .github/actions/llvm-cache-key/**
       - .github/workflows/llvm.yml
   schedule:
@@ -212,6 +222,57 @@ jobs:
       - name: Build and install the toolchain for ${{ matrix.target }}
         if: steps.lookup.outputs.cache-hit != 'true'
         run: make TARGET=${{ matrix.target }} ${{ matrix.make }} NUM_JOBS=$(getconf _NPROCESSORS_ONLN) toolchain
+
+      - if: steps.lookup.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.key.outputs.path }}
+          key: ${{ steps.key.outputs.key }}
+
+  # Each sysroot holds a symlink to the builder's clang builtin headers, and
+  # the libc.a / header symlinks picolibc installs are absolute paths into the
+  # workspace, so entries are per runner OS and architecture. The Windows
+  # release jobs run on x64 Linux and share the x64 Linux entry.
+  sysroots:
+    name: Sysroots (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.scope == 'host' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel"]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+
+      - id: key
+        uses: ./.github/actions/llvm-cache-key
+        with:
+          kind: sysroots
+
+      - id: lookup
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.key.outputs.path }}
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - if: steps.lookup.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-build-host
+
+      # compiler-rt's builtins come from llvm-project.
+      - name: Check out sysroot sources
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: >-
+          git submodule update --init --depth 1
+          thirdparty/llvm-project thirdparty/picolibc thirdparty/lwip thirdparty/mbedtls
+
+      # On macOS, setup-build-host points SYSROOT_CC at Homebrew's clang.
+      - name: Build sysroots
+        if: steps.lookup.outputs.cache-hit != 'true'
+        env:
+          TOOL_ARGS: ${{ runner.os == 'Linux' && 'CC=clang CXX=clang++ LD=lld' || '' }}
+        run: make $TOOL_ARGS sysroots
 
       - if: steps.lookup.outputs.cache-hit != 'true'
         continue-on-error: true

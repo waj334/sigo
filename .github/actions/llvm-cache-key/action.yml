@@ -7,8 +7,13 @@ description: >-
     cross-llvm  a cross target's LLVM/MLIR (build/cross/<target>/llvm-install)
     toolchain   the bundled clang/lld/llvm-objcopy for a target
                 (build/toolchain/<target>/install)
+    sysroots    the bare-metal sysroots (picolibc, compiler-rt builtins,
+                lwIP, Mbed TLS) for the runner's OS and architecture
+                (sysroots/)
 
-  A key changes when the llvm-project submodule moves, when a makefile that
+  The sysroots key changes when sysroot.mk, the picolibc, lwip, mbedtls or
+  llvm-project submodules, or thirdparty/lwip-build or mbedtls-build change.
+  The other keys change when the llvm-project submodule moves, when a makefile that
   configures that build changes, or when the LLVM target lists in the Makefile
   change, or (on macOS) when MACOSX_DEPLOYMENT_TARGET changes. Bump
   KEY_VERSION to force rebuilds for any other reason (e.g. a new host compiler
@@ -16,7 +21,7 @@ description: >-
 
 inputs:
   kind:
-    description: host, cross-llvm or toolchain.
+    description: host, cross-llvm, toolchain or sysroots.
     default: host
   target:
     description: <os>-<arch> TARGET for cross-llvm and toolchain.
@@ -60,6 +65,13 @@ runs:
             [ -n "$TARGET" ] || { echo "::error::toolchain needs a target"; exit 1; }
             key="toolchain-${KEY_VERSION}-${RUNNER_OS}-${TARGET}-${llvm_sha:0:12}-$(cfg toolchain-build.mk llvm-build.mk cross.mk)"
             path="build/toolchain/${TARGET}/install" ;;
+          sysroots)
+            # Tree/commit IDs cover the sources; sysroot.mk the build flags.
+            inputs=$( { git ls-tree HEAD thirdparty/picolibc thirdparty/lwip thirdparty/mbedtls \
+                          thirdparty/llvm-project thirdparty/lwip-build thirdparty/mbedtls-build; \
+                        cat sysroot.mk; } | shasum -a 256 | cut -c1-16)
+            key="sysroots-${KEY_VERSION}-${RUNNER_OS}-${RUNNER_ARCH}-${inputs}"
+            path=sysroots ;;
           *)
             echo "::error::unknown kind '$KIND'"; exit 1 ;;
         esac

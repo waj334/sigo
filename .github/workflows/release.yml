@@ -4,11 +4,11 @@
 #
 # Linux and macOS build natively, macOS on GitHub's macOS runners (Apple
 # hardware with Xcode, as Apple's SDK license requires). Windows is
-# cross-built from Linux with llvm-mingw (release-windows-*). The LLVM
-# trees they need (host LLVM/MLIR, each cross target's LLVM/MLIR and each
-# target's bundled clang/lld) come from the Actions cache that llvm.yml keeps
-# warm on development; the llvm job below builds any that are missing, each in
-# its own job, before the release builds start.
+# cross-built from Linux with llvm-mingw (release-windows-*). What they
+# build on (host LLVM/MLIR, each cross target's LLVM/MLIR, each target's
+# bundled clang/lld, and the sysroots) comes from the Actions cache that
+# llvm.yml keeps warm on development; the llvm job below builds anything
+# missing, each in its own job, before the release builds start.
 name: Release
 
 on:
@@ -100,13 +100,25 @@ jobs:
           key: ${{ steps.toolchain-key.outputs.key }}
           fail-on-cache-miss: true
 
-      # LLVM_PREBUILT/TOOLCHAIN_PREBUILT make the restored installs count as
-      # built, since their CMake build trees aren't cached.
+      - id: sysroots-key
+        uses: ./.github/actions/llvm-cache-key
+        with:
+          kind: sysroots
+
+      - name: Restore sysroots
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.sysroots-key.outputs.path }}
+          key: ${{ steps.sysroots-key.outputs.key }}
+          fail-on-cache-miss: true
+
+      # The *_PREBUILT flags make the restored installs count as built, since
+      # their CMake build trees aren't cached.
       - name: Build release archive
         env:
           SIGO_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.sha) }}
         run: >-
-          make LLVM_PREBUILT=1 TOOLCHAIN_PREBUILT=1 ${{ matrix.make }}
+          make LLVM_PREBUILT=1 TOOLCHAIN_PREBUILT=1 SYSROOTS_PREBUILT=1 ${{ matrix.make }}
           NUM_JOBS=$(getconf _NPROCESSORS_ONLN) SIGO_VERSION="$SIGO_VERSION"
 
       - uses: actions/upload-artifact@v4
