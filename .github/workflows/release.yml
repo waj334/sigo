@@ -180,13 +180,38 @@ jobs:
           make LLVM_PREBUILT=1 TOOLCHAIN_PREBUILT=1 SYSROOTS_PREBUILT=1 ${{ matrix.make }}
           NUM_JOBS=$(getconf _NPROCESSORS_ONLN) SIGO_VERSION="$SIGO_VERSION"
 
-      - uses: actions/upload-artifact@v4
+      # Unzipped artifacts hold a single file each, so the archive and its
+      # checksum are uploaded separately; each is named after its file.
+      - name: Locate release files
+        id: files
+        shell: bash
+        run: |
+          shopt -s nullglob
+          archives=(dist/*.tar.gz dist/*.zip)
+          if [ ${#archives[@]} -ne 1 ]; then
+            echo "::error::expected one archive in dist/, found ${#archives[@]}"
+            ls -l dist
+            exit 1
+          fi
+          if [ ! -f "${archives[0]}.sha256" ]; then
+            echo "::error::missing ${archives[0]}.sha256"
+            exit 1
+          fi
+          echo "archive=${archives[0]}" >> "$GITHUB_OUTPUT"
+          echo "checksum=${archives[0]}.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v7
         with:
-          name: sigo-${{ matrix.target }}
-          path: |
-            dist/*.tar.gz
-            dist/*.zip
-            dist/*.sha256
+          path: ${{ steps.files.outputs.archive }}
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload checksum
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.files.outputs.checksum }}
+          archive: false
           if-no-files-found: error
 
   publish:
@@ -200,7 +225,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
@@ -210,6 +235,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          ls -l artifacts
-          gh release create "$TAG" artifacts/* \
+          mapfile -t files < <(find artifacts -type f | sort)
+          ls -l "${files[@]}"
+          gh release create "$TAG" "${files[@]}" \
             --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --title "$TAG"
