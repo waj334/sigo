@@ -608,12 +608,15 @@ test-lang-run-rv32-update: build-tests sigo
 # reported before the target fails.
 EXAMPLES_GOWORK ?= off
 
+# LD names the host linker for building LLVM and sigoc (LD=lld means
+# -fuse-ld=lld), while sigoc reads it as the ld.lld to link firmware with, so
+# it is not passed on: the examples use sigoc's own linker lookup.
 build-examples: sigo
 	@failed=""; total=0; \
 	log=$$(mktemp); \
 	for cfg in $$(find $(ROOT_DIR)/examples -name target.yaml -not -path '*/build/*' | LC_ALL=C sort); do \
 		dir=$$(dirname $$cfg); name=$${dir#$(ROOT_DIR)/examples/}; total=$$((total + 1)); \
-		if (cd $$dir && GOWORK=$(EXAMPLES_GOWORK) $(ABS_SIGO_EXE) build --no-tui) > $$log 2>&1; then \
+		if (cd $$dir && env -u LD GOWORK=$(EXAMPLES_GOWORK) $(ABS_SIGO_EXE) build --no-tui) > $$log 2>&1; then \
 			echo "ok    $$name"; \
 		else \
 			echo "FAIL  $$name"; tail -n 30 $$log | sed 's/^/      /'; failed="$$failed $$name"; \

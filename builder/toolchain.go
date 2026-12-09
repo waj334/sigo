@@ -62,6 +62,23 @@ func findTool(env Env, envVar string, bundled []string, preferred, fallback stri
 	return findVersionedExecutable(fallback, "-")
 }
 
+// linkerFlavorArgs returns the arguments that pick ld.lld's GNU flavor
+// when ld names lld's generic driver ("lld" or "lld-<version>"), which
+// refuses to link without one. ld.lld and other linkers need none.
+func linkerFlavorArgs(ld string) []string {
+	name := filepath.Base(ld)
+	if runtime.GOOS == "windows" {
+		// Windows file names ignore case: LLD.EXE is lld.exe.
+		name = strings.ToLower(name)
+	}
+	name = strings.TrimSuffix(name, exeSuffix())
+	version, versioned := strings.CutPrefix(name, "lld-")
+	if name == "lld" || versioned && version != "" && strings.Trim(version, "0123456789.") == "" {
+		return []string{"-flavor", "gnu"}
+	}
+	return nil
+}
+
 // bundledToolDirs returns where a SiGo release ships clang, ld.lld and
 // llvm-objcopy: the directory holding the running sigoc, then $SIGOROOT/bin.
 // Development builds ship none, so their lookup falls through to PATH.

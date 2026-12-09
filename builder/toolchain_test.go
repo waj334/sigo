@@ -61,3 +61,18 @@ func TestBundledToolDirs(t *testing.T) {
 		t.Errorf("last directory = %q, want $SIGOROOT/bin", last)
 	}
 }
+
+func TestLinkerFlavorArgs(t *testing.T) {
+	for ld, want := range map[string]bool{
+		"/usr/bin/lld":    true,
+		"lld-18":          true,
+		"/usr/bin/ld.lld": false,
+		"ld.lld-18":       false,
+		"ld":              false,
+		"lld-link":        false,
+	} {
+		if got := len(linkerFlavorArgs(ld)) > 0; got != want {
+			t.Errorf("linkerFlavorArgs(%q) picks a flavor: %v, want %v", ld, got, want)
+		}
+	}
+}

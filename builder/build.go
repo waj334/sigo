@@ -1054,8 +1054,9 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 	// Standard libraries come last.
 	args = append(args, "-lc", "-lclang_rt.builtins")
 
-	// Invoke ld.lld to link the final binary image.
-	lldCmd := exec.Command(toolchain.LD, args...)
+	// Invoke ld.lld to link the final binary image. LD may name lld's
+	// generic driver (e.g. LD=lld), which needs the flavor given.
+	lldCmd := exec.Command(toolchain.LD, append(linkerFlavorArgs(toolchain.LD), args...)...)
 	lldCmd.Stdout = nil
 	lldCmd.Stderr = buildOptions.stderr()
 	if err := lldCmd.Run(); err != nil {
