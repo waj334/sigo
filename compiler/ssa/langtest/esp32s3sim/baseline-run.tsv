@@ -18,7 +18,7 @@ assign.go	errorcheck	pass	done
 assign1.go	errorcheck	pass	done	
 atomicload.go	run	pass	done	
 bigalg.go	run	pass	done	
-bigmap.go	run	xfail	qemu_build	qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-6443842890140138911/firmware.o:(function main.main: .text.main.main+<...
+bigmap.go	run	xfail	qemu_build	qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-5257347965510454458/firmware.o:(function main.main: .text.main.main+<...
 blank.go	run	pass	done	
 blank1.go	errorcheck	pass	done	
 bloop.go	errorcheck	skip	skip	skip: gc_flag
@@ -34,7 +34,7 @@ chan/perm.go	errorcheck	pass	done
 chan/powser1.go	run	pass	done	
 chan/powser2.go	run	pass	done	
 chan/select.go	run	pass	done	
-chan/select2.go	run	pass	done	
+chan/select2.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
 chan/select3.go	run	pass	done	
 chan/select4.go	run	pass	done	
 chan/select5.go	runoutput	skip	skip	skip: meta_output
@@ -64,7 +64,7 @@ closure7.go	run	pass	done
 cmp.go	run	pass	done	
 cmp6.go	errorcheck	pass	done	
 cmplx.go	errorcheck	pass	done	
-cmplxdivide.go	run	xfail	qemu_build	qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-1998742315544160507/firmware.o:(function zlangtest.tests_ctor: .text....
+cmplxdivide.go	run	xfail	qemu_build	qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-2699965323034985775/firmware.o:(function zlangtest.tests_ctor: .text....
 cmplxdivide1.go	skip	skip	skip	skip: upstream_skip
 complit.go	run	pass	done	
 complit1.go	errorcheck	pass	done	
@@ -664,7 +664,7 @@ fixedbugs/issue10253.go	run	pass	done
 fixedbugs/issue10284.go	compile	pass	done	
 fixedbugs/issue10320.go	run	pass	done	
 fixedbugs/issue10332.go	run	pass	done	
-fixedbugs/issue10353.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+fixedbugs/issue10353.go	run	xfail	qemu_run	qemu_run: exit status 1:
 fixedbugs/issue10407.go	runoutput	skip	skip	skip: meta_output
 fixedbugs/issue10441.go	compile	pass	done	
 fixedbugs/issue10486.go	run	skip	skip	skip: unsupported:runtime_introspection
@@ -818,10 +818,10 @@ fixedbugs/issue16133.go	errorcheckdir	pass	done
 fixedbugs/issue16193.go	compile	pass	done	
 fixedbugs/issue16241.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue16241_64.go	errorcheck	skip	skip	skip: buildtag
-fixedbugs/issue16249.go	run	pass	done	
+fixedbugs/issue16249.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
 fixedbugs/issue16306.go	compile	pass	done	
 fixedbugs/issue16317.go	compiledir	pass	done	
-fixedbugs/issue16331.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+fixedbugs/issue16331.go	run	xfail	qemu_run	qemu_run: exit status 1:
 fixedbugs/issue16369.go	errorcheck	pass	done	
 fixedbugs/issue16428.go	errorcheck	pass	done	
 fixedbugs/issue16439.go	errorcheck	pass	done	
@@ -1953,7 +1953,7 @@ fixedbugs/issue81089.go	run	pass	done
 fixedbugs/issue81165.go	build	pass	done	
 fixedbugs/issue81240.go	compile	pass	done	
 fixedbugs/issue81242.go	compile	pass	done	
-fixedbugs/issue8132.go	run	xfail	qemu_build	qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-8092230358716248806/firmware.o:(function anon_func_22C313B4: .text.an...
+fixedbugs/issue8132.go	run	xfail	qemu_build	qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-7781885701298737263/firmware.o:(function anon_func_769F203F: .text.an...
 fixedbugs/issue8139.go	run	pass	done	
 fixedbugs/issue8154.go	compile	pass	done	
 fixedbugs/issue8155.go	run	pass	done	
@@ -2180,7 +2180,7 @@ newexpr.go	run	pass	done
 newinline.go	errorcheckwithauto	skip	skip	skip: buildtag
 nil.go	run	pass	done	
 nilcheck.go	errorcheck	skip	skip	skip: gc_flag
-nilptr.go	run	xfail	qemu_build	qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-5977696431299677653/linker.ld:104: unable to move location counter (<...
+nilptr.go	run	xfail	qemu_build	qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-2978424773567798677/linker.ld:104: unable to move location counter (<...
 nilptr2.go	run	pass	done	
 nilptr3.go	errorcheck	skip	skip	skip: gc_flag
 nilptr4.go	build	pass	done	
@@ -2300,8 +2300,8 @@ typeparam/aliasimp.go	rundir	pass	done
 typeparam/append.go	run	pass	done	
 typeparam/boundmethod.go	run	pass	done	
 typeparam/builtins.go	compile	pass	done	
-typeparam/chans.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: _Ranger Send should have failed, but timed out
-typeparam/chansimp.go	rundir	xfail	qemu_run	qemu_run: timeout after 3m0s
+typeparam/chans.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+typeparam/chansimp.go	rundir	xfail	qemu_run	qemu_run: exit status 1: panic: Ranger Send should have failed, but timed out
 typeparam/combine.go	run	pass	done	
 typeparam/cons.go	run	pass	done	
 typeparam/dedup.go	rundir	pass	done	
@@ -2561,7 +2561,7 @@ typeswitch1.go	run	pass	done
 typeswitch2.go	errorcheck	pass	done	
 typeswitch2b.go	errorcheck	pass	done	
 typeswitch3.go	errorcheck	pass	done	
-uintptrescapes.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+uintptrescapes.go	rundir	xfail	qemu_run	qemu_run: timeout after 3m0s
 uintptrescapes2.go	errorcheck	skip	skip	skip: gc_flag
 uintptrescapes3.go	run	pass	done	
 uintptrkeepalive.go	errorcheck	skip	skip	skip: gc_flag

@@ -11,6 +11,9 @@ import (
 //go:embed bootloaders/esp32c3-bootloader.bin
 var esp32c3Bootloader []byte
 
+//go:embed bootloaders/esp32s3-bootloader.bin
+var esp32s3Bootloader []byte
+
 // ESPBootloader returns the flash offset and second-stage bootloader image for
 // chip, with its SPI flash mode, frequency, and size header fields patched from
 // opts (and its trailing SHA-256 digest updated when hash_appended is set).
@@ -23,6 +26,9 @@ func ESPBootloader(chip string, opts ESPImageOptions) (offset uint32, img []byte
 	case "esp32c3":
 		offset = 0x0
 		raw = esp32c3Bootloader
+	case "esp32s3":
+		offset = 0x0
+		raw = esp32s3Bootloader
 	default:
 		return 0, nil, fmt.Errorf("esp bootloader: unsupported chip %q", chip)
 	}

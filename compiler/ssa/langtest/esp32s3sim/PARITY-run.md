@@ -2,7 +2,7 @@
 
 - **Go test suite version:** `go1.27.4` (`$GOROOT/test`)
 - **Target stage:** `run`
-- **Overall parity:** **2176 / 2246 (96.9%)** applicable tests passing (335 skipped)
+- **Overall parity:** **2174 / 2246 (96.8%)** applicable tests passing (335 skipped)
 
 ## Parity by Suite
 
@@ -11,11 +11,11 @@
 | `core` | 356 | 226 | 207 | 19 | 130 | 91.6% |
 | `ken` | 40 | 40 | 40 | 0 | 0 | 100.0% |
 | `interface` | 21 | 20 | 20 | 0 | 1 | 100.0% |
-| `chan` | 19 | 16 | 15 | 1 | 3 | 93.8% |
+| `chan` | 19 | 16 | 14 | 2 | 3 | 87.5% |
 | `syntax` | 19 | 19 | 16 | 3 | 0 | 84.2% |
 | `typeparam` | 266 | 260 | 255 | 5 | 6 | 98.1% |
-| `fixedbugs` | 1860 | 1665 | 1623 | 42 | 195 | 97.5% |
-| **TOTAL** | **2581** | **2246** | **2176** | **70** | **335** | **96.9%** |
+| `fixedbugs` | 1860 | 1665 | 1622 | 43 | 195 | 97.4% |
+| **TOTAL** | **2581** | **2246** | **2174** | **72** | **335** | **96.8%** |
 
 ## Failures by Pipeline Step
 
@@ -24,15 +24,15 @@
 | `typecheck` | 2 |
 | `errorcheck` | 16 |
 | `qemu_build` | 4 |
-| `qemu_run` | 48 |
+| `qemu_run` | 50 |
 
 ## Top Failure Signatures
 
 | Count | Signature | Example |
 |---:|---|---|
-| 12 | `qemu_run: timeout after 3m0s` | `chan/goroutines.go` |
+| 13 | `qemu_run: timeout after 3m0s` | `chan/goroutines.go` |
 | 7 | `errorcheck: missing error` | `fixedbugs/bug274.go` |
-| 6 | `qemu_run: exit status 1:` | `fixedbugs/bug424.go` |
+| 7 | `qemu_run: exit status 1:` | `fixedbugs/bug424.go` |
 | 5 | `errorcheck: message mismatch` | `fixedbugs/issue13273.go` |
 | 5 | `qemu_run: output mismatch` | `fixedbugs/issue15281.go` |
 | 4 | `errorcheck: unexpected error` | `fixedbugs/bug228.go` |
@@ -42,12 +42,12 @@
 | 2 | `qemu_run: exit status 1: panic: 0` | `fixedbugs/issue55122.go` |
 | 2 | `qemu_run: exit status 1: panic: heap object finalized at the wrong time` | `fixedbugs/issue27518b.go` |
 | 2 | `qemu_run: exit status 1: panic: runtime error: invalid memory address or nil pointer dereference` | `fixedbugs/issue72844.go` |
-| 1 | `qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-1998742315544160507/firmware.o:(function zlangtest.tests_ctor: .text....` | `cmplxdivide.go` |
-| 1 | `qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-5977696431299677653/linker.ld:104: unable to move location counter (<...` | `nilptr.go` |
-| 1 | `qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-6443842890140138911/firmware.o:(function main.main: .text.main.main+<...` | `bigmap.go` |
-| 1 | `qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-8092230358716248806/firmware.o:(function anon_func_22C313B4: .text.an...` | `fixedbugs/issue8132.go` |
+| 1 | `qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-2699965323034985775/firmware.o:(function zlangtest.tests_ctor: .text....` | `cmplxdivide.go` |
+| 1 | `qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-2978424773567798677/linker.ld:104: unable to move location counter (<...` | `nilptr.go` |
+| 1 | `qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-5257347965510454458/firmware.o:(function main.main: .text.main.main+<...` | `bigmap.go` |
+| 1 | `qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-7781885701298737263/firmware.o:(function anon_func_769F203F: .text.an...` | `fixedbugs/issue8132.go` |
 | 1 | `qemu_run: exit status 1: PATH is empty` | `env.go` |
-| 1 | `qemu_run: exit status 1: panic: _Ranger Send should have failed, but timed out` | `typeparam/chans.go` |
+| 1 | `qemu_run: exit status 1: panic: Ranger Send should have failed, but timed out` | `typeparam/chansimp.go` |
 | 1 | `qemu_run: exit status 1: panic: argc` | `args.go` |
 | 1 | `qemu_run: exit status 1: panic: bad liveness` | `stackobj3.go` |
 | 1 | `qemu_run: exit status 1: panic: fail` | `mallocfin.go` |

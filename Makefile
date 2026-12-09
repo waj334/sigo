@@ -359,7 +359,8 @@ endef
         ssa_test build-tests run-tests test clean-tests \
         test-lang test-lang-typecheck test-lang-ssa test-lang-lower test-lang-run \
         test-lang-update test-lang-run-update test-lang-run-rv32 test-lang-run-rv32-update \
-        test-lang-run-xtensa test-lang-run-xtensa-update build-examples \
+        test-lang-run-xtensa test-lang-run-xtensa-update \
+        test-lang-run-esp32s3 test-lang-run-esp32s3-update build-examples \
         qemu-esp qemu-esp-version clean-qemu-esp
 
 all: sigo
@@ -612,6 +613,15 @@ test-lang-run-xtensa: build-tests sigo qemu-esp
 
 test-lang-run-xtensa-update: build-tests sigo qemu-esp
 	export SIGO_LANGTEST_TARGET=esp32s3sim QEMU_SYSTEM_XTENSA=$(QEMU_ESP_XTENSA); $(call run-lang,run,-lang-baseline-dir=langtest/esp32s3sim -lang-update)
+
+# The run stage on Espressif's whole-chip ESP32-S3 machine: the ESP32S3QEMU
+# platform booted from a flash image, both cores with the cross-core
+# interrupt, the heap in PSRAM. Against its own baseline.
+test-lang-run-esp32s3: build-tests sigo qemu-esp
+	export SIGO_LANGTEST_TARGET=esp32s3 QEMU_SYSTEM_XTENSA=$(QEMU_ESP_XTENSA); $(call run-lang,run,-lang-baseline-dir=langtest/esp32s3)
+
+test-lang-run-esp32s3-update: build-tests sigo qemu-esp
+	export SIGO_LANGTEST_TARGET=esp32s3 QEMU_SYSTEM_XTENSA=$(QEMU_ESP_XTENSA); $(call run-lang,run,-lang-baseline-dir=langtest/esp32s3 -lang-update)
 
 # Build every example that has a target.yaml, as a user of a release would:
 # EXAMPLES_GOWORK defaults to off so a local examples/go.work cannot stand in

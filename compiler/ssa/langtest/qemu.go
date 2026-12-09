@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"pkg.si-go.dev/sigo/internal/goroot"
+	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
 
 // qemuTarget is a QEMU machine that executes `// run` tests headlessly.
@@ -38,6 +39,11 @@ type qemuTarget struct {
 	stackSize     int
 	mainStackSize int
 	timeoutScale  int
+
+	// espFlash, when set, names the Espressif chip whose machine boots from
+	// flash: the test ELF becomes a whole flash image (ROM, second-stage
+	// bootloader, partition table, app) instead of a -kernel image.
+	espFlash string
 }
 
 // qemuTargets are the targets SIGO_LANGTEST_TARGET selects; mps2an500 is the
@@ -63,13 +69,31 @@ var qemuTargets = map[string]qemuTarget{
 		machine:          "sim",
 		system:           "xtensa",
 		cpu:              "esp32s3sim",
-		qemuFlags:        []string{"-cpu", "esp32s3"},
+		qemuFlags:        []string{"-cpu", "esp32s3", "-smp", "2"},
 		platformPkg:      "pkg.si-go.dev/chip/xtensa/platform/qemu/esp32s3sim",
 		platformDir:      "xtensa/platform/qemu/esp32s3sim",
 		bundledToolchain: true,
 		stackSize:        65536,
 		mainStackSize:    18 << 20,
 		timeoutScale:     4,
+	},
+	// The whole-chip ESP32-S3 machine: both cores, the interrupt matrix and
+	// its cross-core interrupts, and the ROM and bootloader boot path. The
+	// ESP32S3QEMU variant keeps the heap, and so the goroutine stacks, in
+	// 16 MB of PSRAM.
+	"esp32s3": {
+		machine:          "esp32s3",
+		system:           "xtensa",
+		cpu:              "esp32s3qemu",
+		buildFlags:       []string{"--tags", "semihosting"},
+		qemuFlags:        []string{"-m", "16M"},
+		platformPkg:      "pkg.si-go.dev/chip/xtensa/platform/espressif/esp32s3",
+		platformDir:      "xtensa/platform/espressif/esp32s3",
+		bundledToolchain: true,
+		stackSize:        32768,
+		mainStackSize:    4 << 20,
+		timeoutScale:     4,
+		espFlash:         "esp32s3",
 	},
 }
 
@@ -266,12 +290,25 @@ func (q *QEMURunner) Run(tc TestCase, compiled Result) Result {
 	defer cancelRun()
 	runArgs := append([]string{"-machine", q.target.machine, "-nographic", "-monitor", "none", "-serial", "none",
 		"-semihosting-config", "enable=on,target=native"}, q.target.qemuFlags...)
-	run := exec.CommandContext(runCtx, q.qemu, append(runArgs, "-kernel", elf)...)
+	if q.target.espFlash != "" {
+		flash := filepath.Join(dir, "flash.bin")
+		if err := writeESPFlash(elf, q.target.espFlash, flash); err != nil {
+			return fail(StepQEMUBuild, err.Error())
+		}
+		runArgs = append(runArgs, "-drive", "file="+flash+",if=mtd,format=raw")
+	} else {
+		runArgs = append(runArgs, "-kernel", elf)
+	}
+	run := exec.CommandContext(runCtx, q.qemu, runArgs...)
 	var output bytes.Buffer
 	run.Stdout = &output
 	run.Stderr = &output
 	err = run.Run()
 	got := strings.ReplaceAll(output.String(), "\r\n", "\n")
+	if q.target.espFlash != "" {
+		// Espressif's QEMU announces the flash chip it attaches.
+		got = strings.TrimPrefix(got, "Adding SPI flash device\n")
+	}
 	if runCtx.Err() != nil {
 		return fail(StepQEMURun, fmt.Sprintf("timeout after %s\n--- output ---\n%s", q.timeout, tail(got)))
 	}
@@ -437,6 +474,25 @@ func lastLine(s string) string {
 		return s[i+1:]
 	}
 	return s
+}
+
+// espFlashSize is the flash chip size of an espFlash machine's image.
+const espFlashSize = 4 << 20
+
+// writeESPFlash converts elf into a whole flash image for chip.
+func writeESPFlash(elf, chip, out string) error {
+	var opts elfimg.ESPImageOptions
+	switch chip {
+	case "esp32s3":
+		opts = elfimg.ESP32S3ImageOptions
+	default:
+		return fmt.Errorf("no flash image settings for %q", chip)
+	}
+	img, err := elfimg.ESPFlashImage(elf, chip, opts, espFlashSize)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(out, img, 0o644)
 }
 
 func tail(s string) string {
