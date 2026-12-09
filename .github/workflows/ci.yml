@@ -110,6 +110,16 @@ jobs:
       - name: Compiler tests
         run: make $MAKE_ARGS test
 
+      # The examples need a clang that knows every target CPU (Ubuntu's
+      # clang 18 lacks rp2350-hazard3). Releases bundle their own; here
+      # sigoc picks the newest versioned clang and ld.lld on PATH.
+      - name: Install clang for the examples
+        run: |
+          wget -qO llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash llvm.sh 21
+          rm llvm.sh
+          clang-21 --version | head -1
+
       # Every example, against the module versions pinned in examples/go.mod.
       - name: Build examples
         run: make $MAKE_ARGS build-examples
