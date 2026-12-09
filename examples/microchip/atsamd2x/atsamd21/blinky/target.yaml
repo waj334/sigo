@@ -1,0 +1,3 @@
+cpu: atsamd21g18a
+opt: z
+output: build/atsamd21-blinky.elf

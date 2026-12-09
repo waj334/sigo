@@ -1,0 +1,4 @@
+cpu: atsame51j20a
+float: hardfp
+opt: z
+output: build/atsamx51-blinky.elf

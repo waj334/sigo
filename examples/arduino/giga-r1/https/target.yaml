@@ -1,0 +1,8 @@
+cpu: stm32h747xi
+float: hardfp
+opt: z
+tags:
+  - enable_tls
+output: build/giga-r1-https.elf
+flash:
+  programmer: dfu

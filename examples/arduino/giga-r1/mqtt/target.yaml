@@ -1,0 +1,6 @@
+cpu: stm32h747xi
+float: hardfp
+opt: z
+output: build/giga-r1-mqtt.elf
+flash:
+  programmer: dfu

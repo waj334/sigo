@@ -1,0 +1,4 @@
+cpu: stm32h747xi
+float: hardfp
+opt: z
+output: build/stm32h747-i2c.elf

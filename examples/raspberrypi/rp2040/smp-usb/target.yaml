@@ -1,6 +1,6 @@
 cpu: rp2040
 float: softfp
 opt: z
-output: build/smp-usb.elf
+output: build/rp2040-smp-usb.elf
 flash:
   programmer: uf2

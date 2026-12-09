@@ -1,6 +1,6 @@
 cpu: rp2350
 float: hardfp
 opt: z
-output: build/smp-usb.elf
+output: build/rp2350-smp-usb.elf
 flash:
   programmer: uf2

@@ -110,6 +110,10 @@ jobs:
       - name: Compiler tests
         run: make $MAKE_ARGS test
 
+      # Every example, against the module versions pinned in examples/go.mod.
+      - name: Build examples
+        run: make $MAKE_ARGS build-examples
+
       - name: Language parity (lower)
         run: make $MAKE_ARGS test-lang-lower
 

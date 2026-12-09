@@ -358,7 +358,7 @@ endef
         clean clean-sigo clean-release \
         ssa_test build-tests run-tests test clean-tests \
         test-lang test-lang-typecheck test-lang-ssa test-lang-lower test-lang-run \
-        test-lang-update test-lang-run-update
+        test-lang-update test-lang-run-update build-examples
 
 all: sigo
 
@@ -601,6 +601,29 @@ test-lang-run-rv32: build-tests sigo
 
 test-lang-run-rv32-update: build-tests sigo
 	export SIGO_LANGTEST_TARGET=rv32virt; $(call run-lang,run,-lang-baseline-dir=langtest/rv32virt -lang-update)
+
+# Build every example that has a target.yaml, as a user of a release would:
+# EXAMPLES_GOWORK defaults to off so a local examples/go.work cannot stand in
+# for the module versions pinned in examples/go.mod. Every failure is
+# reported before the target fails.
+EXAMPLES_GOWORK ?= off
+
+build-examples: sigo
+	@failed=""; total=0; \
+	log=$$(mktemp); \
+	for cfg in $$(find $(ROOT_DIR)/examples -name target.yaml -not -path '*/build/*' | LC_ALL=C sort); do \
+		dir=$$(dirname $$cfg); name=$${dir#$(ROOT_DIR)/examples/}; total=$$((total + 1)); \
+		if (cd $$dir && GOWORK=$(EXAMPLES_GOWORK) $(ABS_SIGO_EXE) build --no-tui) > $$log 2>&1; then \
+			echo "ok    $$name"; \
+		else \
+			echo "FAIL  $$name"; tail -n 30 $$log | sed 's/^/      /'; failed="$$failed $$name"; \
+		fi; \
+	done; \
+	rm -f $$log; \
+	if [ -n "$$failed" ]; then \
+		echo "$$(echo $$failed | wc -w) of $$total examples failed to build:$$failed"; exit 1; \
+	fi; \
+	echo "All $$total examples built."
 
 clean-tests:
 	rm -f $(SSA_TEST_EXE)

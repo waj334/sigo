@@ -1,0 +1,4 @@
+cpu: nrf52840
+float: hardfp
+opt: z
+output: build/nrf52840-haltest.elf
