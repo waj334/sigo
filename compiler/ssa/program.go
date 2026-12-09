@@ -897,6 +897,8 @@ func (p *Program) addPackage(pkg *packages.Package) (err error, failed bool) {
 	// Tags for filename suffixes and //go:build lines in non-Go sources.
 	activeTags := p.buildTagSet()
 	knownTags := p.knownFileTagSet(activeTags)
+	cpuTag := strings.ReplaceAll(strings.ToLower(p.Config.CpuName), "-", "_")
+	variantFiles := bestVariantFiles(pkgDir, cpuTag)
 
 	// Walk this package directory for files.
 	filepath.WalkDir(pkgDir, func(path string, d fs.DirEntry, err error) error {
@@ -916,9 +918,8 @@ func (p *Program) addPackage(pkg *packages.Package) (err error, failed bool) {
 				// These files are named after a whole CPU variant tag, which may
 				// itself contain '_' (e.g. linker_stm32h747xi_cm4.ld or linker_rp2350_riscv.ld).
 				reqTag := fname[strings.IndexByte(fname, '_')+1:]
-				cpuTag := strings.ReplaceAll(strings.ToLower(p.Config.CpuName), "-", "_")
 				if cpuTag != "" {
-					if reqTag != cpuTag {
+					if variantFiles[variantFileKey(fname, ext)] != reqTag {
 						return nil
 					}
 				} else if !slices.Contains(p.Config.Tags, reqTag) {
@@ -1652,6 +1653,48 @@ type cgoScanResult struct {
 	nameSet   map[string]bool
 	typeNames map[string]bool // C names used in type positions (type aliases, field types)
 	preambles []CGoPreamble
+}
+
+// variantFileKey groups the isr_, linker_ and target_ files of a directory
+// by kind and extension.
+func variantFileKey(fname, ext string) string {
+	return fname[:strings.IndexByte(fname, '_')] + ext
+}
+
+// bestVariantFiles picks, for each kind of isr_, linker_ or target_ file in
+// dir, the CPU tag of the file to build for cpuTag: a file named for cpuTag
+// itself, or else the one named for the longest '_'-separated prefix of it.
+// So an AMP core variant such as mps2an521_cpu0 uses linker_mps2an521_cpu0.ld
+// but shares isr_mps2an521.S with the other cores, while rp2350_riscv never
+// takes rp2350's files when it has its own.
+func bestVariantFiles(dir, cpuTag string) map[string]string {
+	best := map[string]string{}
+	if cpuTag == "" {
+		return best
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return best
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		base := e.Name()
+		fname := strings.TrimSuffix(base, filepath.Ext(base))
+		if !strings.HasPrefix(fname, "isr_") && !strings.HasPrefix(fname, "linker_") && !strings.HasPrefix(fname, "target_") {
+			continue
+		}
+		reqTag := fname[strings.IndexByte(fname, '_')+1:]
+		if reqTag != cpuTag && !strings.HasPrefix(cpuTag, reqTag+"_") {
+			continue
+		}
+		key := variantFileKey(fname, strings.ToLower(filepath.Ext(base)))
+		if len(reqTag) > len(best[key]) {
+			best[key] = reqTag
+		}
+	}
+	return best
 }
 
 // buildTagSet returns the active build tags from ProgramConfig (explicit Tags

@@ -73,3 +73,45 @@ func TestSourceFileConstraintsOK(t *testing.T) {
 		}
 	}
 }
+
+func TestBestVariantFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{
+		"isr_mps2an521.S", "linker_mps2an521.ld", "linker_mps2an521_cpu0.ld",
+		"isr_rp2350.S", "isr_rp2350_riscv.S",
+		"isr_stm32h747xi.S", "isr_stm32h747xi_cm7.S",
+		"target_rp2350.go",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		cpu  string
+		want map[string]string
+	}{
+		// Keys use the lower-cased extension. An AMP core shares the series ISR
+		// file but has its own linker script.
+		{"mps2an521_cpu0", map[string]string{"isr.s": "mps2an521", "linker.ld": "mps2an521_cpu0"}},
+		{"mps2an521", map[string]string{"isr.s": "mps2an521", "linker.ld": "mps2an521"}},
+		// A variant with its own file never takes its series' file.
+		{"rp2350_riscv", map[string]string{"isr.s": "rp2350_riscv", "target.go": "rp2350"}},
+		{"rp2350", map[string]string{"isr.s": "rp2350", "target.go": "rp2350"}},
+		{"stm32h747xi_cm7", map[string]string{"isr.s": "stm32h747xi_cm7"}},
+		// A tag is only a prefix at a '_' boundary.
+		{"stm32h747xig", map[string]string{}},
+	} {
+		got := bestVariantFiles(dir, tc.cpu)
+		if len(got) != len(tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.cpu, got, tc.want)
+			continue
+		}
+		for k, v := range tc.want {
+			if got[k] != v {
+				t.Errorf("%s: got %v, want %v", tc.cpu, got, tc.want)
+				break
+			}
+		}
+	}
+}
