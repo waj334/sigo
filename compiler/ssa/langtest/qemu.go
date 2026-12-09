@@ -51,6 +51,12 @@ const (
 	qemuMainStackSize = 262144  // main goroutine stack size (handles deep recursion tests like grow(10000))
 
 	qemuBuildLimit = 3 * time.Minute
+
+	// qemuBuildMemLimit caps each sigoc build's data segment on Linux. A
+	// normal test build needs a few hundred MiB; without the cap a compile
+	// that blows up (e.g. LLVM splitting a 128 MiB aggregate copy into one
+	// operation per byte) can take tens of GiB and kill a CI runner.
+	qemuBuildMemLimit = 4 << 30
 )
 
 // QEMURunner builds runnable language tests with sigoc for a QEMU platform
@@ -200,9 +206,16 @@ func (q *QEMURunner) Run(tc TestCase, compiled Result) Result {
 	build := exec.CommandContext(buildCtx, q.sigoc, buildArgs...)
 	build.Dir = dir
 	build.Env = q.env
-	out, err := build.CombinedOutput()
+	var buildOut bytes.Buffer
+	build.Stdout = &buildOut
+	build.Stderr = &buildOut
+	err = build.Start()
+	if err == nil {
+		limitBuildMemory(build.Process.Pid)
+		err = build.Wait()
+	}
 	if err != nil {
-		return fail(StepQEMUBuild, buildError(out, err))
+		return fail(StepQEMUBuild, buildError(buildOut.Bytes(), err))
 	}
 
 	runCtx, cancelRun := context.WithTimeout(context.Background(), q.timeout)
@@ -352,7 +365,13 @@ var buildErrRe = regexp.MustCompile(`(?i)(error|undefined|panic)`)
 func buildError(out []byte, err error) string {
 	lines := strings.Split(string(out), "\n")
 	var picked string
+	if bytes.Contains(out, []byte("out of memory")) {
+		picked = fmt.Sprintf("out of memory (build limit %d GiB)", qemuBuildMemLimit>>30)
+	}
 	for _, l := range lines {
+		if picked != "" {
+			break
+		}
 		l = strings.TrimSpace(l)
 		if strings.HasPrefix(l, "Command failed:") || strings.HasPrefix(l, "Compiler error:") {
 			continue
