@@ -99,11 +99,14 @@ type dashboardModel struct {
 	tab    dashboardTab
 
 	// Workspace packages
-	workspaceRoot string
-	packages      []PackageItem
-	filteredPkgs  []int
-	pkgCursor     int
-	pkgFilter     string
+	workspaceRoot   string
+	workspaceLoaded bool          // packages holds workspaceRoot's packages
+	packages        []PackageItem // every package of the workspace, for filtering
+	pkgCache        map[string]*PackageItem
+	pkgDir          string   // absolute folder being browsed
+	pkgRows         []pkgRow // rows of the packages pane (see rebuildPackageRows)
+	pkgCursor       int
+	pkgFilter       string
 
 	// Targets catalog
 	targets         []TargetItem
@@ -151,8 +154,6 @@ type dashboardModel struct {
 }
 
 func newDashboardModel(ctx context.Context, backend DashboardBackend) *dashboardModel {
-	wsRoot, pkgs := DiscoverWorkspacePackages(backend.StartDir)
-
 	sp := spinner.New()
 	sp.Spinner = spinner.MiniDot
 	sp.Style = lipgloss.NewStyle().Foreground(ColorCyan)
@@ -177,22 +178,20 @@ func newDashboardModel(ctx context.Context, backend DashboardBackend) *dashboard
 	backend.ProgrammerNames = progNames
 
 	m := &dashboardModel{
-		backend:       backend,
-		ctx:           ctx,
-		width:         110,
-		height:        32,
-		tab:           tabWorkspace,
-		workspaceRoot: wsRoot,
-		packages:      pkgs,
-		floatMode:     "softfp",
-		opt:           "s",
-		progName:      "auto",
-		logView:       vp,
-		spin:          sp,
-		input:         ti,
+		backend:   backend,
+		ctx:       ctx,
+		width:     110,
+		height:    32,
+		tab:       tabWorkspace,
+		floatMode: "softfp",
+		opt:       "s",
+		progName:  "auto",
+		logView:   vp,
+		spin:      sp,
+		input:     ti,
 	}
-	m.rebuildPackageFilter()
-	m.applySelectedPackageDefaults()
+	m.pkgCache = map[string]*PackageItem{}
+	m.browsePackages(startPackageDir(backend.StartDir), "")
 	return m
 }
 
@@ -225,19 +224,6 @@ func (m *dashboardModel) loadCatalogCmd() tea.Cmd {
 	}
 }
 
-func (m *dashboardModel) rebuildPackageFilter() {
-	m.filteredPkgs = m.filteredPkgs[:0]
-	q := strings.ToLower(strings.TrimSpace(m.pkgFilter))
-	for i, p := range m.packages {
-		if q == "" || strings.Contains(strings.ToLower(p.Label), q) || strings.Contains(strings.ToLower(p.InferredCPU), q) {
-			m.filteredPkgs = append(m.filteredPkgs, i)
-		}
-	}
-	if m.pkgCursor >= len(m.filteredPkgs) {
-		m.pkgCursor = max(0, len(m.filteredPkgs)-1)
-	}
-}
-
 func (m *dashboardModel) rebuildTargetFilter() {
 	m.filteredTargets = m.filteredTargets[:0]
 	q := strings.ToLower(strings.TrimSpace(m.targetFilter))
@@ -252,11 +238,13 @@ func (m *dashboardModel) rebuildTargetFilter() {
 	}
 }
 
+// selectedPackage returns the package under the cursor; a folder that is
+// not a main package (including "..") selects nothing.
 func (m *dashboardModel) selectedPackage() (PackageItem, bool) {
-	if len(m.filteredPkgs) == 0 || m.pkgCursor < 0 || m.pkgCursor >= len(m.filteredPkgs) {
+	if m.pkgCursor < 0 || m.pkgCursor >= len(m.pkgRows) || m.pkgRows[m.pkgCursor].pkg == nil {
 		return PackageItem{}, false
 	}
-	return m.packages[m.filteredPkgs[m.pkgCursor]], true
+	return *m.pkgRows[m.pkgCursor].pkg, true
 }
 
 func (m *dashboardModel) applySelectedPackageDefaults() {
@@ -454,10 +442,20 @@ func (m *dashboardModel) saveSelectedTargetYAML() {
 		m.statusLine = fmt.Sprintf("Failed to save target.yaml: %v", err)
 		return
 	}
-	idx := m.filteredPkgs[m.pkgCursor]
-	m.packages[idx].HasTargetYAML = true
-	m.packages[idx].YAMLPath = outPath
-	m.packages[idx].Config = cfg
+	update := func(p *PackageItem) {
+		p.HasTargetYAML = true
+		p.YAMLPath = outPath
+		p.Config = cfg
+	}
+	update(m.pkgRows[m.pkgCursor].pkg)
+	if cached := m.pkgCache[pkg.Dir]; cached != nil {
+		update(cached)
+	}
+	for i := range m.packages {
+		if m.packages[i].Dir == pkg.Dir {
+			update(&m.packages[i])
+		}
+	}
 	m.statusLine = fmt.Sprintf("Saved %s", outPath)
 }
 
@@ -602,7 +600,7 @@ func (m *dashboardModel) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch m.mode {
 		case inputFilterPackages:
 			m.pkgFilter = val
-			m.rebuildPackageFilter()
+			m.rebuildPackageRows()
 			m.applySelectedPackageDefaults()
 		case inputFilterTargets:
 			m.targetFilter = val
@@ -624,7 +622,7 @@ func (m *dashboardModel) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.mode {
 	case inputFilterPackages:
 		m.pkgFilter = m.input.Value()
-		m.rebuildPackageFilter()
+		m.rebuildPackageRows()
 		m.applySelectedPackageDefaults()
 	case inputFilterTargets:
 		m.targetFilter = m.input.Value()
@@ -703,10 +701,14 @@ func (m *dashboardModel) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.applySelectedPackageDefaults()
 			}
 		case "down", "j":
-			if m.pkgCursor+1 < len(m.filteredPkgs) {
+			if m.pkgCursor+1 < len(m.pkgRows) {
 				m.pkgCursor++
 				m.applySelectedPackageDefaults()
 			}
+		case "enter", "right", "l":
+			m.openPackageRow()
+		case "left", "h", "backspace":
+			m.closePackageFolder()
 		case "pgup":
 			m.logView.HalfPageUp()
 		case "pgdown":
@@ -857,7 +859,7 @@ func (m *dashboardModel) renderHeaderBar() string {
 	left := fmt.Sprintf("%s  %s  %s",
 		StyleBrand.Render("SiGo"),
 		StyleSubtitle.Render(m.backend.Version),
-		StyleMuted.Render(truncateStr(m.workspaceRoot, max(20, m.width/3))),
+		StyleMuted.Render(truncateStr(displayPath(nonEmpty(m.workspaceRoot, m.pkgDir)), max(20, m.width/3))),
 	)
 
 	var status string
@@ -926,13 +928,15 @@ func (m *dashboardModel) renderWorkspaceTab(bodyHeight int) string {
 	// Left top: package list
 	pkgBoxH := max(6, bodyHeight-11)
 	var pkgBuf strings.Builder
-	pkgTitle := fmt.Sprintf("Packages (%d)", len(m.filteredPkgs))
+	var pkgTitle string
 	if m.pkgFilter != "" {
-		pkgTitle += "  " + StyleAccent.Render("/"+m.pkgFilter)
+		pkgTitle = fmt.Sprintf("Packages (%d)", len(m.pkgRows)) + "  " + StyleAccent.Render("/"+m.pkgFilter)
+	} else {
+		pkgTitle = "Packages  " + StyleAccent.Render(truncateLeft(displayPath(m.pkgDir), max(10, leftW-16)))
 	}
 	pkgBuf.WriteString(StyleTitle.Render(pkgTitle) + "\n")
 
-	if len(m.filteredPkgs) == 0 {
+	if len(m.pkgRows) == 0 {
 		pkgBuf.WriteString(StyleMuted.Render("  No matching main packages found."))
 	} else {
 		visibleRows := max(3, pkgBoxH-2)
@@ -940,24 +944,33 @@ func (m *dashboardModel) renderWorkspaceTab(bodyHeight int) string {
 		if m.pkgCursor >= visibleRows {
 			start = m.pkgCursor - visibleRows + 1
 		}
-		end := min(len(m.filteredPkgs), start+visibleRows)
+		end := min(len(m.pkgRows), start+visibleRows)
 		for i := start; i < end; i++ {
-			pkg := m.packages[m.filteredPkgs[i]]
+			row := m.pkgRows[i]
 			cursor := "  "
 			nameStyle := StyleSubtitle
 			if i == m.pkgCursor {
 				cursor = StyleAccent.Render("▸ ")
 				nameStyle = StyleTitle
 			}
-			badge := ""
-			if pkg.HasTargetYAML {
-				badge = " " + lipgloss.NewStyle().Foreground(ColorSuccess).Render("[yaml]")
+			name := row.name
+			if m.pkgFilter == "" {
+				name += "/"
 			}
-			maxLabel := leftW - 10
-			if pkg.HasTargetYAML {
-				maxLabel -= 7
+			suffix := ""
+			if row.pkg != nil {
+				suffix += " " + lipgloss.NewStyle().Foreground(ColorCyan).Render("[main]")
+				if row.pkg.HasTargetYAML {
+					suffix += " " + lipgloss.NewStyle().Foreground(ColorSuccess).Render("[yaml]")
+				}
+			} else if m.pkgFilter == "" {
+				nameStyle = StyleMuted
+				if i == m.pkgCursor {
+					nameStyle = StyleTitle
+				}
 			}
-			pkgBuf.WriteString(cursor + nameStyle.Render(truncateStr(pkg.Label, maxLabel)) + badge + "\n")
+			maxLabel := leftW - 10 - lipgloss.Width(suffix)
+			pkgBuf.WriteString(cursor + nameStyle.Render(truncateStr(name, maxLabel)) + suffix + "\n")
 		}
 	}
 	pkgCard := StyleActiveCard.Width(leftW).Render(strings.TrimRight(pkgBuf.String(), "\n"))
@@ -1218,7 +1231,7 @@ func (m *dashboardModel) renderFooterBar() string {
 	var keys string
 	switch m.tab {
 	case tabWorkspace:
-		keys = "[b] build • [r] flash • [s] size • [c] pick cpu • [a] all cores • [f] float • [o] opt • [p] prog • [P] probe • [w] save yaml • [/] filter • [q] quit"
+		keys = "[←/→] folders • [b] build • [r] flash • [s] size • [c] pick cpu • [a] all cores • [f] float • [o] opt • [p] prog • [P] probe • [w] save yaml • [/] filter • [q] quit"
 	case tabTargets:
 		keys = "[↑/↓] navigate • [/] search • [Enter] select target • [1-4] switch tab • [q] quit"
 	case tabMemory:

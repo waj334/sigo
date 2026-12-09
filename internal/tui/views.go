@@ -344,3 +344,15 @@ func truncateStr(s string, maxLen int) string {
 	}
 	return s[:maxLen-1] + "…"
 }
+
+// truncateLeft shortens s to maxLen by dropping its start, keeping the end
+// (the most specific part of a path) visible.
+func truncateLeft(s string, maxLen int) string {
+	if maxLen <= 0 || len(s) <= maxLen {
+		return s
+	}
+	if maxLen <= 3 {
+		return s[len(s)-maxLen:]
+	}
+	return "…" + s[len(s)-maxLen+1:]
+}

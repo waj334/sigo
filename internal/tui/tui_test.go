@@ -346,8 +346,8 @@ cores:
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
 
 	root := -1
-	for i, idx := range m.filteredPkgs {
-		if m.packages[idx].Dir == tmp {
+	for i, row := range m.pkgRows {
+		if row.pkg != nil && row.pkg.Dir == tmp {
 			root = i
 		}
 	}
@@ -393,5 +393,114 @@ cores:
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
 	if !m.allCores {
 		t.Fatal("'a' did not switch back to all cores")
+	}
+}
+
+func TestPackageBrowsing(t *testing.T) {
+	tmp := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		p := filepath.Join(tmp, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const mainGo = "package main\nfunc main() {}\n"
+	// A release bundle: bin/ holds no module; examples/ is one.
+	write("bundle/bin/sigoc", "")
+	write("bundle/examples/go.mod", "module example.com/fw\n\ngo 1.25\n")
+	write("bundle/examples/blinky/main.go", mainGo)
+	write("bundle/examples/blinky/target.yaml", "opt: z\n")
+	write("bundle/examples/lib/lib.go", "package lib\n")
+	write("bundle/examples/st/hello/main.go", mainGo)
+	bundle := filepath.Join(tmp, "bundle")
+	bin := filepath.Join(bundle, "bin")
+	examples := filepath.Join(bundle, "examples")
+
+	m := newDashboardModel(context.Background(), DashboardBackend{StartDir: bin})
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	key := func(k tea.KeyMsg) { m.Update(k) }
+	names := func() string {
+		var out []string
+		for _, r := range m.pkgRows {
+			out = append(out, r.name)
+		}
+		return strings.Join(out, ",")
+	}
+	expect := func(dir, rows string) {
+		t.Helper()
+		if m.pkgDir != dir || names() != rows {
+			t.Fatalf("browsing %q rows %s, want %q rows %s", m.pkgDir, names(), dir, rows)
+		}
+	}
+	selected := func() string {
+		if pkg, ok := m.selectedPackage(); ok {
+			return pkg.Dir
+		}
+		return ""
+	}
+
+	// Outside any module: only "." and "..", and nothing to filter.
+	expect(bin, ".,..")
+	if selected() != "" || len(m.packages) != 0 {
+		t.Fatalf("selected %q with %d packages outside any module", selected(), len(m.packages))
+	}
+	view := m.View()
+	if !strings.Contains(view, "./") || !strings.Contains(view, "../") {
+		t.Errorf("view lacks . and ..:\n%s", view)
+	}
+
+	// ".." goes up with the cursor on the folder left.
+	key(tea.KeyMsg{Type: tea.KeyDown})
+	key(tea.KeyMsg{Type: tea.KeyEnter})
+	expect(bundle, ".,..,bin,examples")
+	if m.pkgCursor != 2 {
+		t.Fatalf("cursor %d after going up, want 2 (bin)", m.pkgCursor)
+	}
+
+	// Entering a module selects its first package and loads the workspace.
+	key(tea.KeyMsg{Type: tea.KeyDown})
+	key(tea.KeyMsg{Type: tea.KeyRight})
+	expect(examples, ".,..,blinky,lib,st")
+	if selected() != filepath.Join(examples, "blinky") || !m.pkgRows[m.pkgCursor].pkg.HasTargetYAML {
+		t.Fatalf("selected %q, want blinky with its target.yaml", selected())
+	}
+	if len(m.packages) != 2 {
+		t.Fatalf("loaded %d packages, want 2", len(m.packages))
+	}
+	if m.pkgRows[3].pkg != nil {
+		t.Error("lib is not a main package")
+	}
+
+	// "." in a package folder selects that package.
+	key(tea.KeyMsg{Type: tea.KeyDown})
+	key(tea.KeyMsg{Type: tea.KeyDown})
+	key(tea.KeyMsg{Type: tea.KeyEnter})
+	expect(filepath.Join(examples, "st"), ".,..,hello")
+	key(tea.KeyMsg{Type: tea.KeyEnter})
+	expect(filepath.Join(examples, "st", "hello"), ".,..")
+	if m.pkgCursor != 0 || selected() != filepath.Join(examples, "st", "hello") {
+		t.Fatalf("cursor %d selected %q, want . as the hello package", m.pkgCursor, selected())
+	}
+	key(tea.KeyMsg{Type: tea.KeyBackspace})
+	key(tea.KeyMsg{Type: tea.KeyLeft})
+	expect(examples, ".,..,blinky,lib,st")
+	if m.pkgCursor != 4 {
+		t.Fatalf("cursor %d, want 4 (st)", m.pkgCursor)
+	}
+
+	// Filtering lists packages by label; Enter browses to the match.
+	m.pkgFilter = "hello"
+	m.rebuildPackageRows()
+	if names() != "st/hello" {
+		t.Fatalf("filtered rows %s", names())
+	}
+	key(tea.KeyMsg{Type: tea.KeyEnter})
+	expect(filepath.Join(examples, "st"), ".,..,hello")
+	if m.pkgFilter != "" || selected() != filepath.Join(examples, "st", "hello") {
+		t.Fatalf("filter %q selected %q after opening a match", m.pkgFilter, selected())
 	}
 }
