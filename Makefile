@@ -358,7 +358,9 @@ endef
         clean clean-sigo clean-release \
         ssa_test build-tests run-tests test clean-tests \
         test-lang test-lang-typecheck test-lang-ssa test-lang-lower test-lang-run \
-        test-lang-update test-lang-run-update build-examples
+        test-lang-update test-lang-run-update test-lang-run-rv32 test-lang-run-rv32-update \
+        test-lang-run-xtensa test-lang-run-xtensa-update build-examples \
+        qemu-esp qemu-esp-version clean-qemu-esp
 
 all: sigo
 
@@ -602,6 +604,15 @@ test-lang-run-rv32: build-tests sigo
 test-lang-run-rv32-update: build-tests sigo
 	export SIGO_LANGTEST_TARGET=rv32virt; $(call run-lang,run,-lang-baseline-dir=langtest/rv32virt -lang-update)
 
+# The run stage on the ESP32-S3's Xtensa core (Espressif's QEMU, sim
+# machine), against its own baseline. Needs the bundled toolchain (make
+# toolchain) and Espressif's QEMU (make qemu-esp).
+test-lang-run-xtensa: build-tests sigo qemu-esp
+	export SIGO_LANGTEST_TARGET=esp32s3sim QEMU_SYSTEM_XTENSA=$(QEMU_ESP_XTENSA); $(call run-lang,run,-lang-baseline-dir=langtest/esp32s3sim)
+
+test-lang-run-xtensa-update: build-tests sigo qemu-esp
+	export SIGO_LANGTEST_TARGET=esp32s3sim QEMU_SYSTEM_XTENSA=$(QEMU_ESP_XTENSA); $(call run-lang,run,-lang-baseline-dir=langtest/esp32s3sim -lang-update)
+
 # Build every example that has a target.yaml, as a user of a release would:
 # EXAMPLES_GOWORK defaults to off so a local examples/go.work cannot stand in
 # for the module versions pinned in examples/go.mod. Every failure is
@@ -631,6 +642,73 @@ build-examples: sigo
 
 clean-tests:
 	rm -f $(SSA_TEST_EXE)
+
+# ----------------------------------------------------------------------------
+# QEMU, Espressif's fork (github.com/espressif/qemu)
+#
+#   make qemu-esp          # download and stage the host's prebuilt binary
+#   make clean-qemu-esp
+#
+# Stages qemu-system-xtensa (machines esp32 and esp32s3, plus mainline's)
+# under build/qemu-esp/<version>/, verified against the release's checksum
+# file. It is not put on PATH, so it doesn't replace a system QEMU: use
+# $(QEMU_ESP_XTENSA), e.g. as QEMU_SYSTEM_XTENSA for the parity suite. The
+# Linux build needs SDL2, slirp, pixman and libgcrypt installed. Only the
+# Xtensa build is staged: RISC-V runs on the system QEMU.
+# ----------------------------------------------------------------------------
+QEMU_ESP_VERSION ?= 9.2.2_20261109
+QEMU_ESP_ROOT    ?= $(ROOT_DIR)/build/qemu-esp
+QEMU_ESP_DIR     := $(QEMU_ESP_ROOT)/$(QEMU_ESP_VERSION)
+QEMU_ESP_URL     := https://github.com/espressif/qemu/releases/download/esp-develop-$(subst _,-,$(QEMU_ESP_VERSION))
+
+_QEMU_ESP_HOST_linux-amd64   := x86_64-linux-gnu
+_QEMU_ESP_HOST_linux-arm64   := aarch64-linux-gnu
+_QEMU_ESP_HOST_darwin-amd64  := x86_64-apple-darwin
+_QEMU_ESP_HOST_darwin-arm64  := aarch64-apple-darwin
+_QEMU_ESP_HOST_windows-amd64 := x86_64-w64-mingw32
+QEMU_ESP_HOST := $(_QEMU_ESP_HOST_$(HOST_TARGET))
+_QEMU_ESP_EXE := $(if $(filter windows,$(HOST_GOOS)),.exe)
+
+QEMU_ESP_XTENSA := $(QEMU_ESP_DIR)/bin/qemu-system-xtensa$(_QEMU_ESP_EXE)
+
+qemu-esp: $(QEMU_ESP_XTENSA)
+
+# For cache keys: the version staged.
+qemu-esp-version:
+	@echo $(QEMU_ESP_VERSION)
+
+# The archive unpacks a qemu/ tree, staged as QEMU_ESP_DIR. A download is checked, unpacked and run (to catch
+# missing shared libraries) in a scratch directory first, so a failed or
+# interrupted run never leaves a binary in place.
+$(QEMU_ESP_DIR)/bin/qemu-system-%$(_QEMU_ESP_EXE):
+	@if [ -z "$(QEMU_ESP_HOST)" ]; then \
+		echo "Espressif publishes no QEMU build for $(HOST_TARGET)" >&2; exit 1; \
+	fi
+	@set -e; \
+	file=qemu-$*-softmmu-esp_develop_$(QEMU_ESP_VERSION)-$(QEMU_ESP_HOST).tar.xz; \
+	sums=qemu-esp_develop_$(QEMU_ESP_VERSION)-checksum.sha256; \
+	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	echo "Downloading $$file"; \
+	curl -fsSL --retry 3 -o "$$tmp/$$file" "$(QEMU_ESP_URL)/$$file"; \
+	curl -fsSL --retry 3 -o "$$tmp/$$sums" "$(QEMU_ESP_URL)/$$sums"; \
+	want=$$(awk -v f="*$$file" '$$2 == f { print $$1 }' "$$tmp/$$sums"); \
+	if command -v sha256sum >/dev/null 2>&1; then \
+		got=$$(sha256sum "$$tmp/$$file" | cut -d' ' -f1); \
+	else \
+		got=$$(shasum -a 256 "$$tmp/$$file" | cut -d' ' -f1); \
+	fi; \
+	if [ -z "$$want" ] || [ "$$got" != "$$want" ]; then \
+		echo "$$file: checksum $$got does not match the release's ($${want:-none listed})" >&2; exit 1; \
+	fi; \
+	mkdir "$$tmp/x"; \
+	tar xJf "$$tmp/$$file" -C "$$tmp/x" --strip-components=1; \
+	"$$tmp/x/bin/$(notdir $@)" --version > "$$tmp/version"; \
+	head -n 1 "$$tmp/version"; \
+	mkdir -p "$(QEMU_ESP_DIR)"; \
+	cp -R "$$tmp/x/." "$(QEMU_ESP_DIR)/"
+
+clean-qemu-esp:
+	rm -rf "$(QEMU_ESP_ROOT)"
 
 # ----------------------------------------------------------------------------
 # Codegen tools

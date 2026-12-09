@@ -81,6 +81,14 @@ SYSROOT_STRIP  ?= $(_SYSROOT_TOOLCHAIN_BIN)llvm-strip
 # resource dirs.
 SYSROOT_CLANG_RESOURCE_DIR ?= $(shell $(SYSROOT_CC) -print-resource-dir)
 
+# Xtensa sysroots need a clang that knows the ESP32 cores (esp32s3 exists
+# only in Espressif's LLVM, which SiGo's llvm-project tracks), so they build
+# with the bundled clang from toolchain-build.mk: `make toolchain` first.
+# The build host's toolchain, whatever TARGET is (a Windows release builds
+# on Linux). Override XTENSA_SYSROOT_CC to use another such clang.
+XTENSA_SYSROOT_CC ?= $(ROOT_DIR)/build/toolchain/$(HOST_TARGET)/install/bin/clang
+XTENSA_SYSROOT_CLANG_RESOURCE_DIR ?= $(shell test -x "$(XTENSA_SYSROOT_CC)" && "$(XTENSA_SYSROOT_CC)" -print-resource-dir)
+
 CMAKE ?= cmake
 
 # ---------------------------------------------------------------------
@@ -144,6 +152,8 @@ endif
 #   $(3) = cmake system processor
 #   $(4) = arch CFLAGS (e.g. -mthumb -march=armv7em+fp)
 #   $(5) = sysroot path
+#   $(6) = C compiler (and assembler)
+#   $(7) = C++ compiler
 # ---------------------------------------------------------------------
 define generate_toolchain
 	@mkdir -p $(dir $(1))
@@ -154,9 +164,9 @@ set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\n\
 set(CMAKE_C_COMPILER_WORKS 1)\n\
 set(CMAKE_CXX_COMPILER_WORKS 1)\n\
 set(CMAKE_ASM_COMPILER_WORKS 1)\n\
-set(CMAKE_C_COMPILER $(SYSROOT_CC))\n\
-set(CMAKE_CXX_COMPILER $(SYSROOT_CXX))\n\
-set(CMAKE_ASM_COMPILER $(SYSROOT_CC))\n\
+set(CMAKE_C_COMPILER $(6))\n\
+set(CMAKE_CXX_COMPILER $(7))\n\
+set(CMAKE_ASM_COMPILER $(6))\n\
 set(CMAKE_C_COMPILER_TARGET $(2))\n\
 set(CMAKE_CXX_COMPILER_TARGET $(2))\n\
 set(CMAKE_ASM_COMPILER_TARGET $(2))\n\
@@ -189,6 +199,9 @@ endef
 #   $(2) = clang --target triple (e.g. armv7em-none-eabi)
 #   $(3) = arch-specific CFLAGS  (e.g. -mthumb -march=armv7em+fp)
 #   $(4) = cmake system proc     (e.g. arm)
+#   $(5) = clang to build with   (optional; default SYSROOT_CC, and
+#          SYSROOT_CXX for C++). Its resource dir is
+#          $(6) (default SYSROOT_CLANG_RESOURCE_DIR).
 # ---------------------------------------------------------------------
 define build_sysroot
 
@@ -204,6 +217,9 @@ $(strip $(1))_TC          := $$($(strip $(1))_BUILD)/tc-$(strip $(1)).cmake
 $(strip $(1))_TARGET      := $(strip $(2))
 $(strip $(1))_ARCHFLAGS   := $(strip $(3))
 $(strip $(1))_CMAKEARCH   := $(strip $(4))
+$(strip $(1))_CC          := $(if $(strip $(5)),$(strip $(5)),$$(SYSROOT_CC))
+$(strip $(1))_CXX         := $(if $(strip $(5)),$(strip $(5)),$$(SYSROOT_CXX))
+$(strip $(1))_CLANG_RES   = $(if $(strip $(6)),$(strip $(6)),$$(SYSROOT_CLANG_RESOURCE_DIR))
 
 # -- Resource dir bootstrap ------------------------------------------
 #
@@ -214,12 +230,14 @@ $(strip $(1))_CMAKEARCH   := $(strip $(4))
 # in the compiler-rt step below.
 #
 $$($(strip $(1))_RES_DIR)/include:
+	@test -x "$$($(strip $(1))_CC)" || command -v "$$($(strip $(1))_CC)" >/dev/null || \
+		{ echo "sysroot $(strip $(1)) needs $$($(strip $(1))_CC) (run make toolchain)" >&2; exit 1; }
 	@mkdir -p $$(dir $$@)
-	ln -sfn $$(SYSROOT_CLANG_RESOURCE_DIR)/include $$@
+	ln -sfn $$($(strip $(1))_CLANG_RES)/include $$@
 
 # -- Toolchain file --------------------------------------------------
 $$($(strip $(1))_TC):
-	$$(call generate_toolchain,$$@,$(strip $(2)),$(strip $(4)),$(strip $(3)),$$($(strip $(1))_SYSROOT))
+	$$(call generate_toolchain,$$@,$(strip $(2)),$(strip $(4)),$(strip $(3)),$$($(strip $(1))_SYSROOT),$$($(strip $(1))_CC),$$($(strip $(1))_CXX))
 
 # -- picolibc (CMake) -----------------------------------------------
 #
@@ -282,6 +300,9 @@ $$($(strip $(1))_SYSROOT)/lib/libc.a: \
 
 # -- compiler-rt builtins (CMake) -----------------------------------
 #
+# The Xtensa backend cannot generate position-independent code, so the
+# Xtensa builtins build without -fPIC.
+#
 # Installs into $SYSROOT/lib/, then we replicate the archive into our
 # clang-resource-dir/lib/<triple>/ so clang's automatic builtins
 # lookup finds it. Files installed under both filename layouts that
@@ -305,7 +326,8 @@ $$($(strip $(1))_SYSROOT)/lib/libclang_rt.builtins.a: \
 		-DLLVM_RUNTIMES_BUILD=ON \
 		-DCOMPILER_RT_OS_DIR="$(strip $(2))" \
 		-DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON \
-		-DCOMPILER_RT_BAREMETAL_BUILD=ON
+		-DCOMPILER_RT_BAREMETAL_BUILD=ON \
+		$(if $(filter xtensa%,$(strip $(4))),-DCOMPILER_RT_BUILTINS_ENABLE_PIC=OFF)
 	$$(CMAKE) --build $$($(strip $(1))_CRT_BD) --target install
 	@installed=$$$$(find $$($(strip $(1))_SYSROOT)/lib -not -path '*/clang-resource-dir/*' -name 'libclang_rt.builtins*.a' -not -path "$$@" -print -quit); \
 	if [ -z "$$$$installed" ]; then \
@@ -395,6 +417,21 @@ $(eval $(call build_sysroot,armv8m.main-fp,   armv8m.main-none-eabi,    -mthumb 
 #$(eval $(call build_sysroot,armv81m.main-fp, armv81m.main-none-eabi,   -mthumb -march=armv8.1m.main+fp,      arm))
 $(eval $(call build_sysroot,rv32imc-ilp32,    riscv32-unknown-elf,      -march=rv32imc_zicsr_zifencei -mabi=ilp32,  riscv))
 $(eval $(call build_sysroot,rv32imac-ilp32,   riscv32-unknown-elf,      -march=rv32imac_zicsr_zifencei -mabi=ilp32, riscv))
+# XTENSA_SYSROOTS=1 builds the Xtensa sysroots, 0 skips them. By default
+# they build when XTENSA_SYSROOT_CC exists, so a checkout without the bundled
+# toolchain still builds everything else; CI and releases set it to 1.
+XTENSA_SYSROOTS ?= $(if $(wildcard $(XTENSA_SYSROOT_CC)),1,0)
+
+ifeq ($(XTENSA_SYSROOTS),1)
+# The Xtensa sysroots name their CMake processor xtensa-generic: picolibc
+# picks hand-written string functions and setjmp by processor name, and its
+# Xtensa ones need GNU assembler scheduling regions and libgcc's window spill,
+# which LLVM lacks. Picolibc's portable C versions build instead, and the
+# runtime (pkg.si-go.dev/chip/xtensa/lx) provides setjmp and longjmp.
+$(eval $(call build_sysroot,xtensa-esp32,     xtensa-unknown-elf,       -mcpu=esp32,                          xtensa-generic, $(XTENSA_SYSROOT_CC), $(XTENSA_SYSROOT_CLANG_RESOURCE_DIR)))
+$(eval $(call build_sysroot,xtensa-esp32s2,   xtensa-unknown-elf,       -mcpu=esp32s2,                        xtensa-generic, $(XTENSA_SYSROOT_CC), $(XTENSA_SYSROOT_CLANG_RESOURCE_DIR)))
+$(eval $(call build_sysroot,xtensa-esp32s3,   xtensa-unknown-elf,       -mcpu=esp32s3,                        xtensa-generic, $(XTENSA_SYSROOT_CC), $(XTENSA_SYSROOT_CLANG_RESOURCE_DIR)))
+endif
 
 # ---------------------------------------------------------------------
 # Aggregate targets
@@ -414,8 +451,10 @@ sysroots:
 			test -e "$$root/lib/$$f" || \
 			{ echo "SYSROOTS_PREBUILT=1 but $$root/lib/$$f is missing" >&2; exit 1; }; \
 		done; \
+		res="$(SYSROOT_CLANG_RESOURCE_DIR)"; \
+		case "$$t" in xtensa-*) [ -n "$(XTENSA_SYSROOT_CLANG_RESOURCE_DIR)" ] && res="$(XTENSA_SYSROOT_CLANG_RESOURCE_DIR)" ;; esac; \
 		mkdir -p "$$root/lib/clang-resource-dir" && \
-		ln -sfn "$(SYSROOT_CLANG_RESOURCE_DIR)/include" "$$root/lib/clang-resource-dir/include" || exit 1; \
+		ln -sfn "$$res/include" "$$root/lib/clang-resource-dir/include" || exit 1; \
 	done
 	@echo "---- sysroots ready (prebuilt): $(SYSROOT_OUT) ----"
 else
@@ -434,4 +473,5 @@ print-sysroot-toolchain:
 	@echo "SYSROOT_RANLIB             = $(SYSROOT_RANLIB)"
 	@echo "SYSROOT_STRIP              = $(SYSROOT_STRIP)"
 	@echo "SYSROOT_CLANG_RESOURCE_DIR = $(SYSROOT_CLANG_RESOURCE_DIR)"
+	@echo "XTENSA_SYSROOT_CC          = $(XTENSA_SYSROOT_CC)"
 	@echo "_SYSROOT_FUSELD            = $(_SYSROOT_FUSELD)"

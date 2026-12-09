@@ -100,6 +100,11 @@ func findGDBClient(explicit string, meta *elfimg.TargetMetadata) (string, error)
 	if meta != nil && strings.HasPrefix(strings.ToLower(meta.Arch), "riscv") {
 		candidates = []string{"gdb-multiarch", "riscv32-esp-elf-gdb", "riscv32-unknown-elf-gdb", "riscv64-unknown-elf-gdb", "gdb"}
 	}
+	if meta != nil && strings.EqualFold(meta.Arch, "xtensa") {
+		// Xtensa GDB builds are configured per core; Espressif ships one per
+		// chip and a combined xtensa-esp-elf-gdb.
+		candidates = []string{"xtensa-esp32s3-elf-gdb", "xtensa-esp32-elf-gdb", "xtensa-esp32s2-elf-gdb", "xtensa-esp-elf-gdb", "gdb-multiarch"}
+	}
 	for _, cand := range candidates {
 		if p, err := exec.LookPath(cand); err == nil {
 			return p, nil

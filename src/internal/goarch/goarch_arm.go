@@ -1,4 +1,4 @@
-//go:build !riscv
+//go:build !riscv && !xtensa
 
 package goarch
 
