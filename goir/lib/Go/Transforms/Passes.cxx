@@ -14,6 +14,7 @@
 #include <mlir/Dialect/Func/IR/FuncOps.h>
 #include <mlir/Dialect/Func/Transforms/FuncConversions.h>
 #include <mlir/Dialect/LLVMIR/LLVMDialect.h>
+#include <mlir/Interfaces/SideEffectInterfaces.h>
 #include <mlir/Transforms/DialectConversion.h>
 
 #include "Go/IR/GoDialect.h"
@@ -241,6 +242,197 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
   }
 };
 
+// Aggregate copies at least this large are lowered to llvm.memmove.
+static constexpr uint64_t kMinAggregateCopyBytes = 64;
+
+// Returns the base pointer ptr is derived from, looking through GEPs.
+static Value stripGEPs(Value ptr)
+{
+  while (auto gep = ptr.getDefiningOp<mlir::LLVM::GEPOp>())
+  {
+    ptr = gep.getBase();
+  }
+  return ptr;
+}
+
+// Reports whether ptr is an alloca whose address (or any GEP of it) is only
+// ever loaded from, stored to or copied through, so no other pointer can
+// refer to it.
+static bool isNonEscapingAlloca(Value ptr)
+{
+  if (!ptr.getDefiningOp<mlir::LLVM::AllocaOp>())
+  {
+    return false;
+  }
+
+  SmallVector<Value> worklist{ ptr };
+  while (!worklist.empty())
+  {
+    const Value value = worklist.pop_back_val();
+    for (Operation* user : value.getUsers())
+    {
+      if (auto gep = dyn_cast<mlir::LLVM::GEPOp>(user); gep && gep.getBase() == value)
+      {
+        worklist.push_back(gep.getResult());
+        continue;
+      }
+      if (auto store = dyn_cast<mlir::LLVM::StoreOp>(user))
+      {
+        if (store.getValue() == value)
+        {
+          return false;
+        }
+        continue;
+      }
+      if (isa<mlir::LLVM::LoadOp,
+              mlir::LLVM::MemsetOp,
+              mlir::LLVM::MemcpyOp,
+              mlir::LLVM::MemmoveOp,
+              mlir::LLVM::DbgDeclareOp,
+              mlir::LLVM::DbgValueOp,
+              mlir::LLVM::LifetimeStartOp,
+              mlir::LLVM::LifetimeEndOp>(user))
+      {
+        continue;
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+// Returns the pointer op writes through, or null if op is not a plain write.
+static Value getWrittenPointer(Operation* op)
+{
+  if (auto store = dyn_cast<mlir::LLVM::StoreOp>(op))
+  {
+    return store.getAddr();
+  }
+  if (auto memset = dyn_cast<mlir::LLVM::MemsetOp>(op))
+  {
+    return memset.getDst();
+  }
+  if (auto memcpy = dyn_cast<mlir::LLVM::MemcpyOp>(op))
+  {
+    return memcpy.getDst();
+  }
+  if (auto memmove = dyn_cast<mlir::LLVM::MemmoveOp>(op))
+  {
+    return memmove.getDst();
+  }
+  return {};
+}
+
+// Reports whether op may write the memory at src, which a pending aggregate
+// copy reads. Debug and lifetime markers write nothing, runtime.alloc only
+// returns fresh memory, and a write into a non-escaping stack slot other than
+// src's cannot reach src.
+static bool mayClobber(Operation* op, Value src)
+{
+  if (isa<mlir::LLVM::DbgDeclareOp,
+          mlir::LLVM::DbgValueOp,
+          mlir::LLVM::DbgLabelOp,
+          mlir::LLVM::LifetimeStartOp,
+          mlir::LLVM::LifetimeEndOp>(op))
+  {
+    return false;
+  }
+  if (auto call = dyn_cast<mlir::LLVM::CallOp>(op))
+  {
+    if (const auto callee = call.getCallee(); callee && *callee == "runtime.alloc")
+    {
+      return false;
+    }
+  }
+  if (isMemoryEffectFree(op))
+  {
+    return false;
+  }
+  if (const Value written = getWrittenPointer(op))
+  {
+    const Value base = stripGEPs(written);
+    if (base != stripGEPs(src) && isNonEscapingAlloca(base))
+    {
+      return false;
+    }
+  }
+  auto effects = dyn_cast<MemoryEffectOpInterface>(op);
+  if (!effects)
+  {
+    return true;
+  }
+  return effects.hasEffect<MemoryEffects::Write>() || effects.hasEffect<MemoryEffects::Free>();
+}
+
+// Rewrites a store of a large aggregate loaded in the same block (and used
+// nowhere else) into llvm.memmove. LLVM's instruction selector splits a
+// first-class aggregate load or store into one operation per scalar element,
+// so copying a struct that holds a big array takes time and memory in
+// proportion to the array's length: copying a 128 MiB array this way takes
+// tens of GiB.
+static void lowerLargeAggregateCopies(ModuleOp module, const DataLayout& dataLayout)
+{
+  auto* context = module.getContext();
+  const auto ptrType = mlir::LLVM::LLVMPointerType::get(context);
+  const auto lenType =
+    mlir::IntegerType::get(context, dataLayout.getTypeSizeInBits(ptrType).getFixedValue());
+
+  SmallVector<mlir::LLVM::StoreOp> stores;
+  module.walk([&](mlir::LLVM::StoreOp store) { stores.push_back(store); });
+  for (auto store : stores)
+  {
+    auto load = store.getValue().getDefiningOp<mlir::LLVM::LoadOp>();
+    if (!load || !load->hasOneUse() || load->getBlock() != store->getBlock())
+    {
+      continue;
+    }
+
+    const auto type = load.getType();
+    if (!isa<mlir::LLVM::LLVMStructType, mlir::LLVM::LLVMArrayType>(type))
+    {
+      continue;
+    }
+    if (load.getVolatile_() || store.getVolatile_() ||
+        load.getOrdering() != mlir::LLVM::AtomicOrdering::not_atomic ||
+        store.getOrdering() != mlir::LLVM::AtomicOrdering::not_atomic)
+    {
+      continue;
+    }
+
+    const uint64_t size = dataLayout.getTypeSize(type).getFixedValue();
+    if (size < kMinAggregateCopyBytes)
+    {
+      continue;
+    }
+
+    // The copy now happens at the store, so nothing in between may change
+    // the source.
+    bool clobbered = false;
+    for (Operation* op = load->getNextNode(); op != store.getOperation(); op = op->getNextNode())
+    {
+      if (mayClobber(op, load.getAddr()))
+      {
+        clobbered = true;
+        break;
+      }
+    }
+    if (clobbered)
+    {
+      continue;
+    }
+
+    // memmove rather than memcpy: nothing proves the source and destination
+    // do not overlap.
+    OpBuilder builder(store);
+    const Value len = mlir::LLVM::ConstantOp::create(
+      builder, store.getLoc(), lenType, builder.getIntegerAttr(lenType, size));
+    mlir::LLVM::MemmoveOp::create(
+      builder, store.getLoc(), store.getAddr(), load.getAddr(), len, /*isVolatile=*/false);
+    store.erase();
+    load.erase();
+  }
+}
+
 struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
 {
   using LowerToLLVMPassBase<LowerToLLVMPass>::LowerToLLVMPassBase;
@@ -294,6 +486,8 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
       signalPassFailure();
       return;
     }
+
+    lowerLargeAggregateCopies(module, dataLayout);
 
     // Lower runtime.callerPC() to return ptrtoint(llvm.returnaddress(0)) so
     // defer wrappers can record the exact return-address region for recover().

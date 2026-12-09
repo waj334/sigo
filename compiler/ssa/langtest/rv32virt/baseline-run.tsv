@@ -2180,8 +2180,8 @@ newexpr.go	run	pass	done
 newinline.go	errorcheckwithauto	skip	skip	skip: buildtag
 nil.go	run	pass	done	
 nilcheck.go	errorcheck	skip	skip	skip: gc_flag
-nilptr.go	run	xfail	qemu_build	qemu_build: signal: killed
-nilptr2.go	run	xfail	qemu_build	qemu_build: signal: killed
+nilptr.go	run	xfail	qemu_build	qemu_build: Linking firmware image...ld.lld-22: error: <file>ache/go-build/sigo-build-7102339150218669861/linker.ld:92: unable to move location counter ...
+nilptr2.go	run	pass	done	
 nilptr3.go	errorcheck	skip	skip	skip: gc_flag
 nilptr4.go	build	pass	done	
 nilptr5.go	errorcheck	skip	skip	skip: gc_flag
@@ -2561,7 +2561,7 @@ typeswitch1.go	run	pass	done
 typeswitch2.go	errorcheck	pass	done	
 typeswitch2b.go	errorcheck	pass	done	
 typeswitch3.go	errorcheck	pass	done	
-uintptrescapes.go	rundir	xfail	qemu_run	qemu_run: timeout after 45s
+uintptrescapes.go	rundir	xfail	qemu_run	qemu_run: exit status 194:
 uintptrescapes2.go	errorcheck	skip	skip	skip: gc_flag
 uintptrescapes3.go	run	pass	done	
 uintptrkeepalive.go	errorcheck	skip	skip	skip: gc_flag
