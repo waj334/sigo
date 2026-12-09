@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -375,14 +376,28 @@ func RunPipeline(ctx context.Context, cfg PipelineConfig, fn func(ctx context.Co
 	defer cancel()
 
 	model := newInlinePipelineModel(cfg, cancel)
-	p := tea.NewProgram(model, tea.WithContext(runCtx))
+	// The checklist reads no keys, so leave the terminal out of raw mode: if
+	// the compiler crashes in C code, nothing restores it, and a raw terminal
+	// garbles the crash report and the shell after it. Ctrl+C still arrives
+	// as SIGINT, which ends the program with ErrInterrupted.
+	p := tea.NewProgram(model, tea.WithContext(runCtx), tea.WithInput(nil))
 
 	sink := &programSink{send: p.Send}
 	errCh := make(chan error, 1)
 
 	go func() {
 		start := time.Now()
-		err := fn(runCtx, sink)
+		var err error
+		func() {
+			// Report a panic as a failure so the program can restore the
+			// terminal before it is printed.
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("panic: %v\n\n%s", r, debug.Stack())
+				}
+			}()
+			err = fn(runCtx, sink)
+		}()
 		p.Send(pipelineDoneMsg{
 			err:     err,
 			elapsed: time.Since(start),
@@ -391,6 +406,8 @@ func RunPipeline(ctx context.Context, cfg PipelineConfig, fn func(ctx context.Co
 	}()
 
 	_, progErr := p.Run()
+	// Stop fn if the program ended first (Ctrl+C).
+	cancel()
 	fnErr := <-errCh
 	if fnErr != nil {
 		return fnErr
