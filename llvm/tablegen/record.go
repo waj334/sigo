@@ -4,8 +4,33 @@ package tablegen
 import "C"
 
 import (
+	"fmt"
 	"unsafe"
 )
+
+// MissingFieldError is the panic value of a Record getter whose field does
+// not exist. LLVM aborts the process on a missing field, so the getters check
+// first; callers that read records from an external description (such as a
+// chip module) can recover it and report the mismatch.
+type MissingFieldError struct {
+	Record string
+	Field  string
+}
+
+func (e *MissingFieldError) Error() string {
+	return fmt.Sprintf("record %q has no field %q", e.Record, e.Field)
+}
+
+// requireValue panics with a *MissingFieldError if r has no field name.
+func (r *Record) requireValue(name string) {
+	if !r.HasValue(name) {
+		record := "<nil>"
+		if r != nil && r.ptr != nil {
+			record = r.GetName()
+		}
+		panic(&MissingFieldError{Record: record, Field: name})
+	}
+}
 
 type Record struct {
 	ptr    *C.LLVMRecord
@@ -28,6 +53,7 @@ func (r *Record) HasValue(name string) bool {
 }
 
 func (r *Record) GetValueAsString(name string) string {
+	r.requireValue(name)
 	cname := C.CString(name)
 	defer C.free(unsafe.Pointer(cname))
 
@@ -37,6 +63,7 @@ func (r *Record) GetValueAsString(name string) string {
 }
 
 func (r *Record) GetValueAsDef(name string) *Record {
+	r.requireValue(name)
 	cname := C.CString(name)
 	defer C.free(unsafe.Pointer(cname))
 	record := C.LLVMRecordGetValueAsDef(r.ptr, cname)
@@ -44,6 +71,7 @@ func (r *Record) GetValueAsDef(name string) *Record {
 }
 
 func (r *Record) GetValueAsOptionalDef(name string) *Record {
+	r.requireValue(name)
 	cname := C.CString(name)
 	defer C.free(unsafe.Pointer(cname))
 	result := C.LLVMRecordGetValueAsOptionalDef(r.ptr, cname)
@@ -54,12 +82,14 @@ func (r *Record) GetValueAsOptionalDef(name string) *Record {
 }
 
 func (r *Record) GetValueAsBit(name string) bool {
+	r.requireValue(name)
 	cname := C.CString(name)
 	defer C.free(unsafe.Pointer(cname))
 	return bool(C.LLVMRecordGetValueAsBit(r.ptr, cname))
 }
 
 func (r *Record) GetValueAsBitOrUnset(name string) (bool, bool) {
+	r.requireValue(name)
 	cname := C.CString(name)
 	defer C.free(unsafe.Pointer(cname))
 
@@ -69,12 +99,14 @@ func (r *Record) GetValueAsBitOrUnset(name string) (bool, bool) {
 }
 
 func (r *Record) GetValueAsInt(name string) int64 {
+	r.requireValue(name)
 	cname := C.CString(name)
 	defer C.free(unsafe.Pointer(cname))
 	return int64(C.LLVMRecordGetValueAsInt(r.ptr, cname))
 }
 
 func (r *Record) GetValueAsListOfDefs(name string) []*Record {
+	r.requireValue(name)
 	cname := C.CString(name)
 	defer C.free(unsafe.Pointer(cname))
 
@@ -91,6 +123,7 @@ func (r *Record) GetValueAsListOfDefs(name string) []*Record {
 }
 
 func (r *Record) GetValueAsListOfStrings(name string) []string {
+	r.requireValue(name)
 	cname := C.CString(name)
 	defer C.free(unsafe.Pointer(cname))
 

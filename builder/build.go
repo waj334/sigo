@@ -46,6 +46,17 @@ func BuildPackages(ctx context.Context, options BuildOptions) error {
 		if err != nil {
 			return errors.Join(ErrParserError, err)
 		} else if info.IsDir() {
+			// An output directory (the default is ".") receives the image as
+			// <package directory name>.elf.
+			if outInfo, oErr := os.Stat(options.Output); oErr == nil && outInfo.IsDir() {
+				absPkg, aErr := filepath.Abs(statPath)
+				if aErr != nil {
+					return aErr
+				}
+				pkgOptions := options
+				pkgOptions.Output = filepath.Join(options.Output, filepath.Base(absPkg)+".elf")
+				ctx = context.WithValue(ctx, optionsContextKey{}, pkgOptions)
+			}
 			return Build(ctx, moduleRoot, pkgDir)
 		} else {
 			return errors.Join(ErrParserError, fmt.Errorf("building individual .go files is not supported yet; pass package directory %q", filepath.Dir(statPath)))
@@ -80,6 +91,21 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 			Status:   status,
 			Duration: total,
 		})
+	}()
+
+	// The target description is read from the chip module the program
+	// imports. One that does not match this sigoc can lack a field it reads,
+	// which the TableGen getters report by panicking.
+	var platformModule string
+	defer func() {
+		if r := recover(); r != nil {
+			missing, ok := r.(*tablegen.MissingFieldError)
+			if !ok {
+				panic(r)
+			}
+			retErr = fmt.Errorf("the target description in %s does not match this sigoc (%w); "+
+				"update the module with `go get pkg.si-go.dev/chip@latest`", platformModule, missing)
+		}
 	}()
 
 	pathMappings := map[string]string{}
@@ -256,6 +282,10 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		}
 
 		platformFound = true
+		platformModule = pkg.Module.Path
+		if pkg.Module.Version != "" {
+			platformModule += "@" + pkg.Module.Version
+		}
 
 		// Found the platform TableGen file. Parse it.
 		rk := tablegen.NewRecordKeeper()
@@ -432,12 +462,33 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		MaxAlign: pointerAlignment,
 	}
 
+	// The go command rejects the cgo overlays for packages in the module
+	// cache, so build those modules from writable copies.
+	cgoWork, stagedMods, err := stageCgoModules(allPkgs, options.Environment, moduleDir,
+		options.BuildDir, options.Environment.Value("SIGOCACHE"))
+	if err != nil {
+		return err
+	}
+	if cgoWork != "" {
+		options.Environment["GOWORK"] = cgoWork
+		for _, m := range stagedMods {
+			pathMappings[m.staged] = m.dir
+		}
+	}
+
 	// Collect dependency directories from the first packages.Load so that
 	// scanCGoFiles can process import "C" in dependency packages too.
 	depDirs := make(map[string]string, len(allPkgs))
 	for _, pkg := range allPkgs {
 		if pkg.PkgPath != "" && pkg.Dir != "" {
-			depDirs[pkg.PkgPath] = pkg.Dir
+			dir := pkg.Dir
+			for _, m := range stagedMods {
+				if rel, rErr := filepath.Rel(m.dir, dir); rErr == nil && !strings.HasPrefix(rel, "..") {
+					dir = filepath.Join(m.staged, rel)
+					break
+				}
+			}
+			depDirs[pkg.PkgPath] = dir
 		}
 	}
 
