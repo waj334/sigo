@@ -106,7 +106,10 @@ func goNetifLinkoutput(n *C.netif, p *C.pbuf) C.err_t {
 
 	buf := (*packetBuffer)(p)
 	totalLen := buf.TotalLen()
-	frame := make([]byte, totalLen)
+	if int(totalLen) > len(ni.txFrame) {
+		return C.err_t(errBuf)
+	}
+	frame := ni.txFrame[:totalLen]
 	if totalLen > 0 {
 		buf.CopyPartial(unsafe.Pointer(&frame[0]), totalLen, 0)
 	}

@@ -10,368 +10,509 @@ import (
 	"unsafe"
 )
 
-const maxTCPConns = 16
+const (
+	maxTCPConns       = 16 // Includes listeners and children awaiting Accept.
+	maxTCPAcceptQueue = 4
+	maxTCPRecvQueue   = 8
+)
 
+// All socket state and raw lwIP calls belong to the core polling goroutine.
+// Fixed rings retain pbuf ownership instead of allocating Go receive buffers.
 type lwipTCPConn struct {
-	mu          sync.Mutex
-	inUse       bool
-	closed      bool
-	gen         uint16
-	pcb         *tcpControlBlock
-	connectDone chan error
-	rxQueue     [][]byte
-	pending     []byte
-	rxErr       error
+	inUse                   bool
+	gen                     uint16
+	pcb                     *tcpControlBlock
+	listener                bool
+	local, remote           net.TCPAddr
+	connectDone             chan error // Created only for outbound dials, then reused.
+	acceptQueue             [maxTCPAcceptQueue]uint32
+	acceptHead, acceptCount int
+	queued                  bool
+	parent                  uint32
+	rxQueue                 [maxTCPRecvQueue]*packetBuffer
+	rxHead, rxCount         int
+	rxOffset                uint16
+	rxErr                   error
 }
 
 var (
-	tcpTableMu sync.Mutex
-	tcpConns   [maxTCPConns]lwipTCPConn
+	tcpConns        [maxTCPConns]lwipTCPConn
+	errTCPTableFull = errors.New("lwip: TCP socket table full")
+	errTCPPCB       = errors.New("lwip: failed to allocate TCP PCB")
+	errTCPAddress   = errors.New("lwip: invalid TCP address")
 )
 
+type tcpOperationKind uint8
+
+const (
+	tcpOpListen tcpOperationKind = iota
+	tcpOpAccept
+	tcpOpRead
+	tcpOpWrite
+	tcpOpClose
+	tcpOpDial
+	tcpOpDialFinish
+)
+
+type tcpOperation struct {
+	kind          tcpOperationKind
+	handle        uint32
+	local, remote net.TCPAddr
+	data          []byte
+	n             int
+	err           error
+	connected     chan error
+	ip            ipAddr // Scratch address for synchronous C calls on the core.
+}
+
+var (
+	tcpOperationMu   sync.Mutex
+	tcpRequest       tcpOperation
+	tcpOperationDone chan struct{}
+)
+
+// Reuse one request and completion channel. Raw lwIP calls must serialize on
+// the core anyway; this avoids a captured closure and fresh channel per call.
+func runTCPOperation(request tcpOperation) tcpOperation {
+	EnsureStartPoll()
+	tcpOperationMu.Lock()
+	tcpRequest = request
+	opChan <- operation{tcp: &tcpRequest, done: tcpOperationDone}
+	<-tcpOperationDone
+	result := tcpRequest
+	tcpRequest = tcpOperation{} // Do not retain the caller's buffers.
+	tcpOperationMu.Unlock()
+	return result
+}
+
 func packHandle(slot int, gen uint16) uint32 {
-	// Keep bit 31 clear (< 1 << 31) so net/backend/mux can use the top bit.
-	return (uint32(gen&0x7FFF) << 16) | uint32(slot&0xFFFF)
+	// Bit 31 belongs to net/backend/mux.
+	return uint32(gen&0x7fff)<<16 | uint32(slot&0xffff)
 }
 
 func unpackHandle(h uint32) (slot int, gen uint16, ok bool) {
 	if h > net.MaxStackHandle {
 		return 0, 0, false
 	}
-	return int(h & 0xFFFF), uint16((h >> 16) & 0x7FFF), true
+	return int(h & 0xffff), uint16(h >> 16 & 0x7fff), true
 }
 
-func allocTCPSlot() (int, uint16, *lwipTCPConn, error) {
-	tcpTableMu.Lock()
-	defer tcpTableMu.Unlock()
-	for i := 0; i < maxTCPConns; i++ {
-		c := &tcpConns[i]
-		c.mu.Lock()
-		if !c.inUse {
-			c.gen = (c.gen + 1) & 0x7FFF
-			if c.gen == 0 {
-				c.gen = 1
+func allocTCPSlot() (uint32, *lwipTCPConn, error) {
+	for i := range tcpConns {
+		slot := &tcpConns[i]
+		if !slot.inUse {
+			gen := (slot.gen + 1) & 0x7fff
+			if gen == 0 {
+				gen = 1
 			}
-			c.inUse = true
-			c.closed = false
-			c.pcb = nil
-			c.rxQueue = c.rxQueue[:0]
-			c.pending = nil
-			c.rxErr = nil
-			if c.connectDone == nil {
-				c.connectDone = make(chan error, 1)
-			} else {
-				select {
-				case <-c.connectDone:
-				default:
-				}
-			}
-			gen := c.gen
-			c.mu.Unlock()
-			return i, gen, c, nil
+			done := slot.connectDone
+			*slot = lwipTCPConn{inUse: true, gen: gen, connectDone: done}
+			return packHandle(i, gen), slot, nil
 		}
-		c.mu.Unlock()
 	}
-	return -1, 0, nil, errors.New("lwip: TCP connection table full")
+	return 0, nil, errTCPTableFull
 }
 
-func lookupTCPSlot(h uint32) (*lwipTCPConn, uint16, bool) {
+func lookupTCPSlot(h uint32) *lwipTCPConn {
 	idx, gen, ok := unpackHandle(h)
-	if !ok || idx < 0 || idx >= maxTCPConns {
-		return nil, 0, false
+	if !ok || idx >= len(tcpConns) {
+		return nil
 	}
-	return &tcpConns[idx], gen, true
+	slot := &tcpConns[idx]
+	if !slot.inUse || slot.gen != gen {
+		return nil
+	}
+	return slot
+}
+
+func validTCPAddress(addr net.TCPAddr) bool { return addr.Port >= 0 && addr.Port <= 65535 }
+
+// TCPListen binds an IPv4 listener. A nil address binds all interfaces and
+// port zero selects a free port. Each listener queues at most four completed
+// connections; listeners and children share the 16-slot socket table.
+func TCPListen(laddr *net.TCPAddr) (uint32, net.TCPAddr, error) {
+	var local net.TCPAddr
+	if laddr != nil {
+		local = *laddr
+	}
+	if !validTCPAddress(local) {
+		return 0, net.TCPAddr{}, errTCPAddress
+	}
+	op := runTCPOperation(tcpOperation{kind: tcpOpListen, local: local})
+	if op.err != nil {
+		return 0, net.TCPAddr{}, op.err
+	}
+	return op.handle, op.local, nil
+}
+
+// TCPAccept removes one completed connection without blocking. The net package
+// waits for Notify and implements deadlines when ErrWouldBlock is returned.
+func TCPAccept(h uint32, deadline time.Time) (uint32, net.TCPAddr, net.TCPAddr, error) {
+	_ = deadline
+	op := runTCPOperation(tcpOperation{kind: tcpOpAccept, handle: h})
+	if op.err != nil {
+		return 0, net.TCPAddr{}, net.TCPAddr{}, op.err
+	}
+	return op.handle, op.local, op.remote, nil
+}
+
+// TCPRead copies from retained pbufs. Receive-window space is returned only as
+// the application consumes data, providing bounded receive backpressure.
+func TCPRead(h uint32, b []byte, deadline time.Time) (int, error) {
+	_ = deadline
+	op := runTCPOperation(tcpOperation{kind: tcpOpRead, handle: h, data: b})
+	return op.n, op.err
+}
+
+// TCPWrite queues as much as fits in lwIP's send buffer without blocking.
+func TCPWrite(h uint32, b []byte, deadline time.Time) (int, error) {
+	_ = deadline
+	op := runTCPOperation(tcpOperation{kind: tcpOpWrite, handle: h, data: b})
+	return op.n, op.err
+}
+
+// TCPClose closes a socket. A listener aborts only children still awaiting
+// Accept; already accepted connections remain independent of the listener.
+func TCPClose(h uint32) error {
+	return runTCPOperation(tcpOperation{kind: tcpOpClose, handle: h}).err
 }
 
 // TCPDial initiates a TCP handshake to raddr through lwIP.
 func TCPDial(raddr, laddr *net.TCPAddr, deadline time.Time) (uint32, net.TCPAddr, error) {
-	ensureInit()
-	if raddr == nil {
-		return 0, net.TCPAddr{}, errors.New("lwip: nil remote TCP address")
+	if raddr == nil || !validTCPAddress(*raddr) || raddr.Port == 0 {
+		return 0, net.TCPAddr{}, errTCPAddress
 	}
 	if !deadline.IsZero() && time.Until(deadline) <= 0 {
 		return 0, net.TCPAddr{}, net.ErrDeadlineExceeded
 	}
-
-	idx, gen, slot, err := allocTCPSlot()
+	request := tcpOperation{kind: tcpOpDial, remote: *raddr}
+	if laddr != nil {
+		request.local = *laddr
+	}
+	if !validTCPAddress(request.local) {
+		return 0, net.TCPAddr{}, errTCPAddress
+	}
+	op := runTCPOperation(request)
+	if op.err != nil {
+		return 0, net.TCPAddr{}, op.err
+	}
+	var err error
+	if deadline.IsZero() {
+		err = <-op.connected
+	} else {
+		timer := time.NewTimer(time.Until(deadline))
+		select {
+		case err = <-op.connected:
+		case <-timer.C:
+			err = net.ErrDeadlineExceeded
+		}
+		timer.Stop()
+	}
 	if err != nil {
+		TCPClose(op.handle)
 		return 0, net.TCPAddr{}, err
 	}
-
-	var issueErr error
-	queueOperation(func() {
-		pcb := tcpNew()
-		if pcb == nil {
-			issueErr = errors.New("lwip: failed to allocate TCP PCB")
-			return
-		}
-
-		if laddr != nil {
-			addr := newIP4Addr(laddr.IP[0], laddr.IP[1], laddr.IP[2], laddr.IP[3])
-			if berr := pcb.Bind(&addr, uint16(laddr.Port)); berr != nil {
-				pcb.Abort()
-				issueErr = errors.New("lwip: bind failed: " + berr.Error())
-				return
-			}
-		}
-
-		slot.mu.Lock()
-		slot.pcb = pcb
-		slot.mu.Unlock()
-
-		pcb.Arg(unsafe.Pointer(slot))
-		pcb.SetRecv(nonstandard.PointerOf(tcpRecv))
-		pcb.SetSent(nonstandard.PointerOf(tcpSent))
-		pcb.SetErr(nonstandard.PointerOf(tcpDialErr))
-
-		rip := newIP4Addr(raddr.IP[0], raddr.IP[1], raddr.IP[2], raddr.IP[3])
-		if cerr := pcb.Connect(&rip, uint16(raddr.Port), nonstandard.PointerOf(tcpConnected)); cerr != nil {
-			pcb.Abort()
-			slot.mu.Lock()
-			slot.pcb = nil
-			slot.inUse = false
-			slot.closed = true
-			slot.mu.Unlock()
-			issueErr = errors.New("lwip: connect failed: " + cerr.Error())
-			return
-		}
-	})
-
-	if issueErr != nil {
-		slot.mu.Lock()
-		slot.inUse = false
-		slot.closed = true
-		slot.mu.Unlock()
-		return 0, net.TCPAddr{}, issueErr
+	op = runTCPOperation(tcpOperation{kind: tcpOpDialFinish, handle: op.handle})
+	if op.err != nil {
+		TCPClose(op.handle)
+		return 0, net.TCPAddr{}, op.err
 	}
+	return op.handle, op.local, nil
+}
 
-	if !deadline.IsZero() {
-		rem := time.Until(deadline)
-		if rem <= 0 {
-			abortDialSlot(slot)
-			return 0, net.TCPAddr{}, net.ErrDeadlineExceeded
+func executeTCPOperation(op *tcpOperation) {
+	if op.kind == tcpOpListen || op.kind == tcpOpDial {
+		openTCPSocket(op)
+		return
+	}
+	slot := lookupTCPSlot(op.handle)
+	if slot == nil {
+		op.err = net.ErrClosed
+		return
+	}
+	switch op.kind {
+	case tcpOpClose:
+		op.err = closeTCPSlot(slot, false)
+		net.Notify()
+	case tcpOpAccept:
+		if !slot.listener {
+			op.err = net.ErrClosed
+			return
 		}
-		timer := time.NewTimer(rem)
-		select {
-		case cerr := <-slot.connectDone:
-			timer.Stop()
-			if cerr != nil {
-				freeDialSlot(slot)
-				return 0, net.TCPAddr{}, cerr
+		if slot.acceptCount == 0 {
+			op.err = net.ErrWouldBlock
+			return
+		}
+		h := slot.acceptQueue[slot.acceptHead]
+		slot.acceptQueue[slot.acceptHead] = 0
+		slot.acceptHead = (slot.acceptHead + 1) % maxTCPAcceptQueue
+		slot.acceptCount--
+		child := lookupTCPSlot(h)
+		child.queued, child.parent = false, 0
+		if child.pcb != nil {
+			child.pcb.BacklogAccepted()
+		}
+		op.handle, op.local, op.remote = h, child.local, child.remote
+	case tcpOpRead:
+		if slot.listener {
+			op.err = net.ErrClosed
+			return
+		}
+		readTCP(slot, op)
+	case tcpOpWrite:
+		if slot.listener {
+			op.err = net.ErrClosed
+			return
+		}
+		writeTCP(slot, op)
+	case tcpOpDialFinish:
+		if slot.pcb == nil {
+			op.err = slot.rxErr
+			if op.err == nil {
+				op.err = net.ErrClosed
 			}
-		case <-timer.C:
-			abortDialSlot(slot)
-			return 0, net.TCPAddr{}, net.ErrDeadlineExceeded
+			return
+		}
+		op.local = net.TCPAddr{IP: slot.pcb.LocalIP4(), Port: slot.pcb.LocalPort()}
+	}
+}
+
+func openTCPSocket(op *tcpOperation) {
+	h, slot, err := allocTCPSlot()
+	if err != nil {
+		op.err = err
+		return
+	}
+	op.handle = h
+	pcb := tcpNew()
+	if pcb == nil {
+		slot.inUse = false
+		op.err = errTCPPCB
+		return
+	}
+	op.ip = newIP4Addr(op.local.IP[0], op.local.IP[1], op.local.IP[2], op.local.IP[3])
+	if err := pcb.Bind(&op.ip, uint16(op.local.Port)); err != nil {
+		pcb.Abort()
+		slot.inUse = false
+		op.err = err
+		return
+	}
+	if op.kind == tcpOpListen {
+		listener, err := pcb.Listen(maxTCPAcceptQueue)
+		if listener == nil {
+			pcb.Abort()
+			slot.inUse = false
+			op.err = err
+			if op.err == nil {
+				op.err = errTCPPCB
+			}
+			return
+		}
+		slot.listener, slot.pcb = true, listener
+		slot.local = net.TCPAddr{IP: listener.LocalIP4(), Port: listener.LocalPort()}
+		listener.Arg(unsafe.Pointer(slot))
+		listener.SetAccept(nonstandard.PointerOf(tcpAccepted))
+		op.local = slot.local
+		return
+	}
+	if slot.connectDone == nil {
+		slot.connectDone = make(chan error, 1)
+	}
+	select {
+	case <-slot.connectDone:
+	default:
+	}
+	op.connected = slot.connectDone
+	slot.pcb, slot.remote = pcb, op.remote
+	installTCPCallbacks(slot)
+	pcb.SetErr(nonstandard.PointerOf(tcpDialErr))
+	op.ip = newIP4Addr(op.remote.IP[0], op.remote.IP[1], op.remote.IP[2], op.remote.IP[3])
+	if err := pcb.Connect(&op.ip, uint16(op.remote.Port), nonstandard.PointerOf(tcpConnected)); err != nil {
+		closeTCPSlot(slot, true)
+		op.err = err
+	}
+}
+
+func installTCPCallbacks(slot *lwipTCPConn) {
+	pcb := slot.pcb
+	pcb.Arg(unsafe.Pointer(slot))
+	pcb.SetRecv(nonstandard.PointerOf(tcpRecv))
+	pcb.SetSent(nonstandard.PointerOf(tcpSent))
+	pcb.SetErr(nonstandard.PointerOf(tcpConnErr))
+}
+
+func releaseTCPReceive(slot *lwipTCPConn) {
+	for slot.rxCount > 0 {
+		p := slot.rxQueue[slot.rxHead]
+		slot.rxQueue[slot.rxHead] = nil
+		slot.rxHead = (slot.rxHead + 1) % maxTCPRecvQueue
+		slot.rxCount--
+		p.Free()
+	}
+	slot.rxOffset = 0
+}
+
+func closeTCPSlot(slot *lwipTCPConn, abort bool) error {
+	if slot.queued {
+		unlinkPendingTCP(slot)
+	}
+	pcb := slot.pcb
+	slot.pcb = nil
+	if slot.listener {
+		for slot.acceptCount > 0 {
+			h := slot.acceptQueue[slot.acceptHead]
+			slot.acceptQueue[slot.acceptHead] = 0
+			slot.acceptHead = (slot.acceptHead + 1) % maxTCPAcceptQueue
+			slot.acceptCount--
+			if child := lookupTCPSlot(h); child != nil {
+				child.queued = false
+				closeTCPSlot(child, true)
+			}
+		}
+	}
+	slot.inUse = false
+	releaseTCPReceive(slot)
+	if pcb == nil {
+		return nil
+	}
+	pcb.Arg(nil)
+	if slot.listener {
+		// Listen PCBs are smaller: never call recv/sent/err/abort on them.
+		pcb.SetAccept(nil)
+		return pcb.Close()
+	}
+	pcb.SetRecv(nil)
+	pcb.SetSent(nil)
+	pcb.SetErr(nil)
+	if abort {
+		pcb.Abort()
+		return nil
+	}
+	if err := pcb.Close(); err != nil {
+		pcb.Abort()
+		return err
+	}
+	return nil
+}
+
+func readTCP(slot *lwipTCPConn, op *tcpOperation) {
+	if len(op.data) == 0 {
+		return
+	}
+	for op.n < len(op.data) && slot.rxCount > 0 {
+		p := slot.rxQueue[slot.rxHead]
+		remaining := int(p.TotalLen() - slot.rxOffset)
+		length := len(op.data) - op.n
+		if length > remaining {
+			length = remaining
+		}
+		n := p.CopyPartial(unsafe.Pointer(&op.data[op.n]), uint16(length), slot.rxOffset)
+		if n == 0 {
+			op.err = errBuf
+			return
+		}
+		op.n += int(n)
+		slot.rxOffset += n
+		if slot.rxOffset == p.TotalLen() {
+			slot.rxQueue[slot.rxHead] = nil
+			slot.rxHead = (slot.rxHead + 1) % maxTCPRecvQueue
+			slot.rxCount--
+			slot.rxOffset = 0
+			p.Free()
+		}
+		if slot.pcb != nil {
+			slot.pcb.Recved(n)
+		}
+	}
+	if op.n > 0 {
+		return
+	}
+	op.err = slot.rxErr
+	if op.err == nil {
+		op.err = net.ErrWouldBlock
+	}
+}
+
+func writeTCP(slot *lwipTCPConn, op *tcpOperation) {
+	pcb := slot.pcb
+	if pcb == nil {
+		op.err = slot.rxErr
+		if op.err == nil || op.err == io.EOF {
+			op.err = net.ErrClosed
+		}
+		return
+	}
+	if len(op.data) == 0 {
+		return
+	}
+	chunk := op.data
+	if n := int(pcb.SndBuf()); len(chunk) > n {
+		chunk = chunk[:n]
+	}
+	if len(chunk) == 0 {
+		op.err = net.ErrWouldBlock
+	} else if err := pcb.Write(chunk, tcpWriteFlagCopy); err != nil {
+		op.err = err
+		if err == errMem {
+			op.err = net.ErrWouldBlock
 		}
 	} else {
-		if cerr := <-slot.connectDone; cerr != nil {
-			freeDialSlot(slot)
-			return 0, net.TCPAddr{}, cerr
-		}
+		op.n = len(chunk)
 	}
-
-	var local net.TCPAddr
-	queueOperation(func() {
-		slot.mu.Lock()
-		if slot.pcb != nil {
-			slot.pcb.SetErr(nonstandard.PointerOf(tcpConnErr))
-			local.IP = slot.pcb.LocalIP4()
-			local.Port = slot.pcb.LocalPort()
-		}
-		slot.mu.Unlock()
-	})
-
-	return packHandle(idx, gen), local, nil
+	if err := pcb.Output(); err != errOk && err != errMem {
+		op.err = err
+	}
 }
 
-func freeDialSlot(slot *lwipTCPConn) {
-	queueOperation(func() {
-		slot.mu.Lock()
-		if slot.pcb != nil {
-			slot.pcb.Arg(nil)
-			slot.pcb.Abort()
-			slot.pcb = nil
-		}
-		slot.inUse = false
-		slot.closed = true
-		slot.mu.Unlock()
-	})
-}
-
-func abortDialSlot(slot *lwipTCPConn) {
-	freeDialSlot(slot)
-}
-
-// TCPListen is not yet implemented for lwIP.
-func TCPListen(laddr *net.TCPAddr) (uint32, net.TCPAddr, error) {
-	_ = laddr
-	return 0, net.TCPAddr{}, net.ErrUnsupported
-}
-
-// TCPAccept is not yet implemented for lwIP.
-func TCPAccept(lh uint32, deadline time.Time) (uint32, net.TCPAddr, net.TCPAddr, error) {
-	_, _ = lh, deadline
-	return 0, net.TCPAddr{}, net.TCPAddr{}, net.ErrUnsupported
-}
-
-// TCPRead copies buffered TCP stream bytes into b without blocking. When no
-// bytes are currently queued and no terminal error has arrived, it returns
-// net.ErrWouldBlock.
-func TCPRead(h uint32, b []byte, deadline time.Time) (int, error) {
-	_ = deadline
-	slot, gen, ok := lookupTCPSlot(h)
-	if !ok {
-		return 0, net.ErrClosed
+//go:export tcpAccepted tcp_accept_callback
+func tcpAccepted(arg unsafe.Pointer, pcb *tcpControlBlock, err lwipError) lwipError {
+	if pcb == nil {
+		return errValue
 	}
-
-	slot.mu.Lock()
-	defer slot.mu.Unlock()
-
-	if !slot.inUse || slot.gen != gen || slot.closed {
-		return 0, net.ErrClosed
+	if err != errOk || arg == nil {
+		pcb.Arg(nil)
+		pcb.Abort()
+		return errConnectionAborted
 	}
-
-	if len(slot.pending) > 0 {
-		n := copy(b, slot.pending)
-		slot.pending = slot.pending[n:]
-		return n, nil
+	listener := (*lwipTCPConn)(arg)
+	if !listener.inUse || !listener.listener || listener.acceptCount == maxTCPAcceptQueue {
+		pcb.Arg(nil)
+		pcb.Abort()
+		return errConnectionAborted
 	}
-
-	if len(slot.rxQueue) > 0 {
-		data := slot.rxQueue[0]
-		slot.rxQueue[0] = nil
-		slot.rxQueue = slot.rxQueue[1:]
-		n := copy(b, data)
-		if n < len(data) {
-			slot.pending = data[n:]
-		}
-		return n, nil
+	h, child, allocErr := allocTCPSlot()
+	if allocErr != nil {
+		pcb.Arg(nil)
+		pcb.Abort()
+		return errConnectionAborted
 	}
-
-	if slot.rxErr != nil {
-		return 0, slot.rxErr
+	child.pcb, child.queued = pcb, true
+	for i := range tcpConns {
+		if &tcpConns[i] == listener {
+			child.parent = packHandle(i, listener.gen)
+			break
+		}
 	}
-
-	return 0, net.ErrWouldBlock
-}
-
-// TCPWrite queues as many bytes from b as fit in lwIP's send buffer without
-// blocking. If the send buffer is full, it returns (0, net.ErrWouldBlock).
-func TCPWrite(h uint32, b []byte, deadline time.Time) (int, error) {
-	_ = deadline
-	slot, gen, ok := lookupTCPSlot(h)
-	if !ok {
-		return 0, net.ErrClosed
-	}
-
-	var wrote int
-	var werr error
-	queueOperation(func() {
-		slot.mu.Lock()
-		if !slot.inUse || slot.gen != gen || slot.closed {
-			slot.mu.Unlock()
-			werr = net.ErrClosed
-			return
-		}
-		pcb := slot.pcb
-		rxErr := slot.rxErr
-		slot.mu.Unlock()
-
-		if pcb == nil {
-			if rxErr != nil && rxErr != io.EOF {
-				werr = rxErr
-			} else {
-				werr = net.ErrClosed
-			}
-			return
-		}
-
-		chunk := b
-		if sndbuf := int(pcb.SndBuf()); len(chunk) > sndbuf {
-			chunk = chunk[:sndbuf]
-		}
-		if len(chunk) == 0 {
-			if e := pcb.Output(); e != errOk && e != errMem {
-				werr = e
-				return
-			}
-			werr = net.ErrWouldBlock
-			return
-		}
-
-		if err := pcb.Write(chunk, tcpWriteFlagCopy); err != nil {
-			if le, ok := err.(lwipError); ok && le == errMem {
-				if e := pcb.Output(); e != errOk && e != errMem {
-					werr = e
-					return
-				}
-				werr = net.ErrWouldBlock
-				return
-			}
-			werr = err
-			return
-		}
-		wrote = len(chunk)
-
-		if e := pcb.Output(); e != errOk && e != errMem {
-			werr = e
-		}
-	})
-
-	return wrote, werr
-}
-
-// TCPClose closes the lwIP TCP PCB and releases its slot.
-func TCPClose(h uint32) error {
-	slot, gen, ok := lookupTCPSlot(h)
-	if !ok {
-		return net.ErrClosed
-	}
-
-	var err error
-	queueOperation(func() {
-		slot.mu.Lock()
-		if !slot.inUse || slot.gen != gen {
-			slot.mu.Unlock()
-			return
-		}
-		pcb := slot.pcb
-		slot.pcb = nil
-		slot.closed = true
-		slot.inUse = false
-		slot.rxQueue = nil
-		slot.pending = nil
-		slot.mu.Unlock()
-
-		if pcb != nil {
-			pcb.Arg(nil)
-			pcb.SetRecv(nil)
-			pcb.SetSent(nil)
-			pcb.SetErr(nil)
-			err = pcb.Close()
-			if err != nil {
-				pcb.Abort()
-			}
-		}
-	})
-
+	child.local = net.TCPAddr{IP: pcb.LocalIP4(), Port: pcb.LocalPort()}
+	child.remote = net.TCPAddr{IP: pcb.RemoteIP4(), Port: pcb.RemotePort()}
+	installTCPCallbacks(child)
+	pcb.BacklogDelayed()
+	tail := (listener.acceptHead + listener.acceptCount) % maxTCPAcceptQueue
+	listener.acceptQueue[tail] = h
+	listener.acceptCount++
 	net.Notify()
-	return err
+	return errOk
 }
 
 //go:export tcpConnected tcp_connected_callback
 func tcpConnected(arg unsafe.Pointer, pcb *tcpControlBlock, err lwipError) lwipError {
-	_ = pcb
 	if arg == nil {
 		return errOk
 	}
 	slot := (*lwipTCPConn)(arg)
-	var cerr error
-	if err != errOk {
-		cerr = errors.New("lwip: connect callback error: " + err.Error())
-	}
+	pcb.SetErr(nonstandard.PointerOf(tcpConnErr))
 	select {
-	case slot.connectDone <- cerr:
+	case slot.connectDone <- unwrapLwipError(err):
 	default:
 	}
 	return errOk
@@ -383,13 +524,29 @@ func tcpDialErr(arg unsafe.Pointer, err lwipError) {
 		return
 	}
 	slot := (*lwipTCPConn)(arg)
-	slot.mu.Lock()
-	slot.pcb = nil
-	slot.mu.Unlock()
+	slot.pcb, slot.rxErr = nil, err
 	select {
-	case slot.connectDone <- errors.New("lwip: connection error: " + err.Error()):
+	case slot.connectDone <- err:
 	default:
 	}
+}
+
+func unlinkPendingTCP(slot *lwipTCPConn) {
+	if parent := lookupTCPSlot(slot.parent); parent != nil {
+		// Remove the child before its socket slot can be recycled.
+		for i := 0; i < parent.acceptCount; i++ {
+			idx := (parent.acceptHead + i) % maxTCPAcceptQueue
+			if lookupTCPSlot(parent.acceptQueue[idx]) == slot {
+				for j := i; j+1 < parent.acceptCount; j++ {
+					parent.acceptQueue[(parent.acceptHead+j)%maxTCPAcceptQueue] = parent.acceptQueue[(parent.acceptHead+j+1)%maxTCPAcceptQueue]
+				}
+				parent.acceptQueue[(parent.acceptHead+parent.acceptCount-1)%maxTCPAcceptQueue] = 0
+				parent.acceptCount--
+				break
+			}
+		}
+	}
+	slot.queued, slot.parent = false, 0
 }
 
 //go:export tcpConnErr tcp_conn_err_callback
@@ -398,18 +555,20 @@ func tcpConnErr(arg unsafe.Pointer, err lwipError) {
 		return
 	}
 	slot := (*lwipTCPConn)(arg)
-	slot.mu.Lock()
-	slot.pcb = nil
-	if slot.rxErr == nil {
-		slot.rxErr = errors.New("lwip: connection error: " + err.Error())
+	slot.pcb = nil // lwIP freed the PCB before invoking errf.
+	if slot.rxErr == nil || slot.rxErr == io.EOF {
+		slot.rxErr = err
 	}
-	slot.mu.Unlock()
+	if slot.queued {
+		unlinkPendingTCP(slot)
+		slot.queued, slot.inUse = false, false
+		releaseTCPReceive(slot)
+	}
 	net.Notify()
 }
 
 //go:export tcpRecv tcp_recv_callback
 func tcpRecv(arg unsafe.Pointer, pcb *tcpControlBlock, pbuf *packetBuffer, err lwipError) lwipError {
-	_ = err
 	if arg == nil {
 		if pbuf != nil {
 			pbuf.Free()
@@ -418,37 +577,28 @@ func tcpRecv(arg unsafe.Pointer, pcb *tcpControlBlock, pbuf *packetBuffer, err l
 	}
 	slot := (*lwipTCPConn)(arg)
 	if pbuf == nil {
-		slot.mu.Lock()
 		if slot.rxErr == nil {
 			slot.rxErr = io.EOF
 		}
-		slot.mu.Unlock()
 		net.Notify()
 		return errOk
 	}
-
-	length := pbuf.TotalLen()
-	buf := make([]byte, length)
-	if length > 0 {
-		pbuf.CopyPartial(unsafe.Pointer(&buf[0]), length, 0)
+	if !slot.inUse || slot.listener || pbuf.TotalLen() == 0 {
+		pbuf.Free()
+		return errOk
 	}
-	pbuf.Free()
-	pcb.Recved(length)
-
-	if length > 0 {
-		slot.mu.Lock()
-		if slot.inUse && !slot.closed {
-			slot.rxQueue = append(slot.rxQueue, buf)
-		}
-		slot.mu.Unlock()
-		net.Notify()
+	if slot.rxCount == maxTCPRecvQueue {
+		// ERR_MEM leaves ownership with lwIP, which retries refused_data.
+		return errMem
 	}
+	slot.rxQueue[(slot.rxHead+slot.rxCount)%maxTCPRecvQueue] = pbuf
+	slot.rxCount++
+	net.Notify()
 	return errOk
 }
 
 //go:export tcpSent tcp_sent_callback
 func tcpSent(arg unsafe.Pointer, pcb *tcpControlBlock, length uint16) lwipError {
-	_, _ = pcb, length
 	if arg != nil {
 		net.Notify()
 	}

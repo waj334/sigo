@@ -29,6 +29,8 @@ func (f RxFrame) Release() {
 // frames through.
 type NetDevice interface {
 	// SendEthernet transmits a raw Ethernet frame (dest MAC | src MAC | ethertype | payload).
+	// The frame is borrowed for the duration of the call. Implementations must
+	// consume or copy it before returning, including when queuing asynchronous TX.
 	SendEthernet(frame []byte) error
 
 	// MACAddress returns the 6-byte hardware address of the device.

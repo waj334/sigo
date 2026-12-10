@@ -21,14 +21,27 @@ var (
 type operation struct {
 	fn   func()
 	done chan struct{}
+	tcp  *tcpOperation
+}
+
+func (op operation) execute() {
+	if op.tcp != nil {
+		executeTCPOperation(op.tcp)
+	} else {
+		op.fn()
+	}
+	op.done <- struct{}{}
 }
 
 func ensureInit() {
-	initOnce.Do(func() {
-		opChan = make(chan operation, 1)
-		rxNotify = make(chan struct{}, 1)
-		lwipInit()
-	})
+	initOnce.Do(initCore)
+}
+
+func initCore() {
+	opChan = make(chan operation, 1)
+	rxNotify = make(chan struct{}, 1)
+	tcpOperationDone = make(chan struct{}, 1)
+	lwipInit()
 }
 
 func queueOperation(fn func()) {
@@ -114,8 +127,7 @@ func pollLoop() {
 	for {
 		select {
 		case op := <-opChan:
-			op.fn()
-			op.done <- struct{}{}
+			op.execute()
 			continue
 		default:
 		}
@@ -143,8 +155,7 @@ func pollLoop() {
 
 		select {
 		case op := <-opChan:
-			op.fn()
-			op.done <- struct{}{}
+			op.execute()
 		case <-ticker.C:
 			lwipSysCheckTimeouts()
 		case <-rxNotify:

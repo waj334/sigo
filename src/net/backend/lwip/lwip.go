@@ -62,13 +62,26 @@ static inline uint16_t _go_tcp_sndqueuelen(struct tcp_pcb *pcb) { return tcp_snd
 static inline void _go_tcp_nagle_disable(struct tcp_pcb *pcb) { tcp_nagle_disable(pcb); }
 static inline void _go_tcp_nagle_enable(struct tcp_pcb *pcb) { tcp_nagle_enable(pcb); }
 static inline bool _go_tcp_nagle_disabled(struct tcp_pcb *pcb) { return tcp_nagle_disabled(pcb); }
-static inline struct tcp_pcb * _go_tcp_listen(struct tcp_pcb *pcb) { return tcp_listen(pcb); }
+static inline struct tcp_pcb * _go_tcp_listen(struct tcp_pcb *pcb, uint8_t backlog, err_t *err) {
+    return tcp_listen_with_backlog_and_err(pcb, backlog, err);
+}
 static inline uint16_t _go_tcp_local_port(struct tcp_pcb *pcb) { return pcb->local_port; }
 static inline uint32_t _go_tcp_local_ip4(struct tcp_pcb *pcb) {
 #if LWIP_IPV4 && LWIP_IPV6
     return ip_2_ip4(&pcb->local_ip)->addr;
 #elif LWIP_IPV4
     return pcb->local_ip.addr;
+#else
+    return 0;
+#endif
+}
+
+static inline uint16_t _go_tcp_remote_port(struct tcp_pcb *pcb) { return pcb->remote_port; }
+static inline uint32_t _go_tcp_remote_ip4(struct tcp_pcb *pcb) {
+#if LWIP_IPV4 && LWIP_IPV6
+    return ip_2_ip4(&pcb->remote_ip)->addr;
+#elif LWIP_IPV4
+    return pcb->remote_ip.addr;
 #else
     return 0;
 #endif
@@ -253,18 +266,18 @@ var (
 	netifFlagMLD6      = netifFlag(C._go_netif_flag_mld6())
 )
 
-func (n *netif) SetDefault()                  { C.netif_set_default(n.raw()) }
-func (n *netif) SetUp()                       { C.netif_set_up(n.raw()) }
-func (n *netif) SetDown()                     { C.netif_set_down(n.raw()) }
-func (n *netif) SetLinkUp()                   { C.netif_set_link_up(n.raw()) }
-func (n *netif) SetLinkDown()                 { C.netif_set_link_down(n.raw()) }
-func (n *netif) Remove()                      { C.netif_remove(n.raw()) }
-func (n *netif) IsUp() bool                   { return C._go_netif_is_up(n.raw()) != 0 }
-func (n *netif) IsLinkUp() bool               { return C._go_netif_is_link_up(n.raw()) != 0 }
-func (n *netif) MTU() uint16                  { return uint16(C._go_netif_mtu(n.raw())) }
-func (n *netif) Flags() netifFlag             { return netifFlag(C._go_netif_flags_get(n.raw())) }
-func (n *netif) HWAddrLen() uint8             { return uint8(C._go_netif_hwaddr_len(n.raw())) }
-func (n *netif) State() unsafe.Pointer        { return C._go_netif_get_state(n.raw()) }
+func (n *netif) SetDefault()           { C.netif_set_default(n.raw()) }
+func (n *netif) SetUp()                { C.netif_set_up(n.raw()) }
+func (n *netif) SetDown()              { C.netif_set_down(n.raw()) }
+func (n *netif) SetLinkUp()            { C.netif_set_link_up(n.raw()) }
+func (n *netif) SetLinkDown()          { C.netif_set_link_down(n.raw()) }
+func (n *netif) Remove()               { C.netif_remove(n.raw()) }
+func (n *netif) IsUp() bool            { return C._go_netif_is_up(n.raw()) != 0 }
+func (n *netif) IsLinkUp() bool        { return C._go_netif_is_link_up(n.raw()) != 0 }
+func (n *netif) MTU() uint16           { return uint16(C._go_netif_mtu(n.raw())) }
+func (n *netif) Flags() netifFlag      { return netifFlag(C._go_netif_flags_get(n.raw())) }
+func (n *netif) HWAddrLen() uint8      { return uint8(C._go_netif_hwaddr_len(n.raw())) }
+func (n *netif) State() unsafe.Pointer { return C._go_netif_get_state(n.raw()) }
 func (n *netif) Input(p *packetBuffer) lwipError {
 	return lwipError(C.netif_input(p.raw(), n.raw()))
 }
@@ -280,6 +293,9 @@ type NetInterface struct {
 	iface  *netif
 	device device.NetDevice
 	rx     chan device.RxFrame
+	// Link output runs only on the lwIP core. Reuse an Ethernet MTU-sized
+	// staging buffer instead of allocating a Go slice for every TCP ACK.
+	txFrame [1536]byte
 }
 
 func (ni *NetInterface) Device() device.NetDevice {
@@ -304,9 +320,9 @@ func newPacketBuffer(layer packetBufferLayer, length uint16, typ packetBufferTyp
 	return (*packetBuffer)(C.pbuf_alloc(int32(layer), length, int32(typ)))
 }
 
-func (p *packetBuffer) raw() *C.pbuf        { return (*C.pbuf)(p) }
-func (p *packetBuffer) TotalLen() uint16    { return uint16(C._go_pbuf_tot_len(p.raw())) }
-func (p *packetBuffer) Free() uint8         { return uint8(C.pbuf_free(p.raw())) }
+func (p *packetBuffer) raw() *C.pbuf     { return (*C.pbuf)(p) }
+func (p *packetBuffer) TotalLen() uint16 { return uint16(C._go_pbuf_tot_len(p.raw())) }
+func (p *packetBuffer) Free() uint8      { return uint8(C.pbuf_free(p.raw())) }
 func (p *packetBuffer) CopyPartial(data unsafe.Pointer, length uint16, offset uint16) uint16 {
 	return uint16(C.pbuf_copy_partial(p.raw(), data, length, offset))
 }
@@ -324,11 +340,23 @@ func (pcb *tcpControlBlock) Abort() { C.tcp_abort(pcb.raw()) }
 func (pcb *tcpControlBlock) Bind(ipaddr *ipAddr, port uint16) error {
 	return unwrapLwipError(lwipError(C.tcp_bind(pcb.raw(), ipaddr.raw(), port)))
 }
-func (pcb *tcpControlBlock) Recved(length uint16)    { C.tcp_recved(pcb.raw(), length) }
-func (pcb *tcpControlBlock) Arg(arg unsafe.Pointer)  { C.tcp_arg(pcb.raw(), arg) }
-func (pcb *tcpControlBlock) SetRecv(fn unsafe.Pointer) { C.tcp_recv(pcb.raw(), fn) }
-func (pcb *tcpControlBlock) SetSent(fn unsafe.Pointer) { C.tcp_sent(pcb.raw(), fn) }
-func (pcb *tcpControlBlock) SetErr(fn unsafe.Pointer)  { C.tcp_err(pcb.raw(), fn) }
+func (pcb *tcpControlBlock) Recved(length uint16)        { C.tcp_recved(pcb.raw(), length) }
+func (pcb *tcpControlBlock) Arg(arg unsafe.Pointer)      { C.tcp_arg(pcb.raw(), arg) }
+func (pcb *tcpControlBlock) SetRecv(fn unsafe.Pointer)   { C.tcp_recv(pcb.raw(), fn) }
+func (pcb *tcpControlBlock) SetSent(fn unsafe.Pointer)   { C.tcp_sent(pcb.raw(), fn) }
+func (pcb *tcpControlBlock) SetErr(fn unsafe.Pointer)    { C.tcp_err(pcb.raw(), fn) }
+func (pcb *tcpControlBlock) SetAccept(fn unsafe.Pointer) { C.tcp_accept(pcb.raw(), fn) }
+
+// Only the lwIP core calls Listen. Reuse the error out-parameter so passing its
+// address through C does not force a fresh Go heap allocation on every listen.
+var tcpListenError C.err_t
+
+func (pcb *tcpControlBlock) Listen(backlog uint8) (*tcpControlBlock, error) {
+	listener := C._go_tcp_listen(pcb.raw(), C.uint8_t(backlog), &tcpListenError)
+	return (*tcpControlBlock)(listener), unwrapLwipError(lwipError(tcpListenError))
+}
+func (pcb *tcpControlBlock) BacklogDelayed()  { C._go_tcp_backlog_delayed(pcb.raw()) }
+func (pcb *tcpControlBlock) BacklogAccepted() { C._go_tcp_backlog_accepted(pcb.raw()) }
 func (pcb *tcpControlBlock) Connect(ipAddr *ipAddr, port uint16, connected unsafe.Pointer) error {
 	return unwrapLwipError(lwipError(C.tcp_connect(pcb.raw(), ipAddr.raw(), port, connected)))
 }
@@ -340,6 +368,12 @@ func (pcb *tcpControlBlock) SndBuf() uint16    { return uint16(C._go_tcp_sndbuf(
 func (pcb *tcpControlBlock) LocalPort() int    { return int(C._go_tcp_local_port(pcb.raw())) }
 func (pcb *tcpControlBlock) LocalIP4() [4]byte {
 	raw := uint32(C._go_tcp_local_ip4(pcb.raw()))
+	return [4]byte{byte(raw), byte(raw >> 8), byte(raw >> 16), byte(raw >> 24)}
+}
+
+func (pcb *tcpControlBlock) RemotePort() int { return int(C._go_tcp_remote_port(pcb.raw())) }
+func (pcb *tcpControlBlock) RemoteIP4() [4]byte {
+	raw := uint32(C._go_tcp_remote_ip4(pcb.raw()))
 	return [4]byte{byte(raw), byte(raw >> 8), byte(raw >> 16), byte(raw >> 24)}
 }
 
