@@ -6,9 +6,15 @@ A Go compiler and language implementation for embedded systems.
 
 ## Supported architectures
 
-- **ARM**: `armv6m`, `armv7m`, `armv7em`, `armv8m.base`, `armv8m.main`, `armv8.1m.main`
-- **RISC-V**: `rv32imc_zicsr_zifencei`, `rv32imac_zicsr_zifencei`, `rp2350-hazard3`
-- **Xtensa**: `esp32s3`
+- **ARM Cortex-M0 / M0+ / M1** (`armv6m`)
+- **ARM Cortex-M3** (`armv7m`)
+- **ARM Cortex-M4 / M7** (`armv7em`)
+- **ARM Cortex-M23 / M33 / M35P** (`armv8m.base`, `armv8m.main`)
+- **ARM Cortex-M52 / M55 / M85** (`armv8.1m.main`)
+- **RISC-V RV32IMC** (`rv32imc_zicsr_zifencei`)
+- **RISC-V RV32IMAC** (`rv32imac_zicsr_zifencei`)
+- **RISC-V Hazard3** (`rp2350-hazard3`)
+- **Xtensa LX7** (`esp32s3`)
 
 ## Prerequisites
 
