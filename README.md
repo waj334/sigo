@@ -6,15 +6,9 @@ A Go compiler and language implementation for embedded systems.
 
 ## Supported architectures
 
-- **ARM Cortex-M0 / M0+ / M1** (`armv6m`)
-- **ARM Cortex-M3** (`armv7m`)
-- **ARM Cortex-M4 / M7** (`armv7em`, `softfp` and `hardfp`)
-- **ARM Cortex-M23 / M33 / M35P** (`armv8m.base`, `armv8m.main`, `softfp` and `hardfp`)
-- **ARM Cortex-M52 / M55 / M85** (`armv8.1m.main`, `softfp` and `hardfp`)
-- **RISC-V RV32IMC** (`rv32imc_zicsr_zifencei`, e.g. ESP32-C3)
-- **RISC-V RV32IMAC** (`rv32imac_zicsr_zifencei`, e.g. QEMU `virt`, ESP32-C6)
-- **RISC-V Hazard3** (`rp2350-hazard3` — `rv32imac` + `Zba`/`Zbb`/`Zbs`/`Zbkb` + `Zca`/`Zcb`/`Zcmp`, Raspberry Pi RP2350 single-core, dual-core SMP, and mixed Cortex-M33 + Hazard3 AMP)
-- **Xtensa LX7** (`esp32s3`, e.g. ESP32-S3)
+- **ARM**: `armv6m`, `armv7m`, `armv7em`, `armv8m.base`, `armv8m.main`, `armv8.1m.main`
+- **RISC-V**: `rv32imc_zicsr_zifencei`, `rv32imac_zicsr_zifencei`, `rp2350-hazard3`
+- **Xtensa**: `esp32s3`
 
 ## Prerequisites
 
