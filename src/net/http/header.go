@@ -29,15 +29,14 @@ const maxHeaders = 24
 
 // Header is a bounded, allocation-free header set.
 //
-// Backing storage is an inline array — Header has no pointer fields,
-// which means a Header value lives entirely on the goroutine stack (or
-// inside its containing Request/Response without an extra heap object).
+// Backing storage is an inline array, requiring no separate map allocation.
 //
 // Names and values are strings. On a Request they're caller-supplied
 // (typically string literals or fields of caller-owned structs). On a
 // Response they alias the response buffer passed to Client.Do — the
 // caller must keep that buffer live and unmodified while using the
-// Response.
+// Response. Server request strings borrow a worker buffer and are valid only
+// until the handler returns.
 type Header struct {
 	pairs [maxHeaders]headerPair
 	n     uint8
@@ -117,8 +116,9 @@ func (h *Header) add(name, value string) error {
 // either literals or slices into a buffer the caller owns).
 func (h *Header) reset() { h.n = 0 }
 
-// Request is an HTTP request. All string fields are borrowed references —
-// the caller must keep them live and unmodified until Client.Do returns.
+// Request is an HTTP request. Client request strings must remain live and
+// unmodified until Client.Do returns. Incoming server request strings borrow
+// worker storage and are valid only until ServeHTTP returns.
 //
 // For zero-allocation usage, allocate Request on the goroutine stack:
 //
@@ -129,11 +129,17 @@ func (h *Header) reset() { h.n = 0 }
 //	req.Header.Set("Accept", "application/json")
 //	err := client.Do(&req, buf[:], &resp)
 type Request struct {
+	// Proto and its components describe incoming server requests.
+	Proto                  string
+	ProtoMajor, ProtoMinor int
+	// Close reports whether an incoming request asks to close its connection.
+	Close bool
 	// Method is the HTTP method. Use one of the Method* constants.
 	Method string
 
 	// Host is exactly the string passed to net.Dial — typically "ip:port".
 	// Also used as the value of the Host: header on the wire.
+	// For incoming requests it is the received Host field.
 	Host string
 
 	// Path is the request-target, including any query string. The codec
@@ -145,7 +151,9 @@ type Request struct {
 	// Transfer-Encoding are managed by the codec — don't set them here.
 	Header Header
 
-	// Body is the request body. nil means no body.
+	// Body is the request body. On the server it is a borrowed reader valid
+	// until ServeHTTP returns, including when there is no body.
+	// For client requests, nil means no body.
 	// For small fixed bodies, BytesReader avoids allocations.
 	Body io.Reader
 
@@ -597,7 +605,7 @@ func (w *bufWriter) Flush() error {
 	if w.n == 0 {
 		return nil
 	}
-	_, err := w.conn.Write(w.buf[:w.n])
+	err := serverWriteAll(w.conn, w.buf[:w.n])
 	w.n = 0
 	w.err = err
 	return err

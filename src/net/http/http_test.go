@@ -5,6 +5,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestClientGetOverHostSocket(t *testing.T) {
@@ -41,5 +42,45 @@ func TestClientGetOverHostSocket(t *testing.T) {
 	}
 	if !strings.EqualFold(string(body), "hello world") {
 		t.Fatalf("body = %q, want %q", string(body), "hello world")
+	}
+}
+
+func TestClientGetFromServerOverHostSocket(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mux ServeMux
+	mux.HandleFunc("/hello", func(w ResponseWriter, r *Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.Write(unsafeStringToBytes("hello world"))
+	})
+	s := Server{Handler: &mux, ReadHeaderTimeout: time.Second, WriteTimeout: time.Second, MaxConnections: 2}
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(l) }()
+	defer s.Close()
+	var c Client
+	defer c.CloseIdleConnections()
+	// The same socket handles multiple requests; the mux ignores query strings.
+	for i := 0; i < 3; i++ {
+		resp, err := c.GetURL("http://" + l.Addr().String() + "/hello?count=1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(&resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || string(body) != "hello world" || resp.Header.Get("Content-Type") != "text/plain" {
+			t.Fatalf("response: %d %q %v", resp.StatusCode, body, err)
+		}
+	}
+	c.CloseIdleConnections()
+	s.Close()
+	select {
+	case err := <-done:
+		if err != ErrServerClosed {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("server did not stop")
 	}
 }

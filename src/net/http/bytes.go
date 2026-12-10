@@ -1,4 +1,4 @@
-// Package http implements a minimal HTTP/1.1 client for sigo on lwIP.
+// Package http implements an HTTP/1.1 client and bounded HTTP/1.x server.
 //
 // This file contains the bytewise primitives the parser and codec depend on.
 // They are deliberately small, branch-light, and allocation-free. Each one is
@@ -222,28 +222,20 @@ func parseHexUint(b []byte) (n uint64, ok bool) {
 //
 // Returns 0 and writes nothing if b is too small.
 func writeUint(b []byte, n uint64) int {
-	// Worst case 20 digits for uint64. Format right-to-left into a local
-	// scratch, then copy left-to-right into the destination.
-	var scratch [20]byte
-	if n == 0 {
-		if len(b) < 1 {
-			return 0
-		}
-		b[0] = '0'
-		return 1
+	// Format into caller storage directly. A sliced local scratch array
+	// escapes on SiGo even when used only as the source of a copy.
+	digits := 1
+	for v := n; v >= 10; v /= 10 {
+		digits++
 	}
-	i := len(scratch)
-	for n > 0 {
-		i--
-		scratch[i] = byte('0' + n%10)
-		n /= 10
-	}
-	written := len(scratch) - i
-	if len(b) < written {
+	if len(b) < digits {
 		return 0
 	}
-	copy(b, scratch[i:])
-	return written
+	for i := digits - 1; i >= 0; i-- {
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return digits
 }
 
 // bytesToString converts a []byte to a string without allocating. The
