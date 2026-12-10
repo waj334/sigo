@@ -12,10 +12,11 @@ import (
 )
 
 // esptoolDriver flashes Espressif chips through the ROM serial loader with
-// esptool. It writes only the app: it reads the device's partition table,
-// writes the partition the bootloader boots by default (factory, else
-// ota_0), and erases otadata so the bootloader picks it. The bootloader and
-// the partition table are left alone.
+// esptool. It writes only the app: it reads the device's partition table
+// and writes ota_0, pointing otadata at it, or, in a table without OTA
+// slots, the factory app. A factory app next to OTA slots (recovery
+// firmware on some boards) is left alone, as are the bootloader and the
+// partition table.
 type esptoolDriver struct{}
 
 func init() {
@@ -202,7 +203,7 @@ func (d *esptoolDriver) Execute(ctx context.Context, req *Request, plan *Plan) e
 	if err != nil {
 		return err
 	}
-	target, ok := elfimg.ESPBootApp(parts)
+	target, selectOTA, ok := elfimg.ESPAppTarget(parts)
 	if !ok {
 		return errors.New("esptool: the partition table has no factory or ota_0 app partition")
 	}
@@ -214,13 +215,22 @@ func (d *esptoolDriver) Execute(ctx context.Context, req *Request, plan *Plan) e
 	}
 
 	var steps []CommandStep
-	if ota, ok := elfimg.ESPOTAData(parts); ok {
-		erase := plan.Steps[1]
-		erase.Args = append(append([]string{}, erase.Args[:len(erase.Args)-2]...), hex(ota.Offset), hex(ota.Size))
-		steps = append(steps, erase)
-	}
 	write := plan.Steps[2]
-	write.Args = append(append([]string{}, write.Args[:len(write.Args)-2]...), hex(target.Offset), app)
+	writeArgs := append(append([]string{}, write.Args[:len(write.Args)-2]...), hex(target.Offset), app)
+	if ota, ok := elfimg.ESPOTAData(parts); ok {
+		if selectOTA {
+			otaPath := filepath.Join(filepath.Dir(app), "otadata.bin")
+			if err := os.WriteFile(otaPath, elfimg.ESPOTADataSelectingOTA0(ota.Size), 0o644); err != nil {
+				return err
+			}
+			writeArgs = append(writeArgs, hex(ota.Offset), otaPath)
+		} else {
+			erase := plan.Steps[1]
+			erase.Args = append(append([]string{}, erase.Args[:len(erase.Args)-2]...), hex(ota.Offset), hex(ota.Size))
+			steps = append(steps, erase)
+		}
+	}
+	write.Args = writeArgs
 	steps = append(steps, write)
 	return runSteps(ctx, req, steps)
 }
