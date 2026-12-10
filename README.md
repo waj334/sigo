@@ -14,13 +14,7 @@ A Go compiler and language implementation for embedded systems.
 - **RISC-V RV32IMC** (`rv32imc_zicsr_zifencei`, e.g. ESP32-C3)
 - **RISC-V RV32IMAC** (`rv32imac_zicsr_zifencei`, e.g. QEMU `virt`, ESP32-C6)
 - **RISC-V Hazard3** (`rp2350-hazard3` — `rv32imac` + `Zba`/`Zbb`/`Zbs`/`Zbkb` + `Zca`/`Zcb`/`Zcmp`, Raspberry Pi RP2350 single-core, dual-core SMP, and mixed Cortex-M33 + Hazard3 AMP)
-- **Xtensa LX7** (`esp32s3`, Espressif ESP32-S3 single-core and dual-core SMP, including the Arduino Nano ESP32)
-
-Xtensa includes an ESP32-S3 peripheral HAL, integrated Wi-Fi/BLE drivers, and
-QEMU targets (`esp32s3sim` and `esp32s3qemu`). The
-[Nano ESP32 examples](examples/arduino/nanoesp32) cover blinky, peripheral checks,
-Wi-Fi, and a dual-core runtime soak test. Xtensa requires the bundled Espressif
-LLVM toolchain; build it with `make install-toolchain` as described below.
+- **Xtensa LX7** (`esp32s3`, e.g. ESP32-S3)
 
 ## Prerequisites
 
