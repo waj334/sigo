@@ -1,0 +1,3 @@
+cpu: esp32s3
+opt: z
+output: build/smpsoak.elf
