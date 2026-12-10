@@ -24,6 +24,17 @@
 #define LWIP_DHCP               1
 #define LWIP_DNS                1
 
+/* RFC 2131 Table 5 requires the selected server ID on a broadcast DECLINE.
+ * lwIP 2.2.1 already writes the requested IP before invoking this hook. */
+#define LWIP_HOOK_DHCP_APPEND_OPTIONS(netif, client, state, msg, type, len) \
+    do { \
+        if ((type) == DHCP_DECLINE) { \
+            *(len) = dhcp_option(*(len), (msg)->options, DHCP_OPTION_SERVER_ID, 4); \
+            *(len) = dhcp_option_long(*(len), (msg)->options, \
+                lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(&(client)->server_ip_addr)))); \
+        } \
+    } while (0)
+
 /* IPv4 only */
 #define LWIP_IPV4               1
 #define LWIP_IPV6               0

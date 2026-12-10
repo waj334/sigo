@@ -351,6 +351,7 @@ $$($(strip $(1))_SYSROOT)/lib/libclang_rt.builtins.a: \
 # builtins via -resource-dir, not the chosen toolchain's bundled ones.
 #
 $$($(strip $(1))_SYSROOT)/lib/liblwip.a: \
+		$$(LWIP_BUILD_SRC)/lwipopts.h \
 		$$($(strip $(1))_TC) \
 		$$($(strip $(1))_SYSROOT)/lib/libc.a \
 		$$($(strip $(1))_SYSROOT)/lib/libclang_rt.builtins.a
