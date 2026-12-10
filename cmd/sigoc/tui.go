@@ -285,30 +285,75 @@ func forEachDashboardCore(ctx context.Context, params tui.BuildRequestParams, si
 	}
 
 	var (
-		report    *elfimg.SizeReport
+		reports   []*elfimg.SizeReport
 		artifacts []string
 	)
 	for _, core := range cores {
 		if err := ctx.Err(); err != nil {
-			return report, strings.Join(artifacts, ", "), err
+			return combineDashboardSizeReports(reports), strings.Join(artifacts, ", "), err
 		}
 		p, err := dashboardCoreParams(params, core)
 		if err != nil {
-			return report, strings.Join(artifacts, ", "), err
+			return combineDashboardSizeReports(reports), strings.Join(artifacts, ", "), err
 		}
 
 		rep, artifact, err := job(ctx, p, &coreSink{inner: sink, prefix: "[" + core.Name + "] "})
 		if rep != nil {
-			report = rep
+			rep.Path = core.Name
+			reports = append(reports, rep)
 		}
 		if artifact != "" {
 			artifacts = append(artifacts, artifact)
 		}
 		if err != nil {
-			return report, strings.Join(artifacts, ", "), fmt.Errorf("core %s: %w", core.Name, err)
+			return combineDashboardSizeReports(reports), strings.Join(artifacts, ", "), fmt.Errorf("core %s: %w", core.Name, err)
 		}
 	}
-	return report, strings.Join(artifacts, ", "), nil
+	return combineDashboardSizeReports(reports), strings.Join(artifacts, ", "), nil
+}
+
+// combineDashboardSizeReports retains the per-image memory contributions while
+// presenting one region row for each physical memory range.
+func combineDashboardSizeReports(reports []*elfimg.SizeReport) *elfimg.SizeReport {
+	if len(reports) == 0 {
+		return nil
+	}
+	if len(reports) == 1 {
+		return reports[0]
+	}
+	out := &elfimg.SizeReport{Path: "all firmware images"}
+	regions := make(map[string]int)
+	for imageIndex, rep := range reports {
+		if rep == nil {
+			continue
+		}
+		out.Text += rep.Text
+		out.Data += rep.Data
+		out.BSS += rep.BSS
+		out.Total += rep.Total
+		for _, sec := range rep.Sections {
+			sec.Image = rep.Path
+			out.Sections = append(out.Sections, sec)
+		}
+		for _, reg := range rep.Regions {
+			key := fmt.Sprintf("%s:%x:%x:%t", reg.Name, reg.Origin, reg.Size, reg.NonVolatile)
+			i, ok := regions[key]
+			if !ok {
+				i = len(out.Regions)
+				regions[key] = i
+				out.Regions = append(out.Regions, elfimg.RegionUsage{Name: reg.Name, Origin: reg.Origin, Size: reg.Size, NonVolatile: reg.NonVolatile})
+			}
+			out.Regions[i].Used += reg.Used
+			out.Regions[i].Images = append(out.Regions[i].Images, elfimg.ImageRegionUsage{Name: rep.Path, CPU: rep.CPU, Used: reg.Used, Index: imageIndex})
+		}
+	}
+	for i := range out.Regions {
+		reg := &out.Regions[i]
+		if reg.Size > 0 {
+			reg.Percent = float64(reg.Used) * 100 / float64(reg.Size)
+		}
+	}
+	return out
 }
 
 // combinedDashboardOutput returns where a build of all cores writes the
@@ -477,24 +522,25 @@ func flashAllDashboardCores(ctx context.Context, params tui.BuildRequestParams, 
 	defer os.RemoveAll(workDir)
 
 	var (
-		report     *elfimg.SizeReport
+		reports    []*elfimg.SizeReport
 		coreParams = make([]tui.BuildRequestParams, len(cores))
 		inputs     = make([]elfimg.CombineInput, len(cores))
 	)
 	for i, core := range cores {
 		if err := ctx.Err(); err != nil {
-			return report, "", err
+			return combineDashboardSizeReports(reports), "", err
 		}
 		p, err := dashboardCoreParams(params, core)
 		if err != nil {
-			return report, "", err
+			return combineDashboardSizeReports(reports), "", err
 		}
 		rep, img, err := buildDashboardFlashImage(ctx, p, &coreSink{inner: sink, prefix: "[" + core.Name + "] "}, env)
 		if rep != nil {
-			report = rep
+			rep.Path = core.Name
+			reports = append(reports, rep)
 		}
 		if err != nil {
-			return report, "", fmt.Errorf("core %s: %w", core.Name, err)
+			return combineDashboardSizeReports(reports), "", fmt.Errorf("core %s: %w", core.Name, err)
 		}
 		coreParams[i] = p
 		inputs[i] = elfimg.CombineInput{Name: core.Name, Path: img}
@@ -502,26 +548,26 @@ func flashAllDashboardCores(ctx context.Context, params tui.BuildRequestParams, 
 
 	if out := combinedDashboardOutput(params); out != "" && len(cores) > 1 {
 		if err := combineDashboardImages(out, inputs, sink); err != nil {
-			return report, "", err
+			return combineDashboardSizeReports(reports), "", err
 		}
 		driver, err := programDashboardImage(ctx, coreParams[0], sink, env, workDir, out, true)
-		return report, driver, err
+		return combineDashboardSizeReports(reports), driver, err
 	}
 
 	var driver string
 	for i := len(cores) - 1; i >= 0; i-- {
 		coreWork := filepath.Join(workDir, cores[i].Name)
 		if err := os.MkdirAll(coreWork, 0o755); err != nil {
-			return report, driver, err
+			return combineDashboardSizeReports(reports), driver, err
 		}
 		d, err := programDashboardImage(ctx, coreParams[i], &coreSink{inner: sink, prefix: "[" + cores[i].Name + "] "},
 			env, coreWork, inputs[i].Path, i == 0)
 		if err != nil {
-			return report, driver, fmt.Errorf("core %s: %w", cores[i].Name, err)
+			return combineDashboardSizeReports(reports), driver, fmt.Errorf("core %s: %w", cores[i].Name, err)
 		}
 		driver = d
 	}
-	return report, driver, nil
+	return combineDashboardSizeReports(reports), driver, nil
 }
 
 // dashboardCorePackage returns the package the core builds ('package:' in

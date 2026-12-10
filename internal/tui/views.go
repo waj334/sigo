@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -9,6 +10,41 @@ import (
 
 	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
+
+var imageBarColors = []lipgloss.AdaptiveColor{ColorAccent, ColorCyan, ColorSuccess, ColorWarn, ColorPurple, ColorDanger}
+
+func imageColor(i int) lipgloss.AdaptiveColor { return imageBarColors[i%len(imageBarColors)] }
+
+// RenderRegionGauge colors the occupied part by firmware image when a
+// multi-image report is available, retaining a single-color gauge otherwise.
+func RenderRegionGauge(reg elfimg.RegionUsage, width int) string {
+	if len(reg.Images) == 0 || reg.Size == 0 {
+		return RenderGaugeBar(reg.Percent, width)
+	}
+	if width < 6 {
+		width = 6
+	}
+	remaining := width
+	var b strings.Builder
+	for _, image := range reg.Images {
+		cells := int(math.Round(float64(image.Used) * float64(width) / float64(reg.Size)))
+		if image.Used > 0 && cells == 0 {
+			cells = 1
+		}
+		if cells > remaining {
+			cells = remaining
+		}
+		if cells <= 0 {
+			continue
+		}
+		b.WriteString(lipgloss.NewStyle().Foreground(imageColor(image.Index)).Render(strings.Repeat("█", cells)))
+		remaining -= cells
+	}
+	if remaining > 0 {
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorMuted).Render(strings.Repeat("░", remaining)))
+	}
+	return b.String()
+}
 
 // TargetItem is a decoupled view model for an MCU or emulator target.
 type TargetItem struct {
@@ -101,7 +137,7 @@ func RenderSizeReport(r *elfimg.SizeReport, includeSections bool, termWidth int)
 			}
 			name := fmt.Sprintf("%-*s", nameW, truncateStr(reg.Name, nameW))
 			if reg.Size > 0 {
-				bar := RenderGaugeBar(reg.Percent, barW)
+				bar := RenderRegionGauge(reg, barW)
 				pctStyle := StyleSuccess
 				switch {
 				case reg.Percent >= 90:
@@ -128,6 +164,19 @@ func RenderSizeReport(r *elfimg.SizeReport, includeSections bool, termWidth int)
 			}
 		}
 	}
+	if len(r.Regions) > 0 {
+		images := uniqueReportImages(r.Regions)
+		if len(images) > 1 {
+			b.WriteString("  ")
+			for i, image := range images {
+				if i > 0 {
+					b.WriteString("  ")
+				}
+				b.WriteString(lipgloss.NewStyle().Foreground(imageColor(image.Index)).Render("■ ") + StyleSubtitle.Render(image.Name))
+			}
+			b.WriteByte('\n')
+		}
+	}
 
 	// Berkeley section totals
 	b.WriteByte('\n')
@@ -141,6 +190,39 @@ func RenderSizeReport(r *elfimg.SizeReport, includeSections bool, termWidth int)
 		bssBadge, elfimg.FormatBytes(r.BSS), r.BSS,
 		totBadge, elfimg.FormatBytes(r.Total),
 	))
+	if len(uniqueReportImages(r.Regions)) > 1 {
+		type totals struct{ text, data, bss uint64 }
+		byImage := make(map[string]*totals)
+		var order []string
+		for _, sec := range r.Sections {
+			if sec.Image == "" {
+				continue
+			}
+			t := byImage[sec.Image]
+			if t == nil {
+				t = &totals{}
+				byImage[sec.Image] = t
+				order = append(order, sec.Image)
+			}
+			switch {
+			case sec.NoBits:
+				t.bss += sec.Size
+			case sec.Exec:
+				t.text += sec.Size
+			case sec.Write:
+				t.data += sec.Size
+			default:
+				t.text += sec.Size
+			}
+		}
+		for i, name := range order {
+			t := byImage[name]
+			b.WriteString(fmt.Sprintf("\n  %s text %s • data %s • bss %s • total %s",
+				lipgloss.NewStyle().Foreground(imageColor(i)).Render(name),
+				elfimg.FormatBytes(t.text), elfimg.FormatBytes(t.data), elfimg.FormatBytes(t.bss),
+				elfimg.FormatBytes(t.text+t.data+t.bss)))
+		}
+	}
 
 	if includeSections && len(r.Sections) > 0 {
 		b.WriteString("\n\n")
@@ -166,9 +248,13 @@ func RenderSizeReport(r *elfimg.SizeReport, includeSections bool, termWidth int)
 			default:
 				kindStyled = StyleSubtitle.Render("rodata")
 			}
+			sectionName := s.Name
+			if s.Image != "" {
+				sectionName = s.Image + ":" + sectionName
+			}
 			b.WriteString(fmt.Sprintf("  %-*s 0x%08X 0x%08X %9s  %s\n",
 				secNameW,
-				truncateStr(s.Name, secNameW),
+				truncateStr(sectionName, secNameW),
 				s.VMA,
 				s.LMA,
 				elfimg.FormatBytes(s.Size),
@@ -178,6 +264,26 @@ func RenderSizeReport(r *elfimg.SizeReport, includeSections bool, termWidth int)
 	}
 
 	return StyleCard.Width(cardWidth).Render(strings.TrimRight(b.String(), "\n"))
+}
+
+func uniqueReportImages(regions []elfimg.RegionUsage) []elfimg.ImageRegionUsage {
+	byIndex := make(map[int]elfimg.ImageRegionUsage)
+	seen := make(map[string]bool)
+	for _, reg := range regions {
+		for _, image := range reg.Images {
+			if image.Name != "" && !seen[image.Name] {
+				seen[image.Name] = true
+				byIndex[image.Index] = image
+			}
+		}
+	}
+	out := make([]elfimg.ImageRegionUsage, 0, len(byIndex))
+	for i := 0; i < len(byIndex); i++ {
+		if image, ok := byIndex[i]; ok {
+			out = append(out, image)
+		}
+	}
+	return out
 }
 
 // RenderTargetsTable renders a styled list of supported target CPUs.

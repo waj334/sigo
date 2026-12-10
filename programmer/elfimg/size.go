@@ -11,6 +11,7 @@ import (
 // SectionUsage describes a single allocatable ELF section's footprint.
 type SectionUsage struct {
 	Name   string `json:"name"`
+	Image  string `json:"image,omitempty"`
 	VMA    uint64 `json:"vma"`
 	LMA    uint64 `json:"lma"`
 	Size   uint64 `json:"size"`
@@ -21,12 +22,21 @@ type SectionUsage struct {
 
 // RegionUsage summarizes how many bytes of a target memory region are occupied.
 type RegionUsage struct {
-	Name        string  `json:"name"`
-	Origin      uint64  `json:"origin"`
-	Used        uint64  `json:"used"`
-	Size        uint64  `json:"size,omitempty"`
-	Percent     float64 `json:"percent,omitempty"`
-	NonVolatile bool    `json:"nonVolatile,omitempty"`
+	Name        string             `json:"name"`
+	Origin      uint64             `json:"origin"`
+	Used        uint64             `json:"used"`
+	Size        uint64             `json:"size,omitempty"`
+	Percent     float64            `json:"percent,omitempty"`
+	NonVolatile bool               `json:"nonVolatile,omitempty"`
+	Images      []ImageRegionUsage `json:"images,omitempty"`
+}
+
+// ImageRegionUsage records one firmware image's contribution to a memory region.
+type ImageRegionUsage struct {
+	Name  string `json:"name"`
+	CPU   string `json:"cpu,omitempty"`
+	Used  uint64 `json:"used"`
+	Index int    `json:"index"`
 }
 
 // SizeReport contains both classic Berkeley size totals and per-region usage.
@@ -177,6 +187,8 @@ func AnalyzeSize(elfPath string, meta *TargetMetadata, extraRegions []MemoryRegi
 		switch {
 		case noBits:
 			report.BSS += sec.Size
+		case exec:
+			report.Text += sec.Size
 		case writable:
 			report.Data += sec.Size
 		default:

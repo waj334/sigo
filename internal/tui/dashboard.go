@@ -1066,7 +1066,7 @@ func (m *dashboardModel) renderWorkspaceTab(bodyHeight int) string {
 			}
 			memBuf.WriteString(fmt.Sprintf("  %-10s %s %5.1f%%  %s / %s\n",
 				truncateStr(reg.Name, 10),
-				RenderGaugeBar(reg.Percent, barW),
+				RenderRegionGauge(reg, barW),
 				reg.Percent,
 				elfimg.FormatBytes(reg.Used),
 				elfimg.FormatBytes(reg.Size),
@@ -1200,9 +1200,13 @@ func (m *dashboardModel) renderMemoryTab(bodyHeight int) string {
 		case s.Write:
 			kind = "data"
 		}
+		sectionName := s.Name
+		if s.Image != "" {
+			sectionName = s.Image + ":" + sectionName
+		}
 		sb.WriteString(fmt.Sprintf("  %-*s 0x%08X 0x%08X %9s %6.1f%%  %s\n",
 			secNameW,
-			truncateStr(s.Name, secNameW),
+			truncateStr(sectionName, secNameW),
 			s.VMA,
 			s.LMA,
 			elfimg.FormatBytes(s.Size),
