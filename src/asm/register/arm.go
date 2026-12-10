@@ -1,4 +1,4 @@
-//go:build arm && !riscv
+//go:build arm && !riscv && !xtensa
 
 package register
 

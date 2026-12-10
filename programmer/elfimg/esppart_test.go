@@ -1,6 +1,7 @@
 package elfimg
 
 import (
+	"bytes"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/binary"
@@ -127,5 +128,47 @@ func TestESPBootloaderPatch(t *testing.T) {
 	wantSum := sha256.Sum256(img[:len(img)-32])
 	if string(img[len(img)-32:]) != string(wantSum[:]) {
 		t.Fatal("bootloader SHA-256 mismatch after header patch")
+	}
+}
+
+func TestESPAppTargetKeepsFactory(t *testing.T) {
+	// The Arduino Nano ESP32's factory layout: recovery firmware in a
+	// factory partition at the end of flash, two OTA slots.
+	parts := []ESPPartition{
+		{Type: ESPPartTypeData, Subtype: ESPPartSubtypeNVS, Offset: 0x9000, Size: 0x5000, Label: "nvs"},
+		{Type: ESPPartTypeData, Subtype: ESPPartSubtypeOTAData, Offset: 0xE000, Size: 0x2000, Label: "otadata"},
+		{Type: ESPPartTypeApp, Subtype: ESPPartSubtypeOTA0, Offset: 0x10000, Size: 0x300000, Label: "app0"},
+		{Type: ESPPartTypeApp, Subtype: ESPPartSubtypeOTA0 + 1, Offset: 0x310000, Size: 0x300000, Label: "app1"},
+		{Type: ESPPartTypeApp, Subtype: ESPPartSubtypeFactory, Offset: 0xF70000, Size: 0x80000, Label: "factory"},
+	}
+	app, selectOTA, ok := ESPAppTarget(parts)
+	if !ok || app.Label != "app0" || !selectOTA {
+		t.Fatalf("ESPAppTarget = %+v, %v, %v; want app0 with otadata select", app, selectOTA, ok)
+	}
+
+	// Without otadata the factory app is the only one the bootloader boots.
+	app, selectOTA, ok = ESPAppTarget([]ESPPartition{parts[0], parts[2], parts[4]})
+	if !ok || app.Label != "factory" || selectOTA {
+		t.Fatalf("ESPAppTarget without otadata = %+v, %v, %v; want factory", app, selectOTA, ok)
+	}
+}
+
+func TestESPOTADataSelectingOTA0(t *testing.T) {
+	img := ESPOTADataSelectingOTA0(0x2000)
+	if len(img) != 0x2000 {
+		t.Fatalf("len = %#x", len(img))
+	}
+	// The entry the Arduino Nano ESP32 shipped with: seq 1, state and
+	// label erased, CRC 0x4743989A.
+	want := []byte{0x01, 0, 0, 0}
+	want = append(want, bytes.Repeat([]byte{0xFF}, 24)...)
+	want = append(want, 0x9A, 0x98, 0x43, 0x47)
+	if !bytes.Equal(img[:32], want) {
+		t.Fatalf("entry = % x\nwant    % x", img[:32], want)
+	}
+	for i, b := range img[32:] {
+		if b != 0xFF {
+			t.Fatalf("byte %#x = %#x, want erased", 32+i, b)
+		}
 	}
 }

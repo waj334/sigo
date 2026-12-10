@@ -215,7 +215,9 @@ func main() {
 			log.Fatalln(err)
 		}
 
-		if isRiscvArch(variantArch(series, variant)) {
+		if arch := variantArch(series, variant); isXtensaArch(arch) {
+			_, err = generateXtensaInterruptTable(file, variant)
+		} else if isRiscvArch(arch) {
 			_, err = generateRiscvInterruptTable(file, variant)
 		} else {
 			_, err = generateArmInterruptVector(file, variant)
@@ -251,7 +253,9 @@ func main() {
 		}
 
 		var n int
-		if isRiscvArch(variantArch(series, variant)) {
+		if arch := variantArch(series, variant); isXtensaArch(arch) {
+			n, err = generateXtensaInterruptsSource(file, series, variant)
+		} else if isRiscvArch(arch) {
 			n, err = generateRiscvInterruptsSource(file, series, variant)
 		} else {
 			n, err = generateArmInterruptsSource(file, series, variant)
@@ -280,9 +284,10 @@ func main() {
 			}
 			famReq := []string{fam}
 			if fam == "arm" {
-				// 32-bit RISC-V targets run go list with GOARCH=arm and -tags=riscv
-				// (see compiler/ssa/golist.go), so ARM-only files also exclude riscv.
-				famReq = append(famReq, "!riscv")
+				// 32-bit RISC-V and Xtensa targets run go list with GOARCH=arm
+				// and -tags=riscv or xtensa (see compiler/ssa/golist.go), so
+				// ARM-only files also exclude both.
+				famReq = append(famReq, "!riscv", "!xtensa")
 			}
 			n, err := generateSeriesInitForArch(file, series, famArch, famReq, optionalTags)
 			file.Close()

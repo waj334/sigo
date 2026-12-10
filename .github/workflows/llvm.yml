@@ -6,7 +6,10 @@
 #               that builds sigoc (CI, and the Linux and macOS releases)
 #   cross-llvm  LLVM/MLIR for the Windows release targets (cross-built on
 #               Linux with llvm-mingw)
-#   toolchain   the bundled clang/lld/llvm-objcopy for each release target
+#   toolchain   the bundled clang/lld/llvm-objcopy for each release target,
+#               and for each runner that builds sigoc: the Xtensa sysroots
+#               and the Xtensa tests need it (stock clang lacks the ESP32
+#               cores)
 #   sysroots    the bare-metal sysroots (picolibc, compiler-rt builtins, lwIP,
 #               Mbed TLS) for each runner that builds sigoc. Minutes, not
 #               hours, but they rarely change.
@@ -17,7 +20,8 @@
 # Each build is its own job, so none of them has to fit in the same 6-hour
 # job limit as the release build that uses it.
 #
-# scope "host" (ci.yml) builds only the x64 Linux host LLVM and sysroots;
+# scope "host" (ci.yml) builds only the x64 Linux host LLVM, toolchain and
+# sysroots;
 # "release" (release.yml, pushes, the schedule and manual runs) builds
 # everything. With scope "release", targets (comma-separated release targets,
 # empty or "all" for every one) limits the build to what those targets need.
@@ -101,10 +105,17 @@ jobs:
             {"target": "darwin-arm64",  "runner": "macos-15"},
             {"target": "darwin-amd64",  "runner": "macos-15-intel"}
           ]'
+          # The release target native to each runner that builds sigoc.
+          native='{
+            "ubuntu-24.04":     "linux-amd64",
+            "ubuntu-24.04-arm": "linux-arm64",
+            "macos-15":         "darwin-arm64",
+            "macos-15-intel":   "darwin-amd64"
+          }'
           if [ "$SCOPE" = host ]; then
             host='["ubuntu-24.04"]'
             cross='[]'
-            toolchain='[]'
+            sel='[]'
           else
             want=$(jq -cn --arg t "$TARGETS" '$t | gsub("\\s"; "") | split(",") | map(select(. != ""))')
             unknown=$(jq -cn --argjson all "$all" --argjson want "$want" \
@@ -118,8 +129,11 @@ jobs:
                else $all | map(select(.target as $t | $want | index($t))) end')
             host=$(jq -c 'map(.runner) | unique' <<<"$sel")
             cross=$(jq -c 'map(select(.target | startswith("windows-")) | .target)' <<<"$sel")
-            toolchain="$sel"
           fi
+          # The selected targets' toolchains, plus each host runner's own,
+          # which its sysroots job builds the Xtensa sysroots with.
+          toolchain=$(jq -cn --argjson sel "$sel" --argjson host "$host" --argjson native "$native" \
+            '$sel + ($host | map({target: $native[.], runner: .})) | unique_by(.target)')
           {
             echo "host=$host"
             echo "cross=$cross"
@@ -285,10 +299,11 @@ jobs:
   # Each sysroot holds a symlink to the builder's clang builtin headers, and
   # the libc.a / header symlinks picolibc installs are absolute paths into the
   # workspace, so entries are per runner OS and architecture. The Windows
-  # release jobs run on x64 Linux and share the x64 Linux entry.
+  # release jobs run on x64 Linux and share the x64 Linux entry. The Xtensa
+  # sysroots build with the runner's own bundled toolchain.
   sysroots:
     name: Sysroots (${{ matrix.runner }})
-    needs: plan
+    needs: [plan, toolchain]
     strategy:
       fail-fast: false
       matrix:
@@ -321,10 +336,39 @@ jobs:
           git submodule update --init --recursive --depth 1
           thirdparty/llvm-project thirdparty/picolibc thirdparty/lwip thirdparty/mbedtls
 
-      # On macOS, setup-build-host points SYSROOT_CC at Homebrew's clang.
+      - id: native
+        if: steps.lookup.outputs.cache-hit != 'true'
+        name: Native release target
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64)   t=linux-amd64 ;;
+            Linux-ARM64) t=linux-arm64 ;;
+            macOS-ARM64) t=darwin-arm64 ;;
+            macOS-X64)   t=darwin-amd64 ;;
+            *) echo "::error::no release target for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+          esac
+          echo "target=$t" >> "$GITHUB_OUTPUT"
+
+      - id: toolchain-key
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: ./.github/actions/llvm-cache-key
+        with:
+          kind: toolchain
+          target: ${{ steps.native.outputs.target }}
+
+      - name: Restore the toolchain
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.toolchain-key.outputs.path }}
+          key: ${{ steps.toolchain-key.outputs.key }}
+          fail-on-cache-miss: true
+
+      # On macOS, setup-build-host points SYSROOT_CC at Homebrew's clang. The
+      # Xtensa sysroots use the restored toolchain's clang.
       - name: Build sysroots
         if: steps.lookup.outputs.cache-hit != 'true'
-        run: make ${{ steps.key.outputs.make-args }} sysroots
+        run: make ${{ steps.key.outputs.make-args }} XTENSA_SYSROOTS=1 sysroots
 
       - if: steps.lookup.outputs.cache-hit != 'true'
         continue-on-error: true

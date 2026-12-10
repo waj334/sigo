@@ -6,8 +6,11 @@ package main
 // CHECK-LABEL: go.func @main.indirectCall (!go.si, !runtime2E_func) {
 // CHECK: call(%[[#]] : !runtime2E_func)(%[[#]]) {signature = !go<function(!go.si) -> ()>} : (!go.si) -> ()
 // CHECK: addressOf @anon_func_{{[0-9A-F]+}} : !go.ptr
-// CHECK: insert(%[[#]] : !go.ptr<runtime._func, !runtime2E_func>) into (%[[#]] : !go.struct<{(arg$0 !go.ptr<runtime._func, !runtime2E_func>), (arg$1 !go.ptr<!go.si>)}>) at 0 : !go.struct<{(arg$0 !go.ptr<runtime._func, !runtime2E_func>), (arg$1 !go.ptr<!go.si>)}>
-// CHECK: insert(%[[#]] : !go.ptr<!go.si>) into (%[[#]] : !go.struct<{(arg$0 !go.ptr<runtime._func, !runtime2E_func>), (arg$1 !go.ptr<!go.si>)}>) at 1 : !go.struct<{(arg$0 !go.ptr<runtime._func, !runtime2E_func>), (arg$1 !go.ptr<!go.si>)}>
+// Capture discovery can order the fields either way. Check both typed captures;
+// the IR verifier checks that each insertion uses the matching field index.
+// CHECK: zero : [[CAPTURES:!go.struct<.*>]]
+// CHECK-DAG: insert(%[[#]] : !go.ptr<runtime._func, !runtime2E_func>) into (%[[#]] : [[CAPTURES]]) at {{[01]}} : [[CAPTURES]]
+// CHECK-DAG: insert(%[[#]] : !go.ptr<!go.si>) into (%[[#]] : [[CAPTURES]]) at {{[01]}} : [[CAPTURES]]
 // CHECK: insert(%[[#]] : !go.ptr) into (%[[#]] : !runtime2E_func) at 0 : !runtime2E_func
 // CHECK: insert(%[[#]] : !go.ptr) into (%[[#]] : !runtime2E_func) at 1 : !runtime2E_func
 // CHECK: call(%[[#]] : !runtime2E_func)() {signature = !go<function() -> ()>} : () -> ()

@@ -7,6 +7,7 @@ const (
 	ARM ArchFamilyType = iota
 	RISCV
 	RISCV64
+	XTENSA
 )
 
 // PtrSize is the size of a pointer in bytes - unsafe.Sizeof(uintptr(0)) but as an ideal constant.

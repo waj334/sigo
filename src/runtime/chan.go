@@ -595,7 +595,14 @@ func channelSelectUnregister(cc []_channel, waiters []_selectRecvWaiter) {
 	}
 }
 
-func channelSelectCommit(c _channel, send bool) bool {
+// channelSelectCommit reserves a receiver for a select's unbuffered send
+// case. claimed is the select's own receive-waiter flag, or nil while it has
+// none registered. A registered select claims itself before it reserves a
+// receiver: otherwise two selects that each send to the other could claim
+// each other's waiters at once, then both block sending with neither left
+// to receive. If a sender has already claimed it, the select must take that
+// receive instead, so the commit fails.
+func channelSelectCommit(c _channel, send bool, claimed *uint32) bool {
 	if !send || c.capacity != 0 {
 		return true
 	}
@@ -607,6 +614,10 @@ func channelSelectCommit(c _channel, send bool) bool {
 		return true
 	}
 	if !s.full {
+		if claimed != nil && !atomic.CompareAndSwapUint32(claimed, 0, 1) {
+			s.mu.unlock()
+			return false
+		}
 		if s.recvWaiting > s.recvReserved {
 			s.recvReserved++
 			s.mu.unlock()
@@ -615,6 +626,9 @@ func channelSelectCommit(c _channel, send bool) bool {
 		if s.claimSelectRecv() {
 			s.mu.unlock()
 			return true
+		}
+		if claimed != nil {
+			atomic.StoreUint32(claimed, 0)
 		}
 	}
 	s.mu.unlock()
@@ -685,7 +699,11 @@ func channelSelect(chanArr *_channel, sendArr *bool, readyArr *int, waiterArr un
 			if readyCount > 1 {
 				chosen = rdy[randn(uint32(readyCount))]
 			}
-			if !channelSelectCommit(cc[chosen], ss[chosen]) {
+			var self *uint32
+			if registered {
+				self = claimedPtr
+			}
+			if !channelSelectCommit(cc[chosen], ss[chosen], self) {
 				continue
 			}
 			if registered {

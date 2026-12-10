@@ -1,0 +1,2584 @@
+# Go language parity baseline (stage=run)
+# go: go1.27.4
+# path	action	status	step	signature
+235.go	run	pass	done	
+64bit.go	runoutput	skip	skip	skip: meta_output
+alg.go	build	pass	done	
+alias.go	errorcheck	pass	done	
+alias1.go	run	pass	done	
+alias2.go	errorcheck	pass	done	
+alias3.go	rundir	skip	skip	skip: missing_stdlib:go/build
+align.go	run	pass	done	
+append.go	run	pass	done	
+append1.go	errorcheck	pass	done	
+args.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: argc
+armimm.go	run	pass	done	
+asmhdr.go	buildrundir	skip	skip	skip: unsupported_action:buildrundir
+assign.go	errorcheck	pass	done	
+assign1.go	errorcheck	pass	done	
+atomicload.go	run	pass	done	
+bigalg.go	run	pass	done	
+bigmap.go	run	xfail	qemu_build	qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-5257347965510454458/firmware.o:(function main.main: .text.main.main+<...
+blank.go	run	pass	done	
+blank1.go	errorcheck	pass	done	
+bloop.go	errorcheck	skip	skip	skip: gc_flag
+bom.go	runoutput	skip	skip	skip: meta_output
+bombad.go	errorcheck	pass	done	
+bounds.go	errorcheck	skip	skip	skip: gc_flag
+cannotassign.go	errorcheck	pass	done	
+chan/doubleselect.go	run	skip	skip	skip: missing_stdlib:flag
+chan/fifo.go	run	pass	done	
+chan/goroutines.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+chan/nonblock.go	run	pass	done	
+chan/perm.go	errorcheck	pass	done	
+chan/powser1.go	run	pass	done	
+chan/powser2.go	run	pass	done	
+chan/select.go	run	pass	done	
+chan/select2.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+chan/select3.go	run	pass	done	
+chan/select4.go	run	pass	done	
+chan/select5.go	runoutput	skip	skip	skip: meta_output
+chan/select6.go	run	pass	done	
+chan/select7.go	run	pass	done	
+chan/select8.go	run	pass	done	
+chan/sendstmt.go	run	pass	done	
+chan/sieve1.go	run	pass	done	
+chan/sieve2.go	run	skip	skip	skip: missing_stdlib:container/ring
+chan/zerosize.go	run	pass	done	
+chancap.go	run	pass	done	
+chanlinear.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+char_lit.go	run	pass	done	
+char_lit1.go	errorcheck	pass	done	
+checkbce.go	errorcheck	skip	skip	skip: buildtag
+clear.go	run	pass	done	
+clearfat.go	runoutput	skip	skip	skip: meta_output
+closedchan.go	run	pass	done	
+closure.go	run	pass	done	
+closure1.go	run	pass	done	
+closure2.go	run	pass	done	
+closure3.go	errorcheckandrundir	skip	skip	skip: unsupported_action:errorcheckandrundir
+closure4.go	run	pass	done	
+closure5.go	compiledir	pass	done	
+closure6.go	compile	pass	done	
+closure7.go	run	pass	done	
+cmp.go	run	pass	done	
+cmp6.go	errorcheck	pass	done	
+cmplx.go	errorcheck	pass	done	
+cmplxdivide.go	run	xfail	qemu_build	qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-2699965323034985775/firmware.o:(function zlangtest.tests_ctor: .text....
+cmplxdivide1.go	skip	skip	skip	skip: upstream_skip
+complit.go	run	pass	done	
+complit1.go	errorcheck	pass	done	
+complit2.go	run	pass	done	
+compos.go	run	pass	done	
+const.go	run	pass	done	
+const1.go	errorcheck	pass	done	
+const2.go	errorcheck	pass	done	
+const3.go	run	pass	done	
+const4.go	run	pass	done	
+const5.go	errorcheck	pass	done	
+const6.go	errorcheck	pass	done	
+const7.go	run	skip	skip	skip: missing_stdlib:os/exec
+const8.go	run	pass	done	
+convT2X.go	run	pass	done	
+convert.go	run	pass	done	
+convert1.go	errorcheck	pass	done	
+convert2.go	errorcheck	pass	done	
+convert3.go	errorcheck	pass	done	
+convert4.go	run	pass	done	
+convert5.go	run	skip	skip	skip: buildtag
+convinline.go	runoutput	skip	skip	skip: meta_output
+convlit.go	errorcheck	pass	done	
+convlit1.go	errorcheck	pass	done	
+copy.go	run	pass	done	
+copy1.go	errorcheck	pass	done	
+crlf.go	runoutput	skip	skip	skip: meta_output
+ddd.go	run	pass	done	
+ddd1.go	errorcheck	pass	done	
+ddd2.go	rundir	pass	done	
+decl.go	run	pass	done	
+declbad.go	errorcheck	pass	done	
+defer.go	run	pass	done	
+defererrcheck.go	errorcheck	skip	skip	skip: gc_flag
+deferfin.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: not all finalizers are called
+defernil.go	run	pass	done	
+deferprint.go	run	pass	done	
+devirt.go	errorcheck	skip	skip	skip: gc_flag
+devirtualization.go	errorcheck	skip	skip	skip: gc_flag
+devirtualization_nil_panics.go	run	skip	skip	skip: unsupported:runtime_introspection
+devirtualization_with_type_assertions_interleaved.go	errorcheck	skip	skip	skip: gc_flag
+directive.go	errorcheck	pass	done	
+directive2.go	errorcheck	pass	done	
+divide.go	run	pass	done	
+divmod.go	run	pass	done	
+embedfunc.go	errorcheck	pass	done	
+embedvers.go	errorcheck	skip	skip	skip: gc_flag
+empty.go	compile	pass	done	
+env.go	run	xfail	qemu_run	qemu_run: exit status 1: PATH is empty
+eof.go	compile	pass	done	
+eof1.go	compile	pass	done	
+escape.go	run	pass	done	
+escape2.go	errorcheck	skip	skip	skip: gc_flag
+escape2n.go	errorcheck	skip	skip	skip: gc_flag
+escape3.go	run	pass	done	
+escape4.go	errorcheck	skip	skip	skip: gc_flag
+escape5.go	errorcheck	skip	skip	skip: gc_flag
+escape6.go	errorcheck	skip	skip	skip: gc_flag
+escape_alias.go	errorcheck	skip	skip	skip: buildtag
+escape_array.go	errorcheck	skip	skip	skip: gc_flag
+escape_bloop.go	errorcheck	skip	skip	skip: gc_flag
+escape_calls.go	errorcheck	skip	skip	skip: gc_flag
+escape_closure.go	errorcheck	skip	skip	skip: gc_flag
+escape_field.go	errorcheck	skip	skip	skip: gc_flag
+escape_goto.go	errorcheck	skip	skip	skip: gc_flag
+escape_hash_maphash.go	errorcheck	skip	skip	skip: gc_flag
+escape_iface.go	errorcheck	skip	skip	skip: gc_flag
+escape_iface_data.go	errorcheck	skip	skip	skip: gc_flag
+escape_indir.go	errorcheck	skip	skip	skip: gc_flag
+escape_level.go	errorcheck	skip	skip	skip: gc_flag
+escape_make_non_const.go	errorcheck	skip	skip	skip: gc_flag
+escape_map.go	errorcheck	skip	skip	skip: gc_flag
+escape_mutations.go	errorcheck	skip	skip	skip: gc_flag
+escape_param.go	errorcheck	skip	skip	skip: gc_flag
+escape_reflect.go	errorcheck	skip	skip	skip: gc_flag
+escape_runtime_atomic.go	errorcheck	skip	skip	skip: gc_flag
+escape_selfassign.go	errorcheck	skip	skip	skip: gc_flag
+escape_slice.go	errorcheck	skip	skip	skip: gc_flag
+escape_struct_param1.go	errorcheck	skip	skip	skip: gc_flag
+escape_struct_param2.go	errorcheck	skip	skip	skip: gc_flag
+escape_struct_return.go	errorcheck	skip	skip	skip: gc_flag
+escape_sync_atomic.go	errorcheck	skip	skip	skip: gc_flag
+escape_unique.go	errorcheck	skip	skip	skip: gc_flag
+escape_unsafe.go	errorcheck	skip	skip	skip: gc_flag
+fibo.go	skip	skip	skip	skip: upstream_skip
+finprofiled.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/arm64bitfieldoverlap.go	compile	pass	done	
+fixedbugs/bug000.go	run	pass	done	
+fixedbugs/bug002.go	run	pass	done	
+fixedbugs/bug003.go	run	pass	done	
+fixedbugs/bug004.go	run	pass	done	
+fixedbugs/bug005.go	run	pass	done	
+fixedbugs/bug006.go	run	pass	done	
+fixedbugs/bug007.go	run	pass	done	
+fixedbugs/bug008.go	run	pass	done	
+fixedbugs/bug009.go	run	pass	done	
+fixedbugs/bug010.go	run	pass	done	
+fixedbugs/bug011.go	run	pass	done	
+fixedbugs/bug012.go	run	pass	done	
+fixedbugs/bug013.go	run	pass	done	
+fixedbugs/bug014.go	errorcheck	pass	done	
+fixedbugs/bug015.go	errorcheck	pass	done	
+fixedbugs/bug016.go	errorcheck	pass	done	
+fixedbugs/bug017.go	run	pass	done	
+fixedbugs/bug020.go	compile	pass	done	
+fixedbugs/bug021.go	run	pass	done	
+fixedbugs/bug022.go	errorcheck	pass	done	
+fixedbugs/bug023.go	run	pass	done	
+fixedbugs/bug024.go	run	pass	done	
+fixedbugs/bug026.go	run	pass	done	
+fixedbugs/bug027.go	run	pass	done	
+fixedbugs/bug028.go	run	pass	done	
+fixedbugs/bug030.go	errorcheck	pass	done	
+fixedbugs/bug031.go	run	pass	done	
+fixedbugs/bug035.go	errorcheck	pass	done	
+fixedbugs/bug037.go	errorcheck	pass	done	
+fixedbugs/bug039.go	errorcheck	pass	done	
+fixedbugs/bug040.go	errorcheck	pass	done	
+fixedbugs/bug045.go	run	pass	done	
+fixedbugs/bug046.go	errorcheck	pass	done	
+fixedbugs/bug047.go	run	pass	done	
+fixedbugs/bug048.go	run	pass	done	
+fixedbugs/bug049.go	errorcheck	pass	done	
+fixedbugs/bug050.go	errorcheck	pass	done	
+fixedbugs/bug051.go	errorcheck	pass	done	
+fixedbugs/bug052.go	run	pass	done	
+fixedbugs/bug053.go	run	pass	done	
+fixedbugs/bug054.go	run	pass	done	
+fixedbugs/bug055.go	run	pass	done	
+fixedbugs/bug056.go	run	pass	done	
+fixedbugs/bug057.go	compile	pass	done	
+fixedbugs/bug058.go	run	pass	done	
+fixedbugs/bug059.go	run	pass	done	
+fixedbugs/bug060.go	run	pass	done	
+fixedbugs/bug061.go	run	pass	done	
+fixedbugs/bug062.go	errorcheck	pass	done	
+fixedbugs/bug063.go	compile	pass	done	
+fixedbugs/bug064.go	compile	pass	done	
+fixedbugs/bug065.go	run	pass	done	
+fixedbugs/bug066.go	compile	pass	done	
+fixedbugs/bug067.go	run	pass	done	
+fixedbugs/bug068.go	errorcheck	pass	done	
+fixedbugs/bug069.go	compile	pass	done	
+fixedbugs/bug070.go	run	pass	done	
+fixedbugs/bug071.go	compile	pass	done	
+fixedbugs/bug072.go	errorcheck	pass	done	
+fixedbugs/bug073.go	compile	pass	done	
+fixedbugs/bug074.go	errorcheck	pass	done	
+fixedbugs/bug075.go	run	pass	done	
+fixedbugs/bug076.go	build	pass	done	
+fixedbugs/bug077.go	compile	pass	done	
+fixedbugs/bug078.go	run	pass	done	
+fixedbugs/bug080.go	compile	pass	done	
+fixedbugs/bug081.go	errorcheck	pass	done	
+fixedbugs/bug082.go	run	pass	done	
+fixedbugs/bug083.go	errorcheckdir	pass	done	
+fixedbugs/bug084.go	run	pass	done	
+fixedbugs/bug085.go	errorcheck	pass	done	
+fixedbugs/bug086.go	errorcheck	pass	done	
+fixedbugs/bug087.go	compile	pass	done	
+fixedbugs/bug088.go	compiledir	pass	done	
+fixedbugs/bug089.go	compile	pass	done	
+fixedbugs/bug090.go	errorcheck	pass	done	
+fixedbugs/bug091.go	errorcheck	pass	done	
+fixedbugs/bug092.go	run	pass	done	
+fixedbugs/bug093.go	run	pass	done	
+fixedbugs/bug094.go	compile	pass	done	
+fixedbugs/bug096.go	compile	pass	done	
+fixedbugs/bug097.go	run	pass	done	
+fixedbugs/bug098.go	compile	pass	done	
+fixedbugs/bug099.go	run	pass	done	
+fixedbugs/bug101.go	run	pass	done	
+fixedbugs/bug102.go	run	pass	done	
+fixedbugs/bug103.go	errorcheck	pass	done	
+fixedbugs/bug104.go	errorcheck	pass	done	
+fixedbugs/bug106.go	compiledir	pass	done	
+fixedbugs/bug107.go	errorcheck	pass	done	
+fixedbugs/bug108.go	errorcheck	pass	done	
+fixedbugs/bug109.go	compile	pass	done	
+fixedbugs/bug110.go	build	pass	done	
+fixedbugs/bug111.go	run	pass	done	
+fixedbugs/bug112.go	compile	pass	done	
+fixedbugs/bug113.go	run	pass	done	
+fixedbugs/bug114.go	run	skip	skip	skip: int_size
+fixedbugs/bug115.go	compile	pass	done	
+fixedbugs/bug116.go	run	pass	done	
+fixedbugs/bug117.go	errorcheck	pass	done	
+fixedbugs/bug118.go	compile	pass	done	
+fixedbugs/bug119.go	run	pass	done	
+fixedbugs/bug120.go	run	pass	done	
+fixedbugs/bug121.go	errorcheck	pass	done	
+fixedbugs/bug122.go	errorcheck	pass	done	
+fixedbugs/bug123.go	errorcheck	pass	done	
+fixedbugs/bug126.go	errorcheck	pass	done	
+fixedbugs/bug127.go	errorcheck	pass	done	
+fixedbugs/bug128.go	run	pass	done	
+fixedbugs/bug129.go	compile	pass	done	
+fixedbugs/bug130.go	run	pass	done	
+fixedbugs/bug131.go	errorcheck	pass	done	
+fixedbugs/bug132.go	errorcheck	pass	done	
+fixedbugs/bug133.go	errorcheckdir	pass	done	
+fixedbugs/bug13343.go	errorcheck	pass	done	
+fixedbugs/bug135.go	compile	pass	done	
+fixedbugs/bug136.go	errorcheck	pass	done	
+fixedbugs/bug137.go	compile	pass	done	
+fixedbugs/bug139.go	compile	pass	done	
+fixedbugs/bug140.go	compile	pass	done	
+fixedbugs/bug141.go	run	pass	done	
+fixedbugs/bug142.go	run	pass	done	
+fixedbugs/bug143.go	compile	pass	done	
+fixedbugs/bug144.go	compile	pass	done	
+fixedbugs/bug145.go	compile	pass	done	
+fixedbugs/bug146.go	errorcheck	pass	done	
+fixedbugs/bug147.go	run	pass	done	
+fixedbugs/bug148.go	run	pass	done	
+fixedbugs/bug149.go	compile	pass	done	
+fixedbugs/bug150.go	compile	pass	done	
+fixedbugs/bug151.go	compile	pass	done	
+fixedbugs/bug1515.go	run	pass	done	
+fixedbugs/bug152.go	run	pass	done	
+fixedbugs/bug154.go	run	pass	done	
+fixedbugs/bug155.go	build	pass	done	
+fixedbugs/bug156.go	compile	pass	done	
+fixedbugs/bug157.go	compile	pass	done	
+fixedbugs/bug158.go	compile	pass	done	
+fixedbugs/bug159.go	run	pass	done	
+fixedbugs/bug160.go	rundir	pass	done	
+fixedbugs/bug161.go	compile	pass	done	
+fixedbugs/bug163.go	errorcheck	pass	done	
+fixedbugs/bug164.go	compile	pass	done	
+fixedbugs/bug165.go	errorcheck	pass	done	
+fixedbugs/bug167.go	build	pass	done	
+fixedbugs/bug168.go	run	pass	done	
+fixedbugs/bug169.go	errorcheck	pass	done	
+fixedbugs/bug170.go	errorcheck	pass	done	
+fixedbugs/bug171.go	errorcheck	pass	done	
+fixedbugs/bug172.go	errorcheck	pass	done	
+fixedbugs/bug173.go	compile	pass	done	
+fixedbugs/bug174.go	compile	pass	done	
+fixedbugs/bug175.go	errorcheck	pass	done	
+fixedbugs/bug176.go	errorcheck	pass	done	
+fixedbugs/bug177.go	run	pass	done	
+fixedbugs/bug178.go	run	pass	done	
+fixedbugs/bug179.go	errorcheck	pass	done	
+fixedbugs/bug180.go	run	pass	done	
+fixedbugs/bug181.go	errorcheck	pass	done	
+fixedbugs/bug182.go	errorcheck	pass	done	
+fixedbugs/bug183.go	errorcheck	pass	done	
+fixedbugs/bug184.go	run	pass	done	
+fixedbugs/bug185.go	run	pass	done	
+fixedbugs/bug186.go	errorcheck	pass	done	
+fixedbugs/bug187.go	run	pass	done	
+fixedbugs/bug188.go	errorcheck	pass	done	
+fixedbugs/bug189.go	errorcheck	pass	done	
+fixedbugs/bug190.go	compile	pass	done	
+fixedbugs/bug191.go	rundir	pass	done	
+fixedbugs/bug192.go	errorcheck	pass	done	
+fixedbugs/bug193.go	errorcheck	pass	done	
+fixedbugs/bug194.go	run	pass	done	
+fixedbugs/bug19403.go	run	pass	done	
+fixedbugs/bug195.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/bug196.go	run	pass	done	
+fixedbugs/bug197.go	errorcheck	pass	done	
+fixedbugs/bug198.go	errorcheck	pass	done	
+fixedbugs/bug199.go	run	pass	done	
+fixedbugs/bug200.go	errorcheck	pass	done	
+fixedbugs/bug201.go	run	pass	done	
+fixedbugs/bug202.go	run	pass	done	
+fixedbugs/bug203.go	run	pass	done	
+fixedbugs/bug204.go	run	pass	done	
+fixedbugs/bug205.go	errorcheck	pass	done	
+fixedbugs/bug206.go	run	skip	skip	skip: missing_stdlib:go/ast
+fixedbugs/bug207.go	run	pass	done	
+fixedbugs/bug208.go	errorcheck	pass	done	
+fixedbugs/bug209.go	errorcheck	pass	done	
+fixedbugs/bug212.go	errorcheck	pass	done	
+fixedbugs/bug213.go	errorcheck	pass	done	
+fixedbugs/bug214.go	compile	pass	done	
+fixedbugs/bug215.go	errorcheck	pass	done	
+fixedbugs/bug216.go	compile	pass	done	
+fixedbugs/bug217.go	errorcheck	pass	done	
+fixedbugs/bug218.go	compile	pass	done	
+fixedbugs/bug219.go	compile	pass	done	
+fixedbugs/bug221.go	run	pass	done	
+fixedbugs/bug222.go	compiledir	pass	done	
+fixedbugs/bug223.go	errorcheck	pass	done	
+fixedbugs/bug224.go	errorcheck	pass	done	
+fixedbugs/bug225.go	run	pass	done	
+fixedbugs/bug227.go	run	pass	done	
+fixedbugs/bug228.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/bug228a.go	errorcheck	pass	done	
+fixedbugs/bug229.go	errorcheck	pass	done	
+fixedbugs/bug230.go	run	pass	done	
+fixedbugs/bug231.go	errorcheck	pass	done	
+fixedbugs/bug232.go	compile	pass	done	
+fixedbugs/bug233.go	compile	pass	done	
+fixedbugs/bug234.go	run	pass	done	
+fixedbugs/bug235.go	compile	pass	done	
+fixedbugs/bug236.go	run	pass	done	
+fixedbugs/bug237.go	run	pass	done	
+fixedbugs/bug238.go	errorcheck	pass	done	
+fixedbugs/bug239.go	compile	pass	done	
+fixedbugs/bug240.go	errorcheck	pass	done	
+fixedbugs/bug241.go	errorcheck	pass	done	
+fixedbugs/bug242.go	run	pass	done	
+fixedbugs/bug243.go	run	pass	done	
+fixedbugs/bug244.go	run	pass	done	
+fixedbugs/bug245.go	compile	pass	done	
+fixedbugs/bug246.go	run	pass	done	
+fixedbugs/bug247.go	run	pass	done	
+fixedbugs/bug248.go	errorcheckandrundir	skip	skip	skip: unsupported_action:errorcheckandrundir
+fixedbugs/bug249.go	errorcheck	pass	done	
+fixedbugs/bug250.go	compile	pass	done	
+fixedbugs/bug251.go	errorcheck	pass	done	
+fixedbugs/bug252.go	errorcheck	pass	done	
+fixedbugs/bug253.go	run	pass	done	
+fixedbugs/bug254.go	run	pass	done	
+fixedbugs/bug255.go	errorcheck	pass	done	
+fixedbugs/bug256.go	errorcheck	pass	done	
+fixedbugs/bug257.go	run	skip	skip	skip: missing_stdlib:crypto/md5
+fixedbugs/bug258.go	run	pass	done	
+fixedbugs/bug259.go	run	pass	done	
+fixedbugs/bug260.go	run	pass	done	
+fixedbugs/bug261.go	run	pass	done	
+fixedbugs/bug262.go	run	pass	done	
+fixedbugs/bug263.go	run	pass	done	
+fixedbugs/bug264.go	run	pass	done	
+fixedbugs/bug265.go	run	pass	done	
+fixedbugs/bug266.go	run	pass	done	
+fixedbugs/bug267.go	compile	pass	done	
+fixedbugs/bug269.go	run	pass	done	
+fixedbugs/bug271.go	run	pass	done	
+fixedbugs/bug272.go	run	pass	done	
+fixedbugs/bug273.go	run	pass	done	
+fixedbugs/bug274.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/bug275.go	compile	pass	done	
+fixedbugs/bug276.go	run	pass	done	
+fixedbugs/bug277.go	compile	pass	done	
+fixedbugs/bug278.go	errorcheck	pass	done	
+fixedbugs/bug279.go	run	pass	done	
+fixedbugs/bug280.go	errorcheck	pass	done	
+fixedbugs/bug281.go	run	pass	done	
+fixedbugs/bug282.go	compiledir	pass	done	
+fixedbugs/bug283.go	compile	pass	done	
+fixedbugs/bug284.go	errorcheck	pass	done	
+fixedbugs/bug285.go	run	pass	done	
+fixedbugs/bug286.go	run	pass	done	
+fixedbugs/bug287.go	errorcheck	pass	done	
+fixedbugs/bug288.go	compile	pass	done	
+fixedbugs/bug289.go	errorcheck	pass	done	
+fixedbugs/bug290.go	run	pass	done	
+fixedbugs/bug291.go	run	pass	done	
+fixedbugs/bug292.go	run	pass	done	
+fixedbugs/bug293.go	run	pass	done	
+fixedbugs/bug294.go	run	pass	done	
+fixedbugs/bug295.go	run	pass	done	
+fixedbugs/bug296.go	run	pass	done	
+fixedbugs/bug297.go	errorcheck	pass	done	
+fixedbugs/bug298.go	errorcheck	pass	done	
+fixedbugs/bug299.go	errorcheck	pass	done	
+fixedbugs/bug300.go	errorcheck	pass	done	
+fixedbugs/bug301.go	compile	pass	done	
+fixedbugs/bug303.go	run	pass	done	
+fixedbugs/bug304.go	compile	pass	done	
+fixedbugs/bug305.go	errorcheck	pass	done	
+fixedbugs/bug306.go	compiledir	pass	done	
+fixedbugs/bug307.go	compile	pass	done	
+fixedbugs/bug308.go	compile	pass	done	
+fixedbugs/bug309.go	compile	pass	done	
+fixedbugs/bug311.go	run	pass	done	
+fixedbugs/bug312.go	run	pass	done	
+fixedbugs/bug313.go	errorcheckdir	pass	done	
+fixedbugs/bug314.go	run	pass	done	
+fixedbugs/bug315.go	compile	pass	done	
+fixedbugs/bug316.go	compile	pass	done	
+fixedbugs/bug317.go	run	pass	done	
+fixedbugs/bug318.go	errorcheck	pass	done	
+fixedbugs/bug319.go	compile	pass	done	
+fixedbugs/bug320.go	run	pass	done	
+fixedbugs/bug321.go	run	pass	done	
+fixedbugs/bug322.go	rundir	pass	done	
+fixedbugs/bug323.go	errorcheck	pass	done	
+fixedbugs/bug324.go	rundir	pass	done	
+fixedbugs/bug325.go	errorcheck	pass	done	
+fixedbugs/bug326.go	errorcheck	pass	done	
+fixedbugs/bug327.go	run	pass	done	
+fixedbugs/bug328.go	run	pass	done	
+fixedbugs/bug329.go	run	pass	done	
+fixedbugs/bug330.go	errorcheck	pass	done	
+fixedbugs/bug331.go	run	pass	done	
+fixedbugs/bug332.go	errorcheck	pass	done	
+fixedbugs/bug333.go	run	pass	done	
+fixedbugs/bug334.go	compile	pass	done	
+fixedbugs/bug335.go	compiledir	pass	done	
+fixedbugs/bug336.go	run	pass	done	
+fixedbugs/bug337.go	errorcheck	pass	done	
+fixedbugs/bug338.go	compile	pass	done	
+fixedbugs/bug339.go	run	pass	done	
+fixedbugs/bug340.go	errorcheck	pass	done	
+fixedbugs/bug341.go	run	pass	done	
+fixedbugs/bug342.go	errorcheck	pass	done	
+fixedbugs/bug343.go	run	pass	done	
+fixedbugs/bug344.go	errorcheck	pass	done	
+fixedbugs/bug345.go	errorcheckdir	pass	done	
+fixedbugs/bug346.go	run	pass	done	
+fixedbugs/bug347.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/bug348.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/bug349.go	errorcheck	pass	done	
+fixedbugs/bug350.go	errorcheck	pass	done	
+fixedbugs/bug351.go	errorcheck	pass	done	
+fixedbugs/bug352.go	run	pass	done	
+fixedbugs/bug353.go	errorcheck	pass	done	
+fixedbugs/bug354.go	compile	pass	done	
+fixedbugs/bug355.go	run	pass	done	
+fixedbugs/bug356.go	run	pass	done	
+fixedbugs/bug357.go	errorcheck	pass	done	
+fixedbugs/bug358.go	errorcheck	pass	done	
+fixedbugs/bug361.go	compile	pass	done	
+fixedbugs/bug362.go	errorcheck	pass	done	
+fixedbugs/bug363.go	errorcheck	pass	done	
+fixedbugs/bug364.go	run	pass	done	
+fixedbugs/bug365.go	errorcheck	pass	done	
+fixedbugs/bug366.go	run	pass	done	
+fixedbugs/bug367.go	rundir	pass	done	
+fixedbugs/bug368.go	run	pass	done	
+fixedbugs/bug369.go	run	skip	skip	skip: buildtag
+fixedbugs/bug370.go	run	pass	done	
+fixedbugs/bug371.go	errorcheck	pass	done	
+fixedbugs/bug372.go	run	pass	done	
+fixedbugs/bug373.go	errorcheck	pass	done	
+fixedbugs/bug374.go	errorcheck	pass	done	
+fixedbugs/bug375.go	run	pass	done	
+fixedbugs/bug376.go	errorcheck	pass	done	
+fixedbugs/bug377.go	compiledir	pass	done	
+fixedbugs/bug378.go	run	pass	done	
+fixedbugs/bug379.go	errorcheck	pass	done	
+fixedbugs/bug380.go	compile	pass	done	
+fixedbugs/bug381.go	errorcheck	pass	done	
+fixedbugs/bug382.go	compiledir	pass	done	
+fixedbugs/bug383.go	errorcheck	pass	done	
+fixedbugs/bug384.go	errorcheck	pass	done	
+fixedbugs/bug385_32.go	errorcheck	pass	done	
+fixedbugs/bug385_64.go	errorcheck	skip	skip	skip: buildtag
+fixedbugs/bug386.go	errorcheck	pass	done	
+fixedbugs/bug387.go	compile	skip	skip	skip: missing_stdlib:path/filepath
+fixedbugs/bug388.go	errorcheck	pass	done	
+fixedbugs/bug388a.go	errorcheck	pass	done	
+fixedbugs/bug389.go	errorcheck	pass	done	
+fixedbugs/bug390.go	errorcheck	pass	done	
+fixedbugs/bug391.go	compile	pass	done	
+fixedbugs/bug392.go	compiledir	pass	done	
+fixedbugs/bug393.go	compile	pass	done	
+fixedbugs/bug394.go	errorcheck	pass	done	
+fixedbugs/bug396.go	compiledir	pass	done	
+fixedbugs/bug397.go	errorcheck	pass	done	
+fixedbugs/bug398.go	errorcheck	pass	done	
+fixedbugs/bug399.go	compile	pass	done	
+fixedbugs/bug401.go	run	pass	done	
+fixedbugs/bug402.go	run	pass	done	
+fixedbugs/bug403.go	compile	pass	done	
+fixedbugs/bug404.go	compiledir	pass	done	
+fixedbugs/bug405.go	run	pass	done	
+fixedbugs/bug406.go	run	pass	done	
+fixedbugs/bug407.go	compiledir	pass	done	
+fixedbugs/bug409.go	run	pass	done	
+fixedbugs/bug410.go	compile	pass	done	
+fixedbugs/bug411.go	compile	pass	done	
+fixedbugs/bug412.go	errorcheck	pass	done	
+fixedbugs/bug413.go	errorcheck	pass	done	
+fixedbugs/bug414.go	rundir	pass	done	
+fixedbugs/bug415.go	compiledir	pass	done	
+fixedbugs/bug416.go	errorcheck	pass	done	
+fixedbugs/bug417.go	compile	pass	done	
+fixedbugs/bug418.go	errorcheck	pass	done	
+fixedbugs/bug419.go	compile	pass	done	
+fixedbugs/bug420.go	compile	pass	done	
+fixedbugs/bug421.go	errorcheck	pass	done	
+fixedbugs/bug422.go	compile	pass	done	
+fixedbugs/bug423.go	run	pass	done	
+fixedbugs/bug424.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/bug425.go	compile	pass	done	
+fixedbugs/bug426.go	compile	pass	done	
+fixedbugs/bug427.go	compile	pass	done	
+fixedbugs/bug428.go	run	pass	done	
+fixedbugs/bug430.go	compile	pass	done	
+fixedbugs/bug431.go	compile	pass	done	
+fixedbugs/bug432.go	compile	pass	done	
+fixedbugs/bug433.go	run	pass	done	
+fixedbugs/bug434.go	run	pass	done	
+fixedbugs/bug435.go	errorcheck	pass	done	
+fixedbugs/bug436.go	run	pass	done	
+fixedbugs/bug437.go	rundir	pass	done	
+fixedbugs/bug438.go	compile	pass	done	
+fixedbugs/bug439.go	compile	pass	done	
+fixedbugs/bug440_32.go	run	pass	done	
+fixedbugs/bug440_64.go	run	pass	done	
+fixedbugs/bug441.go	run	pass	done	
+fixedbugs/bug442.go	run	pass	done	
+fixedbugs/bug443.go	compile	pass	done	
+fixedbugs/bug444.go	run	pass	done	
+fixedbugs/bug445.go	compile	pass	done	
+fixedbugs/bug446.go	run	pass	done	
+fixedbugs/bug447.go	runoutput	skip	skip	skip: meta_output
+fixedbugs/bug448.go	compiledir	pass	done	
+fixedbugs/bug449.go	runoutput	skip	skip	skip: meta_output
+fixedbugs/bug450.go	run	pass	done	
+fixedbugs/bug451.go	errorcheck	pass	done	
+fixedbugs/bug452.go	run	pass	done	
+fixedbugs/bug453.go	run	pass	done	
+fixedbugs/bug454.go	run	pass	done	
+fixedbugs/bug455.go	run	pass	done	
+fixedbugs/bug456.go	run	pass	done	
+fixedbugs/bug457.go	run	pass	done	
+fixedbugs/bug458.go	compile	pass	done	
+fixedbugs/bug459.go	errorcheck	pass	done	
+fixedbugs/bug460.go	errorcheckdir	pass	done	
+fixedbugs/bug461.go	run	pass	done	
+fixedbugs/bug462.go	errorcheck	pass	done	
+fixedbugs/bug463.go	errorcheck	pass	done	
+fixedbugs/bug464.go	errorcheck	pass	done	
+fixedbugs/bug465.go	rundir	pass	done	
+fixedbugs/bug466.go	rundir	pass	done	
+fixedbugs/bug467.go	compiledir	pass	done	
+fixedbugs/bug468.go	rundir	pass	done	
+fixedbugs/bug470.go	run	pass	done	
+fixedbugs/bug471.go	compile	pass	done	
+fixedbugs/bug472.go	rundir	pass	done	
+fixedbugs/bug473.go	run	pass	done	
+fixedbugs/bug474.go	run	pass	done	
+fixedbugs/bug475.go	compile	pass	done	
+fixedbugs/bug476.go	compile	pass	done	
+fixedbugs/bug477.go	compile	pass	done	
+fixedbugs/bug478.go	compiledir	pass	done	
+fixedbugs/bug479.go	rundir	pass	done	
+fixedbugs/bug480.go	compiledir	pass	done	
+fixedbugs/bug481.go	compile	pass	done	
+fixedbugs/bug482.go	compile	pass	done	
+fixedbugs/bug483.go	run	pass	done	
+fixedbugs/bug484.go	run	pass	done	
+fixedbugs/bug485.go	run	pass	done	
+fixedbugs/bug486.go	compile	pass	done	
+fixedbugs/bug487.go	errorcheck	pass	done	
+fixedbugs/bug488.go	errorcheckdir	pass	done	
+fixedbugs/bug489.go	compile	pass	done	
+fixedbugs/bug490.go	compile	pass	done	
+fixedbugs/bug491.go	run	pass	done	
+fixedbugs/bug492.go	rundir	pass	done	
+fixedbugs/bug493.go	compile	pass	done	
+fixedbugs/bug494.go	run	pass	done	
+fixedbugs/bug495.go	compile	pass	done	
+fixedbugs/bug496.go	compile	pass	done	
+fixedbugs/bug497.go	run	pass	done	
+fixedbugs/bug498.go	run	pass	done	
+fixedbugs/bug499.go	run	pass	done	
+fixedbugs/bug500.go	run	pass	done	
+fixedbugs/bug501.go	run	pass	done	
+fixedbugs/bug502.go	build	pass	done	
+fixedbugs/bug503.go	compile	pass	done	
+fixedbugs/bug504.go	compiledir	pass	done	
+fixedbugs/bug505.go	compile	pass	done	
+fixedbugs/bug506.go	rundir	pass	done	
+fixedbugs/bug507.go	compiledir	pass	done	
+fixedbugs/bug508.go	compile	pass	done	
+fixedbugs/bug509.go	compile	pass	done	
+fixedbugs/bug510.go	rundir	pass	done	
+fixedbugs/bug511.go	compiledir	pass	done	
+fixedbugs/bug512.go	run	pass	done	
+fixedbugs/bug513.go	run	skip	skip	skip: buildtag
+fixedbugs/bug514.go	run	skip	skip	skip: buildtag
+fixedbugs/bug515.go	compile	skip	skip	skip: buildtag
+fixedbugs/bug516.go	compile	pass	done	
+fixedbugs/bug517.go	run	pass	done	
+fixedbugs/bug518.go	errorcheck	pass	done	
+fixedbugs/dse_move_auxint.go	run	pass	done	
+fixedbugs/gcc101994.go	compile	pass	done	
+fixedbugs/gcc61204.go	compile	pass	done	
+fixedbugs/gcc61244.go	compile	pass	done	
+fixedbugs/gcc61246.go	compile	pass	done	
+fixedbugs/gcc61248.go	compile	pass	done	
+fixedbugs/gcc61253.go	compile	pass	done	
+fixedbugs/gcc61254.go	compile	pass	done	
+fixedbugs/gcc61255.go	compile	pass	done	
+fixedbugs/gcc61258.go	run	pass	done	
+fixedbugs/gcc61264.go	compile	pass	done	
+fixedbugs/gcc61265.go	compile	pass	done	
+fixedbugs/gcc61273.go	compile	pass	done	
+fixedbugs/gcc65755.go	run	pass	done	
+fixedbugs/gcc67968.go	compiledir	pass	done	
+fixedbugs/gcc78763.go	compile	pass	done	
+fixedbugs/gcc80226.go	compile	pass	done	
+fixedbugs/gcc89321.go	compile	pass	done	
+fixedbugs/issue10047.go	compile	pass	done	
+fixedbugs/issue10066.go	compiledir	pass	done	
+fixedbugs/issue10135.go	run	pass	done	
+fixedbugs/issue10219.go	compiledir	pass	done	
+fixedbugs/issue10253.go	run	pass	done	
+fixedbugs/issue10284.go	compile	pass	done	
+fixedbugs/issue10320.go	run	pass	done	
+fixedbugs/issue10332.go	run	pass	done	
+fixedbugs/issue10353.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue10407.go	runoutput	skip	skip	skip: meta_output
+fixedbugs/issue10441.go	compile	pass	done	
+fixedbugs/issue10486.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue10607.go	run	skip	skip	skip: buildtag
+fixedbugs/issue10607a.go	skip	skip	skip	skip: upstream_skip
+fixedbugs/issue10654.go	compile	pass	done	
+fixedbugs/issue10700.go	errorcheckdir	pass	done	
+fixedbugs/issue10925.go	run	pass	done	
+fixedbugs/issue10958.go	buildrun	skip	skip	skip: buildtag
+fixedbugs/issue10975.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue10977.go	compile	pass	done	
+fixedbugs/issue11053.go	rundir	pass	done	
+fixedbugs/issue11256.go	run	pass	done	
+fixedbugs/issue11286.go	run	pass	done	
+fixedbugs/issue11326.go	errorcheck	pass	done	
+fixedbugs/issue11326b.go	run	pass	done	
+fixedbugs/issue11354.go	compile	pass	done	
+fixedbugs/issue11359.go	errorcheck	pass	done	
+fixedbugs/issue11361.go	errorcheck	pass	done	
+fixedbugs/issue11362.go	errorcheck	skip	skip	skip: missing_stdlib:unicode//utf8
+fixedbugs/issue11369.go	run	pass	done	
+fixedbugs/issue11370.go	compile	pass	done	
+fixedbugs/issue11371.go	errorcheck	pass	done	
+fixedbugs/issue11590.go	errorcheck	pass	done	
+fixedbugs/issue11610.go	errorcheck	pass	done	
+fixedbugs/issue11610a.go	errorcheck	pass	done	
+fixedbugs/issue11614.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue11656.go	runindir	skip	skip	skip: unsupported_action:runindir
+fixedbugs/issue11674.go	errorcheck	pass	done	
+fixedbugs/issue11699.go	compile	pass	done	
+fixedbugs/issue11737.go	errorcheck	pass	done	
+fixedbugs/issue11750.go	compile	pass	done	
+fixedbugs/issue11771.go	run	skip	skip	skip: buildtag
+fixedbugs/issue11790.go	compile	pass	done	
+fixedbugs/issue11945.go	run	pass	done	
+fixedbugs/issue11987.go	run	pass	done	
+fixedbugs/issue12006.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue12108.go	run	pass	done	
+fixedbugs/issue12133.go	run	pass	done	
+fixedbugs/issue12226.go	run	pass	done	
+fixedbugs/issue12347.go	compile	pass	done	
+fixedbugs/issue12411.go	run	pass	done	
+fixedbugs/issue12413.go	compile	pass	done	
+fixedbugs/issue12525.go	errorcheck	pass	done	
+fixedbugs/issue12536.go	compile	pass	done	
+fixedbugs/issue12577.go	run	pass	done	
+fixedbugs/issue12588.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue12621.go	run	pass	done	
+fixedbugs/issue12677.go	compiledir	pass	done	
+fixedbugs/issue12686.go	compile	pass	done	
+fixedbugs/issue12944.go	errorcheck	pass	done	
+fixedbugs/issue1304.go	run	pass	done	
+fixedbugs/issue13160.go	run	pass	done	
+fixedbugs/issue13162.go	run	pass	done	
+fixedbugs/issue13169.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+fixedbugs/issue13171.go	run	pass	done	
+fixedbugs/issue13248.go	errorcheck	pass	done	
+fixedbugs/issue13261.go	compile	pass	done	
+fixedbugs/issue13262.go	compile	pass	done	
+fixedbugs/issue13263.go	compile	pass	done	
+fixedbugs/issue13265.go	errorcheck	skip	skip	skip: buildtag
+fixedbugs/issue13266.go	errorcheck	pass	done	
+fixedbugs/issue13268.go	run	skip	skip	skip: buildtag
+fixedbugs/issue13273.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue13274.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue13319.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue13337.go	compile	pass	done	
+fixedbugs/issue13365.go	errorcheck	pass	done	
+fixedbugs/issue13415.go	errorcheck	pass	done	
+fixedbugs/issue13471.go	errorcheck	pass	done	
+fixedbugs/issue13480.go	errorcheck	pass	done	
+fixedbugs/issue13485.go	errorcheck	pass	done	
+fixedbugs/issue13539.go	errorcheck	pass	done	
+fixedbugs/issue13559.go	errorcheck	pass	done	
+fixedbugs/issue13587.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue13684.go	run	pass	done	
+fixedbugs/issue13777.go	rundir	pass	done	
+fixedbugs/issue13779.go	errorcheck	pass	done	
+fixedbugs/issue13799.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue13821.go	compile	pass	done	
+fixedbugs/issue13821b.go	errorcheck	pass	done	
+fixedbugs/issue14006.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue14010.go	errorcheck	pass	done	
+fixedbugs/issue14136.go	errorcheck	pass	done	
+fixedbugs/issue14164.go	compiledir	pass	done	
+fixedbugs/issue14321.go	errorcheck	pass	done	
+fixedbugs/issue14331.go	compiledir	pass	done	
+fixedbugs/issue14405.go	compile	pass	done	
+fixedbugs/issue14520.go	errorcheck	pass	done	
+fixedbugs/issue14520a.go	errorcheck	pass	done	
+fixedbugs/issue14540.go	errorcheck	pass	done	
+fixedbugs/issue14553.go	run	pass	done	
+fixedbugs/issue14591.go	run	pass	done	
+fixedbugs/issue14636.go	run	skip	skip	skip: buildtag
+fixedbugs/issue14646.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue14651.go	run	pass	done	
+fixedbugs/issue14652.go	compile	pass	done	
+fixedbugs/issue14725.go	run	pass	done	
+fixedbugs/issue14729.go	errorcheck	pass	done	
+fixedbugs/issue14988.go	errorcheck	pass	done	
+fixedbugs/issue14999.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue15002.go	run	skip	skip	skip: buildtag
+fixedbugs/issue15013.go	compile	pass	done	
+fixedbugs/issue15039.go	run	pass	done	
+fixedbugs/issue15042.go	run	pass	done	
+fixedbugs/issue15055.go	errorcheck	pass	done	
+fixedbugs/issue15071.go	rundir	pass	done	
+fixedbugs/issue15084.go	compile	pass	done	
+fixedbugs/issue15091.go	errorcheck	skip	skip	skip: buildtag
+fixedbugs/issue15141.go	compile	pass	done	
+fixedbugs/issue15175.go	run	pass	done	
+fixedbugs/issue15252.go	run	pass	done	
+fixedbugs/issue15277.go	run	skip	skip	skip: buildtag
+fixedbugs/issue15281.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue15303.go	run	pass	done	
+fixedbugs/issue15311.go	errorcheck	pass	done	
+fixedbugs/issue15329.go	run	pass	done	
+fixedbugs/issue15439.go	run	pass	done	
+fixedbugs/issue15470.go	compiledir	pass	done	
+fixedbugs/issue15514.go	errorcheckdir	pass	done	
+fixedbugs/issue15528.go	run	pass	done	
+fixedbugs/issue15548.go	compiledir	pass	done	
+fixedbugs/issue15550.go	run	pass	done	
+fixedbugs/issue15572.go	compiledir	pass	done	
+fixedbugs/issue15585.go	compile	pass	done	
+fixedbugs/issue15602.go	compile	pass	done	
+fixedbugs/issue15604.go	compile	pass	done	
+fixedbugs/issue15609.go	runindir	skip	skip	skip: unsupported_action:runindir
+fixedbugs/issue15611.go	errorcheck	pass	done	
+fixedbugs/issue15646.go	rundir	pass	done	
+fixedbugs/issue15722.go	errorcheck	pass	done	
+fixedbugs/issue15733.go	compile	pass	done	
+fixedbugs/issue15747.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue15747b.go	compile	pass	done	
+fixedbugs/issue15838.go	compiledir	pass	done	
+fixedbugs/issue15895.go	compile	pass	done	
+fixedbugs/issue15898.go	errorcheck	pass	done	
+fixedbugs/issue15902.go	run	pass	done	
+fixedbugs/issue15920.go	compiledir	pass	done	
+fixedbugs/issue15926.go	build	pass	done	
+fixedbugs/issue15961.go	compile	pass	done	
+fixedbugs/issue15975.go	run	pass	done	
+fixedbugs/issue15988.go	compile	pass	done	
+fixedbugs/issue15992.go	run	pass	done	
+fixedbugs/issue16008.go	errorcheck	skip	skip	skip: buildtag
+fixedbugs/issue16016.go	run	pass	done	
+fixedbugs/issue16037_run.go	run	skip	skip	skip: missing_stdlib:html/template
+fixedbugs/issue16095.go	run	pass	done	
+fixedbugs/issue16130.go	run	pass	done	
+fixedbugs/issue16133.go	errorcheckdir	pass	done	
+fixedbugs/issue16193.go	compile	pass	done	
+fixedbugs/issue16241.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue16241_64.go	errorcheck	skip	skip	skip: buildtag
+fixedbugs/issue16249.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+fixedbugs/issue16306.go	compile	pass	done	
+fixedbugs/issue16317.go	compiledir	pass	done	
+fixedbugs/issue16331.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue16369.go	errorcheck	pass	done	
+fixedbugs/issue16428.go	errorcheck	pass	done	
+fixedbugs/issue16439.go	errorcheck	pass	done	
+fixedbugs/issue16515.go	run	pass	done	
+fixedbugs/issue16616.go	compiledir	pass	done	
+fixedbugs/issue16733.go	compile	pass	done	
+fixedbugs/issue16741.go	compile	pass	done	
+fixedbugs/issue16760.go	run	pass	done	
+fixedbugs/issue16804.go	compile	pass	done	
+fixedbugs/issue16870.go	run	pass	done	
+fixedbugs/issue16948.go	run	pass	done	
+fixedbugs/issue16949.go	errorcheck	pass	done	
+fixedbugs/issue16985.go	run	pass	done	
+fixedbugs/issue17005.go	compile	pass	done	
+fixedbugs/issue17038.go	errorcheck	pass	done	
+fixedbugs/issue17039.go	run	pass	done	
+fixedbugs/issue17111.go	compile	pass	done	
+fixedbugs/issue17194.go	compile	pass	done	
+fixedbugs/issue17270.go	compile	pass	done	
+fixedbugs/issue17318.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue17328.go	errorcheck	pass	done	
+fixedbugs/issue17381.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue17449.go	errorcheck	skip	skip	skip: buildtag
+fixedbugs/issue17551.go	compile	pass	done	
+fixedbugs/issue17588.go	errorcheck	pass	done	
+fixedbugs/issue17596.go	compile	pass	done	
+fixedbugs/issue17631.go	errorcheck	pass	done	
+fixedbugs/issue17640.go	run	pass	done	
+fixedbugs/issue17645.go	errorcheck	pass	done	
+fixedbugs/issue17710.go	compile	pass	done	
+fixedbugs/issue17752.go	run	pass	done	
+fixedbugs/issue17758.go	errorcheck	pass	done	
+fixedbugs/issue17918.go	compile	pass	done	
+fixedbugs/issue18089.go	compile	pass	done	
+fixedbugs/issue18092.go	errorcheck	pass	done	
+fixedbugs/issue18149.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue18231.go	errorcheck	pass	done	
+fixedbugs/issue18331.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue18392.go	errorcheck	pass	done	
+fixedbugs/issue18393.go	errorcheck	pass	done	
+fixedbugs/issue18410.go	run	pass	done	
+fixedbugs/issue18419.go	errorcheckdir	pass	done	
+fixedbugs/issue18459.go	errorcheck	pass	done	
+fixedbugs/issue18595.go	run	pass	done	
+fixedbugs/issue18636.go	run	skip	skip	skip: missing_stdlib:runtime/debug
+fixedbugs/issue18640.go	compile	pass	done	
+fixedbugs/issue18655.go	errorcheck	pass	done	
+fixedbugs/issue18661.go	run	pass	done	
+fixedbugs/issue18725.go	run	pass	done	
+fixedbugs/issue18747.go	errorcheck	pass	done	
+fixedbugs/issue18808.go	run	pass	done	
+fixedbugs/issue18882.go	errorcheck	pass	done	
+fixedbugs/issue18895.go	errorcheckdir	skip	skip	skip: gc_flag
+fixedbugs/issue18906.go	run	pass	done	
+fixedbugs/issue18911.go	rundir	pass	done	
+fixedbugs/issue18915.go	errorcheck	pass	done	
+fixedbugs/issue18994.go	run	pass	done	
+fixedbugs/issue19012.go	errorcheck	pass	done	
+fixedbugs/issue19028.go	rundir	pass	done	
+fixedbugs/issue19040.go	run	xfail	qemu_run	qemu_run: output mismatch
+fixedbugs/issue19056.go	errorcheck	pass	done	
+fixedbugs/issue19078.go	run	pass	done	
+fixedbugs/issue19084.go	compile	pass	done	
+fixedbugs/issue19113.go	run	pass	done	
+fixedbugs/issue19137.go	compile	pass	done	
+fixedbugs/issue19168.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue19182.go	run	pass	done	
+fixedbugs/issue19201.go	run	pass	done	
+fixedbugs/issue19217.go	compile	pass	done	
+fixedbugs/issue19246.go	run	pass	done	
+fixedbugs/issue19261.go	errorcheckdir	skip	skip	skip: gc_flag
+fixedbugs/issue19275.go	run	pass	done	
+fixedbugs/issue19323.go	errorcheck	pass	done	
+fixedbugs/issue19359.go	run	pass	done	
+fixedbugs/issue19467.go	rundir	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue19482.go	errorcheck	pass	done	
+fixedbugs/issue19507.go	builddir	pass	done	
+fixedbugs/issue19515.go	compile	pass	done	
+fixedbugs/issue19548.go	rundir	pass	done	
+fixedbugs/issue19555.go	compile	pass	done	
+fixedbugs/issue19610.go	errorcheck	pass	done	
+fixedbugs/issue19632.go	compile	pass	done	
+fixedbugs/issue19658.go	run	skip	skip	skip: missing_stdlib:os/exec
+fixedbugs/issue19667.go	errorcheck	pass	done	
+fixedbugs/issue19671.go	compile	pass	done	
+fixedbugs/issue19678.go	compile	pass	done	
+fixedbugs/issue19679.go	compile	pass	done	
+fixedbugs/issue19696.go	compile	pass	done	
+fixedbugs/issue19699.go	compiledir	pass	done	
+fixedbugs/issue19699b.go	errorcheck	pass	done	
+fixedbugs/issue19705.go	compile	pass	done	
+fixedbugs/issue19710.go	run	pass	done	
+fixedbugs/issue19743.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue19764.go	rundir	pass	done	
+fixedbugs/issue19783.go	compile	pass	done	
+fixedbugs/issue19799.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue19880.go	errorcheck	pass	done	
+fixedbugs/issue19911.go	run	pass	done	
+fixedbugs/issue19947.go	errorcheck	pass	done	
+fixedbugs/issue19977.go	errorcheck	pass	done	
+fixedbugs/issue20014.go	runindir	skip	skip	skip: gc_flag
+fixedbugs/issue20027.go	errorcheck	pass	done	
+fixedbugs/issue20029.go	run	pass	done	
+fixedbugs/issue20097.go	compile	pass	done	
+fixedbugs/issue20145.go	compile	pass	done	
+fixedbugs/issue20162.go	compile	pass	done	
+fixedbugs/issue20174.go	compile	pass	done	
+fixedbugs/issue20185.go	errorcheck	pass	done	
+fixedbugs/issue20227.go	errorcheck	pass	done	
+fixedbugs/issue20232.go	errorcheck	pass	done	
+fixedbugs/issue20233.go	errorcheck	skip	skip	skip: upstream_skip
+fixedbugs/issue20245.go	errorcheck	skip	skip	skip: upstream_skip
+fixedbugs/issue20250.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue20298.go	errorcheck	skip	skip	skip: missing_stdlib:flag
+fixedbugs/issue20333.go	compile	pass	done	
+fixedbugs/issue20335.go	compile	pass	done	
+fixedbugs/issue20415.go	errorcheck	pass	done	
+fixedbugs/issue20529.go	errorcheck	skip	skip	skip: buildtag
+fixedbugs/issue20530.go	run	pass	done	
+fixedbugs/issue20602.go	errorcheck	pass	done	
+fixedbugs/issue20682.go	compiledir	pass	done	
+fixedbugs/issue20739.go	compile	pass	done	
+fixedbugs/issue20749.go	errorcheck	pass	done	
+fixedbugs/issue20780.go	errorcheck	pass	done	
+fixedbugs/issue20780b.go	run	skip	skip	skip: buildtag
+fixedbugs/issue20789.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+fixedbugs/issue20811.go	run	pass	done	
+fixedbugs/issue20812.go	errorcheck	pass	done	
+fixedbugs/issue20813.go	errorcheck	pass	done	
+fixedbugs/issue20923.go	compile	pass	done	
+fixedbugs/issue21048.go	run	pass	done	
+fixedbugs/issue21120.go	rundir	pass	done	
+fixedbugs/issue21221.go	run	pass	done	
+fixedbugs/issue21253.go	compile	pass	done	
+fixedbugs/issue21256.go	errorcheck	pass	done	
+fixedbugs/issue21273.go	errorcheck	pass	done	
+fixedbugs/issue21317.go	run	skip	skip	skip: buildtag
+fixedbugs/issue21576.go	run	skip	skip	skip: missing_stdlib:os/exec
+fixedbugs/issue21655.go	compile	pass	done	
+fixedbugs/issue21687.go	run	pass	done	
+fixedbugs/issue21709.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue21770.go	errorcheck	pass	done	
+fixedbugs/issue21808.go	run	pass	done	
+fixedbugs/issue21879.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue21882.go	errorcheck	pass	done	
+fixedbugs/issue21887.go	run	pass	done	
+fixedbugs/issue21934.go	errorcheck	pass	done	
+fixedbugs/issue21963.go	run	pass	done	
+fixedbugs/issue21979.go	errorcheck	pass	done	
+fixedbugs/issue21988.go	errorcheck	pass	done	
+fixedbugs/issue22063.go	errorcheck	pass	done	
+fixedbugs/issue22076.go	compile	pass	done	
+fixedbugs/issue22083.go	run	skip	skip	skip: missing_stdlib:runtime/debug
+fixedbugs/issue22164.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue22198.go	compile	pass	done	
+fixedbugs/issue22200.go	errorcheck	pass	done	
+fixedbugs/issue22200b.go	errorcheck	skip	skip	skip: buildtag
+fixedbugs/issue22305.go	compile	pass	done	
+fixedbugs/issue22326.go	run	pass	done	
+fixedbugs/issue22327.go	compile	pass	done	
+fixedbugs/issue22344.go	compile	pass	done	
+fixedbugs/issue22351.go	errorcheck	pass	done	
+fixedbugs/issue22389.go	errorcheck	pass	done	
+fixedbugs/issue22429.go	compile	pass	done	
+fixedbugs/issue22458.go	compile	pass	done	
+fixedbugs/issue22581.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue22605.go	run	pass	done	
+fixedbugs/issue22660.go	run	skip	skip	skip: buildtag
+fixedbugs/issue22662.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue22662b.go	run	skip	skip	skip: buildtag
+fixedbugs/issue22683.go	run	pass	done	
+fixedbugs/issue22781.go	run	skip	skip	skip: missing_stdlib:runtime/debug
+fixedbugs/issue22794.go	errorcheck	pass	done	
+fixedbugs/issue22822.go	errorcheck	pass	done	
+fixedbugs/issue22877.go	builddir	pass	done	
+fixedbugs/issue22881.go	run	pass	done	
+fixedbugs/issue22904.go	errorcheck	pass	done	
+fixedbugs/issue22921.go	errorcheck	pass	done	
+fixedbugs/issue22941.go	rundir	pass	done	
+fixedbugs/issue22962.go	compiledir	pass	done	
+fixedbugs/issue23017.go	run	pass	done	
+fixedbugs/issue23093.go	errorcheck	pass	done	
+fixedbugs/issue23094.go	errorcheck	pass	done	
+fixedbugs/issue23116.go	errorcheck	pass	done	
+fixedbugs/issue23179.go	compiledir	pass	done	
+fixedbugs/issue23188.go	run	pass	done	
+fixedbugs/issue23298.go	compile	pass	done	
+fixedbugs/issue23305.go	run	skip	skip	skip: int_size
+fixedbugs/issue23311.go	compiledir	pass	done	
+fixedbugs/issue23414.go	compile	pass	done	
+fixedbugs/issue23489.go	run	pass	done	
+fixedbugs/issue23504.go	compile	pass	done	
+fixedbugs/issue23521.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue23522.go	run	pass	done	
+fixedbugs/issue23536.go	run	pass	done	
+fixedbugs/issue23545.go	run	pass	done	
+fixedbugs/issue23546.go	run	pass	done	
+fixedbugs/issue23586.go	errorcheck	pass	done	
+fixedbugs/issue23587.go	errorcheck	pass	done	
+fixedbugs/issue23609.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue23664.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue23719.go	run	pass	done	
+fixedbugs/issue23732.go	errorcheck	pass	done	
+fixedbugs/issue23734.go	run	pass	done	
+fixedbugs/issue23780.go	compile	pass	done	
+fixedbugs/issue23781.go	compile	skip	skip	skip: buildtag
+fixedbugs/issue23812.go	run	pass	done	
+fixedbugs/issue23814.go	run	pass	done	
+fixedbugs/issue23823.go	errorcheck	pass	done	
+fixedbugs/issue23837.go	run	pass	done	
+fixedbugs/issue23868.go	compile	pass	done	
+fixedbugs/issue23870.go	compile	pass	done	
+fixedbugs/issue23912.go	compile	pass	done	
+fixedbugs/issue24120.go	compile	pass	done	
+fixedbugs/issue24159.go	errorcheck	pass	done	
+fixedbugs/issue24173.go	compile	pass	done	
+fixedbugs/issue24187.go	run	skip	skip	skip: buildtag
+fixedbugs/issue24339.go	errorcheck	pass	done	
+fixedbugs/issue24419.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue24449.go	run	pass	done	
+fixedbugs/issue24470.go	errorcheck	pass	done	
+fixedbugs/issue24488.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue24491a.go	run	pass	done	
+fixedbugs/issue24491b.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+fixedbugs/issue24503.go	run	pass	done	
+fixedbugs/issue24547.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue24651a.go	errorcheck	skip	skip	skip: buildtag
+fixedbugs/issue24651b.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue24693.go	rundir	pass	done	
+fixedbugs/issue24755.go	errorcheck	pass	done	
+fixedbugs/issue24760.go	compile	pass	done	
+fixedbugs/issue24761.go	compiledir	pass	done	
+fixedbugs/issue24763.go	run	pass	done	
+fixedbugs/issue24799.go	run	pass	done	
+fixedbugs/issue24801.go	compiledir	pass	done	
+fixedbugs/issue24817.go	run	pass	done	
+fixedbugs/issue24937.go	run	pass	done	
+fixedbugs/issue24939.go	compile	pass	done	
+fixedbugs/issue25006.go	compile	pass	done	
+fixedbugs/issue25055.go	compiledir	pass	done	
+fixedbugs/issue25101.go	compile	pass	done	
+fixedbugs/issue25322.go	run	pass	done	
+fixedbugs/issue25507.go	errorcheck	pass	done	
+fixedbugs/issue25516.go	compile	pass	done	
+fixedbugs/issue25727.go	errorcheck	pass	done	
+fixedbugs/issue25741.go	compile	pass	done	
+fixedbugs/issue25776.go	run	pass	done	
+fixedbugs/issue25897a.go	run	pass	done	
+fixedbugs/issue25897b.go	run	pass	done	
+fixedbugs/issue25958.go	errorcheck	pass	done	
+fixedbugs/issue25966.go	compile	pass	done	
+fixedbugs/issue25984.go	compiledir	pass	done	
+fixedbugs/issue25993.go	compile	pass	done	
+fixedbugs/issue26024.go	compile	pass	done	
+fixedbugs/issue26043.go	compile	pass	done	
+fixedbugs/issue26094.go	run	pass	done	
+fixedbugs/issue26097.go	run	pass	done	
+fixedbugs/issue26105.go	compile	pass	done	
+fixedbugs/issue26116.go	run	pass	done	
+fixedbugs/issue26120.go	compile	pass	done	
+fixedbugs/issue2615.go	run	pass	done	
+fixedbugs/issue26153.go	run	pass	done	
+fixedbugs/issue26163.go	compile	pass	done	
+fixedbugs/issue26248.go	run	pass	done	
+fixedbugs/issue26335.go	run	pass	done	
+fixedbugs/issue26340.go	compile	pass	done	
+fixedbugs/issue26341.go	compiledir	pass	done	
+fixedbugs/issue26407.go	run	pass	done	
+fixedbugs/issue26411.go	run	skip	skip	skip: missing_stdlib:os/exec
+fixedbugs/issue26416.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue26426.go	run	pass	done	
+fixedbugs/issue26438.go	run	pass	done	
+fixedbugs/issue26495.go	run	pass	done	
+fixedbugs/issue26616.go	errorcheck	pass	done	
+fixedbugs/issue26855.go	errorcheck	pass	done	
+fixedbugs/issue27143.go	compile	pass	done	
+fixedbugs/issue27201.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue27232.go	compile	pass	done	
+fixedbugs/issue27267.go	compile	pass	done	
+fixedbugs/issue27278.go	run	pass	done	
+fixedbugs/issue27289.go	run	pass	done	
+fixedbugs/issue27356.go	errorcheck	pass	done	
+fixedbugs/issue27518a.go	run	pass	done	
+fixedbugs/issue27518b.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: heap object finalized at the wrong time
+fixedbugs/issue27557.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue27595.go	errorcheck	pass	done	
+fixedbugs/issue27695.go	run	skip	skip	skip: missing_stdlib:runtime/debug
+fixedbugs/issue27695b.go	run	pass	done	
+fixedbugs/issue27695c.go	run	pass	done	
+fixedbugs/issue27718.go	run	pass	done	
+fixedbugs/issue27732a.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue27829.go	run	pass	done	
+fixedbugs/issue27836.go	compiledir	pass	done	
+fixedbugs/issue27938.go	errorcheck	pass	done	
+fixedbugs/issue27961.go	run	pass	done	
+fixedbugs/issue28053.go	errorcheckdir	pass	done	
+fixedbugs/issue28055.go	compile	pass	done	
+fixedbugs/issue28058.go	errorcheck	pass	done	
+fixedbugs/issue28078.go	compile	pass	done	
+fixedbugs/issue28079a.go	compile	pass	done	
+fixedbugs/issue28079b.go	errorcheck	pass	done	
+fixedbugs/issue28079c.go	errorcheck	pass	done	
+fixedbugs/issue28085.go	errorcheck	pass	done	
+fixedbugs/issue28268.go	errorcheck	pass	done	
+fixedbugs/issue28390.go	run	pass	done	
+fixedbugs/issue28430.go	compile	pass	done	
+fixedbugs/issue28445.go	compile	pass	done	
+fixedbugs/issue28450.go	errorcheck	pass	done	
+fixedbugs/issue28601.go	compile	pass	done	
+fixedbugs/issue28616.go	compile	pass	done	
+fixedbugs/issue28688.go	run	pass	done	
+fixedbugs/issue28748.go	run	pass	done	
+fixedbugs/issue28797.go	run	pass	done	
+fixedbugs/issue28926.go	errorcheck	pass	done	
+fixedbugs/issue29013a.go	run	pass	done	
+fixedbugs/issue29013b.go	run	pass	done	
+fixedbugs/issue29190.go	run	pass	done	
+fixedbugs/issue29215.go	compile	pass	done	
+fixedbugs/issue29218.go	compile	pass	done	
+fixedbugs/issue29220.go	compile	pass	done	
+fixedbugs/issue29264.go	run	pass	done	
+fixedbugs/issue29304.go	run	pass	done	
+fixedbugs/issue29312.go	run	pass	done	
+fixedbugs/issue29329.go	run	skip	skip	skip: buildtag
+fixedbugs/issue29350.go	compile	pass	done	
+fixedbugs/issue29362.go	run	pass	done	
+fixedbugs/issue29362b.go	run	pass	done	
+fixedbugs/issue29389.go	compile	pass	done	
+fixedbugs/issue29402.go	run	pass	done	
+fixedbugs/issue29504.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue29562.go	compile	pass	done	
+fixedbugs/issue29610.go	rundir	pass	done	
+fixedbugs/issue29612.go	runindir	skip	skip	skip: unsupported_action:runindir
+fixedbugs/issue29735.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue29855.go	errorcheck	pass	done	
+fixedbugs/issue29870.go	compile	pass	done	
+fixedbugs/issue29870b.go	errorcheck	pass	done	
+fixedbugs/issue29919.go	rundir	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue29943.go	run	pass	done	
+fixedbugs/issue30041.go	run	pass	done	
+fixedbugs/issue30061.go	compile	pass	done	
+fixedbugs/issue30085.go	errorcheck	pass	done	
+fixedbugs/issue30087.go	errorcheck	pass	done	
+fixedbugs/issue30116.go	run	skip	skip	skip: missing_stdlib:text/tabwriter
+fixedbugs/issue30116u.go	run	skip	skip	skip: missing_stdlib:text/tabwriter
+fixedbugs/issue30243.go	run	pass	done	
+fixedbugs/issue30430.go	compile	pass	done	
+fixedbugs/issue30476.go	run	pass	done	
+fixedbugs/issue30566a.go	run	pass	done	
+fixedbugs/issue30566b.go	run	pass	done	
+fixedbugs/issue30606.go	run	pass	done	
+fixedbugs/issue30606b.go	run	pass	done	
+fixedbugs/issue30659.go	compiledir	pass	done	
+fixedbugs/issue30679.go	compile	pass	done	
+fixedbugs/issue30709.go	run	pass	done	
+fixedbugs/issue30722.go	errorcheck	pass	done	
+fixedbugs/issue30862.go	runindir	skip	skip	skip: gc_flag
+fixedbugs/issue30898.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue30907.go	compiledir	pass	done	
+fixedbugs/issue30908.go	rundir	pass	done	
+fixedbugs/issue30956.go	run	pass	done	
+fixedbugs/issue30977.go	run	pass	done	
+fixedbugs/issue31010.go	compile	pass	done	
+fixedbugs/issue31053.go	errorcheckdir	skip	skip	skip: upstream_skip
+fixedbugs/issue31060.go	errorcheck	pass	done	
+fixedbugs/issue31252.go	compiledir	pass	done	
+fixedbugs/issue31412a.go	compile	pass	done	
+fixedbugs/issue31412b.go	errorcheck	pass	done	
+fixedbugs/issue31419.go	run	pass	done	
+fixedbugs/issue31546.go	run	pass	done	
+fixedbugs/issue31573.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue31636.go	rundir	pass	done	
+fixedbugs/issue31637.go	compiledir	pass	done	
+fixedbugs/issue31747.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue31777.go	compile	pass	done	
+fixedbugs/issue31782.go	run	pass	done	
+fixedbugs/issue31915.go	compile	pass	done	
+fixedbugs/issue31959.go	rundir	pass	done	
+fixedbugs/issue31987.go	run	pass	done	
+fixedbugs/issue32133.go	errorcheck	pass	done	
+fixedbugs/issue32175.go	run	pass	done	
+fixedbugs/issue32187.go	run	pass	done	
+fixedbugs/issue32288.go	run	pass	done	
+fixedbugs/issue32347.go	compile	pass	done	
+fixedbugs/issue32454.go	compile	pass	done	
+fixedbugs/issue32477.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: heap object finalized at the wrong time
+fixedbugs/issue32560.go	run	pass	done	
+fixedbugs/issue32595.go	rundir	pass	done	
+fixedbugs/issue32680.go	run	pass	done	
+fixedbugs/issue32680b.go	compile	pass	done	
+fixedbugs/issue32723.go	errorcheck	pass	done	
+fixedbugs/issue32778.go	compiledir	pass	done	
+fixedbugs/issue32901.go	rundir	pass	done	
+fixedbugs/issue32922.go	compiledir	pass	done	
+fixedbugs/issue32959.go	compile	pass	done	
+fixedbugs/issue33013.go	compiledir	pass	done	
+fixedbugs/issue33020.go	compiledir	pass	done	
+fixedbugs/issue33020a.go	compiledir	pass	done	
+fixedbugs/issue33062.go	run	pass	done	
+fixedbugs/issue33158.go	compiledir	pass	done	
+fixedbugs/issue33219.go	compiledir	pass	done	
+fixedbugs/issue33275.go	skip	skip	skip	skip: upstream_skip
+fixedbugs/issue33275_run.go	run	skip	skip	skip: missing_stdlib:os/exec
+fixedbugs/issue33308.go	errorcheck	pass	done	
+fixedbugs/issue33355.go	compile	pass	done	
+fixedbugs/issue33386.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+fixedbugs/issue33438.go	compile	pass	done	
+fixedbugs/issue33460.go	errorcheck	pass	done	
+fixedbugs/issue33555.go	run	skip	skip	skip: missing_stdlib:os/exec
+fixedbugs/issue33724.go	run	skip	skip	skip: missing_stdlib:runtime/debug
+fixedbugs/issue33739.go	rundir	pass	done	
+fixedbugs/issue33866.go	compiledir	pass	done	
+fixedbugs/issue33903.go	compile	pass	done	
+fixedbugs/issue34123.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue34329.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue34395.go	run	pass	done	
+fixedbugs/issue34503.go	compiledir	pass	done	
+fixedbugs/issue34520.go	compile	pass	done	
+fixedbugs/issue34577.go	compiledir	pass	done	
+fixedbugs/issue34723.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue34966.go	compile	pass	done	
+fixedbugs/issue34968.go	run	skip	skip	skip: buildtag
+fixedbugs/issue35027.go	run	pass	done	
+fixedbugs/issue35073a.go	run	pass	done	
+fixedbugs/issue35073b.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue35157.go	compile	pass	done	
+fixedbugs/issue35291.go	errorcheck	pass	done	
+fixedbugs/issue35518.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue3552.go	compiledir	pass	done	
+fixedbugs/issue35576.go	run	pass	done	
+fixedbugs/issue35586.go	compiledir	pass	done	
+fixedbugs/issue35652.go	compile	pass	done	
+fixedbugs/issue35739.go	compiledir	pass	done	
+fixedbugs/issue36085.go	compiledir	pass	done	
+fixedbugs/issue36259.go	compile	pass	done	
+fixedbugs/issue36437.go	run	skip	skip	skip: buildtag
+fixedbugs/issue36516.go	run	skip	skip	skip: buildtag
+fixedbugs/issue36705.go	run	skip	skip	skip: buildtag
+fixedbugs/issue36723.go	compile	pass	done	
+fixedbugs/issue3705.go	errorcheck	pass	done	
+fixedbugs/issue37246.go	compile	pass	done	
+fixedbugs/issue37513.go	buildrundir	skip	skip	skip: buildtag
+fixedbugs/issue37716.go	run	pass	done	
+fixedbugs/issue37753.go	run	pass	done	
+fixedbugs/issue3783.go	errorcheck	pass	done	
+fixedbugs/issue37837.go	errorcheckandrundir	skip	skip	skip: unsupported_action:errorcheckandrundir
+fixedbugs/issue37975.go	run	pass	done	
+fixedbugs/issue38093.go	run	skip	skip	skip: buildtag
+fixedbugs/issue38117.go	errorcheck	pass	done	
+fixedbugs/issue38125.go	compile	pass	done	
+fixedbugs/issue38356.go	compile	pass	done	
+fixedbugs/issue38359.go	compile	pass	done	
+fixedbugs/issue38496.go	run	pass	done	
+fixedbugs/issue38690.go	compile	pass	done	
+fixedbugs/issue38698.go	compile	pass	done	
+fixedbugs/issue38745.go	errorcheck	pass	done	
+fixedbugs/issue38746.go	compile	pass	done	
+fixedbugs/issue38905.go	compile	pass	done	
+fixedbugs/issue38916.go	compile	pass	done	
+fixedbugs/issue3925.go	errorcheck	pass	done	
+fixedbugs/issue39292.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue39459.go	compile	pass	done	
+fixedbugs/issue39472.go	compile	pass	done	
+fixedbugs/issue39505.go	compile	pass	done	
+fixedbugs/issue39505b.go	run	pass	done	
+fixedbugs/issue39541.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+fixedbugs/issue39651.go	run	pass	done	
+fixedbugs/issue40152.go	run	pass	done	
+fixedbugs/issue40252.go	rundir	pass	done	
+fixedbugs/issue40367.go	run	pass	done	
+fixedbugs/issue40629.go	run	pass	done	
+fixedbugs/issue4066.go	run	pass	done	
+fixedbugs/issue40746.go	compile	pass	done	
+fixedbugs/issue4085a.go	errorcheck	pass	done	
+fixedbugs/issue4085b.go	run	pass	done	
+fixedbugs/issue40917.go	run	pass	done	
+fixedbugs/issue40954.go	run	skip	skip	skip: buildtag
+fixedbugs/issue4097.go	errorcheck	pass	done	
+fixedbugs/issue4099.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue41239.go	run	pass	done	
+fixedbugs/issue41247.go	errorcheck	pass	done	
+fixedbugs/issue41440.go	errorcheck	pass	done	
+fixedbugs/issue41500.go	errorcheck	pass	done	
+fixedbugs/issue41575.go	errorcheck	pass	done	
+fixedbugs/issue4162.go	compile	pass	done	
+fixedbugs/issue41635.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue4167.go	run	pass	done	
+fixedbugs/issue41680.go	compile	pass	done	
+fixedbugs/issue41736.go	compile	pass	done	
+fixedbugs/issue41780.go	run	pass	done	
+fixedbugs/issue41872.go	run	pass	done	
+fixedbugs/issue42032.go	run	skip	skip	skip: buildtag
+fixedbugs/issue42058a.go	errorcheck	pass	done	
+fixedbugs/issue42058b.go	errorcheck	pass	done	
+fixedbugs/issue42075.go	errorcheck	pass	done	
+fixedbugs/issue42076.go	run	skip	skip	skip: buildtag
+fixedbugs/issue4215.go	errorcheck	pass	done	
+fixedbugs/issue42284.go	errorcheckdir	skip	skip	skip: gc_flag
+fixedbugs/issue4232.go	errorcheck	pass	done	
+fixedbugs/issue42401.go	rundir	xfail	qemu_run	qemu_run: exit status 1: panic: FAIL
+fixedbugs/issue4251.go	errorcheck	pass	done	
+fixedbugs/issue4252.go	rundir	pass	done	
+fixedbugs/issue42568.go	compile	pass	done	
+fixedbugs/issue42587.go	compile	pass	done	
+fixedbugs/issue4264.go	errorcheck	pass	done	
+fixedbugs/issue42686.go	compile	skip	skip	skip: gc_flag
+fixedbugs/issue42703.go	run	pass	done	
+fixedbugs/issue42727.go	compile	pass	done	
+fixedbugs/issue42753.go	compile	pass	done	
+fixedbugs/issue42784.go	compile	pass	done	
+fixedbugs/issue42790.go	compile	pass	done	
+fixedbugs/issue4283.go	errorcheck	pass	done	
+fixedbugs/issue42876.go	run	pass	done	
+fixedbugs/issue42944.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue43099.go	compile	pass	done	
+fixedbugs/issue43111.go	run	pass	done	
+fixedbugs/issue43112.go	compile	pass	done	
+fixedbugs/issue4313.go	run	pass	done	
+fixedbugs/issue4316.go	run	pass	done	
+fixedbugs/issue43164.go	compiledir	pass	done	
+fixedbugs/issue43167.go	errorcheck	pass	done	
+fixedbugs/issue4323.go	compile	pass	done	
+fixedbugs/issue4326.go	compiledir	pass	done	
+fixedbugs/issue43292.go	run	pass	done	
+fixedbugs/issue43384.go	errorcheck	pass	done	
+fixedbugs/issue43428.go	errorcheck	pass	done	
+fixedbugs/issue43444.go	run	pass	done	
+fixedbugs/issue43479.go	compiledir	pass	done	
+fixedbugs/issue4348.go	skip	skip	skip	skip: upstream_skip
+fixedbugs/issue43480.go	run	pass	done	
+fixedbugs/issue4353.go	run	pass	done	
+fixedbugs/issue43551.go	compiledir	pass	done	
+fixedbugs/issue43570.go	run	pass	done	
+fixedbugs/issue4359.go	errorcheck	pass	done	
+fixedbugs/issue43619.go	run	pass	done	
+fixedbugs/issue43633.go	rundir	pass	done	
+fixedbugs/issue4365.go	errorcheck	pass	done	
+fixedbugs/issue43677.go	compile	pass	done	
+fixedbugs/issue4370.go	compiledir	pass	done	
+fixedbugs/issue43701.go	compile	pass	done	
+fixedbugs/issue43762.go	errorcheck	pass	done	
+fixedbugs/issue43835.go	run	pass	done	
+fixedbugs/issue43908.go	run	pass	done	
+fixedbugs/issue43942.go	run	pass	done	
+fixedbugs/issue43962.go	errorcheckdir	pass	done	
+fixedbugs/issue4396a.go	run	pass	done	
+fixedbugs/issue4396b.go	run	pass	done	
+fixedbugs/issue4399.go	compile	pass	done	
+fixedbugs/issue4405.go	errorcheck	pass	done	
+fixedbugs/issue44266.go	errorcheck	pass	done	
+fixedbugs/issue4429.go	errorcheck	pass	done	
+fixedbugs/issue44325.go	compiledir	pass	done	
+fixedbugs/issue44330.go	rundir	pass	done	
+fixedbugs/issue44335.go	compiledir	pass	done	
+fixedbugs/issue44344.go	compile	pass	done	
+fixedbugs/issue44355.go	compiledir	pass	done	
+fixedbugs/issue44370.go	compiledir	pass	done	
+fixedbugs/issue44378.go	compile	pass	done	
+fixedbugs/issue44383.go	compile	pass	done	
+fixedbugs/issue44432.go	errorcheck	pass	done	
+fixedbugs/issue44465.go	compile	pass	done	
+fixedbugs/issue4448.go	run	pass	done	
+fixedbugs/issue4452.go	errorcheck	pass	done	
+fixedbugs/issue4458.go	errorcheck	pass	done	
+fixedbugs/issue4463.go	errorcheck	pass	done	
+fixedbugs/issue4468.go	errorcheck	pass	done	
+fixedbugs/issue4470.go	errorcheck	pass	done	
+fixedbugs/issue44732.go	runindir	skip	skip	skip: unsupported_action:runindir
+fixedbugs/issue44739.go	compile	pass	done	
+fixedbugs/issue44823.go	run	pass	done	
+fixedbugs/issue44830.go	run	pass	done	
+fixedbugs/issue4495.go	run	pass	done	
+fixedbugs/issue45045.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+fixedbugs/issue4510.go	errorcheckdir	pass	done	
+fixedbugs/issue45175.go	run	pass	done	
+fixedbugs/issue4517a.go	errorcheck	pass	done	
+fixedbugs/issue4517b.go	errorcheck	pass	done	
+fixedbugs/issue4517c.go	errorcheck	pass	done	
+fixedbugs/issue4517d.go	errorcheck	pass	done	
+fixedbugs/issue4518.go	run	pass	done	
+fixedbugs/issue45242.go	run	pass	done	
+fixedbugs/issue45258.go	compile	pass	done	
+fixedbugs/issue4529.go	compile	pass	done	
+fixedbugs/issue45323.go	compile	pass	done	
+fixedbugs/issue45344.go	compile	pass	done	
+fixedbugs/issue45359.go	compile	pass	done	
+fixedbugs/issue4545.go	errorcheck	pass	done	
+fixedbugs/issue45503.go	compiledir	pass	done	
+fixedbugs/issue45606.go	compile	pass	done	
+fixedbugs/issue4562.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue45665.go	compile	pass	done	
+fixedbugs/issue45693.go	compile	pass	done	
+fixedbugs/issue45706.go	compile	pass	done	
+fixedbugs/issue45743.go	compile	pass	done	
+fixedbugs/issue45804.go	errorcheck	pass	done	
+fixedbugs/issue4585.go	run	pass	done	
+fixedbugs/issue45851.go	run	pass	done	
+fixedbugs/issue4590.go	rundir	pass	done	
+fixedbugs/issue45913.go	errorcheck	pass	done	
+fixedbugs/issue45947.go	compile	pass	done	
+fixedbugs/issue45948.go	compile	pass	done	
+fixedbugs/issue4610.go	errorcheck	pass	done	
+fixedbugs/issue4614.go	compile	pass	done	
+fixedbugs/issue4618.go	run	xfail	typecheck	typecheck: issue4618.go:31: undefined: testing.AllocsPerRun
+fixedbugs/issue4620.go	run	pass	done	
+fixedbugs/issue46234.go	buildrun	skip	skip	skip: unsupported_action:buildrun
+fixedbugs/issue46304.go	run	pass	done	
+fixedbugs/issue46386.go	compile	pass	done	
+fixedbugs/issue46525.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue4654.go	errorcheck	pass	done	
+fixedbugs/issue46556.go	compile	pass	done	
+fixedbugs/issue4663.go	errorcheck	pass	done	
+fixedbugs/issue46653.go	runindir	skip	skip	skip: unsupported_action:runindir
+fixedbugs/issue4667.go	run	xfail	typecheck	typecheck: issue4667.go:27: undefined: testing.AllocsPerRun
+fixedbugs/issue46720.go	compile	pass	done	
+fixedbugs/issue46725.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: never GC'd
+fixedbugs/issue46749.go	errorcheck	pass	done	
+fixedbugs/issue46903.go	run	skip	skip	skip: buildtag
+fixedbugs/issue46907.go	compile	pass	done	
+fixedbugs/issue46938.go	run	pass	done	
+fixedbugs/issue46957.go	errorcheck	pass	done	
+fixedbugs/issue47068.go	rundir	pass	done	
+fixedbugs/issue47087.go	rundir	xfail	qemu_run	qemu_run: exit status 1: panic: FAIL
+fixedbugs/issue47131.go	compiledir	pass	done	
+fixedbugs/issue47185.go	runindir	skip	skip	skip: buildtag
+fixedbugs/issue47201.go	errorcheckdir	pass	done	
+fixedbugs/issue47227.go	run	skip	skip	skip: buildtag
+fixedbugs/issue47317.go	builddir	pass	done	
+fixedbugs/issue4734.go	compile	pass	done	
+fixedbugs/issue4748.go	run	pass	done	
+fixedbugs/issue4752.go	run	pass	done	
+fixedbugs/issue47712.go	compile	pass	done	
+fixedbugs/issue4776.go	errorcheck	pass	done	
+fixedbugs/issue47771.go	run	pass	done	
+fixedbugs/issue4785.go	run	pass	done	
+fixedbugs/issue47928.go	run	skip	skip	skip: gc_flag
+fixedbugs/issue48026.go	compile	pass	done	
+fixedbugs/issue48033.go	compile	pass	done	
+fixedbugs/issue48088.go	compiledir	pass	done	
+fixedbugs/issue48092.go	compile	pass	done	
+fixedbugs/issue48097.go	errorcheck	pass	done	
+fixedbugs/issue4813.go	errorcheck	pass	done	
+fixedbugs/issue48230.go	errorcheck	pass	done	
+fixedbugs/issue48289.go	run	pass	done	
+fixedbugs/issue48301.go	errorcheck	pass	done	
+fixedbugs/issue48357.go	run	pass	done	
+fixedbugs/issue48459.go	compile	pass	done	
+fixedbugs/issue4847.go	errorcheck	pass	done	
+fixedbugs/issue48471.go	errorcheck	pass	done	
+fixedbugs/issue48473.go	run	pass	done	
+fixedbugs/issue48476.go	run	pass	done	
+fixedbugs/issue48536.go	run	pass	done	
+fixedbugs/issue48558.go	errorcheck	pass	done	
+fixedbugs/issue48784.go	errorcheck	pass	done	
+fixedbugs/issue4879.go	compiledir	pass	done	
+fixedbugs/issue48834.go	errorcheck	pass	done	
+fixedbugs/issue48835.go	errorcheck	pass	done	
+fixedbugs/issue48898.go	run	pass	done	
+fixedbugs/issue48916.go	compile	pass	done	
+fixedbugs/issue49003.go	errorcheck	pass	done	
+fixedbugs/issue49005a.go	errorcheck	pass	done	
+fixedbugs/issue49005b.go	errorcheck	pass	done	
+fixedbugs/issue49016.go	compiledir	pass	done	
+fixedbugs/issue49029.go	compile	pass	done	
+fixedbugs/issue49094.go	compiledir	pass	done	
+fixedbugs/issue4909a.go	errorcheck	pass	done	
+fixedbugs/issue4909b.go	errorcheckoutput	skip	skip	skip: meta_output
+fixedbugs/issue49100.go	run	pass	done	
+fixedbugs/issue49100b.go	run	pass	done	
+fixedbugs/issue49110.go	run	pass	done	
+fixedbugs/issue49122.go	compile	pass	done	
+fixedbugs/issue49143.go	compiledir	pass	done	
+fixedbugs/issue49145.go	run	pass	done	
+fixedbugs/issue49240.go	compile	pass	done	
+fixedbugs/issue49249.go	compile	pass	done	
+fixedbugs/issue49282.go	compile	pass	done	
+fixedbugs/issue4932.go	compiledir	pass	done	
+fixedbugs/issue49368.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue49378.go	compile	pass	done	
+fixedbugs/issue49512.go	run	pass	done	
+fixedbugs/issue49592.go	compile	pass	done	
+fixedbugs/issue49611.go	compile	pass	done	
+fixedbugs/issue49619.go	build	pass	done	
+fixedbugs/issue4964.go	rundir	pass	done	
+fixedbugs/issue49665.go	run	pass	done	
+fixedbugs/issue49767.go	errorcheck	pass	done	
+fixedbugs/issue49814.go	errorcheck	pass	done	
+fixedbugs/issue5002.go	build	pass	done	
+fixedbugs/issue50169.go	compile	pass	done	
+fixedbugs/issue50190.go	run	pass	done	
+fixedbugs/issue50372.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+fixedbugs/issue50439.go	compile	pass	done	
+fixedbugs/issue5056.go	run	pass	done	
+fixedbugs/issue50671.go	run	pass	done	
+fixedbugs/issue50672.go	run	pass	done	
+fixedbugs/issue50788.go	errorcheckdir	pass	done	
+fixedbugs/issue50854.go	run	pass	done	
+fixedbugs/issue5089.go	errorcheck	pass	done	
+fixedbugs/issue5105.go	rundir	pass	done	
+fixedbugs/issue51101.go	run	pass	done	
+fixedbugs/issue5125.go	compiledir	pass	done	
+fixedbugs/issue51291.go	compiledir	pass	done	
+fixedbugs/issue51401.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue51437.go	compile	pass	done	
+fixedbugs/issue51475.go	compile	pass	done	
+fixedbugs/issue51531.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue5162.go	runoutput	skip	skip	skip: meta_output
+fixedbugs/issue5172.go	errorcheck	pass	done	
+fixedbugs/issue51733.go	run	skip	skip	skip: buildtag
+fixedbugs/issue51839.go	compile	pass	done	
+fixedbugs/issue51913.go	run	pass	done	
+fixedbugs/issue52020.go	compile	pass	done	
+fixedbugs/issue52072.go	run	pass	done	
+fixedbugs/issue52127.go	run	skip	skip	skip: missing_stdlib:os/exec
+fixedbugs/issue52128.go	compiledir	pass	done	
+fixedbugs/issue52193.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue52278.go	compile	pass	done	
+fixedbugs/issue52279.go	rundir	pass	done	
+fixedbugs/issue5231.go	compile	pass	done	
+fixedbugs/issue52438.go	run	pass	done	
+fixedbugs/issue5244.go	run	pass	done	
+fixedbugs/issue52535.go	compile	pass	done	
+fixedbugs/issue5259.go	compiledir	pass	done	
+fixedbugs/issue52590.go	compiledir	pass	done	
+fixedbugs/issue5260.go	rundir	pass	done	
+fixedbugs/issue52612.go	run	pass	done	
+fixedbugs/issue52673.go	compile	pass	done	
+fixedbugs/issue52697.go	errorcheck	skip	skip	skip: buildtag
+fixedbugs/issue52701.go	compile	pass	done	
+fixedbugs/issue52748.go	errorcheck	pass	done	
+fixedbugs/issue52788.go	run	pass	done	
+fixedbugs/issue52788a.go	run	pass	done	
+fixedbugs/issue52841.go	compile	pass	done	
+fixedbugs/issue52846.go	compile	pass	done	
+fixedbugs/issue52856.go	rundir	pass	done	
+fixedbugs/issue52862.go	compiledir	pass	done	
+fixedbugs/issue52870.go	compile	pass	done	
+fixedbugs/issue52871.go	compile	pass	done	
+fixedbugs/issue52907.go	compile	pass	done	
+fixedbugs/issue5291.go	rundir	pass	done	
+fixedbugs/issue52953.go	run	pass	done	
+fixedbugs/issue53018.go	compile	pass	done	
+fixedbugs/issue53137.go	run	pass	done	
+fixedbugs/issue53309.go	run	pass	done	
+fixedbugs/issue53439.go	compile	pass	done	
+fixedbugs/issue53454.go	compile	pass	done	
+fixedbugs/issue5358.go	errorcheck	pass	done	
+fixedbugs/issue53600.go	run	pass	done	
+fixedbugs/issue53619.go	run	pass	done	
+fixedbugs/issue53635.go	run	pass	done	
+fixedbugs/issue53653.go	run	pass	done	
+fixedbugs/issue53702.go	run	pass	done	
+fixedbugs/issue5373.go	run	pass	done	
+fixedbugs/issue53982.go	build	pass	done	
+fixedbugs/issue54159.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue54220.go	run	pass	done	
+fixedbugs/issue54280.go	errorcheck	pass	done	
+fixedbugs/issue54307.go	compile	pass	done	
+fixedbugs/issue54343.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: never GC'd
+fixedbugs/issue54348.go	run	pass	done	
+fixedbugs/issue54467.go	run	pass	done	
+fixedbugs/issue54542.go	run	skip	skip	skip: missing_stdlib:os/exec
+fixedbugs/issue54632.go	run	pass	done	
+fixedbugs/issue54638.go	compile	pass	done	
+fixedbugs/issue5470.go	compiledir	pass	done	
+fixedbugs/issue54722.go	compile	pass	done	
+fixedbugs/issue54722b.go	compile	pass	done	
+fixedbugs/issue54911.go	compile	pass	done	
+fixedbugs/issue54912.go	rundir	pass	done	
+fixedbugs/issue5493.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: not all finalizers are called
+fixedbugs/issue54959.go	run	pass	done	
+fixedbugs/issue54991.go	compile	pass	done	
+fixedbugs/issue55122.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: 0
+fixedbugs/issue55122b.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: 0
+fixedbugs/issue5515.go	run	pass	done	
+fixedbugs/issue55242.go	compile	pass	done	
+fixedbugs/issue5581.go	errorcheck	pass	done	
+fixedbugs/issue55889.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue5607.go	run	pass	done	
+fixedbugs/issue5609.go	errorcheck	pass	done	
+fixedbugs/issue56103.go	errorcheck	pass	done	
+fixedbugs/issue56105.go	compile	pass	done	
+fixedbugs/issue56109.go	compile	pass	done	
+fixedbugs/issue5614.go	compiledir	pass	done	
+fixedbugs/issue56141.go	compile	pass	done	
+fixedbugs/issue56220.go	errorcheck	pass	done	
+fixedbugs/issue56280.go	errorcheckdir	skip	skip	skip: gc_flag
+fixedbugs/issue56727.go	compile	pass	done	
+fixedbugs/issue56768.go	compile	pass	done	
+fixedbugs/issue56777.go	compile	pass	done	
+fixedbugs/issue56778.go	compiledir	pass	done	
+fixedbugs/issue56923.go	compile	pass	done	
+fixedbugs/issue5698.go	errorcheck	pass	done	
+fixedbugs/issue56990.go	run	skip	skip	skip: missing_stdlib:path/filepath
+fixedbugs/issue5704.go	run	pass	done	
+fixedbugs/issue57184.go	run	pass	done	
+fixedbugs/issue57309.go	run	pass	done	
+fixedbugs/issue5753.go	run	pass	done	
+fixedbugs/issue5755.go	compiledir	pass	done	
+fixedbugs/issue57778.go	compile	pass	done	
+fixedbugs/issue57823.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: never GC'd
+fixedbugs/issue57846.go	compile	pass	done	
+fixedbugs/issue5793.go	run	pass	done	
+fixedbugs/issue57955.go	compile	pass	done	
+fixedbugs/issue5809.go	run	pass	done	
+fixedbugs/issue58161.go	compile	pass	done	
+fixedbugs/issue5820.go	run	pass	done	
+fixedbugs/issue58293.go	compile	pass	done	
+fixedbugs/issue58300.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue58300b.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue58325.go	compile	pass	done	
+fixedbugs/issue58339.go	compiledir	pass	done	
+fixedbugs/issue58341.go	compile	pass	done	
+fixedbugs/issue58345.go	compile	pass	done	
+fixedbugs/issue5841.go	build	pass	done	
+fixedbugs/issue58439.go	compile	pass	done	
+fixedbugs/issue5856.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue58563.go	compiledir	pass	done	
+fixedbugs/issue58572.go	compile	pass	done	
+fixedbugs/issue58671.go	run	pass	done	
+fixedbugs/issue58826.go	compile	skip	skip	skip: gc_flag
+fixedbugs/issue5910.go	compiledir	pass	done	
+fixedbugs/issue59169.go	compile	pass	done	
+fixedbugs/issue59174.go	compile	pass	done	
+fixedbugs/issue59190.go	errorcheck	pass	done	
+fixedbugs/issue59293.go	run	pass	done	
+fixedbugs/issue59334.go	run	skip	skip	skip: missing_stdlib:crypto/subtle
+fixedbugs/issue59338.go	run	pass	done	
+fixedbugs/issue59367.go	run	pass	done	
+fixedbugs/issue59378.go	compile	pass	done	
+fixedbugs/issue59404.go	build	pass	done	
+fixedbugs/issue59404part2.go	run	pass	done	
+fixedbugs/issue59411.go	run	pass	done	
+fixedbugs/issue5957.go	errorcheckdir	pass	done	
+fixedbugs/issue59572.go	run	pass	done	
+fixedbugs/issue5963.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue59638.go	build	pass	done	
+fixedbugs/issue59680.go	run	pass	done	
+fixedbugs/issue59709.go	rundir	pass	done	
+fixedbugs/issue6004.go	errorcheck	pass	done	
+fixedbugs/issue6036.go	compile	skip	skip	skip: buildtag
+fixedbugs/issue6055.go	run	pass	done	
+fixedbugs/issue60582.go	build	pass	done	
+fixedbugs/issue60601.go	run	pass	done	
+fixedbugs/issue60945.go	compiledir	pass	done	
+fixedbugs/issue60982.go	compile	pass	done	
+fixedbugs/issue60990.go	compile	pass	done	
+fixedbugs/issue60991.go	build	pass	done	
+fixedbugs/issue61127.go	compile	pass	done	
+fixedbugs/issue61187.go	compile	pass	done	
+fixedbugs/issue6131.go	compile	pass	done	
+fixedbugs/issue6140.go	compile	pass	done	
+fixedbugs/issue61778.go	compile	pass	done	
+fixedbugs/issue61895.go	compile	pass	done	
+fixedbugs/issue61908.go	compile	pass	done	
+fixedbugs/issue61992.go	compile	pass	done	
+fixedbugs/issue62203.go	run	skip	skip	skip: missing_stdlib:maps
+fixedbugs/issue62313.go	compile	pass	done	
+fixedbugs/issue62360.go	run	skip	skip	skip: missing_stdlib:math/big
+fixedbugs/issue62469.go	compile	pass	done	
+fixedbugs/issue6247.go	compile	pass	done	
+fixedbugs/issue62498.go	rundir	pass	done	
+fixedbugs/issue62515.go	compile	pass	done	
+fixedbugs/issue6269.go	run	pass	done	
+fixedbugs/issue6295.go	compiledir	pass	done	
+fixedbugs/issue6298.go	compile	pass	done	
+fixedbugs/issue63333.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue63436.go	compile	pass	done	
+fixedbugs/issue63462.go	compile	pass	done	
+fixedbugs/issue63489a.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue63489b.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue63490.go	compile	pass	done	
+fixedbugs/issue63505.go	compile	pass	done	
+fixedbugs/issue63657.go	run	pass	done	
+fixedbugs/issue63955.go	compile	pass	done	
+fixedbugs/issue6399.go	compile	pass	done	
+fixedbugs/issue6402.go	errorcheck	pass	done	
+fixedbugs/issue6403.go	errorcheck	skip	skip	skip: missing_stdlib:syscall
+fixedbugs/issue6405.go	errorcheck	pass	done	
+fixedbugs/issue6406.go	errorcheck	pass	done	
+fixedbugs/issue6428.go	errorcheck	pass	done	
+fixedbugs/issue64565.go	run	pass	done	
+fixedbugs/issue64606.go	build	skip	skip	skip: buildtag
+fixedbugs/issue64715.go	run	pass	done	
+fixedbugs/issue64826.go	build	pass	done	
+fixedbugs/issue6500.go	errorcheck	pass	done	
+fixedbugs/issue6513.go	compiledir	pass	done	
+fixedbugs/issue65362.go	compile	pass	done	
+fixedbugs/issue65417.go	run	pass	done	
+fixedbugs/issue65593.go	compile	pass	done	
+fixedbugs/issue6572.go	errorcheck	pass	done	
+fixedbugs/issue65778.go	compile	pass	done	
+fixedbugs/issue65808.go	compile	pass	done	
+fixedbugs/issue65893.go	compile	pass	done	
+fixedbugs/issue65957.go	rundir	pass	done	
+fixedbugs/issue65962.go	run	pass	done	
+fixedbugs/issue66066.go	run	pass	done	
+fixedbugs/issue66066b.go	run	pass	done	
+fixedbugs/issue66096.go	compile	pass	done	
+fixedbugs/issue66261.go	run	pass	done	
+fixedbugs/issue66575.go	run	pass	done	
+fixedbugs/issue66585.go	run	pass	done	
+fixedbugs/issue66663.go	compile	pass	done	
+fixedbugs/issue6671.go	errorcheck	pass	done	
+fixedbugs/issue66873.go	compile	pass	done	
+fixedbugs/issue6703a.go	errorcheck	pass	done	
+fixedbugs/issue6703b.go	errorcheck	pass	done	
+fixedbugs/issue6703c.go	errorcheck	pass	done	
+fixedbugs/issue6703d.go	errorcheck	pass	done	
+fixedbugs/issue6703e.go	errorcheck	pass	done	
+fixedbugs/issue6703f.go	errorcheck	pass	done	
+fixedbugs/issue6703g.go	errorcheck	pass	done	
+fixedbugs/issue6703h.go	errorcheck	pass	done	
+fixedbugs/issue6703i.go	errorcheck	pass	done	
+fixedbugs/issue6703j.go	errorcheck	pass	done	
+fixedbugs/issue6703k.go	errorcheck	pass	done	
+fixedbugs/issue6703l.go	errorcheck	pass	done	
+fixedbugs/issue6703m.go	errorcheck	pass	done	
+fixedbugs/issue6703n.go	errorcheck	pass	done	
+fixedbugs/issue6703o.go	errorcheck	pass	done	
+fixedbugs/issue6703p.go	errorcheck	pass	done	
+fixedbugs/issue6703q.go	errorcheck	pass	done	
+fixedbugs/issue6703r.go	errorcheck	pass	done	
+fixedbugs/issue6703s.go	errorcheck	pass	done	
+fixedbugs/issue6703t.go	errorcheck	pass	done	
+fixedbugs/issue6703u.go	errorcheck	pass	done	
+fixedbugs/issue6703v.go	errorcheck	pass	done	
+fixedbugs/issue6703w.go	errorcheck	pass	done	
+fixedbugs/issue6703x.go	errorcheck	pass	done	
+fixedbugs/issue6703y.go	errorcheck	pass	done	
+fixedbugs/issue6703z.go	errorcheck	pass	done	
+fixedbugs/issue67141.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue67160.go	run	pass	done	
+fixedbugs/issue67190.go	run	pass	done	
+fixedbugs/issue67255.go	run	pass	done	
+fixedbugs/issue67329.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue6750.go	errorcheck	pass	done	
+fixedbugs/issue6772.go	errorcheck	pass	done	
+fixedbugs/issue6789.go	rundir	pass	done	
+fixedbugs/issue68054.go	compile	pass	done	
+fixedbugs/issue68227.go	run	pass	done	
+fixedbugs/issue68264.go	compile	pass	done	
+fixedbugs/issue68292.go	errorcheck	pass	done	
+fixedbugs/issue68322.go	run	pass	done	
+fixedbugs/issue68415.go	run	skip	skip	skip: missing_stdlib:regexp
+fixedbugs/issue6847.go	compile	pass	done	
+fixedbugs/issue68525.go	run	pass	done	
+fixedbugs/issue68526.go	runindir	skip	skip	skip: unsupported_action:runindir
+fixedbugs/issue68580.go	compile	pass	done	
+fixedbugs/issue6866.go	run	pass	done	
+fixedbugs/issue68734.go	compile	pass	done	
+fixedbugs/issue68809.go	run	pass	done	
+fixedbugs/issue68816.go	run	pass	done	
+fixedbugs/issue6889.go	errorcheck	pass	done	
+fixedbugs/issue6899.go	run	pass	done	
+fixedbugs/issue6902.go	run	pass	done	
+fixedbugs/issue69434.go	run	pass	done	
+fixedbugs/issue69507.go	run	pass	done	
+fixedbugs/issue6964.go	errorcheck	pass	done	
+fixedbugs/issue6977.go	errorcheck	pass	done	
+fixedbugs/issue69825.go	compile	pass	done	
+fixedbugs/issue70156.go	run	pass	done	
+fixedbugs/issue70175.go	compile	pass	done	
+fixedbugs/issue70189.go	run	pass	done	
+fixedbugs/issue7023.go	compiledir	pass	done	
+fixedbugs/issue7044.go	run	pass	done	
+fixedbugs/issue70481.go	run	pass	done	
+fixedbugs/issue7050.go	run	pass	done	
+fixedbugs/issue7083.go	run	skip	skip	skip: missing_stdlib:runtime/debug
+fixedbugs/issue71184.go	compile	pass	done	
+fixedbugs/issue71225.go	build	skip	skip	skip: buildtag
+fixedbugs/issue71226.go	build	skip	skip	skip: buildtag
+fixedbugs/issue7129.go	errorcheck	pass	done	
+fixedbugs/issue7150.go	errorcheck	pass	done	
+fixedbugs/issue7153.go	errorcheck	pass	done	
+fixedbugs/issue71675.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: yield stop
+fixedbugs/issue71680.go	compile	pass	done	
+fixedbugs/issue71759.go	run	pass	done	
+fixedbugs/issue71852.go	compile	pass	done	
+fixedbugs/issue71857.go	run	pass	done	
+fixedbugs/issue71932.go	run	pass	done	
+fixedbugs/issue72063.go	run	pass	done	
+fixedbugs/issue72090.go	build	pass	done	
+fixedbugs/issue7214.go	errorcheck	pass	done	
+fixedbugs/issue7223.go	errorcheck	pass	done	
+fixedbugs/issue7272.go	compile	pass	done	
+fixedbugs/issue72844.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: runtime error: invalid memory address or nil pointer dereference
+fixedbugs/issue72860.go	run	pass	done	
+fixedbugs/issue7310.go	errorcheck	pass	done	
+fixedbugs/issue7316.go	runoutput	skip	skip	skip: meta_output
+fixedbugs/issue73180.go	build	pass	done	
+fixedbugs/issue73200.go	build	pass	done	
+fixedbugs/issue73309.go	compile	pass	done	
+fixedbugs/issue73309b.go	compile	pass	done	
+fixedbugs/issue7346.go	compile	pass	done	
+fixedbugs/issue73476.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: runtime error: invalid memory address or nil pointer dereference
+fixedbugs/issue73483.go	run	skip	skip	skip: buildtag
+fixedbugs/issue73491.go	build	pass	done	
+fixedbugs/issue7366.go	compile	pass	done	
+fixedbugs/issue73716.go	build	pass	done	
+fixedbugs/issue73748a.go	run	skip	skip	skip: missing_stdlib:runtime/trace
+fixedbugs/issue73748b.go	run	skip	skip	skip: missing_stdlib:runtime/trace
+fixedbugs/issue73823.go	compile	pass	done	
+fixedbugs/issue73888.go	run	pass	done	
+fixedbugs/issue73888b.go	run	pass	done	
+fixedbugs/issue73916.go	run	pass	done	
+fixedbugs/issue73916b.go	run	pass	done	
+fixedbugs/issue73917.go	run	pass	done	
+fixedbugs/issue73920.go	run	pass	done	
+fixedbugs/issue7405.go	compile	pass	done	
+fixedbugs/issue7419.go	run	pass	done	
+fixedbugs/issue74379.go	run	pass	done	
+fixedbugs/issue74379b.go	run	pass	done	
+fixedbugs/issue74379c.go	run	pass	done	
+fixedbugs/issue74626.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue74648.go	runindir	skip	skip	skip: buildtag
+fixedbugs/issue74836.go	compile	pass	done	
+fixedbugs/issue74888.go	compile	pass	done	
+fixedbugs/issue74908.go	compile	pass	done	
+fixedbugs/issue74935.go	run	pass	done	
+fixedbugs/issue75022.go	errorcheck	pass	done	
+fixedbugs/issue75063.go	compile	pass	done	
+fixedbugs/issue7525.go	errorcheck	pass	done	
+fixedbugs/issue7525b.go	errorcheck	pass	done	
+fixedbugs/issue7525c.go	errorcheck	pass	done	
+fixedbugs/issue7525d.go	errorcheck	pass	done	
+fixedbugs/issue7525e.go	errorcheck	pass	done	
+fixedbugs/issue75278.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue75327.go	run	pass	done	
+fixedbugs/issue75365.go	run	pass	done	
+fixedbugs/issue7538a.go	errorcheck	pass	done	
+fixedbugs/issue7538b.go	compile	pass	done	
+fixedbugs/issue7547.go	compile	pass	done	
+fixedbugs/issue7550.go	run	pass	done	
+fixedbugs/issue75569.go	run	pass	done	
+fixedbugs/issue75764.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue7590.go	compile	pass	done	
+fixedbugs/issue76008.go	run	skip	skip	skip: unsupported:runtime_introspection
+fixedbugs/issue7648.go	compiledir	pass	done	
+fixedbugs/issue76709.go	run	pass	done	
+fixedbugs/issue7675.go	errorcheck	pass	done	
+fixedbugs/issue7690.go	run	skip	skip	skip: missing_stdlib:regexp
+fixedbugs/issue76950.go	compile	pass	done	
+fixedbugs/issue77303.go	compile	pass	done	
+fixedbugs/issue7740.go	run	pass	done	
+fixedbugs/issue7742.go	compile	pass	done	
+fixedbugs/issue77435.go	compile	pass	done	
+fixedbugs/issue7746.go	errorcheck	pass	done	
+fixedbugs/issue77534.go	compile	pass	done	
+fixedbugs/issue7760.go	errorcheck	pass	done	
+fixedbugs/issue77604.go	compile	pass	done	
+fixedbugs/issue77613.go	run	pass	done	
+fixedbugs/issue77635.go	compile	pass	done	
+fixedbugs/issue77635b.go	compile	pass	done	
+fixedbugs/issue77779.go	run	pass	done	
+fixedbugs/issue77815.go	compile	pass	done	
+fixedbugs/issue77868.go	compile	pass	done	
+fixedbugs/issue77919.go	compile	pass	done	
+fixedbugs/issue7794.go	compile	pass	done	
+fixedbugs/issue78016.go	compile	pass	done	
+fixedbugs/issue78028.go	compile	pass	done	
+fixedbugs/issue78081.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+fixedbugs/issue78262.go	run	pass	done	
+fixedbugs/issue78295.go	run	pass	done	
+fixedbugs/issue78297.go	compile	pass	done	
+fixedbugs/issue78303_1.go	run	pass	done	
+fixedbugs/issue78303_2.go	run	pass	done	
+fixedbugs/issue78313.go	compile	pass	done	
+fixedbugs/issue78314.go	errorcheck	pass	done	
+fixedbugs/issue78355.go	errorcheck	skip	skip	skip: buildtag
+fixedbugs/issue78404.go	run	pass	done	
+fixedbugs/issue78408.go	compile	pass	done	
+fixedbugs/issue78410.go	compile	pass	done	
+fixedbugs/issue78599.go	compile	pass	done	
+fixedbugs/issue7863.go	run	pass	done	
+fixedbugs/issue78641.go	run	pass	done	
+fixedbugs/issue7867.go	runoutput	skip	skip	skip: meta_output
+fixedbugs/issue7884.go	compile	pass	done	
+fixedbugs/issue78892.go	run	pass	done	
+fixedbugs/issue79182.go	run	pass	done	
+fixedbugs/issue79186.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+fixedbugs/issue79197.go	run	pass	done	
+fixedbugs/issue7921.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue79236.go	run	pass	done	
+fixedbugs/issue79236b.go	run	pass	done	
+fixedbugs/issue79258.go	errorcheck	skip	skip	skip: gc_flag
+fixedbugs/issue79274.go	compile	skip	skip	skip: missing_stdlib:math/big
+fixedbugs/issue79274a.go	compiledir	pass	done	
+fixedbugs/issue7944.go	run	pass	done	
+fixedbugs/issue79762.go	run	skip	skip	skip: missing_stdlib:runtime/debug
+fixedbugs/issue79812.go	run	pass	done	
+fixedbugs/issue79874.go	run	skip	skip	skip: buildtag
+fixedbugs/issue79886.go	run	pass	done	
+fixedbugs/issue79887.go	build	pass	done	
+fixedbugs/issue79909.go	run	pass	done	
+fixedbugs/issue7995.go	run	pass	done	
+fixedbugs/issue7995b.go	rundir	pass	done	
+fixedbugs/issue7996.go	compile	pass	done	
+fixedbugs/issue79960.go	compile	pass	done	
+fixedbugs/issue7997.go	compile	pass	done	
+fixedbugs/issue7998.go	compile	pass	done	
+fixedbugs/issue80004.go	run	pass	done	
+fixedbugs/issue8004.go	run	pass	done	
+fixedbugs/issue80096.go	compile	pass	done	
+fixedbugs/issue80097.go	compile	pass	done	
+fixedbugs/issue8011.go	run	pass	done	
+fixedbugs/issue80127.go	run	pass	done	
+fixedbugs/issue8017.go	compile	pass	done	
+fixedbugs/issue80188.go	run	pass	done	
+fixedbugs/issue80196.go	run	pass	done	
+fixedbugs/issue8028.go	compile	pass	done	
+fixedbugs/issue8036.go	run	pass	done	
+fixedbugs/issue8039.go	run	pass	done	
+fixedbugs/issue8042.go	compile	pass	done	
+fixedbugs/issue8047.go	run	pass	done	
+fixedbugs/issue8047b.go	run	pass	done	
+fixedbugs/issue8048.go	run	pass	done	
+fixedbugs/issue80517_1.go	run	pass	done	
+fixedbugs/issue80517_2.go	run	pass	done	
+fixedbugs/issue80517_3.go	run	pass	done	
+fixedbugs/issue80577.go	run	pass	done	
+fixedbugs/issue8060.go	compiledir	pass	done	
+fixedbugs/issue8073.go	compile	pass	done	
+fixedbugs/issue8074.go	compile	pass	done	
+fixedbugs/issue8076.go	compile	pass	done	
+fixedbugs/issue8079.go	compile	pass	done	
+fixedbugs/issue80976.go	run	pass	done	
+fixedbugs/issue81089.go	run	pass	done	
+fixedbugs/issue81165.go	build	pass	done	
+fixedbugs/issue81240.go	compile	pass	done	
+fixedbugs/issue81242.go	compile	pass	done	
+fixedbugs/issue8132.go	run	xfail	qemu_build	qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-7781885701298737263/firmware.o:(function anon_func_769F203F: .text.an...
+fixedbugs/issue8139.go	run	pass	done	
+fixedbugs/issue8154.go	compile	pass	done	
+fixedbugs/issue8155.go	run	pass	done	
+fixedbugs/issue8158.go	run	pass	done	
+fixedbugs/issue81612.go	run	pass	done	
+fixedbugs/issue81687.go	compile	pass	done	
+fixedbugs/issue8183.go	errorcheck	pass	done	
+fixedbugs/issue81863.go	run	pass	done	
+fixedbugs/issue8280.go	compiledir	pass	done	
+fixedbugs/issue8311.go	errorcheck	pass	done	
+fixedbugs/issue8325.go	run	pass	done	
+fixedbugs/issue8336.go	run	pass	done	
+fixedbugs/issue8347.go	run	pass	done	
+fixedbugs/issue8385.go	errorcheck	pass	done	
+fixedbugs/issue8438.go	errorcheck	pass	done	
+fixedbugs/issue8440.go	errorcheck	pass	done	
+fixedbugs/issue8475.go	build	pass	done	
+fixedbugs/issue8501.go	errorcheck	pass	done	
+fixedbugs/issue8507.go	errorcheck	pass	done	
+fixedbugs/issue8606.go	run	pass	done	
+fixedbugs/issue8606b.go	run	skip	skip	skip: missing_stdlib:syscall
+fixedbugs/issue8612.go	compile	pass	done	
+fixedbugs/issue8613.go	run	pass	done	
+fixedbugs/issue8620.go	run	pass	done	
+fixedbugs/issue8745.go	errorcheck	pass	done	
+fixedbugs/issue8761.go	compile	pass	done	
+fixedbugs/issue8836.go	errorcheck	pass	done	
+fixedbugs/issue887.go	compile	pass	done	
+fixedbugs/issue8947.go	run	pass	done	
+fixedbugs/issue8961.go	run	pass	done	
+fixedbugs/issue9006.go	run	pass	done	
+fixedbugs/issue9017.go	errorcheck	pass	done	
+fixedbugs/issue9036.go	errorcheck	pass	done	
+fixedbugs/issue9076.go	errorcheck	pass	done	
+fixedbugs/issue9083.go	errorcheck	pass	done	
+fixedbugs/issue9110.go	run	skip	skip	skip: missing_stdlib:runtime/debug
+fixedbugs/issue9321.go	run	skip	skip	skip: missing_stdlib:runtime/pprof
+fixedbugs/issue9355.go	run	skip	skip	skip: buildtag
+fixedbugs/issue9370.go	errorcheck	pass	done	
+fixedbugs/issue9432.go	errorcheck	pass	done	
+fixedbugs/issue9521.go	errorcheck	pass	done	
+fixedbugs/issue9537.go	rundir	pass	done	
+fixedbugs/issue9604.go	run	pass	done	
+fixedbugs/issue9604b.go	runoutput	skip	skip	skip: meta_output
+fixedbugs/issue9608.go	rundir	pass	done	
+fixedbugs/issue9634.go	errorcheck	pass	done	
+fixedbugs/issue9691.go	run	pass	done	
+fixedbugs/issue9731.go	compile	pass	done	
+fixedbugs/issue9738.go	run	pass	done	
+fixedbugs/issue9862.go	skip	skip	skip	skip: upstream_skip
+fixedbugs/issue9862_run.go	run	skip	skip	skip: buildtag
+fixedbugs/notinheap.go	errorcheck	skip	skip	skip: buildtag
+fixedbugs/notinheap2.go	errorcheck	skip	skip	skip: buildtag
+fixedbugs/notinheap3.go	errorcheck	skip	skip	skip: buildtag
+fixedbugs/shrd_zero_count.go	run	pass	done	
+fixedbugs/splitload_pointer_compare.go	run	pass	done	
+fixedbugs/walk_bounded_overshift_empty_bound.go	run	pass	done	
+float_lit.go	run	pass	done	
+float_lit2.go	run	pass	done	
+float_lit3.go	errorcheck	pass	done	
+floatcmp.go	run	pass	done	
+for.go	run	pass	done	
+func.go	run	pass	done	
+func1.go	errorcheck	pass	done	
+func2.go	compile	pass	done	
+func3.go	errorcheck	pass	done	
+func4.go	errorcheck	pass	done	
+func5.go	run	pass	done	
+func6.go	run	pass	done	
+func7.go	run	pass	done	
+func8.go	run	pass	done	
+funcdup.go	errorcheck	pass	done	
+funcdup2.go	errorcheck	pass	done	
+fuse.go	errorcheck	skip	skip	skip: buildtag
+gc.go	run	pass	done	
+gc1.go	run	pass	done	
+gc2.go	run	pass	done	
+gcgort.go	run	skip	skip	skip: missing_stdlib:runtime/debug
+gcstring.go	run	pass	done	
+genmeth.go	run	pass	done	
+genmeth1.go	run	pass	done	
+genmeth2.go	run	pass	done	
+goprint.go	run	pass	done	
+goto.go	errorcheck	pass	done	
+heapsampling.go	run	skip	skip	skip: unsupported:runtime_introspection
+helloworld.go	run	pass	done	
+if.go	run	pass	done	
+import.go	compile	pass	done	
+import1.go	errorcheck	pass	done	
+import2.go	compiledir	pass	done	
+import4.go	errorcheckdir	pass	done	
+import5.go	errorcheck	pass	done	
+import6.go	errorcheck	skip	skip	skip: missing_stdlib:/foo
+index.go	skip	skip	skip	skip: upstream_skip
+index0.go	runoutput	skip	skip	skip: meta_output
+index1.go	errorcheckoutput	skip	skip	skip: meta_output
+index2.go	errorcheckoutput	skip	skip	skip: meta_output
+indirect.go	run	pass	done	
+indirect1.go	errorcheck	pass	done	
+init.go	errorcheck	pass	done	
+init1.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: sync: condition wait outside a goroutine
+initcomma.go	run	pass	done	
+initexp.go	errorcheck	pass	done	
+initialize.go	run	pass	done	
+initializerr.go	errorcheck	pass	done	
+initloop.go	errorcheck	pass	done	
+inline.go	errorcheckwithauto	skip	skip	skip: unsupported_action:errorcheckwithauto
+inline_big.go	errorcheck	skip	skip	skip: gc_flag
+inline_caller.go	run	skip	skip	skip: unsupported:runtime_introspection
+inline_callers.go	run	skip	skip	skip: unsupported:runtime_introspection
+inline_endian.go	errorcheckwithauto	skip	skip	skip: buildtag
+inline_literal.go	run	skip	skip	skip: unsupported:runtime_introspection
+inline_math_bits_rotate.go	errorcheck	skip	skip	skip: buildtag
+inline_sync.go	errorcheck	skip	skip	skip: buildtag
+inline_variadic.go	errorcheck	skip	skip	skip: gc_flag
+int_lit.go	run	pass	done	
+intcvt.go	run	pass	done	
+interface/assertinline.go	errorcheck	skip	skip	skip: gc_flag
+interface/bigdata.go	run	pass	done	
+interface/convert.go	run	pass	done	
+interface/convert1.go	run	pass	done	
+interface/convert2.go	run	pass	done	
+interface/embed.go	run	pass	done	
+interface/embed1.go	rundir	pass	done	
+interface/embed2.go	errorcheck	pass	done	
+interface/embed3.go	rundir	pass	done	
+interface/explicit.go	errorcheck	pass	done	
+interface/fail.go	run	pass	done	
+interface/fake.go	run	pass	done	
+interface/noeq.go	run	pass	done	
+interface/pointer.go	errorcheck	pass	done	
+interface/private.go	errorcheckdir	pass	done	
+interface/receiver.go	run	pass	done	
+interface/receiver1.go	errorcheck	pass	done	
+interface/recursive.go	compile	pass	done	
+interface/recursive1.go	compiledir	pass	done	
+interface/returntype.go	run	pass	done	
+interface/struct.go	run	pass	done	
+intrinsic.go	errorcheckandrundir	skip	skip	skip: unsupported_action:errorcheckandrundir
+intrinsic_atomic.go	errorcheck	skip	skip	skip: buildtag
+iota.go	run	pass	done	
+ken/array.go	run	pass	done	
+ken/chan.go	run	pass	done	
+ken/chan1.go	run	pass	done	
+ken/complit.go	run	pass	done	
+ken/convert.go	run	pass	done	
+ken/cplx0.go	run	pass	done	
+ken/cplx1.go	run	pass	done	
+ken/cplx2.go	run	pass	done	
+ken/cplx3.go	run	pass	done	
+ken/cplx4.go	run	pass	done	
+ken/cplx5.go	run	pass	done	
+ken/divconst.go	run	pass	done	
+ken/divmod.go	run	pass	done	
+ken/embed.go	run	pass	done	
+ken/for.go	run	pass	done	
+ken/interbasic.go	run	pass	done	
+ken/interfun.go	run	pass	done	
+ken/intervar.go	run	pass	done	
+ken/label.go	run	pass	done	
+ken/litfun.go	run	pass	done	
+ken/mfunc.go	run	pass	done	
+ken/modconst.go	run	pass	done	
+ken/ptrfun.go	run	pass	done	
+ken/ptrvar.go	run	pass	done	
+ken/range.go	run	pass	done	
+ken/rob1.go	run	pass	done	
+ken/rob2.go	run	pass	done	
+ken/robfor.go	run	pass	done	
+ken/robfunc.go	run	pass	done	
+ken/shift.go	run	pass	done	
+ken/simparray.go	run	pass	done	
+ken/simpbool.go	run	pass	done	
+ken/simpconv.go	run	pass	done	
+ken/simpfun.go	run	pass	done	
+ken/simpswitch.go	run	pass	done	
+ken/simpvar.go	run	pass	done	
+ken/slicearray.go	run	pass	done	
+ken/sliceslice.go	run	pass	done	
+ken/string.go	run	pass	done	
+ken/strvar.go	run	pass	done	
+known_bits.go	errorcheck	skip	skip	skip: buildtag
+label.go	errorcheck	pass	done	
+label1.go	errorcheck	pass	done	
+linkmain.go	Use	skip	skip	skip: buildtag
+linkmain_run.go	run	skip	skip	skip: missing_stdlib:os/exec
+linkname.go	errorcheckandrundir	skip	skip	skip: unsupported_action:errorcheckandrundir
+linkname3.go	errorcheck	pass	done	
+linknameasm.go	buildrundir	skip	skip	skip: buildtag
+linkobj.go	run	skip	skip	skip: buildtag
+linkx.go	skip	skip	skip	skip: upstream_skip
+linkx_run.go	run	skip	skip	skip: buildtag
+literal.go	run	pass	done	
+literal2.go	run	pass	done	
+live.go	errorcheckwithauto	skip	skip	skip: unsupported_action:errorcheckwithauto
+live1.go	compile	pass	done	
+live2.go	errorcheck	skip	skip	skip: gc_flag
+live_regabi.go	errorcheckwithauto	skip	skip	skip: buildtag
+live_uintptrkeepalive.go	errorcheck	skip	skip	skip: gc_flag
+loopbce.go	errorcheck	skip	skip	skip: buildtag
+mainsig.go	errorcheck	pass	done	
+makechan.go	errorcheck	pass	done	
+makemap.go	errorcheck	pass	done	
+makenew.go	errorcheck	pass	done	
+makeslice.go	run	pass	done	
+mallocfin.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: fail
+map.go	run	pass	done	
+map1.go	errorcheck	pass	done	
+mapclear.go	run	pass	done	
+maplinear.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+maymorestack.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: mayMoreStack not called
+mergemul.go	runoutput	skip	skip	skip: meta_output
+method.go	run	xfail	qemu_run	qemu_run: exit status 1:
+method1.go	errorcheck	pass	done	
+method2.go	errorcheck	pass	done	
+method3.go	run	pass	done	
+method4.go	rundir	pass	done	
+method5.go	run	pass	done	
+method6.go	errorcheck	pass	done	
+method7.go	run	pass	done	
+named.go	run	pass	done	
+named1.go	errorcheck	pass	done	
+newexpr.go	run	pass	done	
+newinline.go	errorcheckwithauto	skip	skip	skip: buildtag
+nil.go	run	pass	done	
+nilcheck.go	errorcheck	skip	skip	skip: gc_flag
+nilptr.go	run	xfail	qemu_build	qemu_build: Linking firmware image...ld.lld: error: <file>ache/go-build/sigo-build-2978424773567798677/linker.ld:104: unable to move location counter (<...
+nilptr2.go	run	pass	done	
+nilptr3.go	errorcheck	skip	skip	skip: gc_flag
+nilptr4.go	build	pass	done	
+nilptr5.go	errorcheck	skip	skip	skip: gc_flag
+nilptr5_aix.go	errorcheck	skip	skip	skip: buildtag
+nilptr5_wasm.go	errorcheck	skip	skip	skip: buildtag
+nilptr_aix.go	run	skip	skip	skip: buildtag
+noinit.go	run	pass	done	
+nosplit.go	run	skip	skip	skip: buildtag
+nowritebarrier.go	errorcheck	skip	skip	skip: gc_flag
+nul1.go	errorcheckoutput	skip	skip	skip: meta_output
+opt_branchlikely.go	errorcheck	skip	skip	skip: buildtag
+parentype.go	compile	pass	done	
+peano.go	run	pass	done	
+phiopt.go	errorcheck	skip	skip	skip: buildtag
+print.go	run	pass	done	
+printbig.go	run	skip	skip	skip: int_size
+prove.go	errorcheck	skip	skip	skip: buildtag
+prove_constant_folding.go	errorcheck	skip	skip	skip: buildtag
+prove_invert_loop_with_unused_iterators.go	errorcheck	skip	skip	skip: buildtag
+prove_popcount.go	errorcheck	skip	skip	skip: buildtag
+range.go	run	pass	done	
+range2.go	errorcheck	pass	done	
+range3.go	run	pass	done	
+range4.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: testfunc7
+rangegen.go	runoutput	skip	skip	skip: meta_output
+recover.go	run	skip	skip	skip: unsupported:runtime_introspection
+recover1.go	run	skip	skip	skip: unsupported:runtime_introspection
+recover2.go	run	pass	done	
+recover3.go	run	pass	done	
+recover4.go	run	skip	skip	skip: missing_stdlib:runtime/debug
+recover5.go	errorcheck	pass	done	
+reflectmethod1.go	run	pass	done	
+reflectmethod2.go	run	pass	done	
+reflectmethod3.go	run	pass	done	
+reflectmethod4.go	run	pass	done	
+reflectmethod5.go	run	pass	done	
+reflectmethod6.go	run	pass	done	
+reflectmethod7.go	run	pass	done	
+reflectmethod8.go	compile	pass	done	
+rename.go	run	skip	skip	skip: unsupported:runtime_introspection
+rename1.go	errorcheck	pass	done	
+reorder.go	run	pass	done	
+reorder2.go	run	pass	done	
+retjmp.go	buildrundir	skip	skip	skip: unsupported_action:buildrundir
+return.go	errorcheck	pass	done	
+rotate.go	skip	skip	skip	skip: upstream_skip
+rotate0.go	runoutput	skip	skip	skip: meta_output
+rotate1.go	runoutput	skip	skip	skip: meta_output
+rotate2.go	runoutput	skip	skip	skip: meta_output
+rotate3.go	runoutput	skip	skip	skip: meta_output
+rune.go	compile	pass	done	
+runtime.go	errorcheck	pass	done	
+shift1.go	errorcheck	skip	skip	skip: upstream_skip
+shift2.go	compile	pass	done	
+shift3.go	run	pass	done	
+sieve.go	build	pass	done	
+sigchld.go	run	skip	skip	skip: missing_stdlib:syscall
+simassign.go	run	pass	done	
+simd.go	errorcheck	skip	skip	skip: buildtag
+simd_inline.go	errorcheck	skip	skip	skip: buildtag
+sizeof.go	run	pass	done	
+slice3.go	runoutput	skip	skip	skip: meta_output
+slice3err.go	errorcheck	pass	done	
+slicecap.go	run	pass	done	
+sliceopt.go	errorcheck	skip	skip	skip: gc_flag
+solitaire.go	build	pass	done	
+stack.go	run	pass	done	
+stackobj.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: heap object never collected
+stackobj2.go	run	pass	done	
+stackobj3.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: bad liveness
+strcopy.go	run	pass	done	
+strength.go	runoutput	skip	skip	skip: meta_output
+string_lit.go	run	pass	done	
+stringrange.go	run	pass	done	
+struct0.go	run	pass	done	
+switch.go	run	pass	done	
+switch2.go	errorcheck	xfail	errorcheck	errorcheck: message mismatch
+switch3.go	errorcheck	pass	done	
+switch4.go	errorcheck	pass	done	
+switch5.go	errorcheck	pass	done	
+switch6.go	errorcheck	pass	done	
+switch7.go	errorcheck	pass	done	
+syntax/chan.go	errorcheck	pass	done	
+syntax/chan1.go	errorcheck	pass	done	
+syntax/composite.go	errorcheck	pass	done	
+syntax/ddd.go	errorcheck	pass	done	
+syntax/else.go	errorcheck	pass	done	
+syntax/if.go	errorcheck	pass	done	
+syntax/import.go	errorcheck	pass	done	
+syntax/initvar.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+syntax/semi1.go	errorcheck	pass	done	
+syntax/semi2.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
+syntax/semi3.go	errorcheck	pass	done	
+syntax/semi4.go	errorcheck	pass	done	
+syntax/semi5.go	errorcheck	pass	done	
+syntax/semi6.go	errorcheck	pass	done	
+syntax/semi7.go	errorcheck	pass	done	
+syntax/topexpr.go	errorcheck	xfail	errorcheck	errorcheck: missing error
+syntax/typesw.go	errorcheck	pass	done	
+syntax/vareq.go	errorcheck	pass	done	
+syntax/vareq1.go	errorcheck	pass	done	
+tailcall.go	errorcheck	skip	skip	skip: gc_flag
+tighten.go	errorcheck	skip	skip	skip: buildtag
+tinyfin.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: not all finalizers are called
+torture.go	compile	pass	done	
+turing.go	run	pass	done	
+typecheck.go	errorcheck	pass	done	
+typecheckloop.go	errorcheck	pass	done	
+typeparam/absdiff.go	run	pass	done	
+typeparam/absdiff2.go	run	pass	done	
+typeparam/absdiff3.go	run	pass	done	
+typeparam/absdiffimp.go	rundir	pass	done	
+typeparam/absdiffimp2.go	rundir	pass	done	
+typeparam/adder.go	run	pass	done	
+typeparam/aliasimp.go	rundir	pass	done	
+typeparam/append.go	run	pass	done	
+typeparam/boundmethod.go	run	pass	done	
+typeparam/builtins.go	compile	pass	done	
+typeparam/chans.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+typeparam/chansimp.go	rundir	xfail	qemu_run	qemu_run: exit status 1: panic: Ranger Send should have failed, but timed out
+typeparam/combine.go	run	pass	done	
+typeparam/cons.go	run	pass	done	
+typeparam/dedup.go	rundir	pass	done	
+typeparam/devirtualize1.go	run	pass	done	
+typeparam/devirtualize2.go	run	pass	done	
+typeparam/dictionaryCapture-noinline.go	run	pass	done	
+typeparam/dictionaryCapture.go	run	pass	done	
+typeparam/dottype.go	run	pass	done	
+typeparam/double.go	run	pass	done	
+typeparam/eface.go	run	pass	done	
+typeparam/equal.go	run	pass	done	
+typeparam/fact.go	run	pass	done	
+typeparam/factimp.go	rundir	pass	done	
+typeparam/gencrawler.go	rundir	pass	done	
+typeparam/genembed.go	run	pass	done	
+typeparam/genembed2.go	run	pass	done	
+typeparam/geninline.go	rundir	pass	done	
+typeparam/graph.go	run	pass	done	
+typeparam/ifaceconv.go	run	pass	done	
+typeparam/importtest.go	compile	pass	done	
+typeparam/index.go	run	pass	done	
+typeparam/index2.go	run	pass	done	
+typeparam/interfacearg.go	run	pass	done	
+typeparam/issue23536.go	run	pass	done	
+typeparam/issue376214.go	run	pass	done	
+typeparam/issue39755.go	compile	pass	done	
+typeparam/issue42758.go	run	pass	done	
+typeparam/issue44688.go	run	pass	done	
+typeparam/issue45547.go	compile	pass	done	
+typeparam/issue45722.go	run	pass	done	
+typeparam/issue45738.go	compile	pass	done	
+typeparam/issue45817.go	run	pass	done	
+typeparam/issue46461.go	compile	pass	done	
+typeparam/issue46461b.go	compiledir	pass	done	
+typeparam/issue46472.go	run	pass	done	
+typeparam/issue46591.go	run	pass	done	
+typeparam/issue47258.go	run	pass	done	
+typeparam/issue47272.go	run	pass	done	
+typeparam/issue47514.go	run	pass	done	
+typeparam/issue47514b.go	run	pass	done	
+typeparam/issue47514c.go	rundir	pass	done	
+typeparam/issue47631.go	compile	pass	done	
+typeparam/issue47676.go	run	pass	done	
+typeparam/issue47684.go	run	pass	done	
+typeparam/issue47684b.go	run	pass	done	
+typeparam/issue47684c.go	run	pass	done	
+typeparam/issue47708.go	run	pass	done	
+typeparam/issue47710.go	compile	pass	done	
+typeparam/issue47713.go	run	pass	done	
+typeparam/issue47716.go	run	pass	done	
+typeparam/issue47723.go	run	pass	done	
+typeparam/issue47740.go	run	pass	done	
+typeparam/issue47740b.go	run	pass	done	
+typeparam/issue47775.go	rundir	pass	done	
+typeparam/issue47775b.go	run	pass	done	
+typeparam/issue47797.go	compile	pass	done	
+typeparam/issue47877.go	run	pass	done	
+typeparam/issue47878.go	compile	pass	done	
+typeparam/issue47892.go	rundir	pass	done	
+typeparam/issue47892b.go	compiledir	pass	done	
+typeparam/issue47896.go	compile	skip	skip	skip: missing_stdlib:database/sql
+typeparam/issue47901.go	run	pass	done	
+typeparam/issue47924.go	compile	pass	done	
+typeparam/issue47925.go	run	pass	done	
+typeparam/issue47925b.go	run	pass	done	
+typeparam/issue47925c.go	run	pass	done	
+typeparam/issue47925d.go	run	pass	done	
+typeparam/issue47929.go	compile	pass	done	
+typeparam/issue47948.go	compile	pass	done	
+typeparam/issue47966.go	compile	pass	done	
+typeparam/issue48013.go	run	pass	done	
+typeparam/issue48016.go	run	pass	done	
+typeparam/issue48030.go	run	pass	done	
+typeparam/issue48042.go	run	pass	done	
+typeparam/issue48047.go	run	pass	done	
+typeparam/issue48049.go	run	pass	done	
+typeparam/issue48056.go	compile	pass	done	
+typeparam/issue48094.go	rundir	pass	done	
+typeparam/issue48094b.go	compiledir	pass	done	
+typeparam/issue48137.go	run	pass	done	
+typeparam/issue48185a.go	rundir	pass	done	
+typeparam/issue48185b.go	rundir	pass	done	
+typeparam/issue48191.go	compile	pass	done	
+typeparam/issue48198.go	compile	pass	done	
+typeparam/issue48225.go	run	pass	done	
+typeparam/issue48253.go	run	pass	done	
+typeparam/issue48276a.go	run	pass	done	
+typeparam/issue48276b.go	run	pass	done	
+typeparam/issue48280.go	rundir	pass	done	
+typeparam/issue48306.go	rundir	pass	done	
+typeparam/issue48317.go	run	pass	done	
+typeparam/issue48318.go	run	skip	skip	skip: missing_stdlib:encoding/xml
+typeparam/issue48337a.go	rundir	pass	done	
+typeparam/issue48337b.go	rundir	pass	done	
+typeparam/issue48344.go	run	pass	done	
+typeparam/issue48424.go	run	pass	done	
+typeparam/issue48453.go	run	pass	done	
+typeparam/issue48454.go	rundir	pass	done	
+typeparam/issue48462.go	rundir	pass	done	
+typeparam/issue48537.go	compile	pass	done	
+typeparam/issue48538.go	compile	pass	done	
+typeparam/issue48598.go	run	pass	done	
+typeparam/issue48602.go	run	pass	done	
+typeparam/issue48604.go	build	pass	done	
+typeparam/issue48609.go	compile	pass	done	
+typeparam/issue48617.go	run	pass	done	
+typeparam/issue48645a.go	run	xfail	qemu_run	qemu_run: output mismatch
+typeparam/issue48645b.go	run	pass	done	
+typeparam/issue48711.go	errorcheck	pass	done	
+typeparam/issue48716.go	rundir	pass	done	
+typeparam/issue48838.go	run	pass	done	
+typeparam/issue48962.go	errorcheckdir	pass	done	
+typeparam/issue49027.go	rundir	pass	done	
+typeparam/issue49049.go	run	pass	done	
+typeparam/issue49241.go	rundir	pass	done	
+typeparam/issue49246.go	compiledir	pass	done	
+typeparam/issue49295.go	run	pass	done	
+typeparam/issue49309.go	run	pass	done	
+typeparam/issue49421.go	run	pass	done	
+typeparam/issue49432.go	compile	pass	done	
+typeparam/issue49497.go	rundir	pass	done	
+typeparam/issue49516.go	compile	pass	done	
+typeparam/issue49524.go	rundir	pass	done	
+typeparam/issue49536.go	compiledir	pass	done	
+typeparam/issue49538.go	compile	pass	done	
+typeparam/issue49547.go	run	pass	done	
+typeparam/issue49611.go	compile	pass	done	
+typeparam/issue49659.go	compiledir	pass	done	
+typeparam/issue49659b.go	run	pass	done	
+typeparam/issue49667.go	rundir	pass	done	
+typeparam/issue49875.go	compile	pass	done	
+typeparam/issue49893.go	compiledir	pass	done	
+typeparam/issue50002.go	run	pass	done	
+typeparam/issue50109.go	run	pass	done	
+typeparam/issue50109b.go	run	pass	done	
+typeparam/issue50121.go	rundir	pass	done	
+typeparam/issue50121b.go	rundir	pass	done	
+typeparam/issue50147.go	compile	pass	done	
+typeparam/issue50177.go	compile	pass	done	
+typeparam/issue50193.go	run	xfail	qemu_run	qemu_run: output mismatch
+typeparam/issue50259.go	compile	pass	done	
+typeparam/issue50264.go	run	pass	done	
+typeparam/issue50317.go	errorcheck	pass	done	
+typeparam/issue50417.go	run	pass	done	
+typeparam/issue50417b.go	run	pass	done	
+typeparam/issue50419.go	run	pass	done	
+typeparam/issue50437.go	compiledir	pass	done	
+typeparam/issue50481b.go	rundir	pass	done	
+typeparam/issue50481c.go	rundir	pass	done	
+typeparam/issue50485.go	compiledir	pass	done	
+typeparam/issue50486.go	compiledir	pass	done	
+typeparam/issue50552.go	compiledir	pass	done	
+typeparam/issue50561.go	compiledir	pass	done	
+typeparam/issue50598.go	rundir	pass	done	
+typeparam/issue50642.go	run	pass	done	
+typeparam/issue50690a.go	run	pass	done	
+typeparam/issue50690b.go	run	pass	done	
+typeparam/issue50690c.go	run	pass	done	
+typeparam/issue50833.go	run	pass	done	
+typeparam/issue50841.go	compiledir	pass	done	
+typeparam/issue50993.go	compile	pass	done	
+typeparam/issue51219.go	rundir	pass	done	
+typeparam/issue51219b.go	compiledir	pass	done	
+typeparam/issue51232.go	errorcheck	pass	done	
+typeparam/issue51233.go	errorcheck	pass	done	
+typeparam/issue51236.go	run	pass	done	
+typeparam/issue51245.go	build	pass	done	
+typeparam/issue51250a.go	rundir	pass	done	
+typeparam/issue51303.go	run	pass	done	
+typeparam/issue51355.go	compile	pass	done	
+typeparam/issue51367.go	rundir	pass	done	
+typeparam/issue51423.go	compiledir	pass	done	
+typeparam/issue51521.go	run	pass	done	
+typeparam/issue51522a.go	run	pass	done	
+typeparam/issue51522b.go	run	pass	done	
+typeparam/issue51700.go	run	pass	done	
+typeparam/issue51765.go	compile	pass	done	
+typeparam/issue51832.go	compile	pass	done	
+typeparam/issue51836.go	compiledir	pass	done	
+typeparam/issue51840.go	compile	pass	done	
+typeparam/issue51909.go	compile	pass	done	
+typeparam/issue51925.go	compile	pass	done	
+typeparam/issue52026.go	run	pass	done	
+typeparam/issue52117.go	compiledir	pass	done	
+typeparam/issue52124.go	compile	pass	done	
+typeparam/issue52228.go	run	pass	done	
+typeparam/issue52241.go	compile	pass	done	
+typeparam/issue53087.go	run	pass	done	
+typeparam/issue53254.go	compile	pass	done	
+typeparam/issue53390.go	compile	pass	done	
+typeparam/issue53406.go	compile	pass	done	
+typeparam/issue53419.go	run	pass	done	
+typeparam/issue53477.go	run	pass	done	
+typeparam/issue53762.go	compile	pass	done	
+typeparam/issue54135.go	run	pass	done	
+typeparam/issue54225.go	run	pass	done	
+typeparam/issue54302.go	rundir	pass	done	
+typeparam/issue54456.go	run	pass	done	
+typeparam/issue54497.go	errorcheck	skip	skip	skip: gc_flag
+typeparam/issue54535.go	run	pass	done	
+typeparam/issue54537.go	run	pass	done	
+typeparam/issue54765.go	errorcheck	skip	skip	skip: buildtag
+typeparam/issue55101.go	compile	pass	done	
+typeparam/issue58513.go	run	skip	skip	skip: unsupported:runtime_introspection
+typeparam/list.go	run	pass	done	
+typeparam/list2.go	run	pass	done	
+typeparam/listimp.go	rundir	pass	done	
+typeparam/listimp2.go	rundir	pass	done	
+typeparam/lockable.go	run	pass	done	
+typeparam/map.go	run	pass	done	
+typeparam/mapimp.go	rundir	pass	done	
+typeparam/maps.go	run	pass	done	
+typeparam/mapsimp.go	rundir	pass	done	
+typeparam/metrics.go	run	pass	done	
+typeparam/min.go	run	pass	done	
+typeparam/mincheck.go	errorcheckdir	pass	done	
+typeparam/minimp.go	rundir	pass	done	
+typeparam/mutualimp.go	compiledir	pass	done	
+typeparam/nested.go	run	xfail	qemu_run	qemu_run: output mismatch
+typeparam/ordered.go	run	pass	done	
+typeparam/orderedmap.go	run	pass	done	
+typeparam/orderedmapsimp.go	rundir	pass	done	
+typeparam/pair.go	run	pass	done	
+typeparam/pairimp.go	rundir	pass	done	
+typeparam/pragma.go	errorcheck	skip	skip	skip: gc_flag
+typeparam/recoverimp.go	rundir	pass	done	
+typeparam/select.go	rundir	pass	done	
+typeparam/sets.go	run	pass	done	
+typeparam/setsimp.go	rundir	pass	done	
+typeparam/settable.go	run	pass	done	
+typeparam/shape1.go	run	pass	done	
+typeparam/shape_assert.go	run	pass	done	
+typeparam/sliceimp.go	rundir	pass	done	
+typeparam/slices.go	run	pass	done	
+typeparam/smallest.go	run	pass	done	
+typeparam/smoketest.go	compile	pass	done	
+typeparam/stringable.go	run	pass	done	
+typeparam/stringer.go	run	pass	done	
+typeparam/stringerimp.go	rundir	pass	done	
+typeparam/struct.go	run	pass	done	
+typeparam/structinit.go	rundir	pass	done	
+typeparam/subdict.go	run	pass	done	
+typeparam/sum.go	run	pass	done	
+typeparam/tparam1.go	errorcheck	pass	done	
+typeparam/typelist.go	compile	pass	done	
+typeparam/typeswitch1.go	run	pass	done	
+typeparam/typeswitch2.go	run	pass	done	
+typeparam/typeswitch3.go	run	pass	done	
+typeparam/typeswitch4.go	run	pass	done	
+typeparam/typeswitch5.go	run	pass	done	
+typeparam/typeswitch6.go	run	pass	done	
+typeparam/typeswitch7.go	run	pass	done	
+typeparam/valimp.go	rundir	pass	done	
+typeparam/value.go	run	pass	done	
+typeswitch.go	run	pass	done	
+typeswitch1.go	run	pass	done	
+typeswitch2.go	errorcheck	pass	done	
+typeswitch2b.go	errorcheck	pass	done	
+typeswitch3.go	errorcheck	pass	done	
+uintptrescapes.go	rundir	xfail	qemu_run	qemu_run: timeout after 3m0s
+uintptrescapes2.go	errorcheck	skip	skip	skip: gc_flag
+uintptrescapes3.go	run	pass	done	
+uintptrkeepalive.go	errorcheck	skip	skip	skip: gc_flag
+undef.go	errorcheck	pass	done	
+unsafe_slice_data.go	run	pass	done	
+unsafe_string.go	run	pass	done	
+unsafe_string_data.go	run	pass	done	
+unsafebuiltins.go	run	pass	done	
+used.go	errorcheck	pass	done	
+utf.go	run	pass	done	
+varerr.go	errorcheck	pass	done	
+varinit.go	run	pass	done	
+wasmexport.go	errorcheck	skip	skip	skip: buildtag
+wasmexport2.go	errorcheck	skip	skip	skip: buildtag
+wasmmemsize.go	runindir	skip	skip	skip: buildtag
+weak.go	errorcheck	pass	done	
+winbatch.go	run	skip	skip	skip: missing_stdlib:path/filepath
+writebarrier.go	errorcheck	skip	skip	skip: gc_flag
+zerodivide.go	run	pass	done	
+zerosize.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: FAIL

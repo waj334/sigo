@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 )
 
 // ESP-IDF partition table: 32-byte entries at flash offset 0x8000.
@@ -76,6 +77,38 @@ func ESPBootApp(parts []ESPPartition) (ESPPartition, bool) {
 		}
 	}
 	return ESPPartition{}, false
+}
+
+// ESPAppTarget returns the partition an app-only flash writes in an
+// existing partition table. With OTA slots and otadata it is ota_0, and
+// the caller rewrites otadata with ESPOTADataSelectingOTA0 so the
+// bootloader boots it: a factory app, which some boards (the Arduino Nano
+// ESP32) keep as recovery firmware, stays intact. Otherwise it is
+// ESPBootApp's choice, and the caller erases any otadata.
+func ESPAppTarget(parts []ESPPartition) (app ESPPartition, selectOTA bool, ok bool) {
+	if _, hasOTA := ESPOTAData(parts); hasOTA {
+		for _, p := range parts {
+			if p.Type == ESPPartTypeApp && p.Subtype == ESPPartSubtypeOTA0 {
+				return p, true, true
+			}
+		}
+	}
+	app, ok = ESPBootApp(parts)
+	return app, false, ok
+}
+
+// ESPOTADataSelectingOTA0 returns the contents of an otadata partition of
+// size bytes that selects ota_0: sequence number 1 in the first sector,
+// the second erased. The entry's CRC covers the sequence number only, as
+// the bootloader computes it (esp_rom_crc32_le seeded with 0xFFFFFFFF).
+func ESPOTADataSelectingOTA0(size uint32) []byte {
+	img := bytes.Repeat([]byte{0xFF}, int(size))
+	const seq = 1
+	binary.LittleEndian.PutUint32(img[0:], seq)
+	var seqBytes [4]byte
+	binary.LittleEndian.PutUint32(seqBytes[:], seq)
+	binary.LittleEndian.PutUint32(img[28:], crc32.Update(0xFFFFFFFF, crc32.IEEETable, seqBytes[:]))
+	return img
 }
 
 // ESPOTAData returns the otadata partition, if any.

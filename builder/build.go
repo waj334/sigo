@@ -1373,6 +1373,8 @@ func goarch(arch string) string {
 		return "riscv"
 	case "riscv64":
 		return "riscv64"
+	case "xtensa":
+		return "xtensa"
 	default:
 		return strings.ToLower(arch)
 	}

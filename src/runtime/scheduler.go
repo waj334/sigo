@@ -313,6 +313,25 @@ func schedule() bool {
 	return true
 }
 
+// allocGoroutineStack allocates a goroutine stack from the heap. When the heap
+// has no block that large and collect is set, it runs a full collection and
+// retries before releasing gcMu. Collecting and retrying under the one lock
+// matters with several allocators: gcMu hands off to its waiters in order, so
+// releasing it between the collection and the retry lets them take the freed
+// memory first, and under steady allocation the retry never succeeds.
+func allocGoroutineStack(size uintptr, collect bool) unsafe.Pointer {
+	gcMu.lock()
+	stack := malloc(size)
+	if stack == nil && collect {
+		state := gcStopWorld()
+		gc.fullGCLocked()
+		gcStartWorld(state)
+		stack = malloc(size)
+	}
+	gcMu.unlock()
+	return stack
+}
+
 func addGoroutine(f _func) {
 	if f.f == nil {
 		return
@@ -329,17 +348,14 @@ func addGoroutine(f _func) {
 		}
 	}
 
-	gcMu.lock()
-	stack := malloc(stackSize)
-	gcMu.unlock()
-	if stack == nil && !InInterrupt() && getg() != nil {
+	canWait := !InInterrupt() && getg() != nil
+	stack := allocGoroutineStack(stackSize, canWait)
+	if stack == nil && canWait {
 		for tries := 0; stack == nil && tries < 2_000_000 &&
 			headGoroutine != nil && headGoroutine.next != headGoroutine; tries++ {
 			reapRetiredGoroutines()
 			gosched()
-			gcMu.lock()
-			stack = malloc(stackSize)
-			gcMu.unlock()
+			stack = allocGoroutineStack(stackSize, true)
 		}
 	}
 	if stack == nil {

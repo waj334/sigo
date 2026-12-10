@@ -8,10 +8,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"pkg.si-go.dev/sigo/internal/goroot"
+	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
 
 // qemuTarget is a QEMU machine that executes `// run` tests headlessly.
@@ -23,6 +26,24 @@ type qemuTarget struct {
 	qemuFlags   []string // extra qemu flags
 	platformPkg string   // chip platform package the test imports
 	platformDir string   // its directory below the chip module
+
+	// bundledToolchain marks targets only SiGo's own clang and ld.lld can
+	// build (Xtensa: stock LLVM has neither the esp32s3 CPU nor Xtensa
+	// linking). Their builds ignore CC, LD and OBJCOPY overrides and use the
+	// bundled tools next to sigoc.
+	bundledToolchain bool
+
+	// Overrides of qemuStackSize and qemuMainStackSize (0 keeps them), and a
+	// factor for the run timeout (0 or 1 keeps it). Xtensa's windowed ABI
+	// gives every frame at least 48 bytes, and its emulation is slower.
+	stackSize     int
+	mainStackSize int
+	timeoutScale  int
+
+	// espFlash, when set, names the Espressif chip whose machine boots from
+	// flash: the test ELF becomes a whole flash image (ROM, second-stage
+	// bootloader, partition table, app) instead of a -kernel image.
+	espFlash string
 }
 
 // qemuTargets are the targets SIGO_LANGTEST_TARGET selects; mps2an500 is the
@@ -44,11 +65,41 @@ var qemuTargets = map[string]qemuTarget{
 		platformPkg: "pkg.si-go.dev/chip/riscv/platform/qemu/rv32virt",
 		platformDir: "riscv/platform/qemu/rv32virt",
 	},
+	"esp32s3sim": {
+		machine:          "sim",
+		system:           "xtensa",
+		cpu:              "esp32s3sim",
+		qemuFlags:        []string{"-cpu", "esp32s3", "-smp", "2"},
+		platformPkg:      "pkg.si-go.dev/chip/xtensa/platform/qemu/esp32s3sim",
+		platformDir:      "xtensa/platform/qemu/esp32s3sim",
+		bundledToolchain: true,
+		stackSize:        65536,
+		mainStackSize:    18 << 20,
+		timeoutScale:     4,
+	},
+	// The whole-chip ESP32-S3 machine: both cores, the interrupt matrix and
+	// its cross-core interrupts, and the ROM and bootloader boot path. The
+	// ESP32S3QEMU variant keeps the heap, and so the goroutine stacks, in
+	// 16 MB of PSRAM.
+	"esp32s3": {
+		machine:          "esp32s3",
+		system:           "xtensa",
+		cpu:              "esp32s3qemu",
+		buildFlags:       []string{"--tags", "semihosting"},
+		qemuFlags:        []string{"-m", "16M"},
+		platformPkg:      "pkg.si-go.dev/chip/xtensa/platform/espressif/esp32s3",
+		platformDir:      "xtensa/platform/espressif/esp32s3",
+		bundledToolchain: true,
+		stackSize:        32768,
+		mainStackSize:    4 << 20,
+		timeoutScale:     4,
+		espFlash:         "esp32s3",
+	},
 }
 
 const (
-	qemuStackSize     = "16384" // per-goroutine stack size (fits 1000s of concurrent goroutines in 16MB PSRAM)
-	qemuMainStackSize = 262144  // main goroutine stack size (handles deep recursion tests like grow(10000))
+	qemuStackSize     = 16384  // per-goroutine stack size (fits 1000s of concurrent goroutines in 16MB PSRAM)
+	qemuMainStackSize = 262144 // main goroutine stack size (handles deep recursion tests like grow(10000))
 
 	qemuBuildLimit = 3 * time.Minute
 
@@ -61,8 +112,9 @@ const (
 
 // QEMURunner builds runnable language tests with sigoc for a QEMU platform
 // (by default mps2-an500, a Cortex-M7, under qemu-system-arm; set
-// SIGO_LANGTEST_TARGET=rv32virt for RISC-V) and executes them with
-// semihosting, checking the exit status and output.
+// SIGO_LANGTEST_TARGET=rv32virt for RISC-V or esp32s3sim for the ESP32-S3's
+// Xtensa core under Espressif's QEMU) and executes them with semihosting,
+// checking the exit status and output.
 //
 // Tool locations can be overridden with SIGOC, QEMU_SYSTEM_<ARCH> and
 // SIGO_CHIP_DIR (the pkg.si-go.dev/chip checkout; defaults to ../chip next to
@@ -127,6 +179,10 @@ func NewQEMURunner(timeout time.Duration) (*QEMURunner, error) {
 		return nil, err
 	}
 
+	// The bundled tools sit next to the installed sigoc, not the staged copy
+	// below.
+	toolDir := filepath.Dir(sigoc)
+
 	// Hardlink sigoc into build/ so rebuilding bin/sigoc mid-run cannot fail
 	// in-flight test builds with ENOENT or ETXTBSY.
 	var stagedSigoc string
@@ -140,10 +196,22 @@ func NewQEMURunner(timeout time.Duration) (*QEMURunner, error) {
 	}
 
 	env := os.Environ()
+	if target.bundledToolchain {
+		env = slices.DeleteFunc(env, func(kv string) bool {
+			return strings.HasPrefix(kv, "CC=") || strings.HasPrefix(kv, "LD=") || strings.HasPrefix(kv, "OBJCOPY=")
+		})
+		for _, tool := range []struct{ env, name string }{{"CC", "clang"}, {"LD", "ld.lld"}, {"OBJCOPY", "llvm-objcopy"}} {
+			path := filepath.Join(toolDir, tool.name)
+			if _, err := os.Stat(path); err != nil {
+				return nil, fmt.Errorf("%s needs SiGo's bundled %s next to sigoc (run `make install-toolchain`)", targetName, tool.name)
+			}
+			env = append(env, tool.env+"="+path)
+		}
+	}
 	if os.Getenv("SIGOROOT") == "" {
 		env = append(env, "SIGOROOT="+sigoRoot)
 	}
-	if os.Getenv("LD") == "" {
+	if os.Getenv("LD") == "" && !target.bundledToolchain {
 		if _, err := exec.LookPath("ld.lld"); err == nil {
 			env = append(env, "LD=ld.lld")
 		}
@@ -156,7 +224,7 @@ func NewQEMURunner(timeout time.Duration) (*QEMURunner, error) {
 		qemu:        qemu,
 		chipDir:     chipDir,
 		workDir:     workDir,
-		timeout:     timeout,
+		timeout:     timeout * time.Duration(max(target.timeoutScale, 1)),
 		env:         env,
 	}, nil
 }
@@ -202,7 +270,7 @@ func (q *QEMURunner) Run(tc TestCase, compiled Result) Result {
 	buildCtx, cancel := context.WithTimeout(context.Background(), qemuBuildLimit)
 	defer cancel()
 	buildArgs := append([]string{"build", "--cpu", q.target.cpu}, q.target.buildFlags...)
-	buildArgs = append(buildArgs, "-O0", "--stack-size="+qemuStackSize, "-j", "2", "-o", elf, ".")
+	buildArgs = append(buildArgs, "-O0", "--stack-size="+strconv.Itoa(q.stackSize()), "-j", "2", "-o", elf, ".")
 	build := exec.CommandContext(buildCtx, q.sigoc, buildArgs...)
 	build.Dir = dir
 	build.Env = q.env
@@ -222,12 +290,25 @@ func (q *QEMURunner) Run(tc TestCase, compiled Result) Result {
 	defer cancelRun()
 	runArgs := append([]string{"-machine", q.target.machine, "-nographic", "-monitor", "none", "-serial", "none",
 		"-semihosting-config", "enable=on,target=native"}, q.target.qemuFlags...)
-	run := exec.CommandContext(runCtx, q.qemu, append(runArgs, "-kernel", elf)...)
+	if q.target.espFlash != "" {
+		flash := filepath.Join(dir, "flash.bin")
+		if err := writeESPFlash(elf, q.target.espFlash, flash); err != nil {
+			return fail(StepQEMUBuild, err.Error())
+		}
+		runArgs = append(runArgs, "-drive", "file="+flash+",if=mtd,format=raw")
+	} else {
+		runArgs = append(runArgs, "-kernel", elf)
+	}
+	run := exec.CommandContext(runCtx, q.qemu, runArgs...)
 	var output bytes.Buffer
 	run.Stdout = &output
 	run.Stderr = &output
 	err = run.Run()
 	got := strings.ReplaceAll(output.String(), "\r\n", "\n")
+	if q.target.espFlash != "" {
+		// Espressif's QEMU announces the flash chip it attaches.
+		got = strings.TrimPrefix(got, "Adding SPI flash device\n")
+	}
 	if runCtx.Err() != nil {
 		return fail(StepQEMURun, fmt.Sprintf("timeout after %s\n--- output ---\n%s", q.timeout, tail(got)))
 	}
@@ -355,7 +436,7 @@ func (q *QEMURunner) writeModule(tc TestCase, dir string) error {
 		}
 	}
 
-	platform := fmt.Sprintf("package main\n\nimport (\n\t__sigo_rt \"runtime\"\n\t_ %q\n)\n\nfunc init() {\n\t__sigo_rt.MainStackSize = %d\n}\n", q.target.platformPkg, qemuMainStackSize)
+	platform := fmt.Sprintf("package main\n\nimport (\n\t__sigo_rt \"runtime\"\n\t_ %q\n)\n\nfunc init() {\n\t__sigo_rt.MainStackSize = %d\n}\n", q.target.platformPkg, q.mainStackSize())
 	return os.WriteFile(filepath.Join(dir, "zz_sigo_qemu_platform.go"), []byte(platform), 0o644)
 }
 
@@ -395,10 +476,43 @@ func lastLine(s string) string {
 	return s
 }
 
+// espFlashSize is the flash chip size of an espFlash machine's image.
+const espFlashSize = 4 << 20
+
+// writeESPFlash converts elf into a whole flash image for chip.
+func writeESPFlash(elf, chip, out string) error {
+	var opts elfimg.ESPImageOptions
+	switch chip {
+	case "esp32s3":
+		opts = elfimg.ESP32S3ImageOptions
+	default:
+		return fmt.Errorf("no flash image settings for %q", chip)
+	}
+	img, err := elfimg.ESPFlashImage(elf, chip, opts, espFlashSize)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(out, img, 0o644)
+}
+
 func tail(s string) string {
 	const max = 4096
 	if len(s) > max {
 		return "..." + s[len(s)-max:]
 	}
 	return s
+}
+
+func (q *QEMURunner) stackSize() int {
+	if q.target.stackSize != 0 {
+		return q.target.stackSize
+	}
+	return qemuStackSize
+}
+
+func (q *QEMURunner) mainStackSize() int {
+	if q.target.mainStackSize != 0 {
+		return q.target.mainStackSize
+	}
+	return qemuMainStackSize
 }

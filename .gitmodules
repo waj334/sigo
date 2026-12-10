@@ -1,7 +1,7 @@
 [submodule "thirdparty/llvm-project"]
 	path = thirdparty/llvm-project
-	url = https://github.com/llvm/llvm-project.git
-	branch = release/23.x
+	url = https://github.com/waj334/llvm-project.git
+	branch = sigo/esp_23.x
 [submodule "thirdparty/picolibc"]
 	path = thirdparty/picolibc
 	url = https://github.com/picolibc/picolibc.git

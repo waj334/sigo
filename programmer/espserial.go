@@ -75,6 +75,10 @@ type espTargetSpec struct {
 	spiMISODLenOff   uint32
 	spiW0Off         uint32
 	encryptBeginFlag bool
+	// forceDownloadReg holds the RTC flag (bit 0) that makes the ROM stay
+	// in the loader across resets; firmware such as Arduino's sets it to
+	// reach the loader. Zero for chips without one.
+	forceDownloadReg uint32
 }
 
 var espTargetSpecs = map[string]espTargetSpec{
@@ -82,6 +86,21 @@ var espTargetSpecs = map[string]espTargetSpec{
 		name:             "ESP32-C3",
 		magicValues:      []uint32{0x6921506F, 0x1B31506F, 0x4881606F, 0x4361606F},
 		efuseBase:        0x60008800,
+		spiConfigEfuse:   true,
+		spiBase:          0x60002000,
+		spiUsrOff:        0x18,
+		spiUsr1Off:       0x1C,
+		spiUsr2Off:       0x20,
+		spiMOSIDLenOff:   0x24,
+		spiMISODLenOff:   0x28,
+		spiW0Off:         0x58,
+		encryptBeginFlag: true,
+	},
+	"esp32s3": {
+		name:             "ESP32-S3",
+		magicValues:      []uint32{0x00000009},
+		forceDownloadReg: 0x6000812C, // RTC_CNTL_OPTION1_REG
+		efuseBase:        0x60007000,
 		spiConfigEfuse:   true,
 		spiBase:          0x60002000,
 		spiUsrOff:        0x18,
@@ -214,11 +233,11 @@ func (d *espserialDriver) Plan(req *Request) (*Plan, error) {
 			},
 			{
 				Binary: "espserial",
-				Args:   []string{"--chip", chip, "--port", port, "erase-region", "<otadata offset>", "<otadata size>"},
+				Args:   []string{"--chip", chip, "--port", port, "write-deflated", "<app partition offset>", appPath},
 			},
 			{
 				Binary: "espserial",
-				Args:   []string{"--chip", chip, "--port", port, "write-deflated", "<app partition offset>", appPath},
+				Args:   []string{"--chip", chip, "--port", port, "write-deflated", "<otadata offset>", "<otadata selecting ota_0>"},
 			},
 		},
 	}, nil
@@ -234,6 +253,18 @@ func (d *espserialDriver) Execute(ctx context.Context, req *Request, plan *Plan)
 	portPath, err := espSerialPort(req)
 	if err != nil {
 		return err
+	}
+
+	if isAppUSBCDCPort(portPath) {
+		// The port belongs to the running firmware's own USB stack (an
+		// Arduino sketch on the S3's USB-OTG), which has no DTR/RTS
+		// reset circuit: ask it to reboot into the ROM loader.
+		if req.Stdout != nil {
+			fmt.Fprintf(req.Stdout, "Triggering 1200-bps ROM loader reset on %s...\n", portPath)
+		}
+		if p, ok := touchIntoESPROMLoader(ctx, portPath); ok {
+			portPath = p
+		}
 	}
 
 	usbJTAG := isEspressifUSBPort(portPath)
@@ -323,20 +354,24 @@ func (d *espserialDriver) Execute(ctx context.Context, req *Request, plan *Plan)
 		if pErr != nil {
 			return fmt.Errorf("espserial: %w (pass --write-bootloader to initialize a blank chip)", pErr)
 		}
-		appPart, ok := elfimg.ESPBootApp(parts)
+		appPart, selectOTA, ok := elfimg.ESPAppTarget(parts)
 		if !ok {
 			return errors.New("espserial: partition table has no factory or ota_0 app partition")
 		}
 		if uint32(len(appImg)) > appPart.Size {
 			return fmt.Errorf("espserial: app (%d bytes) exceeds partition %q (%d bytes)", len(appImg), appPart.Label, appPart.Size)
 		}
-		if ota, hasOTA := elfimg.ESPOTAData(parts); hasOTA {
-			if err := session.eraseRegion(ctx, ota.Offset, ota.Size); err != nil {
-				return fmt.Errorf("espserial: erasing otadata at %#x: %w", ota.Offset, err)
-			}
-		}
 		regions = []flashRegion{
 			{label: appPart.Label, offset: appPart.Offset, data: appImg},
+		}
+		if ota, hasOTA := elfimg.ESPOTAData(parts); hasOTA {
+			if selectOTA {
+				// Point otadata at ota_0 after the app is written, so an
+				// interrupted flash leaves the previous selection.
+				regions = append(regions, flashRegion{label: "otadata", offset: ota.Offset, data: elfimg.ESPOTADataSelectingOTA0(ota.Size)})
+			} else if err := session.eraseRegion(ctx, ota.Offset, ota.Size); err != nil {
+				return fmt.Errorf("espserial: erasing otadata at %#x: %w", ota.Offset, err)
+			}
 		}
 	}
 
@@ -355,6 +390,13 @@ func (d *espserialDriver) Execute(ctx context.Context, req *Request, plan *Plan)
 	}
 
 	if req.Reset {
+		if spec.forceDownloadReg != 0 {
+			// Clear FORCE_DOWNLOAD_BOOT, or the reset lands in the
+			// loader again.
+			if err := session.writeReg(ctx, spec.forceDownloadReg, 0, 1, 0); err != nil {
+				return fmt.Errorf("espserial: clearing the forced download flag: %w", err)
+			}
+		}
 		if err := session.hardReset(); err != nil {
 			return fmt.Errorf("espserial: resetting target: %w", err)
 		}
@@ -408,7 +450,50 @@ func isEspressifUSBPort(portPath string) bool {
 	return usbVendorID(portPath) == "303a"
 }
 
+// isAppUSBCDCPort reports whether portPath is a USB CDC port of firmware
+// running on the chip, rather than a UART bridge or the ROM-reachable USB
+// Serial/JTAG: Arduino's ESP32 boards (vendor 2341) and Espressif's
+// USB-OTG CDC (303a, any product but 1001).
+func isAppUSBCDCPort(portPath string) bool {
+	switch usbVendorID(portPath) {
+	case "2341":
+		return true
+	case "303a":
+		return usbProductID(portPath) != "1001"
+	}
+	return false
+}
+
+// touchIntoESPROMLoader asks the firmware behind portPath to reboot into the
+// ROM loader with the Arduino 1200-bps touch (DTR dropped at 1200 baud),
+// then waits for the chip's USB Serial/JTAG port to appear and returns it.
+func touchIntoESPROMLoader(ctx context.Context, portPath string) (string, bool) {
+	_ = touchSerial1200bps(portPath)
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		time.Sleep(250 * time.Millisecond)
+		matches, _ := filepath.Glob("/dev/ttyACM*")
+		for _, m := range matches {
+			if usbVendorID(m) == "303a" && usbProductID(m) == "1001" {
+				// Give udev a moment to apply permissions.
+				time.Sleep(300 * time.Millisecond)
+				return m, true
+			}
+		}
+	}
+	return "", false
+}
+
 func usbVendorID(portPath string) string {
+	return usbAttr(portPath, "idVendor")
+}
+
+func usbProductID(portPath string) string {
+	return usbAttr(portPath, "idProduct")
+}
+
+// usbAttr reads a sysfs attribute of the USB device behind a tty.
+func usbAttr(portPath, attr string) string {
 	base := filepath.Base(portPath)
 	sysDev := filepath.Join("/sys/class/tty", base, "device")
 	resolved, err := filepath.EvalSymlinks(sysDev)
@@ -417,7 +502,7 @@ func usbVendorID(portPath string) string {
 	}
 	dir := resolved
 	for range 5 {
-		raw, err := os.ReadFile(filepath.Join(dir, "idVendor"))
+		raw, err := os.ReadFile(filepath.Join(dir, attr))
 		if err == nil {
 			return strings.ToLower(strings.TrimSpace(string(raw)))
 		}

@@ -53,7 +53,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
-      MAKE_ARGS: LLVM_PREBUILT=1 SYSROOTS_PREBUILT=1 CC=clang CXX=clang++ LD=lld
+      MAKE_ARGS: LLVM_PREBUILT=1 SYSROOTS_PREBUILT=1 XTENSA_SYSROOTS=1 CC=clang CXX=clang++ LD=lld
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -73,7 +73,9 @@ jobs:
       - uses: ./.github/actions/setup-build-host
         with:
           go-version: ${{ env.GO_VERSION }}
-          extra-packages: qemu-system-arm qemu-system-misc
+          # SDL2, slirp and pixman are the runtime libraries of Espressif's
+          # prebuilt QEMU (see make qemu-esp).
+          extra-packages: qemu-system-arm qemu-system-misc libsdl2-2.0-0 libslirp0 libpixman-1-0
 
       - id: llvm-key
         uses: ./.github/actions/llvm-cache-key
@@ -84,6 +86,24 @@ jobs:
           path: build/llvm/install
           key: ${{ steps.llvm-key.outputs.key }}
           fail-on-cache-miss: true
+
+      # SiGo's bundled clang and ld.lld: the Xtensa sysroots and tests need
+      # them, as stock LLVM lacks the ESP32 cores and Xtensa linking.
+      - id: toolchain-key
+        uses: ./.github/actions/llvm-cache-key
+        with:
+          kind: toolchain
+          target: linux-amd64
+
+      - name: Restore the toolchain
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.toolchain-key.outputs.path }}
+          key: ${{ steps.toolchain-key.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Install the toolchain next to sigoc
+        run: make TOOLCHAIN_PREBUILT=1 install-toolchain
 
       - id: sysroots-key
         uses: ./.github/actions/llvm-cache-key
@@ -103,6 +123,28 @@ jobs:
           path: .ccache
           key: ccache-test-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: ccache-test-${{ runner.os }}-${{ runner.arch }}-
+
+      # Espressif's QEMU fork, downloaded once per pinned version.
+      - id: qemu-esp-key
+        name: Espressif QEMU cache key
+        run: echo "key=qemu-esp-${{ runner.os }}-${{ runner.arch }}-$(make -s qemu-esp-version)" >> "$GITHUB_OUTPUT"
+
+      - id: qemu-esp-cache
+        name: Restore Espressif QEMU
+        uses: actions/cache/restore@v4
+        with:
+          path: build/qemu-esp
+          key: ${{ steps.qemu-esp-key.outputs.key }}
+
+      - name: Stage Espressif QEMU
+        run: make qemu-esp
+
+      - if: steps.qemu-esp-cache.outputs.cache-hit != 'true'
+        name: Save Espressif QEMU
+        uses: actions/cache/save@v4
+        with:
+          path: build/qemu-esp
+          key: ${{ steps.qemu-esp-key.outputs.key }}
 
       - name: Build sigoc and test binaries
         run: make $MAKE_ARGS NUM_JOBS=$(nproc) sigo build-tests
@@ -132,6 +174,9 @@ jobs:
 
       - name: Language parity (run, RV32 on QEMU)
         run: make $MAKE_ARGS test-lang-run-rv32
+
+      - name: Language parity (run, ESP32-S3 Xtensa on QEMU)
+        run: make $MAKE_ARGS test-lang-run-xtensa
 
       - name: Upload failure logs
         if: failure()

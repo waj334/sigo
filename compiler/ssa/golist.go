@@ -2,32 +2,43 @@ package ssa
 
 import "strings"
 
-// GoListConfig adjusts an environment and build tags for go list (and so
-// golang.org/x/tools/go/packages), which accepts only the GOOS/GOARCH pairs
-// of real Go ports. A 32-bit RISC-V target (GOARCH=riscv) is listed as
-// GOARCH=arm, which has the same sizes, with the riscv tag set so _riscv.go
-// files and //go:build riscv constraints still select. ARM-only files in
-// SiGo's tree say //go:build !riscv. SiGo's own file filtering keeps using
-// GOARCH=riscv. Other targets pass through unchanged.
+// goListAliases are the GOARCH values SiGo targets that go list does not
+// know, each with the tag that stands in for it. go list (and so
+// golang.org/x/tools/go/packages) accepts only the GOOS/GOARCH pairs of real
+// Go ports, so these targets are listed as GOARCH=arm, which has the same
+// sizes, with the tag set so _<arch>.go files carrying a matching
+// //go:build line and //go:build <arch> constraints still select. ARM-only
+// files in SiGo's tree say //go:build !riscv && !xtensa.
+var goListAliases = map[string]string{
+	"riscv":  "riscv",  // 32-bit RISC-V
+	"xtensa": "xtensa", // Xtensa (ESP32, ESP32-S2, ESP32-S3)
+}
+
+// GoListConfig adjusts an environment and build tags for go list. A target
+// whose GOARCH go list rejects (see goListAliases) is listed as GOARCH=arm
+// with its architecture tag added; SiGo's own file filtering keeps using the
+// real GOARCH. Other targets pass through unchanged.
 func GoListConfig(env []string, tags []string) ([]string, []string) {
 	out := make([]string, len(env))
-	riscv := false
+	tag := ""
 	for i, kv := range env {
-		if kv == "GOARCH=riscv" {
-			riscv = true
-			kv = "GOARCH=arm"
+		if arch, ok := strings.CutPrefix(kv, "GOARCH="); ok {
+			if t, aliased := goListAliases[arch]; aliased {
+				tag = t
+				kv = "GOARCH=arm"
+			}
 		}
 		out[i] = kv
 	}
-	if !riscv {
+	if tag == "" {
 		return env, tags
 	}
 	for _, t := range tags {
-		if t == "riscv" {
+		if t == tag {
 			return out, tags
 		}
 	}
-	return out, append(append([]string(nil), tags...), "riscv")
+	return out, append(append([]string(nil), tags...), tag)
 }
 
 // GoListTagsFlag spells tags as go list's -tags flag.

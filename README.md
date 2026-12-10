@@ -14,11 +14,18 @@ A Go compiler and language implementation for embedded systems.
 - **RISC-V RV32IMC** (`rv32imc_zicsr_zifencei`, e.g. ESP32-C3)
 - **RISC-V RV32IMAC** (`rv32imac_zicsr_zifencei`, e.g. QEMU `virt`, ESP32-C6)
 - **RISC-V Hazard3** (`rp2350-hazard3` — `rv32imac` + `Zba`/`Zbb`/`Zbs`/`Zbkb` + `Zca`/`Zcb`/`Zcmp`, Raspberry Pi RP2350 single-core, dual-core SMP, and mixed Cortex-M33 + Hazard3 AMP)
+- **Xtensa LX7** (`esp32s3`, Espressif ESP32-S3 single-core and dual-core SMP, including the Arduino Nano ESP32)
+
+Xtensa includes an ESP32-S3 peripheral HAL, integrated Wi-Fi/BLE drivers, and
+QEMU targets (`esp32s3sim` and `esp32s3qemu`). The
+[Nano ESP32 examples](examples/arduino/nanoesp32) cover blinky, peripheral checks,
+Wi-Fi, and a dual-core runtime soak test. Xtensa requires the bundled Espressif
+LLVM toolchain; build it with `make install-toolchain` as described below.
 
 ## Prerequisites
 
-- **Go** 1.21 or later
-- **Clang** — recommended over GCC; cross-compiles to all supported targets out of the box. On Windows, only the `x86_64-pc-windows-gnu` variant of clang is compatible with Go.
+- **Go** 1.26 or later
+- **Clang** — recommended over GCC for building the host tools; cross-compiles to ARM and RISC-V. Use the bundled Espressif LLVM toolchain for Xtensa. On Windows, only the `x86_64-pc-windows-gnu` variant of clang is compatible with Go.
 - **CMake** and **Ninja** — for building the LLVM/MLIR submodule and the GoIR dialect
 - **System libraries** — on Debian/Ubuntu:
   ```sh
@@ -71,11 +78,15 @@ GoIR and sigoc are rebuilt in the same mode (debug or release), but LLVM is shar
 Release archives bundle all three in `bin/` (with clang's builtin headers in `lib/clang/`), built from the same `llvm-project` checkout. A development build uses whatever is on `PATH` until you build the bundled ones too:
 
 ```sh
-make install-toolchain      # build clang, ld.lld, llvm-objcopy (ARM and RISC-V) and symlink them into ./bin/
+make install-toolchain      # build clang, ld.lld, llvm-objcopy (ARM, RISC-V, Xtensa) and symlink them into ./bin/
 make clean-toolchain        # remove the symlinks and build/toolchain/
 ```
 
 `make toolchain` builds them without touching `./bin/`. They live in their own tree (`build/toolchain/<os>-<arch>/`); the LLVM/MLIR build that `sigoc` links against is unchanged.
+
+The bundled toolchain uses Espressif's LLVM 23 fork with upstream 23.1.7 fixes.
+ESP32-S3 vendor radio archives are normalized in the drivers repository with
+`make patch-esp32s3-blobs`, so they work with the fork's unmodified LLD.
 
 ### 3. Verify
 
@@ -135,7 +146,7 @@ If these are omitted, CMake picks the host system default.
 
 ### Sysroot toolchain
 
-The sysroots are cross-compiled to bare-metal ARM Cortex-M and 32-bit RISC-V targets, so they need a clang (GCC isn't a cross-compiler in the same way). By default, the sysroot build follows `CC` if it's clang-flavored, otherwise it falls back to `which clang`. You can override independently:
+The sysroots are cross-compiled to bare-metal ARM Cortex-M, 32-bit RISC-V, and Xtensa targets, so they need a clang (GCC isn't a cross-compiler in the same way). Xtensa needs the bundled Espressif clang. By default, the sysroot build follows `CC` if it's clang-flavored, otherwise it falls back to `which clang`. You can override independently:
 
 ```sh
 make SYSROOT_CC=clang-20 SYSROOT_CXX=clang++-20 SYSROOT_LD=lld-20 sysroots
@@ -153,7 +164,7 @@ This skips `install-llvm` entirely. Run `make env` first to confirm what got res
 
 ## Cross-compiling releases (Windows & macOS)
 
-SiGo can cross-compile release archives (`sigoc`, `tbdef-gen`, `tablegen-csp`, and the bundled `clang`, `ld.lld`, and `llvm-objcopy`, together with the prebuilt ARM Cortex-M and RISC-V `sysroots/`) from Linux for **Windows** (`windows/amd64`, `windows/arm64`) and **macOS** (`darwin/arm64`, `darwin/amd64`) using Clang:
+SiGo can cross-compile release archives (`sigoc`, `tbdef-gen`, `tablegen-csp`, and the bundled `clang`, `ld.lld`, and `llvm-objcopy`, together with the prebuilt ARM Cortex-M, RISC-V, and Xtensa `sysroots/`) from Linux for **Windows** (`windows/amd64`, `windows/arm64`) and **macOS** (`darwin/arm64`, `darwin/amd64`) using Clang:
 
 - **Windows (`windows-amd64`, `windows-arm64`)**: Automatically downloads a prebuilt [`llvm-mingw`](https://github.com/mstorsjo/llvm-mingw) (Clang + `lld` + UCRT + `libc++`) toolchain into `build/toolchains/` on first use (override with `WINDOWS_TOOLCHAIN_DIR=/path/to/llvm-mingw`), statically linking `libc++`, `libunwind`, and `winpthreads` so the resulting `.exe` binaries have no external runtime DLL dependencies:
   ```sh
