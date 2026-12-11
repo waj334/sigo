@@ -15,16 +15,18 @@ import (
 
 	board "pkg.si-go.dev/board/seeed/xiaonrf52840sense"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840/hal/crypto"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840/hal/pin"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840/hal/usb"
 	"pkg.si-go.dev/drivers/nordic/nrf52840/ant"
 	"pkg.si-go.dev/drivers/nordic/nrf52840/bluetooth"
 	"pkg.si-go.dev/drivers/nordic/nrf52840/esb"
-	"pkg.si-go.dev/drivers/nordic/nrf52840/ieee802154"
-	"pkg.si-go.dev/drivers/nordic/nrf52840/mesh"
 	"pkg.si-go.dev/drivers/nordic/nrf52840/nfca"
-	"pkg.si-go.dev/drivers/nordic/nrf52840/thread"
-	"pkg.si-go.dev/drivers/nordic/nrf52840/zigbee"
+	"pkg.si-go.dev/drivers/protocol/bluetooth/mesh"
+	"pkg.si-go.dev/drivers/protocol/ieee802154"
+	"pkg.si-go.dev/drivers/protocol/nfc/ndef"
+	"pkg.si-go.dev/drivers/protocol/thread"
+	"pkg.si-go.dev/drivers/protocol/zigbee"
 	"pkg.si-go.dev/drivers/usb/cdc"
 )
 
@@ -125,9 +127,9 @@ func main() {
 		Mode:     nfca.ModeType2,
 		Writable: true,
 	})
-	nfcErr := nfcDev.Start([]nfca.Record{
-		nfca.NewURIRecord("https://si-go.dev/xiao-nrf52840-sense"),
-		nfca.NewTextRecord("en", fmt.Sprintf("SiGo XIAO Sense IMU %d.%02dC", sample.TempMilliC/1000, (sample.TempMilliC%1000)/10)),
+	nfcErr := nfcDev.Start([]ndef.Record{
+		ndef.NewURIRecord("https://si-go.dev/xiao-nrf52840-sense"),
+		ndef.NewTextRecord("en", fmt.Sprintf("SiGo XIAO Sense IMU %d.%02dC", sample.TempMilliC/1000, (sample.TempMilliC%1000)/10)),
 	})
 	uid := nfcDev.UID()
 	check("STACK1_NFCA_TYPE2_NDEF",
@@ -154,7 +156,7 @@ func main() {
 	var beaconBuf [22]byte
 	if meshErr == nil {
 		nk := meshNode.NetworkKeys()
-		bBytes, bErr := mesh.BuildSecureNetworkBeacon(&nk, false, false, 1, beaconBuf[:])
+		bBytes, bErr := mesh.BuildSecureNetworkBeacon(crypto.ECB{}, &nk, false, false, 1, beaconBuf[:])
 		if bErr != nil {
 			meshErr = bErr
 		} else {
@@ -204,7 +206,7 @@ func main() {
 			},
 			Payload: []byte("SiGo-802154-XIAO"),
 		}
-		nSec, encErr := ieee802154.EncodeSecuredFrame(&f, secKey, mac154.ExtendedAddr(), rawSec[:])
+		nSec, encErr := ieee802154.EncodeSecuredFrame(crypto.ECB{}, &f, secKey, mac154.ExtendedAddr(), rawSec[:])
 		if encErr != nil {
 			err154 = encErr
 		} else {
