@@ -929,6 +929,9 @@ func isUntyped(T types.Type) bool {
 }
 
 func typeIs[KIND types.Type](T types.Type) bool {
+	// An alias stands for the type it names: typeIs[*types.Named] must be
+	// true for an alias of a named type.
+	T = types.Unalias(T)
 	_, ok := T.(KIND)
 	if !ok {
 		_, ok = T.Underlying().(KIND)
