@@ -472,6 +472,14 @@ func (m *dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.spin, cmd = m.spin.Update(msg)
 		return m, cmd
 
+	case clipboardMsg:
+		if msg.err != nil {
+			m.statusLine = fmt.Sprintf("Could not copy %s: %v", msg.what, msg.err)
+		} else {
+			m.statusLine = fmt.Sprintf("Copied %s to the %s.", msg.what, msg.via)
+		}
+		return m, nil
+
 	case asyncLoadedDataMsg:
 		m.targets = msg.targets
 		m.doctor = msg.doctor
@@ -583,10 +591,26 @@ func (m *dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.mode != inputNone {
 			return m.handleInputKey(msg)
 		}
-		return m.handleNormalKey(msg)
+		prevTab := m.tab
+		model, cmd := m.handleNormalKey(msg)
+		if m.tab == tabTargets && prevTab != tabTargets {
+			m.focusSelectedTarget()
+		}
+		return model, cmd
 	}
 
 	return m, nil
+}
+
+// focusSelectedTarget moves the targets cursor to the selected CPU, which
+// scrolls the list to it, when the CPU is among the listed targets.
+func (m *dashboardModel) focusSelectedTarget() {
+	for i, idx := range m.filteredTargets {
+		if m.targets[idx].CPU == m.cpu {
+			m.targetCursor = i
+			return
+		}
+	}
 }
 
 func (m *dashboardModel) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -796,6 +820,24 @@ func (m *dashboardModel) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				m.statusLine = fmt.Sprintf("Selected target %s (%s, %s)", chosen.CPU, chosen.Core, m.floatMode)
 				m.tab = tabWorkspace
+			}
+		case "y", "Y":
+			// y copies the tags comma-separated, as -tags= takes them
+			// (gopls buildFlags in VS Code); Y space-separated, as GoLand's
+			// Custom tags field takes them.
+			if len(m.filteredTargets) > 0 && m.targetCursor < len(m.filteredTargets) {
+				t := m.targets[m.filteredTargets[m.targetCursor]]
+				float := m.targetFloat(t)
+				tags := t.BuildTags(float)
+				if len(tags) == 0 {
+					m.statusLine = fmt.Sprintf("No build tags known for %s.", t.CPU)
+					return m, nil
+				}
+				sep, form := ",", "comma"
+				if key == "Y" {
+					sep, form = " ", "space"
+				}
+				return m, copyToClipboard(strings.Join(tags, sep), fmt.Sprintf("the %d build tags of %s (%s, %s-separated)", len(tags), t.CPU, float, form))
 			}
 		}
 
@@ -1092,6 +1134,16 @@ func (m *dashboardModel) renderWorkspaceTab(bodyHeight int) string {
 	return lipgloss.JoinHorizontal(lipgloss.Top, leftCol, " ", rightCol)
 }
 
+// targetFloat is the float mode a target's build tags are shown and copied
+// for: the selected float mode for the selected CPU, otherwise the mode
+// selecting the target would pick.
+func (m *dashboardModel) targetFloat(t TargetItem) string {
+	if t.CPU == m.cpu && m.floatMode != "" {
+		return m.floatMode
+	}
+	return t.DefaultFloat()
+}
+
 func (m *dashboardModel) renderTargetsTab(bodyHeight int) string {
 	cardW := cardInnerWidth(m.width)
 	innerW := max(54, cardW-2)
@@ -1101,10 +1153,11 @@ func (m *dashboardModel) renderTargetsTab(bodyHeight int) string {
 	if m.targetFilter != "" {
 		title += "  " + StyleAccent.Render("/"+m.targetFilter)
 	}
-	b.WriteString(StyleTitle.Render(title) + "  " + StyleMuted.Render("(Enter to select target, / to search)") + "\n\n")
+	b.WriteString(StyleTitle.Render(title) + "  " + StyleMuted.Render("(Enter to select target, y/Y to copy its build tags comma/space-separated, / to search)") + "\n\n")
 
-	hdr := fmt.Sprintf("   %-16s %-11s %-12s %-13s %9s %9s  %s",
-		"CPU", "SERIES", "CORE", "FPU", "FLASH", "RAM", "PACKAGE")
+	pkgW, tagsW := packageAndTagsWidths(m.targets, m.filteredTargets, innerW-81)
+	hdr := fmt.Sprintf("   %-16s %-11s %-13s %-13s %9s %9s  %-*s  %s",
+		"CPU", "SERIES", "CORE", "FPU", "FLASH", "RAM", pkgW, "PACKAGE", "TAGS")
 	b.WriteString(StyleTableHeader.Width(innerW).Render(hdr) + "\n")
 
 	rowsAvail := max(5, bodyHeight-6)
@@ -1114,7 +1167,6 @@ func (m *dashboardModel) renderTargetsTab(bodyHeight int) string {
 	}
 	end := min(len(m.filteredTargets), start+rowsAvail)
 
-	pkgW := max(20, innerW-78)
 	for i := start; i < end; i++ {
 		t := m.targets[m.filteredTargets[i]]
 		cursor := "   "
@@ -1137,9 +1189,10 @@ func (m *dashboardModel) renderTargetsTab(bodyHeight int) string {
 		if fpuStr == "" || fpuStr == "nofpu" {
 			fpuStr = "none"
 		}
-		b.WriteString(fmt.Sprintf("%s%s %-11s %-12s %-13s %9s %9s  %s\n",
+		b.WriteString(fmt.Sprintf("%s%s %-11s %-13s %-13s %9s %9s  %s  %s\n",
 			cursor, cpuCell, t.Series, t.Core, fpuStr, flashStr, ramStr,
-			StyleSubtitle.Render(truncateStr(t.Package, pkgW)),
+			StyleSubtitle.Render(fmt.Sprintf("%-*s", pkgW, truncateStr(t.Package, pkgW))),
+			StyleMuted.Render(truncateStr(strings.Join(t.BuildTags(m.targetFloat(t)), ","), tagsW)),
 		))
 	}
 
@@ -1237,7 +1290,7 @@ func (m *dashboardModel) renderFooterBar() string {
 	case tabWorkspace:
 		keys = "[←/→] folders • [b] build • [r] flash • [s] size • [c] pick cpu • [a] all cores • [f] float • [o] opt • [p] prog • [P] probe • [w] save yaml • [/] filter • [q] quit"
 	case tabTargets:
-		keys = "[↑/↓] navigate • [/] search • [Enter] select target • [1-4] switch tab • [q] quit"
+		keys = "[↑/↓] navigate • [/] search • [Enter] select target • [y] copy tags (-tags=) • [Y] copy tags (GoLand) • [1-4] switch tab • [q] quit"
 	case tabMemory:
 		keys = "[s] analyze selected package • [o] toggle sort • [↑/↓] scroll sections • [1-4] switch tab • [q] quit"
 	case tabToolchain:

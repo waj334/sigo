@@ -27,6 +27,11 @@ type TargetSummary struct {
 	Package    string                 `json:"package,omitempty"`
 	Programmer string                 `json:"programmer,omitempty"`
 	Metadata   *elfimg.TargetMetadata `json:"metadata,omitempty"`
+	// SoftFloatTags and HardFloatTags are the build tags a build of the
+	// target sets with --float softfp and hardfp, baremetal first. They are
+	// the same on a part without an FPU.
+	SoftFloatTags []string `json:"softFloatTags,omitempty"`
+	HardFloatTags []string `json:"hardFloatTags,omitempty"`
 }
 
 func locateChipRoots(moduleDir string, env Env) []string {
@@ -421,6 +426,8 @@ func DiscoverTargets(moduleDir string, env Env, filter string) ([]TargetSummary,
 						Programmer: summarizeProgrammer(meta.Flash),
 						Metadata:   meta,
 					}
+					summary.SoftFloatTags = append([]string{"baremetal"}, platformTags(series, variant, arch, cpu, "softfp", meta.NumCores).Tags...)
+					summary.HardFloatTags = append([]string{"baremetal"}, platformTags(series, variant, arch, cpu, "hardfp", meta.NumCores).Tags...)
 					if needle != "" {
 						haystack := strings.ToLower(summary.CPU + " " + summary.Series + " " + summary.Core + " " + summary.Package + " " + summary.Programmer)
 						if !strings.Contains(haystack, needle) {

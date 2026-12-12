@@ -304,11 +304,9 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		}
 
 		series := allSeries[0]
-		seriesName := series.GetValueAsString("name")
 		variants := series.GetValueAsListOfDefs("variants")
 
 		// Find the variant matching the series.
-		var variantTags []string
 		var matchedVariant *tablegen.Record
 		variantExists := false
 		for _, variant := range variants {
@@ -316,7 +314,6 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 			if options.Cpu == variantName {
 				variantExists = true
 				matchedVariant = variant
-				variantTags = variant.GetValueAsListOfStrings("tags")
 				break
 			}
 		}
@@ -327,18 +324,14 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 
 		// Get the architecture information.
 		arch := resolveVariantArch(series, matchedVariant)
-		archTags := arch.GetValueAsListOfStrings("tags")
-		archFpu := arch.GetValueAsDef("fpu")
-		fpuType = archFpu.GetValueAsString("value")
-		effectiveFloat := options.Float
-		if fpuType == "nofpu" {
-			effectiveFloat = "softfp"
-		}
-		targetMeta = extractTargetMetadata(series, matchedVariant, arch, options.Cpu, effectiveFloat)
+		// smp is added below, where tags from target.yaml can say nosmp.
+		platform := platformTags(series, matchedVariant, arch, options.Cpu, options.Float, 0)
+		fpuType = platform.FPUType
+		fpuEnabled = platform.FPUEnabled
+		targetMeta = extractTargetMetadata(series, matchedVariant, arch, options.Cpu, platform.Float)
 		targetMeta.Optimization = normalizeOptimizationLevel(options.Optimization)
 
 		archType = arch.GetValueAsString("arch")
-		archFamily := arch.GetValueAsDef("family").GetValueAsString("name")
 		cpuType = arch.GetValueAsString("name")
 		features = arch.GetValueAsListOfStrings("features")
 		archCFlags = arch.GetValueAsListOfStrings("cflags")
@@ -347,33 +340,8 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		pointerAlignment = arch.GetValueAsInt("pointerAlignment")
 		stackAlignment = arch.GetValueAsInt("stackAlignment")
 
-		fpuFeatures := archFpu.GetValueAsListOfStrings("features")
-		if fpuType == "nofpu" {
-			if archFamily == "arm" {
-				fpuFeatures = append(fpuFeatures, "soft-float")
-			}
-		} else if effectiveFloat == "hardfp" {
-			fpuEnabled = true
-			if archFamily == "arm" {
-				fpuFeatures = append(fpuFeatures, "fpregs")
-			}
-			tags = append(tags, "fpu")
-		} else if archFamily == "arm" {
-			fpuFeatures = append(fpuFeatures, "soft-float")
-		}
-
-		features = append(features, fpuFeatures...)
-
-		tags = append(tags, strings.ToLower(seriesName), strings.ReplaceAll(strings.ToLower(options.Cpu), "-", "_"), strings.ToLower(effectiveFloat), strings.ToLower(archType))
-		for _, f := range fpuFeatures {
-			tags = append(tags, strings.ReplaceAll(f, "-", "_"))
-		}
-		for _, vt := range variantTags {
-			tags = append(tags, strings.ReplaceAll(vt, "-", "_"))
-		}
-		for _, at := range archTags {
-			tags = append(tags, strings.ReplaceAll(at, "-", "_"))
-		}
+		features = append(features, platform.FPUFeatures...)
+		tags = append(tags, platform.Tags...)
 
 		hasTag := func(want string) bool {
 			for _, t := range tags {

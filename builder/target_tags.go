@@ -139,3 +139,93 @@ func collectPlatformTags(fname, moduleDir string, add func(string)) {
 		}
 	}
 }
+
+// platformTagSet is what one target's platform definition contributes to a
+// build: its build tags and the FPU settings they were derived from.
+type platformTagSet struct {
+	// Tags holds the series, CPU, float mode and architecture names, the FPU
+	// features, the tags the variant and architecture declare, and smp for a
+	// multi-core part unless a tag says nosmp. It does not hold baremetal,
+	// no_bootloader or tags from target.yaml.
+	Tags []string
+	// FPUType is the architecture's FPU, "nofpu" when it has none.
+	FPUType string
+	// FPUFeatures are the LLVM target features the float mode adds.
+	FPUFeatures []string
+	// FPUEnabled reports hardware floating point.
+	FPUEnabled bool
+	// Float is the float mode in effect: softfp on a part without an FPU.
+	Float string
+}
+
+// platformTags derives the tags a build of cpu with floatMode sets from the
+// series, variant and architecture records; numCores is the core count from
+// the target metadata.
+func platformTags(series, variant, arch *tablegen.Record, cpu, floatMode string, numCores int) platformTagSet {
+	set := platformTagSet{FPUType: "nofpu", Float: floatMode}
+	if arch != nil && arch.HasValue("fpu") {
+		if fpu := arch.GetValueAsDef("fpu"); fpu != nil {
+			if fpu.HasValue("value") {
+				set.FPUType = fpu.GetValueAsString("value")
+			}
+			if fpu.HasValue("features") {
+				set.FPUFeatures = fpu.GetValueAsListOfStrings("features")
+			}
+		}
+	}
+	if set.FPUType == "" {
+		set.FPUType = "nofpu"
+	}
+	if set.FPUType == "nofpu" {
+		set.Float = "softfp"
+	}
+	isARM := false
+	if arch != nil && arch.HasValue("family") {
+		if fam := arch.GetValueAsDef("family"); fam != nil {
+			isARM = fam.GetValueAsString("name") == "arm"
+		}
+	}
+
+	seen := map[string]bool{}
+	add := func(t string) {
+		if t = normalizeTag(t); t != "" && !seen[t] {
+			seen[t] = true
+			set.Tags = append(set.Tags, t)
+		}
+	}
+
+	switch {
+	case set.FPUType != "nofpu" && set.Float == "hardfp":
+		set.FPUEnabled = true
+		if isARM {
+			set.FPUFeatures = append(set.FPUFeatures, "fpregs")
+		}
+		add("fpu")
+	case isARM:
+		set.FPUFeatures = append(set.FPUFeatures, "soft-float")
+	}
+
+	add(series.GetValueAsString("name"))
+	add(cpu)
+	add(set.Float)
+	if arch != nil {
+		add(arch.GetValueAsString("arch"))
+	}
+	for _, f := range set.FPUFeatures {
+		add(f)
+	}
+	if variant != nil && variant.HasValue("tags") {
+		for _, t := range variant.GetValueAsListOfStrings("tags") {
+			add(t)
+		}
+	}
+	if arch != nil && arch.HasValue("tags") {
+		for _, t := range arch.GetValueAsListOfStrings("tags") {
+			add(t)
+		}
+	}
+	if numCores > 1 && !seen["nosmp"] {
+		add("smp")
+	}
+	return set
+}

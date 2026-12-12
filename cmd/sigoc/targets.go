@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -66,8 +67,12 @@ to narrow the list.`,
 				return
 			}
 
-			fmt.Printf("%-14s %-11s %-16s %-14s %9s %9s  %s\n",
-				"CPU", "SERIES", "CORE", "FPU", "FLASH", "RAM", "PACKAGE")
+			pkgW := len("PACKAGE")
+			for _, t := range targets {
+				pkgW = max(pkgW, len(t.Package))
+			}
+			fmt.Printf("%-14s %-11s %-16s %-14s %9s %9s  %-*s  %s\n",
+				"CPU", "SERIES", "CORE", "FPU", "FLASH", "RAM", pkgW, "PACKAGE", "TAGS")
 			for _, t := range targets {
 				flashStr := "-"
 				if t.FlashBytes > 0 {
@@ -81,8 +86,14 @@ to narrow the list.`,
 				if t.NumCores > 1 {
 					coreStr = fmt.Sprintf("%dx %s", t.NumCores, t.Core)
 				}
-				fmt.Printf("%-14s %-11s %-16s %-14s %9s %9s  %s\n",
-					t.CPU, t.Series, coreStr, t.FPU, flashStr, ramStr, t.Package)
+				// Tags for the float mode selecting the target in the TUI
+				// picks: hardfp on a part with an FPU.
+				tags := t.SoftFloatTags
+				if t.FPU != "none" {
+					tags = t.HardFloatTags
+				}
+				fmt.Printf("%-14s %-11s %-16s %-14s %9s %9s  %-*s  %s\n",
+					t.CPU, t.Series, coreStr, t.FPU, flashStr, ramStr, pkgW, t.Package, strings.Join(tags, ","))
 			}
 		},
 	}

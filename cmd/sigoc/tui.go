@@ -87,6 +87,9 @@ func toTargetItems(list []builder.TargetSummary) []tui.TargetItem {
 			RAMBytes:   t.RAMBytes,
 			Package:    t.Package,
 			Programmer: t.Programmer,
+
+			SoftFloatTags: t.SoftFloatTags,
+			HardFloatTags: t.HardFloatTags,
 		})
 	}
 	return items

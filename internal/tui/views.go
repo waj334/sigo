@@ -58,6 +58,32 @@ type TargetItem struct {
 	RAMBytes   uint64
 	Package    string
 	Programmer string
+	// SoftFloatTags and HardFloatTags are the build tags a build of the
+	// target sets with softfp and hardfp, the same on a part without an FPU.
+	SoftFloatTags []string
+	HardFloatTags []string
+}
+
+// HasFPU reports whether the target has a hardware FPU.
+func (t TargetItem) HasFPU() bool {
+	return t.FPU != "" && t.FPU != "none" && t.FPU != "nofpu"
+}
+
+// DefaultFloat is the float mode selecting the target picks: hardfp on a part
+// with an FPU.
+func (t TargetItem) DefaultFloat() string {
+	if t.HasFPU() {
+		return "hardfp"
+	}
+	return "softfp"
+}
+
+// BuildTags returns the build tags a build of the target sets with floatMode.
+func (t TargetItem) BuildTags(floatMode string) []string {
+	if floatMode == "hardfp" && len(t.HardFloatTags) > 0 {
+		return t.HardFloatTags
+	}
+	return t.SoftFloatTags
 }
 
 // DoctorItem represents a single diagnostic check row.
@@ -308,11 +334,10 @@ func RenderTargetsTable(targets []TargetItem, filter string, termWidth int) stri
 	if termWidth <= 0 {
 		termWidth = TerminalWidth()
 	}
-	colHdr := fmt.Sprintf("  %-17s %-11s %-16s %-13s %9s %9s  %s",
-		"CPU", "SERIES", "CORE", "FPU", "FLASH", "RAM", "PACKAGE")
+	pkgW, tagsW := packageAndTagsWidths(targets, nil, termWidth-84)
+	colHdr := fmt.Sprintf("  %-17s %-11s %-16s %-13s %9s %9s  %-*s  %s",
+		"CPU", "SERIES", "CORE", "FPU", "FLASH", "RAM", pkgW, "PACKAGE", "TAGS")
 	b.WriteString(StyleTableHeader.Width(max(84, termWidth-2)).Render(colHdr) + "\n")
-
-	pkgMax := max(36, termWidth-84)
 
 	for _, t := range targets {
 		flashStr := "-"
@@ -331,14 +356,15 @@ func RenderTargetsTable(targets []TargetItem, filter string, termWidth int) stri
 		if t.NumCores > 1 {
 			coreStr = fmt.Sprintf("%dx %s", t.NumCores, t.Core)
 		}
-		b.WriteString(fmt.Sprintf("  %s %-11s %-16s %-13s %9s %9s  %s\n",
+		b.WriteString(fmt.Sprintf("  %s %-11s %-16s %-13s %9s %9s  %s  %s\n",
 			StyleAccent.Render(fmt.Sprintf("%-17s", t.CPU)),
 			t.Series,
 			coreStr,
 			fpuStr,
 			flashStr,
 			ramStr,
-			StyleSubtitle.Render(truncateStr(t.Package, pkgMax)),
+			StyleSubtitle.Render(fmt.Sprintf("%-*s", pkgW, truncateStr(t.Package, pkgW))),
+			StyleMuted.Render(truncateStr(strings.Join(t.BuildTags(t.DefaultFloat()), ","), tagsW)),
 		))
 	}
 
@@ -439,6 +465,30 @@ func RenderEnvReport(ver string, pairs []EnvItem, termWidth int) string {
 	}
 
 	return StyleCard.Width(cardWidth).Render(strings.TrimRight(b.String(), "\n"))
+}
+
+// packageAndTagsWidths splits the room left of a targets table's fixed
+// columns between the PACKAGE and TAGS columns: the package column takes at
+// most half, and no more than its longest entry. idx, when non-nil, limits the
+// rows considered to those indices.
+func packageAndTagsWidths(targets []TargetItem, idx []int, room int) (pkgW, tagsW int) {
+	longest := len("PACKAGE")
+	consider := func(t TargetItem) {
+		longest = max(longest, len(t.Package))
+	}
+	if idx != nil {
+		for _, i := range idx {
+			consider(targets[i])
+		}
+	} else {
+		for _, t := range targets {
+			consider(t)
+		}
+	}
+	room = max(room, 40)
+	pkgW = min(longest, max(20, room/2))
+	tagsW = max(16, room-pkgW-2)
+	return pkgW, tagsW
 }
 
 func truncateStr(s string, maxLen int) string {
