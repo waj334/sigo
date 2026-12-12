@@ -102,6 +102,10 @@ type RegisterElement struct {
 	Increment     common.Address `xml:"dimIncrement"`
 	Access        string         `xml:"access"`
 	Alternative   string         `xml:"alternateRegister"`
+	// ModifiedWriteValues and ReadAction are the defaults of the register's
+	// fields.
+	ModifiedWriteValues string `xml:"modifiedWriteValues"`
+	ReadAction          string `xml:"readAction"`
 }
 
 func (r RegisterElement) GetAddressOffset() common.Address {
@@ -122,6 +126,11 @@ type FieldElement struct {
 	BitRange         string                  `xml:"bitRange"`
 	Access           string                  `xml:"access"`
 	EnumeratedValues EnumeratedValuesElement `xml:"enumeratedValues"`
+	// ModifiedWriteValues says what writing the field does when it does more
+	// than store the value, such as oneToClear.
+	ModifiedWriteValues string `xml:"modifiedWriteValues"`
+	// ReadAction says what reading the field does, such as clear.
+	ReadAction string `xml:"readAction"`
 }
 
 type EnumeratedValuesElement struct {

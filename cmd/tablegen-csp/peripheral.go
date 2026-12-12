@@ -354,6 +354,60 @@ func generateRegister(out io.Writer, register *tablegen.Record, regName string) 
 
 	fmt.Fprintf(&builder, "type %s %s\n\n", registerTypeName, registerUnderlyingType)
 
+	fields := register.GetValueAsListOfDefs(constRegisterFieldFields)
+	modes := make([]accessMode, len(fields))
+	var masks registerWriteMasks
+	for i, field := range fields {
+		value := field.GetValueAsDef(constFieldFieldAccess).GetValueAsString(constAccessModeValue)
+		mode, err := parseAccessMode(value)
+		if err != nil {
+			return 0, fmt.Errorf("register %s field %s: %w", regName, field.GetValueAsString(constObjectFieldName), err)
+		}
+		modes[i] = mode
+		width := field.GetValueAsInt(constRangeFieldWidth)
+		mask := uint64((1<<width)-1) << field.GetValueAsInt(constRangeFieldOffset)
+		switch {
+		case mode.isAction():
+			masks.hasAction = true
+			if mode.write == writeZeroToClear {
+				masks.zeroToClear |= mask
+			}
+		case mode.read && mode.write == writePlain:
+			masks.keep |= mask
+		}
+		if mode.readClears {
+			masks.readClears = append(masks.readClears, formatRegisterFieldName(field))
+		}
+	}
+
+	// base is the value a store to an action register starts from when it
+	// changes only the bits in exclude: the readable plain fields read back,
+	// the zero-to-clear flags written as 1 so that they stay as they are, and
+	// every write-one action bit written as 0 so that it does nothing.
+	base := func(exclude uint64) (expr string, loads bool) {
+		keep := masks.keep &^ exclude
+		if keep == 0 {
+			return fmt.Sprintf("%s(%#x)", registerUnderlyingType, masks.zeroToClear), false
+		}
+		expr = fmt.Sprintf("(%s&%#x)", load, keep)
+		if masks.zeroToClear != 0 {
+			expr = fmt.Sprintf("(%s|%#x)", expr, masks.zeroToClear)
+		}
+		return expr, true
+	}
+	readClearsNote := ""
+	if len(masks.readClears) > 0 {
+		readClearsNote = fmt.Sprintf("Reading the register clears %s.", strings.Join(masks.readClears, ", "))
+	}
+	methods := map[string]bool{"Load": true, "Store": true, "StoreBits": true, "ClearBits": true, "HasBits": true}
+	methodName := func(name string) string {
+		for methods[name] {
+			name += "Field"
+		}
+		methods[name] = true
+		return name
+	}
+
 	// Generate generic API.
 	fmt.Fprintf(&builder, "func (r *%s) Load() %s {\n", registerTypeName, registerUnderlyingType)
 	fmt.Fprintf(&builder, "return %s\n", load)
@@ -363,26 +417,46 @@ func generateRegister(out io.Writer, register *tablegen.Record, regName string) 
 	fmt.Fprintf(&builder, "volatile.StoreUint%d(%s, value)\n", registerWidth, addr)
 	fmt.Fprintf(&builder, "}\n\n")
 
-	fmt.Fprintf(&builder, "func (r *%s) StoreBits(mask %s) {\n", registerTypeName, registerUnderlyingType)
-	fmt.Fprintf(&builder, "value := %s\n", load)
-	fmt.Fprintf(&builder, "volatile.StoreUint%d(%s, value|mask)\n", registerWidth, addr)
-	fmt.Fprintf(&builder, "}\n\n")
+	if masks.hasAction {
+		expr, _ := base(0)
+		storeBits, clearBits := expr+"|mask", expr+"&^mask"
+		if expr == fmt.Sprintf("%s(0x0)", registerUnderlyingType) {
+			storeBits, clearBits = "mask", "0"
+		}
+		fmt.Fprintf(&builder, "// StoreBits writes 1 to the bits in mask on top of the readable plain\n")
+		fmt.Fprintf(&builder, "// fields. Writing 1 to an action bit performs its action (clear, set or\n")
+		fmt.Fprintf(&builder, "// toggle); the other action bits are written so that they do nothing.\n")
+		fmt.Fprintf(&builder, "func (r *%s) StoreBits(mask %s) {\n", registerTypeName, registerUnderlyingType)
+		fmt.Fprintf(&builder, "volatile.StoreUint%d(%s, %s)\n", registerWidth, addr, storeBits)
+		fmt.Fprintf(&builder, "}\n\n")
 
-	fmt.Fprintf(&builder, "func (r *%s) ClearBits(mask %s) {\n", registerTypeName, registerUnderlyingType)
-	fmt.Fprintf(&builder, "value := %s\n", load)
-	fmt.Fprintf(&builder, "volatile.StoreUint%d(%s, value &^ mask)\n", registerWidth, addr)
-	fmt.Fprintf(&builder, "}\n\n")
+		fmt.Fprintf(&builder, "// ClearBits writes 0 to the bits in mask on top of the readable plain\n")
+		fmt.Fprintf(&builder, "// fields; writing 0 to a zero-to-clear flag clears it. The other action\n")
+		fmt.Fprintf(&builder, "// bits are written so that they do nothing.\n")
+		fmt.Fprintf(&builder, "func (r *%s) ClearBits(mask %s) {\n", registerTypeName, registerUnderlyingType)
+		fmt.Fprintf(&builder, "volatile.StoreUint%d(%s, %s)\n", registerWidth, addr, clearBits)
+		fmt.Fprintf(&builder, "}\n\n")
+	} else {
+		fmt.Fprintf(&builder, "func (r *%s) StoreBits(mask %s) {\n", registerTypeName, registerUnderlyingType)
+		fmt.Fprintf(&builder, "value := %s\n", load)
+		fmt.Fprintf(&builder, "volatile.StoreUint%d(%s, value|mask)\n", registerWidth, addr)
+		fmt.Fprintf(&builder, "}\n\n")
+
+		fmt.Fprintf(&builder, "func (r *%s) ClearBits(mask %s) {\n", registerTypeName, registerUnderlyingType)
+		fmt.Fprintf(&builder, "value := %s\n", load)
+		fmt.Fprintf(&builder, "volatile.StoreUint%d(%s, value &^ mask)\n", registerWidth, addr)
+		fmt.Fprintf(&builder, "}\n\n")
+	}
 
 	fmt.Fprintf(&builder, "func (r *%s) HasBits(mask %s) bool {\n", registerTypeName, registerUnderlyingType)
 	fmt.Fprintf(&builder, "value := %s\n", load)
 	fmt.Fprintf(&builder, "return value&mask != 0")
 	fmt.Fprintf(&builder, "}\n\n")
 
-	fields := register.GetValueAsListOfDefs(constRegisterFieldFields)
-	for _, field := range fields {
+	for fieldIndex, field := range fields {
+		mode := modes[fieldIndex]
 		fieldName := formatRegisterFieldName(field)
 		fieldDescription := field.GetValueAsString(constObjectFieldDescription)
-		fieldAccess := field.GetValueAsDef(constFieldFieldAccess).GetValueAsString(constAccessModeValue)
 		fieldOffset := field.GetValueAsInt(constRangeFieldOffset)
 		fieldWidth := field.GetValueAsInt(constRangeFieldWidth)
 		fieldEnums := field.GetValueAsListOfDefs(constFieldFieldEnums)
@@ -445,10 +519,17 @@ func generateRegister(out io.Writer, register *tablegen.Record, regName string) 
 		fmt.Fprintf(&builder, "%s = %#x\n", constMask, mask)
 		fmt.Fprintf(&builder, ")\n\n")
 
-		if strings.Contains(fieldAccess, "R") {
+		if mode.read {
 			// Generate read API.
+			getName := methodName("Get" + fieldName)
 			if len(fieldDescription) > 0 {
-				fmt.Fprintf(&builder, "// Get%s %s\n", fieldName, fieldDescription)
+				fmt.Fprintf(&builder, "// %s %s\n", getName, fieldDescription)
+			}
+			if readClearsNote != "" {
+				if len(fieldDescription) > 0 {
+					fmt.Fprintf(&builder, "//\n")
+				}
+				fmt.Fprintf(&builder, "// %s\n", readClearsNote)
 			}
 
 			if fieldWidth == 1 {
@@ -456,36 +537,26 @@ func generateRegister(out io.Writer, register *tablegen.Record, regName string) 
 				if len(fieldEnums) > 0 {
 					retType = paramType
 				}
-				fmt.Fprintf(&builder, "func (r *%s) Get%s() %s {\n", registerTypeName, fieldName, retType)
+				fmt.Fprintf(&builder, "func (r *%s) %s() %s {\n", registerTypeName, getName, retType)
 				fmt.Fprintf(&builder, "return (%s&%s) != 0\n", load, constMask)
 				fmt.Fprintf(&builder, "}\n\n")
 			} else {
-				fmt.Fprintf(&builder, "func (r *%s) Get%s() %s {\n", registerTypeName, fieldName, paramType)
+				fmt.Fprintf(&builder, "func (r *%s) %s() %s {\n", registerTypeName, getName, paramType)
 				fmt.Fprintf(&builder, "return %s((%s&%s) >> %s)\n", paramType, load, constMask, constShift)
 				fmt.Fprintf(&builder, "}\n\n")
 			}
 		}
 
-		if strings.Contains(fieldAccess, "W") {
-			// Generate write API.
-			if len(fieldDescription) > 0 {
-				fmt.Fprintf(&builder, "// Set%s %s\n", fieldName, fieldDescription)
-			}
-
-			if fieldWidth == 1 {
-				fmt.Fprintf(&builder, "func (r *%s) Set%s(value %s) {\n", registerTypeName, fieldName, paramType)
-				fmt.Fprintf(&builder, "if value {\n")
-				fmt.Fprintf(&builder, "volatile.StoreUint%d(%s, %s|%s)\n", registerWidth, addr, load, constMask)
-				fmt.Fprintf(&builder, "} else {\n")
-				fmt.Fprintf(&builder, "volatile.StoreUint%d(%s, %s&^%s)\n", registerWidth, addr, load, constMask)
-				fmt.Fprintf(&builder, "}\n")
-				fmt.Fprintf(&builder, "}\n\n")
-			} else {
-				fmt.Fprintf(&builder, "func (r *%s) Set%s(value %s) {\n", registerTypeName, fieldName, paramType)
-				fmt.Fprintf(&builder, "volatile.StoreUint%d(%s, (%s&^%s)|(%s(value)<<%s))\n", registerWidth, addr, load, constMask, registerUnderlyingType, constShift)
-				fmt.Fprintf(&builder, "}\n\n")
-			}
+		if mode.write == writeNone {
+			continue
 		}
+		if !masks.hasAction {
+			emitPlainSetter(&builder, registerTypeName, methodName("Set"+fieldName), fieldDescription, readClearsNote,
+				fieldWidth, paramType, registerWidth, registerUnderlyingType, addr, load, constMask, constShift)
+			continue
+		}
+		emitActionRegisterSetter(&builder, registerTypeName, mode, fieldName, fieldDescription, readClearsNote, methodName,
+			fieldWidth, uint64(mask), paramType, registerWidth, registerUnderlyingType, addr, constMask, constShift, base)
 	}
 
 	return fmt.Fprint(out, builder.String())

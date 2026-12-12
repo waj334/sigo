@@ -203,7 +203,15 @@ func writeRegistersList(builder *strings.Builder, regs []svd.RegisterElement) {
 			if rawAccess == "" {
 				rawAccess = reg.Access
 			}
-			access := accessMode(rawAccess)
+			modifiedWriteValues := field.ModifiedWriteValues
+			if modifiedWriteValues == "" {
+				modifiedWriteValues = reg.ModifiedWriteValues
+			}
+			readAction := field.ReadAction
+			if readAction == "" {
+				readAction = reg.ReadAction
+			}
+			access := accessMode(rawAccess, modifiedWriteValues, readAction)
 
 			fmt.Fprintf(builder, "      Field<\"%s\", %d, %d, %s", fieldName, offset, width, access)
 
@@ -494,16 +502,51 @@ func generateSeries(ctx context.Context, out io.Writer, device svd.DeviceElement
 	return fmt.Fprint(out, builder.String())
 }
 
-func accessMode(svdAccess string) string {
+// accessMode returns the base.td AccessMode of a field from its SVD access,
+// modifiedWriteValues and readAction.
+func accessMode(svdAccess, modifiedWriteValues, readAction string) string {
+	var read, write bool
 	switch strings.ToLower(svdAccess) {
-	case "read-write":
-		return "ReadWrite"
 	case "read-only":
-		return "Read"
-	case "write-only":
-		return "Write"
-	default:
+		read = true
+	case "write-only", "writeonce":
+		write = true
+	default: // read-write, read-writeOnce, or unspecified
+		read, write = true, true
+	}
+
+	if write {
+		prefix := "ReadWrite"
+		if !read {
+			prefix = "Write"
+		}
+		switch modifiedWriteValues {
+		case "oneToClear":
+			return prefix + "OneToClear"
+		case "oneToSet":
+			return prefix + "OneToSet"
+		case "oneToToggle":
+			return prefix + "OneToToggle"
+		case "zeroToClear":
+			if read {
+				return "ReadWriteZeroToClear"
+			}
+		}
+		// zeroToSet, zeroToToggle, clear, set and modify have no AccessMode:
+		// zeroToSet and zeroToToggle do not occur in practice, and the others
+		// describe what the hardware does after a write rather than what the
+		// written value does.
+	}
+
+	switch {
+	case read && !write && readAction == "clear":
+		return "ReadClear"
+	case read && write:
 		return "ReadWrite"
+	case read:
+		return "Read"
+	default:
+		return "Write"
 	}
 }
 
