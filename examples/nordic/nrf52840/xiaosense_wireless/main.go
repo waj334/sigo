@@ -17,7 +17,6 @@ import (
 	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840/hal/crypto"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840/hal/pin"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840/hal/usb"
 	"pkg.si-go.dev/drivers/nordic/nrf52840/ant"
 	"pkg.si-go.dev/drivers/nordic/nrf52840/bluetooth"
 	"pkg.si-go.dev/drivers/nordic/nrf52840/esb"
@@ -27,18 +26,16 @@ import (
 	"pkg.si-go.dev/drivers/protocol/nfc/ndef"
 	"pkg.si-go.dev/drivers/protocol/thread"
 	"pkg.si-go.dev/drivers/protocol/zigbee"
-	"pkg.si-go.dev/drivers/usb/cdc"
 )
 
 var (
-	usbSerial cdc.Device[*usb.Usbd]
-	usbRxBuf  [256]byte
-	usbTxBuf  [2048]byte
-	pcmBuf    [512]int16
+	usbRxBuf [256]byte
+	usbTxBuf [2048]byte
+	pcmBuf   [512]int16
 )
 
 func writeLine(s string) {
-	_, _ = usbSerial.Write([]byte(s + "\r\n"))
+	_, _ = board.USBSerial.Write([]byte(s + "\r\n"))
 }
 
 func main() {
@@ -48,10 +45,10 @@ func main() {
 	}
 	board.LEDBlue.Low()
 
-	_ = board.ConfigureUSBSerial(&usbSerial, usbRxBuf[:], usbTxBuf[:])
+	_ = board.ConfigureUSBSerial(usbRxBuf[:], usbTxBuf[:])
 
 	deadline := nrf52840.Micros() + 6_000_000
-	for !usbSerial.Connected() && int32(deadline-nrf52840.Micros()) > 0 {
+	for !board.USBSerial.Connected() && int32(deadline-nrf52840.Micros()) > 0 {
 		time.Sleep(25 * time.Millisecond)
 	}
 	time.Sleep(150 * time.Millisecond)

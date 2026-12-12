@@ -13,9 +13,7 @@ import (
 
 	"pkg.si-go.dev/board/waveshare/rp2040lcd096"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/raspberrypi/rp2040"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/raspberrypi/rp2040/hal/usb"
 	"pkg.si-go.dev/drivers/core/display"
-	"pkg.si-go.dev/drivers/usb/cdc"
 )
 
 const (
@@ -24,9 +22,8 @@ const (
 )
 
 var (
-	usbRxBuf  [256]byte
-	usbTxBuf  [512]byte
-	usbSerial cdc.Device[*usb.UsbCtrl]
+	usbRxBuf [256]byte
+	usbTxBuf [512]byte
 
 	// Full 160x80 RGB565 (little-endian uint16) software framebuffer (25 KiB).
 	framebuf [screenW * screenH * 2]byte
@@ -49,12 +46,12 @@ const (
 )
 
 func init() {
-	if err := rp2040lcd096.ConfigureUSBSerial(&usbSerial, usbRxBuf[:], usbTxBuf[:]); err != nil {
+	if err := rp2040lcd096.ConfigureUSBSerial(usbRxBuf[:], usbTxBuf[:]); err != nil {
 		panic(err)
 	}
-	os.Stdin = &usbSerial
-	os.Stdout = &usbSerial
-	os.Stderr = &usbSerial
+	os.Stdin = &rp2040lcd096.USBSerial
+	os.Stdout = &rp2040lcd096.USBSerial
+	os.Stderr = &rp2040lcd096.USBSerial
 }
 
 func putPixel(x, y int, c uint16) {
