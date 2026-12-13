@@ -25,9 +25,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: go.sum
@@ -60,12 +60,12 @@ jobs:
       CCACHE_MAXSIZE: 1G
       SIGO_CHIP_DIR: ${{ github.workspace }}/_deps/chip
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
 
       # The QEMU run tier builds against the chip module's QEMU platforms.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           repository: waj334/chip
           path: _deps/chip
@@ -81,7 +81,7 @@ jobs:
         uses: ./.github/actions/llvm-cache-key
 
       - name: Restore LLVM/MLIR
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: build/llvm/install
           key: ${{ steps.llvm-key.outputs.key }}
@@ -96,7 +96,7 @@ jobs:
           target: linux-amd64
 
       - name: Restore the toolchain
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.toolchain-key.outputs.path }}
           key: ${{ steps.toolchain-key.outputs.key }}
@@ -111,14 +111,14 @@ jobs:
           kind: sysroots
 
       - name: Restore sysroots
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.sysroots-key.outputs.path }}
           key: ${{ steps.sysroots-key.outputs.key }}
           fail-on-cache-miss: true
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .ccache
           key: ccache-test-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
@@ -131,7 +131,7 @@ jobs:
 
       - id: qemu-esp-cache
         name: Restore Espressif QEMU
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: build/qemu-esp
           key: ${{ steps.qemu-esp-key.outputs.key }}
@@ -141,7 +141,7 @@ jobs:
 
       - if: steps.qemu-esp-cache.outputs.cache-hit != 'true'
         name: Save Espressif QEMU
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: build/qemu-esp
           key: ${{ steps.qemu-esp-key.outputs.key }}
@@ -180,7 +180,7 @@ jobs:
 
       - name: Upload failure logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: langtest-failures
           path: compiler/ssa/langtest/**/failures-*.log
