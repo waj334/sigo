@@ -242,7 +242,8 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
   }
 };
 
-// Aggregate copies at least this large are lowered to llvm.memmove.
+// Aggregates at least this large are copied with llvm.memmove, stored element
+// by element and passed to and returned from functions through memory.
 static constexpr uint64_t kMinAggregateCopyBytes = 64;
 
 // Returns the base pointer ptr is derived from, looking through GEPs.
@@ -364,6 +365,91 @@ static bool mayClobber(Operation* op, Value src)
   return effects.hasEffect<MemoryEffects::Write>() || effects.hasEffect<MemoryEffects::Free>();
 }
 
+// Reports whether type is an aggregate large enough for the memory-based
+// rewrites (copies, stores and the indirect ABI).
+static bool isLargeAggregate(Type type, const DataLayout& dataLayout)
+{
+  return isa<mlir::LLVM::LLVMStructType, mlir::LLVM::LLVMArrayType>(type) &&
+    dataLayout.getTypeSize(type).getFixedValue() >= kMinAggregateCopyBytes;
+}
+
+static void storeAggregate(OpBuilder& builder,
+                           Location loc,
+                           Value value,
+                           Value dst,
+                           const DataLayout& dataLayout);
+
+// Splits a store of a large aggregate built in registers (an insertvalue
+// chain, as composite literals produce, or a zero value) into a store per
+// element, a memset for zero, so no first-class aggregate of that size is
+// stored.
+static void splitLargeAggregateStores(ModuleOp module, const DataLayout& dataLayout)
+{
+  SmallVector<mlir::LLVM::StoreOp> stores;
+  module.walk([&](mlir::LLVM::StoreOp store) { stores.push_back(store); });
+  for (auto store : stores)
+  {
+    const Value value = store.getValue();
+    if (!isLargeAggregate(value.getType(), dataLayout) || store.getVolatile_() ||
+        store.getOrdering() != mlir::LLVM::AtomicOrdering::not_atomic)
+    {
+      continue;
+    }
+    if (!value.getDefiningOp<mlir::LLVM::InsertValueOp>() &&
+        !value.getDefiningOp<mlir::LLVM::ZeroOp>())
+    {
+      continue;
+    }
+    OpBuilder builder(store);
+    storeAggregate(builder, store.getLoc(), value, store.getAddr(), dataLayout);
+    store.erase();
+  }
+}
+
+// Erases aggregate-valued operations the rewrites left without uses, so they
+// do not count as uses of the loads the copy lowering pairs with stores.
+static void eraseDeadAggregateValues(ModuleOp module)
+{
+  bool erased = true;
+  while (erased)
+  {
+    erased = false;
+    SmallVector<Operation*> dead;
+    module.walk(
+      [&](Operation* op)
+      {
+        if (op->getNumResults() != 1 || !op->use_empty() ||
+            !isa<mlir::LLVM::LLVMStructType, mlir::LLVM::LLVMArrayType>(
+              op->getResult(0).getType()))
+        {
+          return;
+        }
+        if (auto load = dyn_cast<mlir::LLVM::LoadOp>(op))
+        {
+          if (load.getVolatile_() || load.getOrdering() != mlir::LLVM::AtomicOrdering::not_atomic)
+          {
+            return;
+          }
+          dead.push_back(op);
+          return;
+        }
+        if (isa<mlir::LLVM::InsertValueOp,
+                mlir::LLVM::ExtractValueOp,
+                mlir::LLVM::ZeroOp,
+                mlir::LLVM::UndefOp,
+                mlir::LLVM::PoisonOp>(op))
+        {
+          dead.push_back(op);
+        }
+      });
+    for (Operation* op : dead)
+    {
+      op->erase();
+      erased = true;
+    }
+  }
+}
+
 // Rewrites a store of a large aggregate loaded in the same block (and used
 // nowhere else) into llvm.memmove. LLVM's instruction selector splits a
 // first-class aggregate load or store into one operation per scalar element,
@@ -433,6 +519,393 @@ static void lowerLargeAggregateCopies(ModuleOp module, const DataLayout& dataLay
   }
 }
 
+// Erases the unrealized conversion casts whose results nothing uses, and
+// then the ones that only fed those.
+static void eraseDeadUnrealizedCasts(ModuleOp module)
+{
+  SmallVector<UnrealizedConversionCastOp> casts;
+  module.walk([&](UnrealizedConversionCastOp cast) { casts.push_back(cast); });
+  bool erased = true;
+  while (erased)
+  {
+    erased = false;
+    for (auto& cast : casts)
+    {
+      if (cast && cast->use_empty())
+      {
+        cast.erase();
+        cast = nullptr;
+        erased = true;
+      }
+    }
+  }
+}
+
+// How a function type passes its large aggregates: sret is set when the
+// result is returned through a hidden first pointer parameter, and byRef[i]
+// when parameter i is passed as a pointer to a copy the caller made.
+struct IndirectAggregateABI
+{
+  bool sret = false;
+  SmallVector<bool> byRef;
+  mlir::LLVM::LLVMFunctionType type;
+};
+
+static std::optional<IndirectAggregateABI> getIndirectAggregateABI(
+  mlir::LLVM::LLVMFunctionType type, const DataLayout& dataLayout)
+{
+  if (type.isVarArg())
+  {
+    return std::nullopt;
+  }
+
+  IndirectAggregateABI abi;
+  abi.sret = isLargeAggregate(type.getReturnType(), dataLayout);
+  bool any = abi.sret;
+  for (Type param : type.getParams())
+  {
+    abi.byRef.push_back(isLargeAggregate(param, dataLayout));
+    any = any || abi.byRef.back();
+  }
+  if (!any)
+  {
+    return std::nullopt;
+  }
+
+  auto* context = type.getContext();
+  const auto ptrType = mlir::LLVM::LLVMPointerType::get(context);
+  SmallVector<Type> params;
+  if (abi.sret)
+  {
+    params.push_back(ptrType);
+  }
+  for (auto [param, byRef] : llvm::zip(type.getParams(), abi.byRef))
+  {
+    params.push_back(byRef ? Type(ptrType) : param);
+  }
+  const Type result =
+    abi.sret ? Type(mlir::LLVM::LLVMVoidType::get(context)) : type.getReturnType();
+  abi.type = mlir::LLVM::LLVMFunctionType::get(result, params);
+  return abi;
+}
+
+// Creates a stack slot for a value of type at the start of func's entry block.
+static Value createEntryAlloca(mlir::LLVM::LLVMFuncOp func, Type type, const DataLayout& dataLayout)
+{
+  auto* context = func.getContext();
+  Block& entry = func.getBody().front();
+  OpBuilder builder(&entry, entry.begin());
+  const auto i64Type = mlir::IntegerType::get(context, 64);
+  const Value one = mlir::LLVM::ConstantOp::create(
+    builder, func.getLoc(), i64Type, builder.getIntegerAttr(i64Type, 1));
+  return mlir::LLVM::AllocaOp::create(builder,
+                                      func.getLoc(),
+                                      mlir::LLVM::LLVMPointerType::get(context),
+                                      type,
+                                      one,
+                                      dataLayout.getTypeABIAlignment(type));
+}
+
+// Returns the address of the element of the aggregate at ptr that position
+// (as in llvm.extractvalue/insertvalue) names.
+static Value createElementAddress(OpBuilder& builder,
+                                  Location loc,
+                                  Type aggregateType,
+                                  Value ptr,
+                                  ArrayRef<int64_t> position)
+{
+  SmallVector<mlir::LLVM::GEPArg> indices{ 0 };
+  for (int64_t index : position)
+  {
+    indices.push_back(static_cast<int32_t>(index));
+  }
+  return mlir::LLVM::GEPOp::create(builder,
+                                   loc,
+                                   mlir::LLVM::LLVMPointerType::get(builder.getContext()),
+                                   aggregateType,
+                                   ptr,
+                                   indices);
+}
+
+// Writes the aggregate value to dst without building a first-class aggregate
+// store where it can be avoided: a chain of insertvalue becomes one store per
+// inserted element, a zero value a memset, and an undefined one nothing. A
+// value loaded from memory is stored as is; lowerLargeAggregateCopies turns
+// that load and store into a memmove.
+static void storeAggregate(OpBuilder& builder,
+                           Location loc,
+                           Value value,
+                           Value dst,
+                           const DataLayout& dataLayout)
+{
+  const Type type = value.getType();
+
+  // Peel the insertvalue chain, outermost first.
+  SmallVector<mlir::LLVM::InsertValueOp> inserts;
+  while (auto insert = value.getDefiningOp<mlir::LLVM::InsertValueOp>())
+  {
+    inserts.push_back(insert);
+    value = insert.getContainer();
+  }
+
+  if (value.getDefiningOp<mlir::LLVM::ZeroOp>())
+  {
+    auto* context = builder.getContext();
+    const auto ptrType = mlir::LLVM::LLVMPointerType::get(context);
+    const auto lenType =
+      mlir::IntegerType::get(context, dataLayout.getTypeSizeInBits(ptrType).getFixedValue());
+    const auto i8Type = mlir::IntegerType::get(context, 8);
+    const Value zero =
+      mlir::LLVM::ConstantOp::create(builder, loc, i8Type, builder.getIntegerAttr(i8Type, 0));
+    const Value len = mlir::LLVM::ConstantOp::create(
+      builder,
+      loc,
+      lenType,
+      builder.getIntegerAttr(lenType, dataLayout.getTypeSize(type).getFixedValue()));
+    mlir::LLVM::MemsetOp::create(builder, loc, dst, zero, len, /*isVolatile=*/false);
+  }
+  else if (!value.getDefiningOp<mlir::LLVM::UndefOp>() &&
+           !value.getDefiningOp<mlir::LLVM::PoisonOp>())
+  {
+    mlir::LLVM::StoreOp::create(builder, loc, value, dst);
+  }
+
+  // Later inserts overwrite earlier ones, so apply them innermost first.
+  for (auto insert : llvm::reverse(inserts))
+  {
+    const Value element = insert.getValue();
+    const Value address = createElementAddress(builder, loc, type, dst, insert.getPosition());
+    if (isa<mlir::LLVM::LLVMStructType, mlir::LLVM::LLVMArrayType>(element.getType()))
+    {
+      storeAggregate(builder, loc, element, address, dataLayout);
+    }
+    else
+    {
+      mlir::LLVM::StoreOp::create(builder, loc, element, address);
+    }
+  }
+}
+
+// Replaces every use of value, an aggregate of type held in memory at ptr
+// from here on, with loads from ptr. Each use reads the memory right where it
+// needs the value, so a store or call argument it feeds sits next to its
+// load (which lowerLargeAggregateCopies turns into a memmove), and an
+// extractvalue loads just the element. ptr's contents only change when the
+// operation that defined value runs again, which also redefines value, so a
+// later load sees what value holds at that point.
+static void replaceWithLoads(Value value, Type type, Value ptr)
+{
+  SmallVector<OpOperand*> uses;
+  for (OpOperand& use : value.getUses())
+  {
+    uses.push_back(&use);
+  }
+
+  for (OpOperand* use : uses)
+  {
+    Operation* user = use->getOwner();
+    OpBuilder builder(user);
+    if (auto extract = dyn_cast<mlir::LLVM::ExtractValueOp>(user))
+    {
+      const Value address =
+        createElementAddress(builder, extract.getLoc(), type, ptr, extract.getPosition());
+      const Value element =
+        mlir::LLVM::LoadOp::create(builder, extract.getLoc(), extract.getType(), address);
+      extract.getResult().replaceAllUsesWith(element);
+      extract.erase();
+      continue;
+    }
+    use->set(mlir::LLVM::LoadOp::create(builder, user->getLoc(), type, ptr));
+  }
+}
+
+// Rebuilds call for its callee's indirect-aggregate ABI: a large result comes
+// back through a stack slot passed as a hidden first argument, and a large
+// argument goes as a pointer to a copy on the caller's stack.
+static void rewriteCall(mlir::LLVM::CallOp call,
+                        const IndirectAggregateABI& abi,
+                        const DataLayout& dataLayout)
+{
+  auto func = call->getParentOfType<mlir::LLVM::LLVMFuncOp>();
+  const auto oldType = call.getCalleeFunctionType();
+  const Location loc = call.getLoc();
+  OpBuilder builder(call);
+
+  SmallVector<Value> operands;
+  const bool direct = call.getCallee().has_value();
+  if (!direct)
+  {
+    // An indirect call's first operand is the callee.
+    operands.push_back(call.getCalleeOperands().front());
+  }
+
+  Value resultSlot;
+  if (abi.sret)
+  {
+    resultSlot = createEntryAlloca(func, oldType.getReturnType(), dataLayout);
+    operands.push_back(resultSlot);
+  }
+  for (auto [arg, byRef] : llvm::zip(call.getArgOperands(), abi.byRef))
+  {
+    if (!byRef)
+    {
+      operands.push_back(arg);
+      continue;
+    }
+    const Value copy = createEntryAlloca(func, arg.getType(), dataLayout);
+    storeAggregate(builder, loc, arg, copy, dataLayout);
+    operands.push_back(copy);
+  }
+
+  mlir::LLVM::CallOp newCall =
+    direct ? mlir::LLVM::CallOp::create(builder, loc, abi.type, call.getCalleeAttr(), operands)
+           : mlir::LLVM::CallOp::create(builder, loc, abi.type, operands);
+
+  // Keep the call's properties that do not depend on its signature.
+  newCall.setCConv(call.getCConv());
+  newCall.setNoreturn(call.getNoreturn());
+  newCall.setNoUnwind(call.getNoUnwind());
+  newCall.setWillReturn(call.getWillReturn());
+  newCall.setNoInline(call.getNoInline());
+  newCall.setAlwaysInline(call.getAlwaysInline());
+  newCall.setInlineHint(call.getInlineHint());
+  newCall.setCold(call.getCold());
+  newCall.setHot(call.getHot());
+  newCall.setConvergent(call.getConvergent());
+  for (NamedAttribute attr : call->getDiscardableAttrs())
+  {
+    newCall->setAttr(attr.getName(), attr.getValue());
+  }
+
+  if (abi.sret)
+  {
+    replaceWithLoads(call.getResult(), oldType.getReturnType(), resultSlot);
+  }
+  else if (call.getResult())
+  {
+    call.getResult().replaceAllUsesWith(newCall.getResult());
+  }
+  call.erase();
+}
+
+// Rewrites func's signature and body for its indirect-aggregate ABI: returns
+// store through the hidden result pointer, and a large parameter, now a
+// pointer to the caller's copy, is read through that pointer.
+static void rewriteFunction(mlir::LLVM::LLVMFuncOp func,
+                            const IndirectAggregateABI& abi,
+                            const DataLayout& dataLayout)
+{
+  auto* context = func.getContext();
+  const auto ptrType = mlir::LLVM::LLVMPointerType::get(context);
+  const auto oldType = func.getFunctionType();
+  Block& entry = func.getBody().front();
+  const unsigned paramOffset = abi.sret ? 1 : 0;
+
+  Value resultPtr;
+  if (abi.sret)
+  {
+    resultPtr = entry.insertArgument(0u, ptrType, func.getLoc());
+  }
+
+  for (auto [i, byRef] : llvm::enumerate(abi.byRef))
+  {
+    if (!byRef)
+    {
+      continue;
+    }
+    BlockArgument arg = entry.getArgument(i + paramOffset);
+    const Type type = arg.getType();
+    // The argument becomes the pointer to the caller's copy; its uses still
+    // want the aggregate, so they read it through the pointer.
+    arg.setType(ptrType);
+    replaceWithLoads(arg, type, arg);
+  }
+
+  if (abi.sret)
+  {
+    SmallVector<mlir::LLVM::ReturnOp> returns;
+    func.walk([&](mlir::LLVM::ReturnOp ret) { returns.push_back(ret); });
+    for (auto ret : returns)
+    {
+      OpBuilder builder(ret);
+      storeAggregate(builder, ret.getLoc(), ret.getArg(), resultPtr, dataLayout);
+      mlir::LLVM::ReturnOp::create(builder, ret.getLoc(), ValueRange{});
+      ret.erase();
+    }
+  }
+
+  func.setFunctionType(abi.type);
+
+  // Shift the parameter attributes past the result pointer and mark it.
+  SmallVector<Attribute> argAttrs;
+  if (abi.sret)
+  {
+    NamedAttrList attrs;
+    attrs.set(mlir::LLVM::LLVMDialect::getStructRetAttrName(),
+              TypeAttr::get(oldType.getReturnType()));
+    attrs.set(mlir::LLVM::LLVMDialect::getNoAliasAttrName(), UnitAttr::get(context));
+    argAttrs.push_back(attrs.getDictionary(context));
+  }
+  const ArrayAttr oldArgAttrs = func.getArgAttrsAttr();
+  for (unsigned i = 0; i < oldType.getNumParams(); ++i)
+  {
+    if (abi.byRef[i] || !oldArgAttrs)
+    {
+      argAttrs.push_back(DictionaryAttr::get(context));
+    }
+    else
+    {
+      argAttrs.push_back(oldArgAttrs[i]);
+    }
+  }
+  func.setArgAttrsAttr(ArrayAttr::get(context, argAttrs));
+  if (abi.sret)
+  {
+    func.removeResAttrsAttr();
+  }
+}
+
+// Passes large aggregate arguments and results through memory. LLVM's
+// instruction selector splits a first-class aggregate argument, result, load
+// or store into one value per scalar element; for an aggregate of tens of
+// thousands of elements that overflows the compiler's stack. Clang never
+// emits such values (it uses sret and byval); this gives Go functions the
+// same shape. Functions defined in the module and every indirect call take
+// the new ABI; external declarations (C and assembly) keep theirs, and so do
+// direct calls to them.
+static void lowerIndirectAggregates(ModuleOp module, const DataLayout& dataLayout)
+{
+  SmallVector<mlir::LLVM::CallOp> calls;
+  module.walk([&](mlir::LLVM::CallOp call) { calls.push_back(call); });
+  for (auto call : calls)
+  {
+    if (const auto callee = call.getCallee())
+    {
+      auto func = dyn_cast_or_null<mlir::LLVM::LLVMFuncOp>(module.lookupSymbol(*callee));
+      if (!func || func.isExternal())
+      {
+        continue;
+      }
+    }
+    if (const auto abi = getIndirectAggregateABI(call.getCalleeFunctionType(), dataLayout))
+    {
+      rewriteCall(call, *abi, dataLayout);
+    }
+  }
+
+  for (auto func : module.getOps<mlir::LLVM::LLVMFuncOp>())
+  {
+    if (func.isExternal())
+    {
+      continue;
+    }
+    if (const auto abi = getIndirectAggregateABI(func.getFunctionType(), dataLayout))
+    {
+      rewriteFunction(func, *abi, dataLayout);
+    }
+  }
+}
+
 struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
 {
   using LowerToLLVMPassBase<LowerToLLVMPass>::LowerToLLVMPassBase;
@@ -487,6 +960,12 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
       return;
     }
 
+    // Conversion leaves unrealized casts behind; the ones nothing uses would
+    // count as extra uses of the values the aggregate rewrites inspect.
+    eraseDeadUnrealizedCasts(module);
+    lowerIndirectAggregates(module, dataLayout);
+    splitLargeAggregateStores(module, dataLayout);
+    eraseDeadAggregateValues(module);
     lowerLargeAggregateCopies(module, dataLayout);
 
     // Lower runtime.callerPC() to return ptrtoint(llvm.returnaddress(0)) so
