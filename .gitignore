@@ -51,3 +51,4 @@ go.work.sum
 /compiler/ssa/langtest/**/failures-*.log
 /skills/
 /.local/
+*.iml
