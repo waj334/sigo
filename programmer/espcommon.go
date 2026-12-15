@@ -126,13 +126,75 @@ func NormalizeOpenOCDTargetCfg(target string) string {
 	return "target/" + t + ".cfg"
 }
 
+// espHasBuiltinUSBJTAG reports whether an Espressif target embeds the on-chip
+// USB Serial/JTAG adapter driven by OpenOCD's interface/esp_usb_jtag.cfg.
+// The original ESP32, ESP32-S2 and ESP32-C2 expose only external JTAG pads.
+func espHasBuiltinUSBJTAG(chip string) bool {
+	c := strings.ToLower(strings.TrimSpace(chip))
+	switch {
+	case c == "", c == "esp32", c == "esp32s2", c == "esp32c2":
+		return false
+	case strings.HasPrefix(c, "esp32s2"), strings.HasPrefix(c, "esp32c2"):
+		return false
+	case strings.HasPrefix(c, "esp32"):
+		return true
+	default:
+		return false
+	}
+}
+
+func isJLinkProbeSelector(probe string) bool {
+	p := strings.ToLower(strings.TrimSpace(probe))
+	return p == "jlink" || strings.HasPrefix(p, "1366:")
+}
+
+// OpenOCDAdapterSerial extracts an OpenOCD USB serial number from a probe
+// selector, ignoring bare "jlink" or "VID:PID" selectors while keeping the
+// serial suffix of "VID:PID:SERIAL" or a plain serial string.
+func OpenOCDAdapterSerial(probe string) string {
+	p := strings.TrimSpace(probe)
+	if p == "" || strings.EqualFold(p, "jlink") {
+		return ""
+	}
+	parts := strings.Split(p, ":")
+	switch len(parts) {
+	case 1:
+		return p
+	case 2:
+		return ""
+	default:
+		return strings.Join(parts[2:], ":")
+	}
+}
+
 // DefaultOpenOCDInterfaceCfg returns the default OpenOCD adapter config for
 // targetMeta / targetCfg when none is explicitly configured.
 func DefaultOpenOCDInterfaceCfg(meta *elfimg.TargetMetadata, targetCfg string) string {
-	if meta != nil && (meta.Flash.ESPChip != "" || strings.HasPrefix(strings.ToLower(meta.CPU), "esp32")) {
-		return "interface/esp_usb_jtag.cfg"
+	return DefaultOpenOCDInterfaceCfgForProbe(meta, targetCfg, "")
+}
+
+// DefaultOpenOCDInterfaceCfgForProbe returns the default OpenOCD adapter
+// config, selecting interface/jlink.cfg when probe names a SEGGER J-Link and
+// avoiding interface/esp_usb_jtag.cfg on Espressif chips that use external
+// JTAG (ESP32, ESP32-S2, ESP32-C2).
+func DefaultOpenOCDInterfaceCfgForProbe(meta *elfimg.TargetMetadata, targetCfg, probe string) string {
+	if isJLinkProbeSelector(probe) {
+		return "interface/jlink.cfg"
 	}
-	if strings.Contains(strings.ToLower(targetCfg), "esp32") {
+	chip := ""
+	if meta != nil {
+		chip = meta.Flash.ESPChip
+		if chip == "" {
+			chip = meta.CPU
+		}
+	}
+	if chip == "" {
+		base := strings.TrimSuffix(filepath.Base(strings.TrimSpace(targetCfg)), ".cfg")
+		if strings.HasPrefix(strings.ToLower(base), "esp32") {
+			chip = base
+		}
+	}
+	if espHasBuiltinUSBJTAG(chip) {
 		return "interface/esp_usb_jtag.cfg"
 	}
 	return "interface/cmsis-dap.cfg"

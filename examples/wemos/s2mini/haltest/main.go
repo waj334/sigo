@@ -9,6 +9,7 @@ package main
 
 import (
 	"bytes"
+	"runtime"
 	"time"
 	"unsafe"
 	"volatile"
@@ -102,15 +103,18 @@ func testSystem() {
 // testGoroutines checks that goroutines make progress while main sleeps.
 func testGoroutines() {
 	var counts [4]uint32
+	var stop uint32
 	for i := range counts {
 		go func(i int) {
-			for {
+			for volatile.LoadUint32(&stop) == 0 {
 				volatile.StoreUint32(&counts[i], volatile.LoadUint32(&counts[i])+1)
 				time.Sleep(time.Millisecond)
 			}
 		}(i)
 	}
 	time.Sleep(50 * time.Millisecond)
+	volatile.StoreUint32(&stop, 1)
+	time.Sleep(5 * time.Millisecond)
 	ok := true
 	for i := range counts {
 		if volatile.LoadUint32(&counts[i]) < 10 {
@@ -326,6 +330,15 @@ func testI2C() {
 	pB.Disconnect()
 }
 
+// CP_DMA transfers only within internal SRAM (0x3FFB_0000..0x4000_0000); keep
+// its test buffers in .bss so they remain in internal DRAM when the Go heap is
+// placed in PSRAM (-tags psram).
+var (
+	dmaSrc  [10000]byte
+	dmaDst  [10000]byte
+	dmaUDst [600]byte
+)
+
 func testDMA() {
 	ch := dma.Acquire()
 	extra := dma.Acquire()
@@ -333,25 +346,29 @@ func testDMA() {
 	if ch == nil {
 		return
 	}
-	src := make([]byte, 10000)
-	for i := range src {
-		src[i] = byte(i ^ (i >> 8))
+	for i := range dmaSrc {
+		dmaSrc[i] = byte(i ^ (i >> 8))
 	}
-	dst := make([]byte, 10000)
 	t0 := esp32s2.Micros()
-	n, err := ch.Copy(dst, src)
+	n, err := ch.Copy(dmaDst[:], dmaSrc[:])
 	d := esp32s2.Micros() - t0
-	check("dma.copy", err == nil && n == 10000 && bytes.Equal(dst, src), err, n, d)
+	check("dma.copy", err == nil && n == len(dmaSrc) && bytes.Equal(dmaDst[:], dmaSrc[:]), err, n, d)
 
 	// Unaligned buffer offsets and an odd byte count.
-	uDst := make([]byte, 600)
-	n1, err1 := ch.Copy(uDst[3:520], src[1:518])
-	check("dma.copy.unaligned", err1 == nil && n1 == 517 && bytes.Equal(uDst[3:520], src[1:518]), err1, n1)
+	n1, err1 := ch.Copy(dmaUDst[3:520], dmaSrc[1:518])
+	check("dma.copy.unaligned", err1 == nil && n1 == 517 && bytes.Equal(dmaUDst[3:520], dmaSrc[1:518]), err1, n1)
 
-	// Flash/DROM buffers must be rejected cleanly.
+	// Flash/DROM and PSRAM buffers must be rejected cleanly.
 	ro := unsafe.Slice(unsafe.StringData("flash-backed constant string"), 16)
-	_, errFlash := ch.Copy(uDst[:16], ro)
+	_, errFlash := ch.Copy(dmaUDst[:16], ro)
 	check("dma.reject.flash", errFlash == corehal.ErrInvalidBuffer, errFlash)
+	if esp32s2.PSRAMSize() > 0 {
+		psramBuf := make([]byte, 64)
+		if uintptr(unsafe.Pointer(&psramBuf[0])) >= esp32s2.PSRAMBase {
+			_, errPSRAM := ch.Copy(dmaUDst[:16], psramBuf[:16])
+			check("dma.reject.psram", errPSRAM == corehal.ErrInvalidBuffer, errPSRAM)
+		}
+	}
 
 	ch.Release()
 	re := dma.Acquire()
@@ -400,6 +417,32 @@ func testIRAM() {
 	check("iram.call", iramAdd(19, 23) == 42)
 }
 
+func testPSRAM() {
+	size := esp32s2.PSRAMSize()
+	check("psram.size", size >= 2<<20, uint32(size))
+	if size == 0 {
+		return
+	}
+	// Allocate a 512 KB slice on the Go heap (larger than internal DRAM) to
+	// confirm the Go heap and GC run in PSRAM.
+	buf := make([]uint32, 128<<10)
+	addr := uintptr(unsafe.Pointer(&buf[0]))
+	inPSRAM := addr >= esp32s2.PSRAMBase && addr < esp32s2.PSRAMBase+size
+	check("psram.heap.addr", inPSRAM, uint32(addr))
+	for i := range buf {
+		buf[i] = uint32(i)*0x9E37_79B9 ^ 0xA5A5_5A5A
+	}
+	runtime.GC()
+	ok := true
+	for i := range buf {
+		if buf[i] != uint32(i)*0x9E37_79B9^0xA5A5_5A5A {
+			ok = false
+			break
+		}
+	}
+	check("psram.heap.pattern", ok)
+}
+
 func main() {
 	time.Sleep(2 * time.Second) // let the host reopen the USB serial port
 	for !board.USBSerial.Connected() {
@@ -407,6 +450,7 @@ func main() {
 	}
 	println("=== ESP32-S2 (Wemos S2 Mini) HAL test ===")
 	testSystem()
+	testPSRAM()
 	testGoroutines()
 	testIRAM()
 	testPin()

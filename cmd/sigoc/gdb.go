@@ -102,8 +102,23 @@ func findGDBClient(explicit string, meta *elfimg.TargetMetadata) (string, error)
 	}
 	if meta != nil && strings.EqualFold(meta.Arch, "xtensa") {
 		// Xtensa GDB builds are configured per core; Espressif ships one per
-		// chip and a combined xtensa-esp-elf-gdb.
-		candidates = []string{"xtensa-esp32s3-elf-gdb", "xtensa-esp32-elf-gdb", "xtensa-esp32s2-elf-gdb", "xtensa-esp-elf-gdb", "gdb-multiarch"}
+		// chip and a combined xtensa-esp-elf-gdb. Prefer the target chip's own
+		// GDB first so core registers (e.g. FPUless ESP32-S2 vs ESP32-S3) match.
+		candidates = []string{"xtensa-esp32s3-elf-gdb", "xtensa-esp32s2-elf-gdb", "xtensa-esp32-elf-gdb", "xtensa-esp-elf-gdb", "gdb-multiarch"}
+		chip := strings.ToLower(strings.TrimSpace(meta.Flash.ESPChip))
+		if chip == "" {
+			chip = strings.ToLower(strings.TrimSpace(meta.CPU))
+		}
+		if strings.HasPrefix(chip, "esp32") {
+			preferred := "xtensa-" + chip + "-elf-gdb"
+			ordered := []string{preferred}
+			for _, c := range candidates {
+				if c != preferred {
+					ordered = append(ordered, c)
+				}
+			}
+			candidates = ordered
+		}
 	}
 	for _, cand := range candidates {
 		if p, err := exec.LookPath(cand); err == nil {
@@ -392,12 +407,27 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 		}
 		ocdTarget = programmer.NormalizeOpenOCDTargetCfg(ocdTarget)
 		if ocdIface == "" {
-			ocdIface = programmer.DefaultOpenOCDInterfaceCfg(targetMeta, ocdTarget)
+			ocdIface = programmer.DefaultOpenOCDInterfaceCfgForProbe(targetMeta, ocdTarget, probe)
 		}
 		if ocdTarget == "" {
 			return errors.New("missing OpenOCD target config (pass --device or set flash.openocd.target in target.yaml)")
 		}
-		serverArgs = []string{"-f", ocdIface, "-f", ocdTarget, "-c", fmt.Sprintf("gdb_port %d", port)}
+		serverArgs = []string{"-f", ocdIface}
+		if !strings.Contains(strings.ToLower(ocdIface), "esp_usb_jtag") {
+			if strings.EqualFold(iface, "swd") {
+				serverArgs = append(serverArgs, "-c", "transport select swd")
+			} else if strings.EqualFold(iface, "jtag") {
+				serverArgs = append(serverArgs, "-c", "transport select jtag")
+			}
+		}
+		if serial := programmer.OpenOCDAdapterSerial(probe); serial != "" {
+			serverArgs = append(serverArgs, "-c", fmt.Sprintf("adapter serial %s", serial))
+		}
+		serverArgs = append(serverArgs, "-f", ocdTarget)
+		if cmd.Flags().Changed("speed") || (cfg != nil && cfg.Flash.Speed > 0) || (targetMeta != nil && targetMeta.Flash.DefaultSpeedKHz > 0) {
+			serverArgs = append(serverArgs, "-c", fmt.Sprintf("adapter speed %d", speed))
+		}
+		serverArgs = append(serverArgs, "-c", fmt.Sprintf("gdb_port %d", port))
 	case "probe-rs":
 		chip := gdbOpts.device
 		if chip == "" && targetMeta != nil {
@@ -407,6 +437,12 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 			return errors.New("missing probe-rs chip name (pass --device or set flash.probeRs.chip in target.yaml)")
 		}
 		serverArgs = []string{"gdb", "--chip", chip, "--gdb-connection-string", fmt.Sprintf("127.0.0.1:%d", port)}
+		if iface != "" {
+			serverArgs = append(serverArgs, "--protocol", strings.ToLower(iface))
+		}
+		if cmd.Flags().Changed("speed") || (cfg != nil && cfg.Flash.Speed > 0) || (targetMeta != nil && targetMeta.Flash.DefaultSpeedKHz > 0) {
+			serverArgs = append(serverArgs, "--speed", strconv.Itoa(speed))
+		}
 		if probe != "" {
 			serverArgs = append(serverArgs, "--probe", probe)
 		}

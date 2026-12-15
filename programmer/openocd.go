@@ -52,7 +52,7 @@ func (d *openocdDriver) resolveInterfaceCfg(req *Request, targetCfg string) stri
 	if req.Target != nil && req.Target.Flash.OpenOCDInterface != "" {
 		return req.Target.Flash.OpenOCDInterface
 	}
-	return DefaultOpenOCDInterfaceCfg(req.Target, targetCfg)
+	return DefaultOpenOCDInterfaceCfgForProbe(req.Target, targetCfg, req.Probe)
 }
 
 func (d *openocdDriver) Plan(req *Request) (*Plan, error) {
@@ -76,8 +76,8 @@ func (d *openocdDriver) Plan(req *Request) (*Plan, error) {
 			args = append(args, "-c", "transport select jtag")
 		}
 	}
-	if req.Probe != "" {
-		args = append(args, "-c", fmt.Sprintf("adapter serial %s", req.Probe))
+	if serial := OpenOCDAdapterSerial(req.Probe); serial != "" {
+		args = append(args, "-c", fmt.Sprintf("adapter serial %s", serial))
 	}
 	args = append(args, "-f", targetCfg)
 	if req.SpeedKHz > 0 {

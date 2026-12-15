@@ -79,6 +79,13 @@ type espTargetSpec struct {
 	// in the loader across resets; firmware such as Arduino's sets it to
 	// reach the loader. Zero for chips without one.
 	forceDownloadReg uint32
+
+	// rtcWdtConfig0Reg, rtcWdtConfig1Reg and rtcWdtProtectReg trigger an
+	// RTC watchdog system reset on chips whose ROM USB-OTG loader (303a:0002)
+	// has no hardware DTR/RTS reset circuit.
+	rtcWdtConfig0Reg uint32
+	rtcWdtConfig1Reg uint32
+	rtcWdtProtectReg uint32
 }
 
 var espTargetSpecs = map[string]espTargetSpec{
@@ -100,6 +107,9 @@ var espTargetSpecs = map[string]espTargetSpec{
 		name:             "ESP32-S2",
 		magicValues:      []uint32{0x000007C6},
 		forceDownloadReg: 0x3F408128, // RTC_CNTL_OPTION1_REG
+		rtcWdtConfig0Reg: 0x3F408094, // RTC_CNTL_WDTCONFIG0_REG
+		rtcWdtConfig1Reg: 0x3F408098, // RTC_CNTL_WDTCONFIG1_REG
+		rtcWdtProtectReg: 0x3F4080AC, // RTC_CNTL_WDTWPROTECT_REG
 		efuseBase:        0x3F41A000,
 		spiConfigEfuse:   false,
 		spiBase:          0x3F402000,
@@ -412,7 +422,11 @@ func (d *espserialDriver) Execute(ctx context.Context, req *Request, plan *Plan)
 				return fmt.Errorf("espserial: clearing the forced download flag: %w", err)
 			}
 		}
-		if err := session.hardReset(); err != nil {
+		if spec.rtcWdtProtectReg != 0 && isESPUSBOTGLoaderPort(portPath) {
+			if err := session.watchdogReset(ctx); err != nil {
+				return fmt.Errorf("espserial: watchdog reset on %s: %w", portPath, err)
+			}
+		} else if err := session.hardReset(); err != nil {
 			return fmt.Errorf("espserial: resetting target: %w", err)
 		}
 	}
@@ -471,6 +485,10 @@ func isEspressifUSBPort(portPath string) bool {
 // CDC loader (0002), which appears only in download mode.
 func isESPROMLoaderUSB(product string) bool {
 	return product == "1001" || product == "0002"
+}
+
+func isESPUSBOTGLoaderPort(portPath string) bool {
+	return usbVendorID(portPath) == "303a" && usbProductID(portPath) == "0002"
 }
 
 // isAppUSBCDCPort reports whether portPath is a USB CDC port of firmware
@@ -753,6 +771,26 @@ func (s *espROMSession) hardReset() error {
 	}
 	time.Sleep(100 * time.Millisecond)
 	return s.port.SetDTRRTS(false, false)
+}
+
+func (s *espROMSession) watchdogReset(ctx context.Context) error {
+	const (
+		rtcWdtWKey    uint32 = 0x50D83AA1
+		rtcWdtEnable  uint32 = (1 << 31) | (5 << 28) | (1 << 8) | 2
+		rtcWdtTimeout uint32 = 2000
+	)
+	if err := s.writeReg(ctx, s.spec.rtcWdtProtectReg, rtcWdtWKey, 0xFFFFFFFF, 0); err != nil {
+		return err
+	}
+	if err := s.writeReg(ctx, s.spec.rtcWdtConfig1Reg, rtcWdtTimeout, 0xFFFFFFFF, 0); err != nil {
+		return err
+	}
+	if err := s.writeReg(ctx, s.spec.rtcWdtConfig0Reg, rtcWdtEnable, 0xFFFFFFFF, 0); err != nil {
+		return err
+	}
+	_ = s.writeReg(ctx, s.spec.rtcWdtProtectReg, 0, 0xFFFFFFFF, 0)
+	time.Sleep(500 * time.Millisecond)
+	return nil
 }
 
 func (s *espROMSession) syncOnce(ctx context.Context) error {

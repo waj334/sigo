@@ -1,0 +1,5 @@
+cpu: esp32s2
+opt: z
+tags:
+  - psram
+output: build/s2mini-wifi-scan.elf

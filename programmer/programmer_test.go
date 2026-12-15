@@ -800,3 +800,103 @@ func TestESP32C3BackendsPlan(t *testing.T) {
 		t.Fatalf("resolveVendor = %q, want Espressif", gotVendor)
 	}
 }
+
+func TestESP32S2ExternalJTAGBackends(t *testing.T) {
+	dir := t.TempDir()
+	elfPath := filepath.Join(dir, "esp32s2.elf")
+
+	meta := &elfimg.TargetMetadata{
+		CPU:  "esp32s2",
+		Arch: "xtensa",
+		Memories: []elfimg.MemoryRegion{
+			{Name: "IROM", Origin: 0x40080000, Size: 7680 << 10, NonVolatile: true},
+			{Name: "DROM", Origin: 0x3F000000, Size: 4032 << 10, NonVolatile: true},
+			{Name: "IRAM", Origin: 0x40024000, Size: 288 << 10, NonVolatile: false},
+			{Name: "DRAM", Origin: 0x3FFB4000, Size: 288 << 10, NonVolatile: false},
+			{Name: "PSRAM", Origin: 0x3F500000, Size: 2 << 20, NonVolatile: false},
+		},
+		Flash: elfimg.FlashSpec{
+			DefaultProgrammer: "espserial",
+			DebugInterface:    "jtag",
+			OpenOCDTarget:     "esp32s2",
+			ProbeRsChip:       "esp32s2",
+			ESPChip:           "esp32s2",
+		},
+	}
+	metaJSON, err := meta.Encode()
+	if err != nil {
+		t.Fatalf("meta.Encode: %v", err)
+	}
+	buildSyntheticELF(t, elfPath, []elfimg.Segment{
+		{Addr: 0x3F000020, Data: make([]byte, 256)},
+		{Addr: 0x40080020, Data: make([]byte, 64)},
+	}, elfimg.TargetMetadataSection, metaJSON)
+
+	// OpenOCD on ESP32-S2 must NOT default to esp_usb_jtag.cfg (the S2 has only
+	// external JTAG on GPIO39-42), and selects jlink.cfg + JTAG transport when
+	// given a J-Link probe selector.
+	ocdDefault, err := PrepareAndProgram(context.Background(), &Request{
+		Programmer: "openocd",
+		Image:      Image{Path: elfPath},
+		DryRun:     true,
+		WorkDir:    filepath.Join(dir, "ocd-default"),
+		Stdout:     &bytes.Buffer{},
+		Stderr:     &bytes.Buffer{},
+	})
+	if err != nil {
+		t.Fatalf("openocd default Plan: %v", err)
+	}
+	ocdArgs := strings.Join(ocdDefault.Steps[0].Args, " ")
+	if strings.Contains(ocdArgs, "esp_usb_jtag.cfg") {
+		t.Fatalf("esp32s2 openocd plan unexpectedly used esp_usb_jtag.cfg: %s", ocdArgs)
+	}
+	for _, want := range []string{"-f interface/cmsis-dap.cfg", "-c transport select jtag", "-f target/esp32s2.cfg", "program_esp"} {
+		if !strings.Contains(ocdArgs, want) {
+			t.Fatalf("openocd default args missing %q in %q", want, ocdArgs)
+		}
+	}
+
+	ocdJLink, err := PrepareAndProgram(context.Background(), &Request{
+		Programmer: "openocd",
+		Probe:      "1366:1020",
+		Image:      Image{Path: elfPath},
+		DryRun:     true,
+		WorkDir:    filepath.Join(dir, "ocd-jlink"),
+		Stdout:     &bytes.Buffer{},
+		Stderr:     &bytes.Buffer{},
+	})
+	if err != nil {
+		t.Fatalf("openocd jlink Plan: %v", err)
+	}
+	ocdJLinkArgs := strings.Join(ocdJLink.Steps[0].Args, " ")
+	for _, want := range []string{"-f interface/jlink.cfg", "-c transport select jtag", "-f target/esp32s2.cfg"} {
+		if !strings.Contains(ocdJLinkArgs, want) {
+			t.Fatalf("openocd jlink args missing %q in %q", want, ocdJLinkArgs)
+		}
+	}
+	if strings.Contains(ocdJLinkArgs, "adapter serial") {
+		t.Fatalf("openocd jlink args passed VID:PID as adapter serial: %q", ocdJLinkArgs)
+	}
+
+	// probe-rs uses external JTAG (e.g. through a J-Link probe) with --chip esp32s2.
+	prsPlan, err := PrepareAndProgram(context.Background(), &Request{
+		Programmer: "probe-rs",
+		Probe:      "1366:1020",
+		Image:      Image{Path: elfPath},
+		Verify:     true,
+		Reset:      true,
+		DryRun:     true,
+		WorkDir:    filepath.Join(dir, "probers"),
+		Stdout:     &bytes.Buffer{},
+		Stderr:     &bytes.Buffer{},
+	})
+	if err != nil {
+		t.Fatalf("probe-rs Plan: %v", err)
+	}
+	prsArgs := strings.Join(prsPlan.Steps[0].Args, " ")
+	for _, want := range []string{"--chip esp32s2", "--protocol jtag", "--probe 1366:1020", "--base-address 0x10000"} {
+		if !strings.Contains(prsArgs, want) {
+			t.Fatalf("probe-rs args missing %q in %q", want, prsArgs)
+		}
+	}
+}
