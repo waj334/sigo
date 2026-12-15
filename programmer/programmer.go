@@ -137,6 +137,7 @@ var autoPriority = []string{
 	"espserial",
 	"esptool",
 	"nrfdfu",
+	"teensy",
 	"uf2",
 	"qemu",
 }
@@ -166,6 +167,8 @@ func normalizeDriverName(name string) string {
 		return "bossac"
 	case "adafruit-nrfutil", "nrfutil", "nrf-dfu":
 		return "nrfdfu"
+	case "halfkay", "teensy_loader_cli", "teensy-loader":
+		return "teensy"
 	default:
 		return strings.ToLower(strings.TrimSpace(name))
 	}
@@ -295,6 +298,9 @@ func driverMatchesTarget(name string, req *Request) bool {
 		return f.ESPChip != ""
 	case "nrfdfu":
 		return isNRF52Target(req.Target)
+	case "teensy":
+		_, ok := teensyModelFor(req.Target)
+		return ok
 	case "uf2":
 		return f.UF2FamilyID != 0 || req.Image.Format == elfimg.FormatUF2
 	case "qemu":
@@ -363,6 +369,9 @@ func PrepareAndProgram(ctx context.Context, req *Request) (*Plan, error) {
 		return nil, errors.New("target metadata not found in image; specify --cpu / --device or provide a target.yaml file")
 	}
 
+	if err := addBuiltinLoader(req); err != nil {
+		return nil, err
+	}
 	externalRanges := collectExternalRanges(req)
 
 	// Extract/validate segments and apply --skip-region if requested.
@@ -480,6 +489,25 @@ func hasSufficientTargetIdentity(req *Request) bool {
 		return req.QEMUConfig.Machine != ""
 	}
 	return false
+}
+
+// addBuiltinLoader adds the target's built-in flash algorithm to the
+// request's loaders, unless a loader for that range is already configured.
+func addBuiltinLoader(req *Request) error {
+	if req.Target == nil || req.Target.Flash.ExternalLoader == "" {
+		return nil
+	}
+	ldr, err := flm.Builtin(req.Target.Flash.ExternalLoader, req.WorkDir)
+	if err != nil {
+		return err
+	}
+	for _, have := range req.Loaders {
+		if have.BaseAddr < ldr.BaseAddr+ldr.Size && ldr.BaseAddr < have.BaseAddr+have.Size {
+			return nil
+		}
+	}
+	req.Loaders = append(req.Loaders, ldr)
+	return nil
 }
 
 func collectExternalRanges(req *Request) []elfimg.ExternalRange {

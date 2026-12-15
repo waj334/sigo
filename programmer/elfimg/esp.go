@@ -13,7 +13,7 @@ import (
 
 // ESPImageOptions describes the target of an ESP app image.
 type ESPImageOptions struct {
-	ChipID uint16 // esp_chip_id_t: 5 for the ESP32-C3, 9 for the S3, 13 for the C6
+	ChipID uint16 // esp_chip_id_t: 2 for the ESP32-S2, 5 for the C3, 9 for the S3, 13 for the C6
 
 	// FlashMode, FlashFreq and FlashSize are the header's SPI settings (see
 	// esp_image_header_t); the bootloader reads them for its own image, and
@@ -37,6 +37,19 @@ var ESP32C3ImageOptions = ESPImageOptions{
 	FlashWindows: []ExternalRange{
 		{Name: "DROM", Origin: 0x3C00_0000, Size: 8 << 20},
 		{Name: "IROM", Origin: 0x4200_0000, Size: 8 << 20},
+	},
+}
+
+// ESP32S2ImageOptions are the image settings for the ESP32-S2. Its code
+// window is IRAM0's cache range, and rodata's DROM0 is 4 MB.
+var ESP32S2ImageOptions = ESPImageOptions{
+	ChipID:    2,
+	FlashMode: 2,
+	FlashFreq: 0x0,
+	FlashSize: 2,
+	FlashWindows: []ExternalRange{
+		{Name: "DROM", Origin: 0x3F00_0000, Size: 4 << 20},
+		{Name: "IROM", Origin: 0x4008_0000, Size: 0x0078_0000},
 	},
 }
 

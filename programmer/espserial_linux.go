@@ -24,6 +24,10 @@ func espSerialSupported() bool { return true }
 
 func linuxBaudConstant(baud int) (uint32, error) {
 	switch baud {
+	case 134:
+		return syscall.B134, nil
+	case 1200:
+		return syscall.B1200, nil
 	case 9600:
 		return syscall.B9600, nil
 	case 57600:

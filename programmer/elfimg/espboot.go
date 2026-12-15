@@ -11,6 +11,9 @@ import (
 //go:embed bootloaders/esp32c3-bootloader.bin
 var esp32c3Bootloader []byte
 
+//go:embed bootloaders/esp32s2-bootloader.bin
+var esp32s2Bootloader []byte
+
 //go:embed bootloaders/esp32s3-bootloader.bin
 var esp32s3Bootloader []byte
 
@@ -26,6 +29,11 @@ func ESPBootloader(chip string, opts ESPImageOptions) (offset uint32, img []byte
 	case "esp32c3":
 		offset = 0x0
 		raw = esp32c3Bootloader
+	case "esp32s2":
+		// Like the original ESP32, the S2's ROM loads the bootloader
+		// from 4 KB into flash.
+		offset = 0x1000
+		raw = esp32s2Bootloader
 	case "esp32s3":
 		offset = 0x0
 		raw = esp32s3Bootloader

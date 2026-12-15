@@ -77,6 +77,21 @@ var qemuTargets = map[string]qemuTarget{
 		mainStackSize:    18 << 20,
 		timeoutScale:     4,
 	},
+	// Code built for the ESP32-S2's core (soft-float, atomics through
+	// interrupt masking, one core) on the sim machine's S3 core, whose
+	// options are a superset of the S2's: Espressif's QEMU models no S2.
+	"esp32s2sim": {
+		machine:          "sim",
+		system:           "xtensa",
+		cpu:              "esp32s2sim",
+		qemuFlags:        []string{"-cpu", "esp32s3"},
+		platformPkg:      "pkg.si-go.dev/chip/xtensa/platform/qemu/esp32s2sim",
+		platformDir:      "xtensa/platform/qemu/esp32s2sim",
+		bundledToolchain: true,
+		stackSize:        65536,
+		mainStackSize:    18 << 20,
+		timeoutScale:     4,
+	},
 	// The whole-chip ESP32-S3 machine: both cores, the interrupt matrix and
 	// its cross-core interrupts, and the ROM and bootloader boot path. The
 	// ESP32S3QEMU variant keeps the heap, and so the goroutine stacks, in
