@@ -151,4 +151,18 @@ mlir::Value createGlobalString(
     builder, loc, ptrType, type, globalPtr, ArrayRef<mlir::LLVM::GEPArg>{ 0, 0 });
 }
 
+bool isFreestanding(mlir::Operation* op)
+{
+  return static_cast<bool>(getFreestandingRoots(op));
+}
+
+mlir::ArrayAttr getFreestandingRoots(mlir::Operation* op)
+{
+  auto module = mlir::isa<mlir::ModuleOp>(op) ? mlir::cast<mlir::ModuleOp>(op)
+                                                : op->getParentOfType<mlir::ModuleOp>();
+  if (!module)
+    return {};
+  return module->getAttrOfType<mlir::ArrayAttr>(kFreestandingAttr);
+}
+
 } // namespace mlir::go

@@ -12,6 +12,7 @@
 #include "Go/IR/GoOps.h"
 #include "Go/Transforms/Passes.h"
 #include "Go/Transforms/TypeInfo.h"
+#include "Go/Transforms/Util.h"
 #include "Go/Util.h"
 
 namespace mlir::go
@@ -2397,6 +2398,184 @@ struct DeferOpLowering : ConvertOpToLLVMPattern<DeferOp>
   }
 };
 
+// Splits the block at op and branches to a block that calls the runtime panic
+// helper fn with args when failed is true. The caller erases op.
+static void emitRuntimeCheck(
+  Operation* op,
+  mlir::Value failed,
+  const std::string& fn,
+  ArrayRef<mlir::Value> args,
+  const mlir::LLVMTypeConverter* typeConverter,
+  ConversionPatternRewriter& rewriter)
+{
+  const auto loc = op->getLoc();
+  const auto compareBlock = rewriter.getBlock();
+  const auto continueBlock = rewriter.splitBlock(op->getBlock(), op->getIterator());
+  const auto panicBlock = rewriter.createBlock(continueBlock);
+  {
+    OpBuilder::InsertionGuard guard(rewriter);
+    rewriter.setInsertionPointToEnd(compareBlock);
+    mlir::LLVM::CondBrOp::create(rewriter, loc, failed, panicBlock, continueBlock);
+  }
+  {
+    OpBuilder::InsertionGuard guard(rewriter);
+    rewriter.setInsertionPointToStart(panicBlock);
+    createRuntimeCall(rewriter, loc, fn, typeConverter, args);
+    mlir::LLVM::UnreachableOp::create(rewriter, loc);
+  }
+  rewriter.setInsertionPoint(op);
+}
+
+// Erases a check operation in a freestanding build, which has no runtime to
+// report a failed check. It outranks the lowering that emits the check.
+template<typename OpT>
+struct EraseFreestandingCheck : ConvertOpToLLVMPattern<OpT>
+{
+  EraseFreestandingCheck(mlir::LLVMTypeConverter& converter)
+    : ConvertOpToLLVMPattern<OpT>(converter, /*benefit=*/2)
+  {
+  }
+
+  LogicalResult matchAndRewrite(
+    OpT op,
+    typename OpT::Adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    if (!isFreestanding(op))
+      return failure();
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+struct BoundsCheckOpLowering : ConvertOpToLLVMPattern<BoundsCheckOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    BoundsCheckOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    const auto loc = op.getLoc();
+    const auto idxType = mlir::cast<mlir::IntegerType>(adaptor.getIndex().getType());
+    const auto lenType = mlir::cast<mlir::IntegerType>(adaptor.getLength().getType());
+    const bool isSigned = !go::isUnsigned(op.getIndex().getType());
+
+    // Compare in at least 64 bits. Sign-extending a signed index makes a
+    // negative one huge as unsigned, so one unsigned compare catches both
+    // a negative index and one past the end.
+    const unsigned cmpWidth = std::max({ idxType.getWidth(), lenType.getWidth(), 64u });
+    const auto cmpType = mlir::IntegerType::get(rewriter.getContext(), cmpWidth);
+    auto extend = [&](mlir::Value v, mlir::IntegerType t, bool sext) -> mlir::Value
+    {
+      if (t.getWidth() == cmpWidth)
+        return v;
+      if (sext)
+        return mlir::LLVM::SExtOp::create(rewriter, loc, cmpType, v);
+      return mlir::LLVM::ZExtOp::create(rewriter, loc, cmpType, v);
+    };
+    const mlir::Value index = extend(adaptor.getIndex(), idxType, isSigned);
+    const mlir::Value length = extend(adaptor.getLength(), lenType, !go::isUnsigned(op.getLength().getType()));
+    const mlir::Value failed =
+      mlir::LLVM::ICmpOp::create(rewriter, loc, mlir::LLVM::ICmpPredicate::uge, index, length);
+
+    const auto i64Ty = rewriter.getI64Type();
+    const auto i1Ty = rewriter.getI1Type();
+    mlir::Value indexArg = index;
+    mlir::Value lengthArg = length;
+    if (cmpWidth > 64)
+    {
+      indexArg = mlir::LLVM::TruncOp::create(rewriter, loc, i64Ty, index);
+      lengthArg = mlir::LLVM::TruncOp::create(rewriter, loc, i64Ty, length);
+    }
+    const mlir::Value signedArg = mlir::LLVM::ConstantOp::create(
+      rewriter, loc, i1Ty, rewriter.getIntegerAttr(i1Ty, isSigned ? 1 : 0));
+
+    emitRuntimeCheck(
+      op, failed, "panicindex", { indexArg, signedArg, lengthArg }, this->getTypeConverter(), rewriter);
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+struct DivCheckOpLowering : ConvertOpToLLVMPattern<DivCheckOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    DivCheckOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    const auto loc = op.getLoc();
+    const mlir::Value divisor = adaptor.getDivisor();
+    const auto intType = mlir::cast<mlir::IntegerType>(divisor.getType());
+    const mlir::Value zero =
+      mlir::LLVM::ConstantOp::create(rewriter, loc, intType, rewriter.getIntegerAttr(intType, 0));
+    const mlir::Value failed =
+      mlir::LLVM::ICmpOp::create(rewriter, loc, mlir::LLVM::ICmpPredicate::eq, divisor, zero);
+    emitRuntimeCheck(op, failed, "panicdivide", {}, this->getTypeConverter(), rewriter);
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+struct ShiftCheckOpLowering : ConvertOpToLLVMPattern<ShiftCheckOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    ShiftCheckOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    const auto loc = op.getLoc();
+    const mlir::Value count = adaptor.getCount();
+    const auto intType = mlir::cast<mlir::IntegerType>(count.getType());
+    const mlir::Value zero =
+      mlir::LLVM::ConstantOp::create(rewriter, loc, intType, rewriter.getIntegerAttr(intType, 0));
+    const mlir::Value failed =
+      mlir::LLVM::ICmpOp::create(rewriter, loc, mlir::LLVM::ICmpPredicate::slt, count, zero);
+    emitRuntimeCheck(op, failed, "panicshift", {}, this->getTypeConverter(), rewriter);
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+struct SliceToArrayCheckOpLowering : ConvertOpToLLVMPattern<SliceToArrayCheckOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    SliceToArrayCheckOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    const auto loc = op.getLoc();
+    const int64_t arrLen = op.getArrayLength();
+    if (arrLen <= 0)
+    {
+      // Every slice is at least zero elements long.
+      rewriter.eraseOp(op);
+      return success();
+    }
+
+    const auto intType = this->getTypeConverter()->convertType(
+      mlir::go::IntegerType::get(this->getContext(), mlir::go::IntegerType::Signed));
+    const mlir::Value sliceLen = mlir::LLVM::ExtractValueOp::create(
+      rewriter, loc, intType, adaptor.getSlice(), ArrayRef<int64_t>{ 1 });
+    const mlir::Value arrLenVal = mlir::LLVM::ConstantOp::create(
+      rewriter, loc, intType, rewriter.getIntegerAttr(intType, arrLen));
+    const mlir::Value failed =
+      mlir::LLVM::ICmpOp::create(rewriter, loc, mlir::LLVM::ICmpPredicate::slt, sliceLen, arrLenVal);
+    emitRuntimeCheck(
+      op, failed, "panicSliceConvert", { sliceLen, arrLenVal }, this->getTypeConverter(), rewriter);
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 struct GetElementPointerOpLowering : ConvertOpToLLVMPattern<GetElementPointerOp>
 {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -2411,64 +2590,6 @@ struct GetElementPointerOpLowering : ConvertOpToLLVMPattern<GetElementPointerOp>
     const auto resultType = typeConverter->convertType(op.getType());
     const unsigned ptrBitwidth = this->getTypeConverter()->getPointerBitwidth();
     const auto indexType = mlir::IntegerType::get(rewriter.getContext(), ptrBitwidth);
-
-    if (auto goArrType =
-          mlir::go::dyn_cast<mlir::go::ArrayType>(mlir::go::baseType(adaptor.getBaseType())))
-    {
-      const auto flags = adaptor.getIndexFlags();
-      if (flags.size() == 2 && !flags[0] && flags[1] &&
-          adaptor.getConstIndices().size() == 1 && adaptor.getConstIndices()[0] == 0 &&
-          adaptor.getDynamicIndices().size() == 1 &&
-          !op->getParentOfType<GlobalOp>() && !op->getParentOfType<mlir::LLVM::GlobalOp>())
-      {
-        mlir::Value rawIdx = adaptor.getDynamicIndices()[0];
-        const auto origIdxType = op.getDynamicIndices()[0].getType();
-        if (auto intTy = mlir::dyn_cast<mlir::IntegerType>(rawIdx.getType()))
-        {
-          const unsigned cmpWidth = std::max(intTy.getWidth(), 64u);
-          const auto cmpType = mlir::IntegerType::get(rewriter.getContext(), cmpWidth);
-          mlir::Value extIdx = rawIdx;
-          if (intTy.getWidth() < cmpWidth)
-          {
-            if (go::isUnsigned(origIdxType))
-              extIdx = mlir::LLVM::ZExtOp::create(rewriter, loc, cmpType, rawIdx);
-            else
-              extIdx = mlir::LLVM::SExtOp::create(rewriter, loc, cmpType, rawIdx);
-          }
-          const mlir::Value lenVal = mlir::LLVM::ConstantOp::create(
-            rewriter, loc, cmpType, rewriter.getIntegerAttr(cmpType, goArrType.getLength()));
-
-          const auto compareBlock = rewriter.getBlock();
-          const auto continueBlock = rewriter.splitBlock(op->getBlock(), op->getIterator());
-          const auto panicBlock = rewriter.createBlock(continueBlock);
-          {
-            OpBuilder::InsertionGuard guard(rewriter);
-            rewriter.setInsertionPointToEnd(compareBlock);
-            const mlir::Value outOfBounds = mlir::LLVM::ICmpOp::create(
-              rewriter, loc, mlir::LLVM::ICmpPredicate::uge, extIdx, lenVal);
-            mlir::LLVM::CondBrOp::create(rewriter, loc, outOfBounds, panicBlock, continueBlock);
-          }
-          {
-            OpBuilder::InsertionGuard guard(rewriter);
-            rewriter.setInsertionPointToStart(panicBlock);
-            const auto i64Ty = rewriter.getI64Type();
-            const auto i1Ty = rewriter.getI1Type();
-            mlir::Value idxArg = extIdx;
-            if (cmpWidth > 64)
-              idxArg = mlir::LLVM::TruncOp::create(rewriter, loc, i64Ty, extIdx);
-            mlir::Value lenArg = lenVal;
-            if (cmpWidth > 64)
-              lenArg = mlir::LLVM::TruncOp::create(rewriter, loc, i64Ty, lenVal);
-            const mlir::Value isSignedVal = mlir::LLVM::ConstantOp::create(
-              rewriter, loc, i1Ty, rewriter.getIntegerAttr(i1Ty, go::isUnsigned(origIdxType) ? 0 : 1));
-            createRuntimeCall(
-              rewriter, loc, "panicindex", this->getTypeConverter(), { idxArg, isSignedVal, lenArg });
-            mlir::LLVM::UnreachableOp::create(rewriter, loc);
-          }
-          rewriter.setInsertionPoint(op);
-        }
-      }
-    }
 
     SmallVector<mlir::LLVM::GEPArg> indices;
 
@@ -2556,6 +2677,11 @@ struct GlobalOpLowering : ConvertOpToLLVMPattern<GlobalOp>
     if (op.getSectionAttr())
     {
       global.setSectionAttr(op.getSectionAttr());
+    }
+
+    if (op->hasAttr(kNeedsInitAttr))
+    {
+      global->setAttr(kNeedsInitAttr, rewriter.getUnitAttr());
     }
 
     // Copy the initializer regions.
@@ -3713,37 +3839,9 @@ struct SliceToArrayOpLowering : ConvertOpToLLVMPattern<SliceToArrayOp>
 
     const int64_t arrLen = goArrType.getLength();
     const auto ptrType = this->getPtrType();
-    const auto intType = this->getTypeConverter()->convertType(
-      mlir::go::IntegerType::get(this->getContext(), mlir::go::IntegerType::Signed));
     const mlir::Value sliceVal = adaptor.getValue();
     const mlir::Value dataPtr = mlir::LLVM::ExtractValueOp::create(
       rewriter, loc, ptrType, sliceVal, ArrayRef<int64_t>{ 0 });
-    const mlir::Value sliceLen = mlir::LLVM::ExtractValueOp::create(
-      rewriter, loc, intType, sliceVal, ArrayRef<int64_t>{ 1 });
-
-    if (arrLen > 0)
-    {
-      const mlir::Value arrLenVal = mlir::LLVM::ConstantOp::create(
-        rewriter, loc, intType, rewriter.getIntegerAttr(intType, arrLen));
-      const auto compareBlock = rewriter.getBlock();
-      const auto continueBlock = rewriter.splitBlock(op->getBlock(), op->getIterator());
-      const auto panicBlock = rewriter.createBlock(continueBlock);
-      {
-        OpBuilder::InsertionGuard guard(rewriter);
-        rewriter.setInsertionPointToEnd(compareBlock);
-        const mlir::Value tooShort = mlir::LLVM::ICmpOp::create(
-          rewriter, loc, mlir::LLVM::ICmpPredicate::slt, sliceLen, arrLenVal);
-        mlir::LLVM::CondBrOp::create(rewriter, loc, tooShort, panicBlock, continueBlock);
-      }
-      {
-        OpBuilder::InsertionGuard guard(rewriter);
-        rewriter.setInsertionPointToStart(panicBlock);
-        createRuntimeCall(
-          rewriter, loc, "panicSliceConvert", this->getTypeConverter(), { sliceLen, arrLenVal });
-        mlir::LLVM::UnreachableOp::create(rewriter, loc);
-      }
-      rewriter.setInsertionPoint(op);
-    }
 
     if (isPtr)
     {
@@ -4230,38 +4328,6 @@ struct YieldOpLowering : ConvertOpToLLVMPattern<YieldOp>
   }
 };
 
-static void emitDivZeroCheck(
-  Operation* op,
-  mlir::Value rhs,
-  const mlir::LLVMTypeConverter* typeConverter,
-  ConversionPatternRewriter& rewriter)
-{
-  const auto loc = op->getLoc();
-  const auto intType = mlir::cast<mlir::IntegerType>(rhs.getType());
-  const mlir::Value zero =
-    mlir::LLVM::ConstantOp::create(rewriter, loc, intType, rewriter.getIntegerAttr(intType, 0));
-
-  const auto compareBlock = rewriter.getBlock();
-  const auto continueBlock = rewriter.splitBlock(op->getBlock(), op->getIterator());
-  const auto panicBlock = rewriter.createBlock(continueBlock);
-
-  {
-    OpBuilder::InsertionGuard guard(rewriter);
-    rewriter.setInsertionPointToEnd(compareBlock);
-    const mlir::Value isZero =
-      mlir::LLVM::ICmpOp::create(rewriter, loc, mlir::LLVM::ICmpPredicate::eq, rhs, zero);
-    mlir::LLVM::CondBrOp::create(rewriter, loc, isZero, panicBlock, continueBlock);
-  }
-  {
-    OpBuilder::InsertionGuard guard(rewriter);
-    rewriter.setInsertionPointToStart(panicBlock);
-    createRuntimeCall(rewriter, loc, "panicdivide", typeConverter, {});
-    mlir::LLVM::UnreachableOp::create(rewriter, loc);
-  }
-
-  rewriter.setInsertionPoint(op);
-}
-
 static mlir::Value guardSignedDivOverflow(
   mlir::Location loc,
   mlir::Value lhs,
@@ -4379,7 +4445,6 @@ struct DivSIOpLowering : ConvertOpToLLVMPattern<DivSIOp>
   LogicalResult matchAndRewrite(DivSIOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter)
     const override
   {
-    emitDivZeroCheck(op, adaptor.getRhs(), this->getTypeConverter(), rewriter);
     const mlir::Value safeRhs =
       guardSignedDivOverflow(op.getLoc(), adaptor.getLhs(), adaptor.getRhs(), rewriter);
     rewriter.replaceOpWithNewOp<mlir::LLVM::SDivOp>(op, adaptor.getLhs(), safeRhs);
@@ -4394,7 +4459,6 @@ struct DivUIOpLowering : ConvertOpToLLVMPattern<DivUIOp>
   LogicalResult matchAndRewrite(DivUIOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter)
     const override
   {
-    emitDivZeroCheck(op, adaptor.getRhs(), this->getTypeConverter(), rewriter);
     rewriter.replaceOpWithNewOp<mlir::LLVM::UDivOp>(op, adaptor.getLhs(), adaptor.getRhs());
     return success();
   }
@@ -4407,7 +4471,6 @@ struct RemSIOpLowering : ConvertOpToLLVMPattern<RemSIOp>
   LogicalResult matchAndRewrite(RemSIOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter)
     const override
   {
-    emitDivZeroCheck(op, adaptor.getRhs(), this->getTypeConverter(), rewriter);
     const mlir::Value safeRhs =
       guardSignedDivOverflow(op.getLoc(), adaptor.getLhs(), adaptor.getRhs(), rewriter);
     rewriter.replaceOpWithNewOp<mlir::LLVM::SRemOp>(op, adaptor.getLhs(), safeRhs);
@@ -4422,7 +4485,6 @@ struct RemUIOpLowering : ConvertOpToLLVMPattern<RemUIOp>
   LogicalResult matchAndRewrite(RemUIOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter)
     const override
   {
-    emitDivZeroCheck(op, adaptor.getRhs(), this->getTypeConverter(), rewriter);
     rewriter.replaceOpWithNewOp<mlir::LLVM::URemOp>(op, adaptor.getLhs(), adaptor.getRhs());
     return success();
   }
@@ -4436,41 +4498,13 @@ struct PreparedShift
 };
 
 static PreparedShift prepareShift(
-  Operation* op,
-  mlir::Type origRhsType,
+  const mlir::Location loc,
   mlir::Value lhs,
   mlir::Value rhs,
-  const mlir::LLVMTypeConverter* typeConverter,
   ConversionPatternRewriter& rewriter)
 {
-  const auto loc = op->getLoc();
   const auto lhsType = mlir::cast<mlir::IntegerType>(lhs.getType());
   const auto rhsType = mlir::cast<mlir::IntegerType>(rhs.getType());
-
-  const auto goRhsInt = mlir::dyn_cast<mlir::go::IntegerType>(mlir::go::baseType(origRhsType));
-  if (goRhsInt && goRhsInt.isSigned())
-  {
-    const mlir::Value rhsZero =
-      mlir::LLVM::ConstantOp::create(rewriter, loc, rhsType, rewriter.getIntegerAttr(rhsType, 0));
-    const auto compareBlock = rewriter.getBlock();
-    const auto continueBlock = rewriter.splitBlock(op->getBlock(), op->getIterator());
-    const auto panicBlock = rewriter.createBlock(continueBlock);
-
-    {
-      OpBuilder::InsertionGuard guard(rewriter);
-      rewriter.setInsertionPointToEnd(compareBlock);
-      const mlir::Value isNeg =
-        mlir::LLVM::ICmpOp::create(rewriter, loc, mlir::LLVM::ICmpPredicate::slt, rhs, rhsZero);
-      mlir::LLVM::CondBrOp::create(rewriter, loc, isNeg, panicBlock, continueBlock);
-    }
-    {
-      OpBuilder::InsertionGuard guard(rewriter);
-      rewriter.setInsertionPointToStart(panicBlock);
-      createRuntimeCall(rewriter, loc, "panicshift", typeConverter, {});
-      mlir::LLVM::UnreachableOp::create(rewriter, loc);
-    }
-    rewriter.setInsertionPoint(op);
-  }
 
   const unsigned lhsWidth = lhsType.getWidth();
   const unsigned rhsWidth = rhsType.getWidth();
@@ -4499,8 +4533,7 @@ struct ShlOpLowering : ConvertOpToLLVMPattern<ShlOp>
     const override
   {
     const auto loc = op.getLoc();
-    const auto p = prepareShift(
-      op, op.getRhs().getType(), adaptor.getLhs(), adaptor.getRhs(), this->getTypeConverter(), rewriter);
+    const auto p = prepareShift(loc, adaptor.getLhs(), adaptor.getRhs(), rewriter);
     const mlir::Value shifted = mlir::LLVM::ShlOp::create(rewriter, loc, adaptor.getLhs(), p.safeShift);
     rewriter.replaceOpWithNewOp<mlir::LLVM::SelectOp>(op, p.over, p.zero, shifted);
     return success();
@@ -4515,8 +4548,7 @@ struct ShrUIOpLowering : ConvertOpToLLVMPattern<ShrUIOp>
     const override
   {
     const auto loc = op.getLoc();
-    const auto p = prepareShift(
-      op, op.getRhs().getType(), adaptor.getLhs(), adaptor.getRhs(), this->getTypeConverter(), rewriter);
+    const auto p = prepareShift(loc, adaptor.getLhs(), adaptor.getRhs(), rewriter);
     const mlir::Value shifted = mlir::LLVM::LShrOp::create(rewriter, loc, adaptor.getLhs(), p.safeShift);
     rewriter.replaceOpWithNewOp<mlir::LLVM::SelectOp>(op, p.over, p.zero, shifted);
     return success();
@@ -4532,8 +4564,7 @@ struct ShrSIOpLowering : ConvertOpToLLVMPattern<ShrSIOp>
   {
     const auto loc = op.getLoc();
     const auto lhsType = mlir::cast<mlir::IntegerType>(adaptor.getLhs().getType());
-    const auto p = prepareShift(
-      op, op.getRhs().getType(), adaptor.getLhs(), adaptor.getRhs(), this->getTypeConverter(), rewriter);
+    const auto p = prepareShift(loc, adaptor.getLhs(), adaptor.getRhs(), rewriter);
     const mlir::Value shifted = mlir::LLVM::AShrOp::create(rewriter, loc, adaptor.getLhs(), p.safeShift);
     const mlir::Value maxShift = mlir::LLVM::ConstantOp::create(
       rewriter, loc, lhsType, rewriter.getIntegerAttr(lhsType, lhsType.getWidth() - 1));
@@ -4550,6 +4581,12 @@ void populateGoToLLVMConversionPatterns(
 {
   // clang-format off
   patterns.add<
+      transforms::LLVM::EraseFreestandingCheck<BoundsCheckOp>,
+      transforms::LLVM::EraseFreestandingCheck<DivCheckOp>,
+      transforms::LLVM::EraseFreestandingCheck<NilPointerCheckOp>,
+      transforms::LLVM::EraseFreestandingCheck<ShiftCheckOp>,
+      transforms::LLVM::EraseFreestandingCheck<SliceToArrayCheckOp>>(converter);
+  patterns.add<
       transforms::LLVM::AddressOfOpLowering,
       transforms::LLVM::AddStrOpLowering,
       transforms::LLVM::AllocaOpLowering,
@@ -4557,6 +4594,10 @@ void populateGoToLLVMConversionPatterns(
       transforms::LLVM::AtomicCompareAndSwapIOpLowering,
       transforms::LLVM::AtomicSwapIOpLowering,
       transforms::LLVM::BitcastOpLowering,
+      transforms::LLVM::BoundsCheckOpLowering,
+      transforms::LLVM::DivCheckOpLowering,
+      transforms::LLVM::ShiftCheckOpLowering,
+      transforms::LLVM::SliceToArrayCheckOpLowering,
       transforms::LLVM::BuiltInCallOpLowering,
       transforms::LLVM::CallIndirectOpLowering,
       transforms::LLVM::ChangeInterfaceOpLowering,

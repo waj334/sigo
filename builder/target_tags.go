@@ -179,12 +179,7 @@ func platformTags(series, variant, arch *tablegen.Record, cpu, floatMode string,
 	if set.FPUType == "nofpu" {
 		set.Float = "softfp"
 	}
-	isARM := false
-	if arch != nil && arch.HasValue("family") {
-		if fam := arch.GetValueAsDef("family"); fam != nil {
-			isARM = fam.GetValueAsString("name") == "arm"
-		}
-	}
+	isARM := archFamily(arch) == "arm"
 
 	seen := map[string]bool{}
 	add := func(t string) {
@@ -228,4 +223,15 @@ func platformTags(series, variant, arch *tablegen.Record, cpu, floatMode string,
 		add("smp")
 	}
 	return set
+}
+
+// archFamily returns the name of arch's family, such as arm, or "" if the
+// record names none.
+func archFamily(arch *tablegen.Record) string {
+	if arch != nil && arch.HasValue("family") {
+		if fam := arch.GetValueAsDef("family"); fam != nil {
+			return fam.GetValueAsString("name")
+		}
+	}
+	return ""
 }

@@ -105,6 +105,7 @@ type Program struct {
 	Symbols         *SymbolInfoStore
 	Config          *ProgramConfig
 	MainFunc        string
+	RootPackage     *packages.Package // the package being built
 	PackageInits    []*ast.Ident
 	EmbedContents   map[string][]byte      // keyed by qualified symbol name
 	CGoPreambles    []CGoPreamble          // C preambles extracted from import "C" doc comments
@@ -275,6 +276,13 @@ func (p *Program) Parse(ctx context.Context) error {
 	sortErr := p.computePackageOrder()
 	if sortErr != nil {
 		return errors.Join(err, sortErr)
+	}
+
+	for _, pkg := range pkgs {
+		if pkg != nil && pkg.PkgPath != "runtime" {
+			p.RootPackage = pkg
+			break
+		}
 	}
 
 	p.resolveTargetArtifactsAndMain(pkgs)

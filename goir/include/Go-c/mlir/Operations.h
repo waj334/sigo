@@ -398,6 +398,28 @@ extern "C"
     const MlirValue addr,
     const MlirLocation location);
 
+  MlirOperation mlirGoCreateBoundsCheckOperation(
+    const MlirContext context,
+    const MlirValue index,
+    const MlirValue length,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateDivCheckOperation(
+    const MlirContext context,
+    const MlirValue divisor,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateShiftCheckOperation(
+    const MlirContext context,
+    const MlirValue count,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateSliceToArrayCheckOperation(
+    const MlirContext context,
+    const MlirValue slice,
+    const int64_t arrayLength,
+    const MlirLocation location);
+
   //===----------------------------------------------------------------------===//
   // Slice Operations
   //===----------------------------------------------------------------------===//

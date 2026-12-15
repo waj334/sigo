@@ -19,12 +19,52 @@
 
 #include "Go/IR/GoDialect.h"
 #include "Go/IR/GoOps.h"
+#include "Go/Transforms/Util.h"
 
 namespace mlir::go
 {
 #define GEN_PASS_DEF_LOWERTOCOREPASS
 #define GEN_PASS_DEF_LOWERTOLLVMPASS
 #include "Go/Transforms/Passes.h.inc"
+
+namespace
+{
+void prepareFreestandingSymbols(ModuleOp module, ArrayAttr rootsAttr)
+{
+  llvm::DenseSet<StringRef> roots;
+  for (Attribute attr : rootsAttr)
+  {
+    if (auto str = dyn_cast<StringAttr>(attr))
+      roots.insert(str.getValue());
+  }
+
+  MLIRContext* context = module.getContext();
+  const auto internal = mlir::LLVM::LinkageAttr::get(context, mlir::LLVM::Linkage::Internal);
+  for (Operation& op : module.getBody()->getOperations())
+  {
+    if (auto funcOp = dyn_cast<mlir::LLVM::LLVMFuncOp>(op))
+    {
+      // Nothing unwinds in a freestanding build: panics trap.
+      funcOp.setNoUnwind(true);
+      if (funcOp.isExternal() || roots.contains(funcOp.getSymName()))
+        continue;
+      funcOp.setLinkageAttr(internal);
+      funcOp.setPrivate();
+    }
+    else if (auto globalOp = dyn_cast<mlir::LLVM::GlobalOp>(op))
+    {
+      if (roots.contains(globalOp.getSymName()))
+        continue;
+      if (!globalOp.getValueOrNull() && !globalOp.getInitializerBlock())
+        continue;
+      if (globalOp.getLinkage() == mlir::LLVM::Linkage::Appending)
+        continue;
+      globalOp.setLinkageAttr(internal);
+      SymbolTable::setSymbolVisibility(globalOp, SymbolTable::Visibility::Private);
+    }
+  }
+}
+} // namespace
 
 struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
 {
@@ -169,6 +209,7 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<AtomicAddIOp>();
     target.addLegalOp<AtomicCompareAndSwapIOp>();
     target.addLegalOp<AtomicSwapIOp>();
+    target.addLegalOp<BoundsCheckOp>();
     target.addLegalOp<func::CallIndirectOp>();
     target.addLegalOp<CallIndirectOp>();
     target.addLegalOp<ChangeInterfaceOp>();
@@ -181,6 +222,7 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<CmpNilOp>();
     target.addLegalOp<CmpStringOp>();
     target.addLegalOp<DeferOp>();
+    target.addLegalOp<DivCheckOp>();
     target.addLegalOp<DivCOp>();
     target.addLegalOp<DivSIOp>();
     target.addLegalOp<DivUIOp>();
@@ -210,11 +252,13 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<RemSIOp>();
     target.addLegalOp<RemUIOp>();
     target.addLegalOp<RunDefersOp>();
+    target.addLegalOp<ShiftCheckOp>();
     target.addLegalOp<ShlOp>();
     target.addLegalOp<ShrSIOp>();
     target.addLegalOp<ShrUIOp>();
     target.addLegalOp<SliceAddrOp>();
     target.addLegalOp<SliceOp>();
+    target.addLegalOp<SliceToArrayCheckOp>();
     target.addLegalOp<SliceToArrayOp>();
     target.addLegalOp<SliceToStringOp>();
     target.addLegalOp<StringAddrOp>();
@@ -959,6 +1003,12 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
       signalPassFailure();
       return;
     }
+
+    // Only the roots of a freestanding build stay public, so the closing
+    // SymbolDCE and the linker drop everything else that is unreachable.
+    // Functions are marked nounwind, so no unwind tables are emitted.
+    if (const ArrayAttr roots = getFreestandingRoots(module))
+      prepareFreestandingSymbols(module, roots);
 
     // Conversion leaves unrealized casts behind; the ones nothing uses would
     // count as extra uses of the values the aggregate rewrites inspect.

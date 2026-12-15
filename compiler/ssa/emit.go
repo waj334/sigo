@@ -34,6 +34,7 @@ type preparedLHS struct {
 	selExpr  *ast.SelectorExpr
 	val1     mlir.ValueLike
 	val2     mlir.ValueLike
+	arrayLen int64
 	keyAddr  mlir.Value
 	auxT     mlir.TypeLike
 	pointerT mlir.TypeLike
@@ -88,6 +89,7 @@ func (b *Builder) prepareAssignExpr(ctx context.Context, lhs ast.Expr) preparedL
 				kind:     lhsArrPtr,
 				val1:     arrPtr,
 				val2:     idxVal,
+				arrayLen: baseType(ut.Elem()).(*types.Array).Len(),
 				auxT:     arrT,
 				pointerT: pointerT,
 				loc:      loc,
@@ -100,6 +102,7 @@ func (b *Builder) prepareAssignExpr(ctx context.Context, lhs ast.Expr) preparedL
 				kind:     lhsArrayElem,
 				base:     &base,
 				val2:     idxVal,
+				arrayLen: ut.Len(),
 				auxT:     arrT,
 				pointerT: pointerT,
 				loc:      loc,
@@ -182,11 +185,13 @@ func (b *Builder) resolvePreparedAddr(ctx context.Context, p preparedLHS) mlir.V
 		return resultOf(addrOp).AsValue()
 	case lhsArrPtr:
 		appendOperation(ctx, goir.NewNilPointerCheckOperation(b.ctx, p.val1, p.loc))
+		b.emitBoundsCheck(ctx, p.val2, p.arrayLen, p.loc)
 		gepOp := goir.NewGepOperation(b.ctx, p.val1, p.auxT, []int{0}, []mlir.ValueLike{p.val2}, []bool{false, true}, p.pointerT, p.loc)
 		appendOperation(ctx, gepOp)
 		return resultOf(gepOp).AsValue()
 	case lhsArrayElem:
 		arrPtr := b.resolvePreparedAddr(ctx, *p.base)
+		b.emitBoundsCheck(ctx, p.val2, p.arrayLen, p.loc)
 		gepOp := goir.NewGepOperation(b.ctx, arrPtr, p.auxT, []int{0}, []mlir.ValueLike{p.val2}, []bool{false, true}, p.pointerT, p.loc)
 		appendOperation(ctx, gepOp)
 		return resultOf(gepOp).AsValue()
@@ -1040,8 +1045,9 @@ func (b *Builder) emitIndexAddr(ctx context.Context, expr *ast.IndexExpr) mlir.V
 		// Get the address of the array before evaluating the index.
 		ptr := b.addressOf(ctx, expr.X, location)
 
-		// Evaluate the index value; GoIR lowering emits the bounds check.
+		// Evaluate the index value and check it against the array length.
 		index := b.emitExpr(ctx, expr.Index)[0]
+		b.emitBoundsCheck(ctx, index, underlyingType.Len(), location)
 
 		// GEP to the address of the element at the specified index.
 		gepOp := goir.NewGepOperation(b.ctx, ptr, arrayT, []int{0}, []mlir.ValueLike{index}, []bool{false, true}, pointerT, location)
@@ -1065,8 +1071,9 @@ func (b *Builder) emitIndexAddr(ctx context.Context, expr *ast.IndexExpr) mlir.V
 		// Evaluate the index value.
 		index := b.emitExpr(ctx, expr.Index)[0]
 
-		// Check nil pointer; GoIR lowering emits the array bounds check on the GEP.
+		// Check nil pointer, then the index against the array length.
 		appendOperation(ctx, goir.NewNilPointerCheckOperation(b.ctx, X, location))
+		b.emitBoundsCheck(ctx, index, baseType(underlyingType.Elem()).(*types.Array).Len(), location)
 
 		// GEP into the array at the address.
 		gepOp := goir.NewGepOperation(b.ctx, X, arrayT, []int{0}, []mlir.ValueLike{index}, []bool{false, true}, pointerT, location)

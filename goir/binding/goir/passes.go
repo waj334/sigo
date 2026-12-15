@@ -50,6 +50,14 @@ func NewEliminateRedundantNilChecksPass() mlir.Pass {
 	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoEliminateRedundantNilChecksPass().ptr))
 }
 
+func NewFreestandingCheckPass() mlir.Pass {
+	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoFreestandingCheckPass().ptr))
+}
+
+func NewFreestandingPreparePass() mlir.Pass {
+	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoFreestandingPreparePass().ptr))
+}
+
 func NewFuncPass() mlir.Pass {
 	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoFuncPass().ptr))
 }

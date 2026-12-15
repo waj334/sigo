@@ -790,6 +790,46 @@ MlirOperation mlirGoCreateNilPointerCheckOperation(
   return wrap(mlir::go::NilPointerCheckOp::create(builder, _location, _addr));
 }
 
+MlirOperation mlirGoCreateBoundsCheckOperation(
+  const MlirContext context,
+  const MlirValue index,
+  const MlirValue length,
+  const MlirLocation location)
+{
+  mlir::OpBuilder builder(unwrap(context));
+  return wrap(
+    mlir::go::BoundsCheckOp::create(builder, unwrap(location), unwrap(index), unwrap(length)));
+}
+
+MlirOperation mlirGoCreateDivCheckOperation(
+  const MlirContext context,
+  const MlirValue divisor,
+  const MlirLocation location)
+{
+  mlir::OpBuilder builder(unwrap(context));
+  return wrap(mlir::go::DivCheckOp::create(builder, unwrap(location), unwrap(divisor)));
+}
+
+MlirOperation mlirGoCreateShiftCheckOperation(
+  const MlirContext context,
+  const MlirValue count,
+  const MlirLocation location)
+{
+  mlir::OpBuilder builder(unwrap(context));
+  return wrap(mlir::go::ShiftCheckOp::create(builder, unwrap(location), unwrap(count)));
+}
+
+MlirOperation mlirGoCreateSliceToArrayCheckOperation(
+  const MlirContext context,
+  const MlirValue slice,
+  const int64_t arrayLength,
+  const MlirLocation location)
+{
+  mlir::OpBuilder builder(unwrap(context));
+  return wrap(mlir::go::SliceToArrayCheckOp::create(
+    builder, unwrap(location), unwrap(slice), builder.getI64IntegerAttr(arrayLength)));
+}
+
 //===----------------------------------------------------------------------===//
 // Slice Operations
 //===----------------------------------------------------------------------===//

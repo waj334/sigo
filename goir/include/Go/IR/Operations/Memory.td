@@ -238,13 +238,5 @@ def AddressOfOp : Go_Op<"addressOf", [Pure, NoMemoryEffect]> {
     let assemblyFormat = "$symbol attr-dict `:` type($result)";
 }
 
-//===----------------------------------------------------------------------===//
-// NilPointerCheckOp
-//===----------------------------------------------------------------------===//
-
-def NilPointerCheckOp : Go_Op<"nilPtrCheck"> {
-    let arguments = (ins AnyTypeOrNamedOf<[PointerType, InterfaceType]>:$addr);
-    let assemblyFormat = "$addr attr-dict `:` functional-type(operands, results)";
-}
 
 #endif // GO_OPERATIONS_MEMORY_TD

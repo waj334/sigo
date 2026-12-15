@@ -1,6 +1,10 @@
 package ssa
 
-import "sync"
+import (
+	"slices"
+	"strings"
+	"sync"
+)
 
 type SymbolInfo struct {
 	LinkName        string
@@ -59,4 +63,31 @@ func (s *SymbolInfoStore) GetSymbolInfo(symbol string) *SymbolInfo {
 		s.info[symbol] = info
 	}
 	return info
+}
+
+// ExportedSymbols returns the link names of the symbols that package pkgPath
+// marks with //sigo:export (or //go:export), sorted.
+func (s *SymbolInfoStore) ExportedSymbols(pkgPath string) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	prefix := pkgPath + "."
+	var names []string
+	for symbol, info := range s.info {
+		if !info.Exported || !strings.HasPrefix(symbol, prefix) {
+			continue
+		}
+		// A method's qualified name is pkgPath.Type.Method: skip anything
+		// that is not a package-level name.
+		if strings.Contains(symbol[len(prefix):], ".") {
+			continue
+		}
+		name := symbol
+		if len(info.LinkName) > 0 {
+			name = info.LinkName
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }

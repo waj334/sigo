@@ -313,6 +313,26 @@ func NewNilPointerCheckOperation(ctx mlir.Context, addr mlir.ValueLike, location
 	return wrapOperation(C.mlirGoCreateNilPointerCheckOperation(unwrapContext(ctx), unwrapValue(addr), unwrapLocation(location)))
 }
 
+// NewBoundsCheckOperation panics unless 0 <= index < length.
+func NewBoundsCheckOperation(ctx mlir.Context, index, length mlir.ValueLike, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateBoundsCheckOperation(unwrapContext(ctx), unwrapValue(index), unwrapValue(length), unwrapLocation(location)))
+}
+
+// NewDivCheckOperation panics if an integer divisor is zero.
+func NewDivCheckOperation(ctx mlir.Context, divisor mlir.ValueLike, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateDivCheckOperation(unwrapContext(ctx), unwrapValue(divisor), unwrapLocation(location)))
+}
+
+// NewShiftCheckOperation panics if a signed shift count is negative.
+func NewShiftCheckOperation(ctx mlir.Context, count mlir.ValueLike, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateShiftCheckOperation(unwrapContext(ctx), unwrapValue(count), unwrapLocation(location)))
+}
+
+// NewSliceToArrayCheckOperation panics if a slice is shorter than arrayLength.
+func NewSliceToArrayCheckOperation(ctx mlir.Context, slice mlir.ValueLike, arrayLength int64, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateSliceToArrayCheckOperation(unwrapContext(ctx), unwrapValue(slice), C.int64_t(arrayLength), unwrapLocation(location)))
+}
+
 //===----------------------------------------------------------------------===//
 // Slice Operations
 //===----------------------------------------------------------------------===//

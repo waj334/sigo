@@ -5,6 +5,7 @@ add_mlir_dialect_library(GoIR
         IR/Operations/Call.cxx
         IR/Operations/Casting.cxx
         IR/Operations/Chan.cxx
+        IR/Operations/Check.cxx
         IR/Operations/Constant.cxx
         IR/Operations/Func.cxx
         IR/Operations/Intrinsics.cxx
@@ -33,6 +34,8 @@ add_mlir_dialect_library(GoIR
         Transforms/AttachDebugInfoToLocalConstantPass.cxx
         Transforms/CallPass.cxx
         Transforms/EliminateRedundantNilChecksPass.cxx
+        Transforms/FreestandingCheckPass.cxx
+        Transforms/FreestandingPreparePass.cxx
         Transforms/FuncPass.cxx
         Transforms/GlobalConstantsPass.cxx
         Transforms/GlobalInitializerPass.cxx

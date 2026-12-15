@@ -74,6 +74,9 @@ func (b *Builder) emitArith(ctx context.Context, op token.Token, X, Y mlir.Value
 			result = op.Result(0)
 		}
 	case token.QUO:
+		if typeHasFlags(XT, types.IsInteger) {
+			b.emitDivCheck(ctx, Y, location)
+		}
 		switch {
 		case typeHasFlags(XT, types.IsInteger, types.IsUnsigned):
 			op := goir.NewDivUIOperation(b.ctx, T, X, Y, location)
@@ -93,6 +96,9 @@ func (b *Builder) emitArith(ctx context.Context, op token.Token, X, Y mlir.Value
 			result = op.Result(0)
 		}
 	case token.REM:
+		if typeHasFlags(XT, types.IsInteger) {
+			b.emitDivCheck(ctx, Y, location)
+		}
 		switch {
 		case typeHasFlags(XT, types.IsInteger, types.IsUnsigned):
 			op := goir.NewRemUIOperation(b.ctx, T, X, Y, location)
@@ -124,10 +130,12 @@ func (b *Builder) emitArith(ctx context.Context, op token.Token, X, Y mlir.Value
 		appendOperation(ctx, op)
 		result = op.Result(0)
 	case token.SHL:
+		b.emitShiftCheck(ctx, Y, location)
 		op := goir.NewShlOperation(b.ctx, T, X, Y, location)
 		appendOperation(ctx, op)
 		result = op.Result(0)
 	case token.SHR:
+		b.emitShiftCheck(ctx, Y, location)
 		switch {
 		case typeHasFlags(XT, types.IsInteger, types.IsUnsigned):
 			op := goir.NewShrUIOperation(b.ctx, T, X, Y, location)

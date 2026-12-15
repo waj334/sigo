@@ -177,6 +177,11 @@ func (b *Builder) emitTypeConversion(ctx context.Context, X mlir.ValueLike, src 
 				result = resultOf(op).AsValue()
 			case typeIs[*types.Pointer](dest), typeIs[*types.Array](dest):
 				xVal := b.bitcastTo(ctx, X, srcType, location)
+				arrT := dest
+				if ptrT, ok := baseType(dest).(*types.Pointer); ok {
+					arrT = ptrT.Elem()
+				}
+				b.emitSliceToArrayCheck(ctx, xVal, baseType(arrT).(*types.Array).Len(), location)
 				op := goir.NewSliceToArrayOperation(b.ctx, xVal, destType, location)
 				appendOperation(ctx, op)
 				result = resultOf(op).AsValue()

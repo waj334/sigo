@@ -176,12 +176,20 @@ func ParseFile(path string) (Loader, error) {
 	}
 
 	// Extract algorithm machine code + entry point offsets when present.
-	extractAlgorithmCode(f, syms, &ldr)
+	if err := extractAlgorithmCode(f, syms, &ldr); err != nil {
+		return Loader{}, fmt.Errorf("CMSIS flash loader %s: %w", path, err)
+	}
 
 	return ldr, nil
 }
 
-func extractAlgorithmCode(f *elf.File, syms []elf.Symbol, ldr *Loader) {
+// requiredEntries are the entry points every CMSIS flash loader defines.
+var requiredEntries = []string{"Init", "UnInit", "EraseSector", "ProgramPage"}
+
+// extractAlgorithmCode fills in the loader's code and entry points. A file
+// with no algorithm code is not an error; one with code must define every
+// required entry point, since a missing one would be called at offset 0.
+func extractAlgorithmCode(f *elf.File, syms []elf.Symbol, ldr *Loader) error {
 	// Look for PrgCode / PrgData sections or first PT_LOAD segment containing Init.
 	var codeSec *elf.Section
 	var dataSec *elf.Section
@@ -202,13 +210,13 @@ func extractAlgorithmCode(f *elf.File, syms []elf.Symbol, ldr *Loader) {
 		}
 	}
 	if codeSec == nil {
-		return
+		return nil
 	}
 
 	baseAddr := codeSec.Addr
 	codeBytes, err := codeSec.Data()
 	if err != nil || len(codeBytes) == 0 {
-		return
+		return nil
 	}
 	blob := append([]byte(nil), codeBytes...)
 	ldr.CodeLoadAddr = baseAddr
@@ -232,11 +240,13 @@ func extractAlgorithmCode(f *elf.File, syms []elf.Symbol, ldr *Loader) {
 	}
 	ldr.InstructionsB64 = base64.StdEncoding.EncodeToString(blob)
 
+	found := map[string]bool{}
 	for _, sym := range syms {
-		if sym.Value < baseAddr {
+		if sym.Value < baseAddr || sym.Section == elf.SHN_UNDEF {
 			continue
 		}
 		rel := sym.Value - baseAddr
+		found[sym.Name] = true
 		switch sym.Name {
 		case "Init":
 			ldr.PCInit = rel
@@ -257,6 +267,17 @@ func extractAlgorithmCode(f *elf.File, syms []elf.Symbol, ldr *Loader) {
 			ldr.PCBlankCheck = &v
 		}
 	}
+
+	var missing []string
+	for _, name := range requiredEntries {
+		if !found[name] {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing required entry points: %s", strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 func cString(b []byte) string {

@@ -9,8 +9,12 @@ import (
 )
 
 // RunGoIR runs the full SiGo GoIR optimization and LLVM dialect lowering
-// pipeline on module.
+// pipeline on module. A freestanding module carries the go.freestanding
+// attribute (see SetFreestanding); its pipeline also runs the freestanding
+// passes and skips the GC write barriers.
 func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
+	freestanding := IsFreestanding(module)
+
 	moduleOpName := module.Operation().Name().String()
 	pm := mlir.NewPassManagerOnOperation(module.Context(), moduleOpName).
 		EnableVerifier(true)
@@ -34,6 +38,12 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 		}).
 			EnableStatistics(mlir.PassDisplayModePipeline).
 			EnableTiming()
+	}
+
+	// Erase package initialization and turn panics into traps before any
+	// pass can make the runtime reachable from them.
+	if freestanding {
+		pm.AddOwnedPass(goir.NewFreestandingPreparePass())
 	}
 
 	pm.NestedUnder("go.func").
@@ -64,9 +74,12 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 	// each go.func in parallel before lowering to Core.
 	goFuncPM := pm.NestedUnder("go.func").
 		AddOwnedPass(goir.NewHeapEscapePass()).
-		AddOwnedPass(goir.NewFuncPass()).
-		AddOwnedPass(goir.NewInsertGCWriteBarrierPass()).
-		AddOwnedPass(goir.NewAttachDebugInfoToFuncPass())
+		AddOwnedPass(goir.NewFuncPass())
+	if !freestanding {
+		// A freestanding build has no GC to tell about pointer stores.
+		goFuncPM.AddOwnedPass(goir.NewInsertGCWriteBarrierPass())
+	}
+	goFuncPM.AddOwnedPass(goir.NewAttachDebugInfoToFuncPass())
 	goFuncPM.NestedUnder("go.alloca").
 		AddOwnedPass(goir.NewAttachDebugInfoToAllocaPass())
 	goFuncPM.NestedUnder("go.constant_decl").
@@ -94,9 +107,35 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 		AddOwnedPass(mlir.NewTransformsCanonicalizer())
 	pm.AddOwnedPass(mlir.NewTransformsSymbolDCE())
 
+	// Whatever survived DCE is reachable from the package's exports.
+	if freestanding {
+		pm.AddOwnedPass(goir.NewFreestandingCheckPass())
+	}
+
 	if debug {
 		fmt.Printf("Pipeline:\n%s\n", pm.AsOpPassManager().String())
 	}
 
 	return pm.Run(module.Operation())
+}
+
+// freestandingAttr names the module attribute that selects freestanding mode.
+// Its value lists the symbols that stay public. Keep it in step with
+// kFreestandingAttr in goir/include/Go/Transforms/Util.h.
+const freestandingAttr = "go.freestanding"
+
+// SetFreestanding selects freestanding mode for module. Only the symbols named
+// by roots stay public; everything unreachable from them is dropped.
+func SetFreestanding(module mlir.Module, roots []string) {
+	ctx := module.Context()
+	attrs := make([]mlir.StringAttr, len(roots))
+	for i, root := range roots {
+		attrs[i] = mlir.NewStringAttr(ctx, root)
+	}
+	module.Operation().SetDiscardableAttributeByName(freestandingAttr, mlir.NewArrayAttr(ctx, attrs).AsAttribute())
+}
+
+// IsFreestanding reports whether module was built in freestanding mode.
+func IsFreestanding(module mlir.Module) bool {
+	return !module.Operation().DiscardableAttributeByName(freestandingAttr).IsNull()
 }

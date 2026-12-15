@@ -61,6 +61,28 @@ def CallPass : Pass<"call-pass", "::mlir::ModuleOp"> {
     }];
 }
 
+def FreestandingPreparePass : Pass<"go-freestanding-prepare-pass", "::mlir::ModuleOp"> {
+    let summary = "Prepares a module for a freestanding build.";
+    let description = [{
+        Runs only in a module with the go.freestanding attribute. Erases package
+        initializers, marks the globals their $varinit functions set with
+        go.needsInit, and replaces go.panic and calls to the runtime's
+        check-failure helpers with llvm.intr.trap.
+    }];
+    let dependentDialects = ["mlir::LLVM::LLVMDialect"];
+}
+
+def FreestandingCheckPass : Pass<"go-freestanding-check-pass", "::mlir::ModuleOp"> {
+    let summary = "Rejects runtime services that survived a freestanding build.";
+    let description = [{
+        Runs after the closing SymbolDCE in a module with the go.freestanding
+        attribute. Reports an error for any reachable call to the allocator,
+        external function other than memcpy, memmove and memset, type
+        descriptor, or global marked go.needsInit, at the first caller outside
+        package runtime.
+    }];
+}
+
 def FuncPass : Pass<"func-pass", "::mlir::go::FuncOp"> {
     let summary = "Function transforms.";
     let description = [{

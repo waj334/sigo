@@ -16,6 +16,7 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"pkg.si-go.dev/go-mlir/mlir"
+	"pkg.si-go.dev/sigo/compiler/pipeline"
 	"pkg.si-go.dev/sigo/compiler/ssa"
 	"pkg.si-go.dev/sigo/goir/binding/goir"
 	"pkg.si-go.dev/sigo/llvm/tablegen"
@@ -75,6 +76,15 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		clonedEnv[k] = v
 	}
 	options.Environment = clonedEnv
+
+	// A .flm output is a CMSIS flash loader: a package without main, built
+	// freestanding. The extension changes compilation, not just the final
+	// conversion, so it is read before anything else. Loaders are soft-float:
+	// hosts call them without setting up the FPU.
+	freestanding := isFlashLoaderOutput(options.Output)
+	if freestanding {
+		options.Float = "softfp"
+	}
 
 	t := time.Now()
 	defer func() {
@@ -394,13 +404,24 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 			codeGenLevel = mlir.LLVMCodeGenLevelNone
 		}
 
+		// A loader runs wherever the host loads it: code and read-only data
+		// are PC-relative, and writable data is addressed from r9, which the
+		// host sets to the PrgData base.
+		relocMode := mlir.LLVMRelocStatic
+		if freestanding {
+			if archFamily(arch) != "arm" {
+				return fmt.Errorf("%s: flash loaders (.flm) are supported only on ARM targets", options.Output)
+			}
+			relocMode = mlir.LLVMRelocROPIRWPI
+		}
+
 		machine = mlir.NewTargetMachine(
 			target,
 			triplet,
 			cpuType,
 			featureStr,
 			codeGenLevel,
-			mlir.LLVMRelocStatic,
+			relocMode,
 			mlir.LLVMCodeModelDefault)
 		goir.EnableTargetSectionGC(machine)
 		break
@@ -516,6 +537,17 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		options.emit(BuildEvent{Phase: "Parsing packages", Status: PhaseFailed, Duration: time.Since(phaseStart)})
 		return rewriteStagedGoRootError(err, goRootStaging, sigoRoot, origGoRoot)
 	}
+	if root := program.RootPackage; root != nil {
+		switch {
+		case freestanding && root.Name == "main":
+			options.emit(BuildEvent{Phase: "Parsing packages", Status: PhaseFailed, Duration: time.Since(phaseStart)})
+			return fmt.Errorf("%s: a flash loader (.flm) is a package without main; package %s declares main", options.Output, root.PkgPath)
+		case !freestanding && root.Name != "main":
+			options.emit(BuildEvent{Phase: "Parsing packages", Status: PhaseFailed, Duration: time.Since(phaseStart)})
+			return fmt.Errorf("package %s is not a main package; only a flash loader (.flm output) is built from a package without main", root.PkgPath)
+		}
+	}
+
 	if targetMeta != nil && targetMeta.NumCores > 1 {
 		if program.Defines == nil {
 			program.Defines = map[string]string{}
@@ -688,6 +720,15 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		}
 	}
 
+	// Select freestanding mode: only the loader package's exports stay public.
+	if freestanding {
+		roots := program.Symbols.ExportedSymbols(program.RootPackage.PkgPath)
+		if len(roots) == 0 {
+			return fmt.Errorf("%s: package %s exports nothing; mark the flash loader entry points with //sigo:export", options.Output, program.RootPackage.PkgPath)
+		}
+		pipeline.SetFreestanding(mlirModule, roots)
+	}
+
 	// Verify the initial IR.
 	if !mlirModule.Operation().Verify() {
 		fmt.Fprintf(options.stderr(), "\n\nThe compiler produced invalid IR. The resulting binary may not be valid!\n"+
@@ -761,7 +802,10 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	if targetMeta != nil && targetMeta.NumCores > 1 {
 		numCores = uint(targetMeta.NumCores)
 	}
-	addConstantGlobals(llvmModule, options, fpuEnabled, uint(stackAlignment), numCores, targetLayout)
+	if !freestanding {
+		// The runtime's start-up and scheduler read these; a loader has neither.
+		addConstantGlobals(llvmModule, options, fpuEnabled, uint(stackAlignment), numCores, targetLayout)
+	}
 
 	if options.DumpIR {
 		err := dumpModule(llvmModule, options.Output+".dump.ll")
@@ -822,6 +866,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		targetMeta:    targetMeta,
 		linkerDefines: options.LinkerDefines,
 		outSizeReport: &sizeReport,
+		freestanding:  freestanding,
 	}, options,
 	); err != nil {
 		if !options.Quiet {
@@ -863,6 +908,7 @@ type linkOptions struct {
 	stackRegion   string
 	linkerDefines map[string]string
 	outSizeReport **elfimg.SizeReport
+	freestanding  bool // a CMSIS flash loader (.flm output)
 }
 
 func link(options linkOptions, buildOptions BuildOptions) error {
@@ -888,6 +934,10 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 	toolchain, err := findToolchain(buildOptions.Environment)
 	if err != nil {
 		return err
+	}
+
+	if options.freestanding {
+		return linkFlashLoader(options, buildOptions, toolchain, sysroot, objectOut)
 	}
 
 	if len(options.prog.LinkerScript) == 0 {

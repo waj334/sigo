@@ -42,14 +42,14 @@ namespace
 // ---------------------------------------------------------------------------
 
 // Operations an initializer may contain and still be free of side effects.
-// go.store, go.load and go.nilPtrCheck are further restricted by
+// go.store, go.load and go.check.nilPtr are further restricted by
 // isInitializerLocalAddress, and go.make.slice by its constant operands.
 bool isPureInitializerOpName(llvm::StringRef name)
 {
   return llvm::StringSwitch<bool>(name)
     .Cases({ "go.constant", "go.literal", "go.zero", "go.yield" }, true)
     .Cases({ "go.insert", "go.extract", "go.bitcast", "go.inttoptr" }, true)
-    .Cases({ "go.addressOf", "go.load", "go.store", "go.nilPtrCheck" }, true)
+    .Cases({ "go.addressOf", "go.load", "go.store", "go.check.nilPtr" }, true)
     .Cases({ "go.alloca", "go.make.slice", "go.make.map", "go.make.interface" }, true)
     .Cases({ "go.slice.addr", "go.map.addr" }, true)
     .Default(false);
@@ -117,7 +117,7 @@ bool hasSideEffectFreeInitializer(GlobalOp globalOp)
       if (op.getNumOperands() != 2 || !isInitializerLocalAddress(op.getOperand(1), block, /*forWrite=*/true))
         return false;
     }
-    else if (name == "go.load" || name == "go.nilPtrCheck")
+    else if (name == "go.load" || name == "go.check.nilPtr")
     {
       if (op.getNumOperands() != 1 || !isInitializerLocalAddress(op.getOperand(0), block, /*forWrite=*/false))
         return false;
@@ -235,6 +235,8 @@ struct GlobalInitializerPass : impl::GlobalInitializerPassBase<GlobalInitializer
     };
     SmallVector<InitEntry> entries;
 
+    const bool freestanding = isFreestanding(module);
+
     // Walk all global operations in the module.
     module->walk(
       [&](GlobalOp globalOp)
@@ -259,6 +261,20 @@ struct GlobalInitializerPass : impl::GlobalInitializerPassBase<GlobalInitializer
 
         OpBuilder::InsertionGuard guard(builder);
         builder.setInsertionPoint(globalOp);
+
+        if (freestanding)
+        {
+          // Initialization never runs in a freestanding build: the global
+          // starts zeroed, and the freestanding check rejects any use of it.
+          Region& region = globalOp.getInitializerRegion();
+          region.dropAllReferences();
+          region.getBlocks().clear();
+          builder.createBlock(&region);
+          Value zero = ZeroOp::create(builder, globalOp.getLoc(), globalOp.getGlobalType());
+          YieldOp::create(builder, globalOp.getLoc(), zero);
+          globalOp->setAttr(kNeedsInitAttr, mlir::UnitAttr::get(context));
+          return;
+        }
 
         auto ctorSymbol = globalOp.getSymName().str() + "_ctor";
         auto fnT = mlir::go::FunctionType::get(builder.getContext(), {}, {});
@@ -342,6 +358,10 @@ struct GlobalInitializerPass : impl::GlobalInitializerPassBase<GlobalInitializer
           entries.push_back(InitEntry{ priority, entries.size(), funcOp.getSymName().str() });
         }
       });
+
+    // A freestanding build has no constructor list: nothing would run it.
+    if (freestanding)
+      return;
 
     if (entries.empty())
     {
