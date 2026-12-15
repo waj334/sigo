@@ -127,6 +127,22 @@ mlir::Type lookUpRuntimeType(mlir::ModuleOp module, mlir::StringRef name)
   return result.getValue();
 }
 
+// Returns the size in bytes of a Go element type as a uintptr constant. Slice
+// runtime helpers take this instead of a type descriptor, so slice operations
+// never require runtime type information.
+static Value createElementSize(
+  mlir::OpBuilder& builder,
+  const mlir::Location location,
+  const mlir::LLVMTypeConverter* typeConverter,
+  const mlir::Type elementType)
+{
+  const auto& dataLayout = goConverter(typeConverter).getMLIRDataLayout();
+  const auto size = dataLayout.getTypeSize(elementType).getFixedValue();
+  const auto intPtrType = mlir::IntegerType::get(
+    builder.getContext(), typeConverter->getPointerBitwidth());
+  return mlir::LLVM::ConstantOp::create(builder, location, intPtrType, size);
+}
+
 static mlir::SmallVector<Value> createRuntimeCall(
   mlir::PatternRewriter& rewriter,
   const mlir::Location location,
@@ -837,16 +853,13 @@ struct BuiltInCallOpLowering : ConvertOpToLLVMPattern<BuiltInCallOp>
     if (callee == "append")
     {
       auto elementType = go::cast<SliceType>(op.getOperand(0).getType()).getElementType();
-      auto elementTypeInfoGlobalOp =
-        createTypeInfo(rewriter, module, loc, elementType, goConverter(this->getTypeConverter()));
-      Value elementTypeInfoValue =
-        mlir::LLVM::AddressOfOp::create(rewriter, loc, elementTypeInfoGlobalOp);
+      const Value elemSizeValue = createElementSize(rewriter, loc, this->getTypeConverter(), elementType);
       const auto runtimeCallResults = createRuntimeCall(
         rewriter,
         loc,
         "sliceAppend",
         this->getTypeConverter(),
-        { operands[0], operands[1], elementTypeInfoValue });
+        { operands[0], operands[1], elemSizeValue });
       rewriter.replaceOp(op, runtimeCallResults);
     }
     else if (callee == "cap")
@@ -885,16 +898,14 @@ struct BuiltInCallOpLowering : ConvertOpToLLVMPattern<BuiltInCallOp>
         .Case(
           [&](SliceType type)
           {
-            auto elementTypeInfoGlobalOp = createTypeInfo(
-              rewriter, module, loc, type.getElementType(), goConverter(this->getTypeConverter()));
-            Value elementTypeInfoValue =
-              mlir::LLVM::AddressOfOp::create(rewriter, loc, elementTypeInfoGlobalOp);
+            const Value elemSizeValue = createElementSize(
+              rewriter, loc, this->getTypeConverter(), type.getElementType());
             const auto runtimeCallResults = createRuntimeCall(
               rewriter,
               loc,
               "sliceClear",
               this->getTypeConverter(),
-              { operands[0], elementTypeInfoValue });
+              { operands[0], elemSizeValue });
             rewriter.replaceOp(op, runtimeCallResults);
           });
     }
@@ -910,16 +921,14 @@ struct BuiltInCallOpLowering : ConvertOpToLLVMPattern<BuiltInCallOp>
         .Case(
           [&](SliceType type)
           {
-            auto elementTypeInfoGlobalOp = createTypeInfo(
-              rewriter, module, loc, type.getElementType(), goConverter(this->getTypeConverter()));
-            Value elementTypeInfoValue =
-              mlir::LLVM::AddressOfOp::create(rewriter, loc, elementTypeInfoGlobalOp);
+            const Value elemSizeValue = createElementSize(
+              rewriter, loc, this->getTypeConverter(), type.getElementType());
             const auto runtimeCallResults = createRuntimeCall(
               rewriter,
               loc,
               "sliceCopy",
               this->getTypeConverter(),
-              { operands[0], operands[1], elementTypeInfoValue });
+              { operands[0], operands[1], elemSizeValue });
             rewriter.replaceOp(op, runtimeCallResults);
           })
         .Case(
@@ -1072,15 +1081,8 @@ struct BuiltInCallOpLowering : ConvertOpToLLVMPattern<BuiltInCallOp>
           {
             SmallVector<Value> args;
             args.reserve(3);
-            auto elementTypeInfoGlobalOp = createTypeInfo(
-              rewriter,
-              module,
-              loc,
-              sliceType.getElementType(),
-              goConverter(this->getTypeConverter()));
-            Value elementTypeInfoValue =
-              mlir::LLVM::AddressOfOp::create(rewriter, loc, elementTypeInfoGlobalOp);
-            args.push_back(elementTypeInfoValue);
+            args.push_back(createElementSize(
+              rewriter, loc, this->getTypeConverter(), sliceType.getElementType()));
 
             const auto goIntType =
               mlir::go::IntegerType::get(this->getContext(), mlir::go::IntegerType::Signed);
@@ -2862,22 +2864,13 @@ struct MakeSliceOpLowering : ConvertOpToLLVMPattern<MakeSliceOp>
   {
     const auto loc = op.getLoc();
     const auto& goConv = goConverter(this->getTypeConverter());
-    const auto module = goConv.getModule();
     const auto& dataLayout = goConv.getMLIRDataLayout();
     const auto sliceType = mlir::go::cast<SliceType>(op.getType());
     const auto intType =
       mlir::go::IntegerType::get(this->getContext(), mlir::go::IntegerType::Signed);
 
-    // Get information about the element type.
-    auto elementTypeInfoGlobalOp = createTypeInfo(
-      rewriter,
-      module,
-      op.getLoc(),
-      sliceType.getElementType(),
-      goConverter(this->getTypeConverter()));
-
-    const Value elementTypeInfo =
-      mlir::LLVM::AddressOfOp::create(rewriter, loc, elementTypeInfoGlobalOp);
+    const Value elemSizeValue =
+      createElementSize(rewriter, loc, this->getTypeConverter(), sliceType.getElementType());
     const Value lengthValue = convertIndex(
       rewriter,
       dataLayout,
@@ -2896,7 +2889,7 @@ struct MakeSliceOpLowering : ConvertOpToLLVMPattern<MakeSliceOp>
       loc);
 
     // Lower to runtime call.
-    const SmallVector<Value> args = { elementTypeInfo, lengthValue, capacityValue };
+    const SmallVector<Value> args = { elemSizeValue, lengthValue, capacityValue };
     const auto results =
       createRuntimeCall(rewriter, loc, "sliceMake", this->getTypeConverter(), args);
     rewriter.replaceOp(op, results);
@@ -3526,7 +3519,6 @@ struct SliceOpLowering : ConvertOpToLLVMPattern<SliceOp>
   {
     const auto loc = op.getLoc();
     const auto& goConv = goConverter(this->getTypeConverter());
-    const auto module = goConv.getModule();
     const auto& dataLayout = goConv.getMLIRDataLayout();
     const auto expectedIndexType =
       mlir::go::IntegerType::get(this->getContext(), mlir::go::IntegerType::Signed);
@@ -3580,11 +3572,8 @@ struct SliceOpLowering : ConvertOpToLLVMPattern<SliceOp>
           [&](mlir::go::SliceType T)
           {
             // Get the element type information.
-            const auto elementType = T.getElementType();
-            auto typeInfoGlobalOp = createTypeInfo(
-              rewriter, module, op.getLoc(), elementType, goConverter(this->getTypeConverter()));
-            const Value infoValue =
-              mlir::LLVM::AddressOfOp::create(rewriter, loc, typeInfoGlobalOp);
+            const Value elemSizeValue =
+              createElementSize(rewriter, loc, this->getTypeConverter(), T.getElementType());
 
             const Value low =
               op.getLow() ? lowValue : mlir::LLVM::ConstantOp::create(rewriter, loc, convertedIndexType, 0);
@@ -3600,7 +3589,7 @@ struct SliceOpLowering : ConvertOpToLLVMPattern<SliceOp>
                   .getResult();
 
             // Gather runtime call arguments.
-            SmallVector<Value, 5> args = { adaptor.getInput(), infoValue, low, high, max };
+            SmallVector<Value, 5> args = { adaptor.getInput(), elemSizeValue, low, high, max };
             return createRuntimeCall(
               rewriter, loc, "sliceReslice", this->getTypeConverter(), args)[0];
           })
@@ -3667,7 +3656,6 @@ struct SliceAddrOpLowering : ConvertOpToLLVMPattern<SliceAddrOp>
   {
     const auto loc = op.getLoc();
     const auto& goConv = goConverter(this->getTypeConverter());
-    const auto module = goConv.getModule();
     const auto& dataLayout = goConv.getMLIRDataLayout();
     const auto sliceType = mlir::go::cast<SliceType>(op.getSlice().getType());
     const auto elementType = sliceType.getElementType();
@@ -3675,10 +3663,8 @@ struct SliceAddrOpLowering : ConvertOpToLLVMPattern<SliceAddrOp>
     const auto expectedIndexType =
       mlir::go::IntegerType::get(this->getContext(), mlir::go::IntegerType::Signed);
 
-    // Get information about the element type.
-    auto typeInfoGlobalOp = createTypeInfo(
-      rewriter, module, op.getLoc(), elementType, goConverter(this->getTypeConverter()));
-    const Value infoValue = mlir::LLVM::AddressOfOp::create(rewriter, loc, typeInfoGlobalOp);
+    const Value elemSizeValue =
+      createElementSize(rewriter, loc, this->getTypeConverter(), elementType);
 
     const mlir::Value indexValue = convertIndex(
       rewriter,
@@ -3695,7 +3681,7 @@ struct SliceAddrOpLowering : ConvertOpToLLVMPattern<SliceAddrOp>
       loc,
       "sliceIndexAddr",
       this->getTypeConverter(),
-      mlir::SmallVector<mlir::Value>{ adaptor.getSlice(), indexValue, infoValue })[0];
+      mlir::SmallVector<mlir::Value>{ adaptor.getSlice(), indexValue, elemSizeValue })[0];
     rewriter.replaceOp(op, result);
 
     return success();

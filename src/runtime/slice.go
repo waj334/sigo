@@ -10,10 +10,10 @@ type _slice struct {
 	cap   int
 }
 
-func sliceMake(elementType *_type, n int, m int) _slice {
+func sliceMake(elemSize uintptr, n int, m int) _slice {
 	maxElems := ^uintptr(0)
-	if elementType.size > 0 {
-		maxElems = (^uintptr(0) >> 1) / elementType.size
+	if elemSize > 0 {
+		maxElems = (^uintptr(0) >> 1) / elemSize
 	}
 	if n < 0 || uintptr(n) > maxElems {
 		panic(errorString("makeslice: len out of range"))
@@ -28,13 +28,13 @@ func sliceMake(elementType *_type, n int, m int) _slice {
 	}
 
 	// Allocate the underlying array (alloc(0) returns &zerobase, non-nil).
-	result.array = alloc(uintptr(result.cap) * elementType.size)
+	result.array = alloc(uintptr(result.cap) * elemSize)
 
 	// Finally, return the new slice
 	return result
 }
 
-func sliceAppend(base _slice, incoming _slice, elementType *_type) _slice {
+func sliceAppend(base _slice, incoming _slice, elemSize uintptr) _slice {
 	if incoming.len == 0 {
 		return base
 	}
@@ -45,7 +45,7 @@ func sliceAppend(base _slice, incoming _slice, elementType *_type) _slice {
 	}
 	newCap := base.cap
 	array := base.array
-	offset := uintptr(base.len) * elementType.size
+	offset := uintptr(base.len) * elemSize
 	if newCap < newLen {
 		if newCap == 0 {
 			newCap = 1
@@ -63,22 +63,22 @@ func sliceAppend(base _slice, incoming _slice, elementType *_type) _slice {
 			}
 			newCap = nextCap
 		}
-		if elementType.size > 0 && uintptr(newCap) > ^uintptr(0)/elementType.size {
+		if elemSize > 0 && uintptr(newCap) > ^uintptr(0)/elemSize {
 			panic(errorString("growslice: cap out of range"))
 		}
 
 		// Allocate a new underlying array
-		array = alloc(uintptr(newCap) * elementType.size)
+		array = alloc(uintptr(newCap) * elemSize)
 
 		// Copy the contents of the old array into the new array
-		if base.len > 0 && elementType.size > 0 {
+		if base.len > 0 && elemSize > 0 {
 			memcpy(array, base.array, offset)
 		}
 	}
 
 	// Copy the incoming elements after the existing elements
-	if elementType.size > 0 {
-		memmove(unsafe.Add(array, offset), incoming.array, uintptr(incoming.len)*elementType.size)
+	if elemSize > 0 {
+		memmove(unsafe.Add(array, offset), incoming.array, uintptr(incoming.len)*elemSize)
 	}
 
 	// Return a new slice
@@ -97,26 +97,26 @@ func sliceCap(s _slice) int {
 	return s.cap
 }
 
-func sliceClear(s _slice, elementType *_type) {
-	if s.len <= 0 || elementType.size == 0 {
+func sliceClear(s _slice, elemSize uintptr) {
+	if s.len <= 0 || elemSize == 0 {
 		return
 	}
 	// Zero out the backing array of the slice.
-	memset(s.array, 0, elementType.size*uintptr(s.len))
+	memset(s.array, 0, elemSize*uintptr(s.len))
 }
 
-func sliceCopy(dst, src _slice, elementType *_type) int {
+func sliceCopy(dst, src _slice, elemSize uintptr) int {
 	// The spec requires copy to transfer min(len(dst), len(src)) elements.
 	n := src.len
 	if n > dst.len {
 		n = dst.len
 	}
-	if n <= 0 || elementType.size == 0 {
+	if n <= 0 || elemSize == 0 {
 		return n
 	}
 
 	// Use memmove because dst and src may overlap.
-	memmove(dst.array, src.array, uintptr(n)*elementType.size)
+	memmove(dst.array, src.array, uintptr(n)*elemSize)
 
 	// Return the number elements copied
 	return n
@@ -140,22 +140,22 @@ func sliceCopyString(dst _slice, src _string) int {
 	return n
 }
 
-func sliceIndexAddr(s _slice, index int, elementType *_type) unsafe.Pointer {
+func sliceIndexAddr(s _slice, index int, elemSize uintptr) unsafe.Pointer {
 	if index < 0 || index >= s.len {
 		panicindex(int64(index), true, int64(s.len))
 	}
 	// Return the address of the element at the specified index
-	return unsafe.Add(s.array, uintptr(index)*elementType.size)
+	return unsafe.Add(s.array, uintptr(index)*elemSize)
 }
 
-func sliceReslice(s _slice, elementType *_type, low, high, max int) _slice {
+func sliceReslice(s _slice, elemSize uintptr, low, high, max int) _slice {
 	if low < 0 || high < low || max < high || max > s.cap {
 		panic(errorString("slice bounds out of range"))
 	}
 
 	array := s.array
 	if low > 0 && low < s.cap {
-		array = unsafe.Add(s.array, uintptr(low)*elementType.size)
+		array = unsafe.Add(s.array, uintptr(low)*elemSize)
 	}
 
 	return _slice{
