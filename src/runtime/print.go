@@ -5,8 +5,9 @@ import (
 	"unsafe"
 )
 
-// _print writes the textual representation of each argument to os.Stdout, with
-// no separators. It is the lowering target of the Go `print` builtin.
+// _print writes the textual representation of each argument to the debug
+// stream (os.Stderr, or os.Stdout when no stderr is set, as gc's builtin print
+// does), with no separators. It is the lowering target of the Go `print` builtin.
 //
 // Values are formatted like gc's runtime print: integers in decimal, floats as
 // +d.dddddde+ddd, complex numbers as (re+imi), unsafe.Pointer in hex. Types the
@@ -29,14 +30,27 @@ func _println(args ...any) {
 	printBytes([]byte{'\n'})
 }
 
-func printBytes(b []byte) {
+// printWriter returns where print, println and panic messages go: os.Stderr,
+// or os.Stdout on platforms that set only one console stream. It is nil when
+// neither is set.
+func printWriter() interface{ Write([]byte) (int, error) } {
+	if os.Stderr != nil {
+		return os.Stderr
+	}
 	if os.Stdout != nil {
-		_, _ = os.Stdout.Write(b)
+		return os.Stdout
+	}
+	return nil
+}
+
+func printBytes(b []byte) {
+	if w := printWriter(); w != nil {
+		_, _ = w.Write(b)
 	}
 }
 
 func printOne(a any) {
-	if os.Stdout == nil {
+	if printWriter() == nil {
 		return
 	}
 	iface := *(*_interface)(unsafe.Pointer(&a))

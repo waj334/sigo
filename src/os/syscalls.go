@@ -7,12 +7,23 @@ import "unsafe"
 
 //go:export goWrite write
 func goWrite(fd int32, buf unsafe.Pointer, count int32) int32 {
-	if (fd == 1 || fd == 2) && Stdout != nil {
-		b := unsafe.Slice((*byte)(buf), count)
-		n, _ := Stdout.Write(b)
-		return int32(n)
+	// fd 2 goes to Stderr when the platform sets one, else to Stdout.
+	var w iostream
+	switch fd {
+	case 1:
+		w = Stdout
+	case 2:
+		w = Stderr
+		if w == nil {
+			w = Stdout
+		}
 	}
-	return count // discard
+	if w == nil {
+		return count // discard
+	}
+	b := unsafe.Slice((*byte)(buf), count)
+	n, _ := w.Write(b)
+	return int32(n)
 }
 
 //go:export goRead read
