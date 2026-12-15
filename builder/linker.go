@@ -3,8 +3,11 @@ package builder
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+
+	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
 
 // collectLinkerIncludePaths returns directories to search for #include in
@@ -53,17 +56,6 @@ func collectLinkerDefines(options linkOptions) map[string]string {
 		}
 	}
 
-	// Explicit linkOptions fields if set.
-	if options.ramRegion != "" {
-		defines["RAM_REGION"] = options.ramRegion
-	}
-	if options.heapRegion != "" {
-		defines["HEAP_REGION"] = options.heapRegion
-	}
-	if options.stackRegion != "" {
-		defines["STACK_REGION"] = options.stackRegion
-	}
-
 	// Package-level //sigo:textoffset and //sigo:define pragmas (from board or main packages).
 	if options.prog != nil {
 		if off, ok := options.prog.TextOffset(); ok {
@@ -82,7 +74,8 @@ func collectLinkerDefines(options linkOptions) map[string]string {
 		}
 	}
 
-	// User overrides from target.yaml or build flags (e.g., --text-offset=0, --ram=SRAM1).
+	// User overrides from target.yaml (textOffset, regions, linkerDefines) or
+	// build flags (--text-offset, --*-region, -D).
 	// These take precedence by being applied after TableGen and package pragma defaults.
 	for k, v := range options.linkerDefines {
 		if k == "TEXT_OFFSET" && isZeroTextOffset(v) {
@@ -102,4 +95,41 @@ func isZeroTextOffset(v string) bool {
 	}
 	n, err := strconv.ParseUint(v, 0, 64)
 	return err == nil && n == 0
+}
+
+// regionDefines maps the linker-script region defines to the target
+// metadata fields that record them.
+var regionDefines = []struct {
+	name  string
+	field func(*elfimg.TargetMetadata) *string
+}{
+	{"TEXT_REGION", func(m *elfimg.TargetMetadata) *string { return &m.DefaultTextRegion }},
+	{"RAM_REGION", func(m *elfimg.TargetMetadata) *string { return &m.DefaultRAMRegion }},
+	{"HEAP_REGION", func(m *elfimg.TargetMetadata) *string { return &m.DefaultHeapRegion }},
+	{"STACK_REGION", func(m *elfimg.TargetMetadata) *string { return &m.DefaultStackRegion }},
+}
+
+// applyRegionDefines checks the region defines against meta's memory map and
+// records them in meta, so the image's .sigo.target, the size report and the
+// default load address follow an overridden region.
+func applyRegionDefines(defines map[string]string, meta *elfimg.TargetMetadata) error {
+	if meta == nil {
+		return nil
+	}
+	for _, rd := range regionDefines {
+		region, ok := defines[rd.name]
+		if !ok {
+			continue
+		}
+		if len(meta.Memories) > 0 && !slices.ContainsFunc(meta.Memories, func(m elfimg.MemoryRegion) bool { return m.Name == region }) {
+			names := make([]string, 0, len(meta.Memories))
+			for _, m := range meta.Memories {
+				names = append(names, m.Name)
+			}
+			return fmt.Errorf("%s: %s has no memory region %q; valid regions: %s",
+				rd.name, meta.CPU, region, strings.Join(names, ", "))
+		}
+		*rd.field(meta) = region
+	}
+	return nil
 }

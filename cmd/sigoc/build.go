@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -31,6 +32,11 @@ type buildFlagValues struct {
 	stackSize     int
 	coroStackSize int
 	textOffset    uint64
+	textRegion    string
+	ramRegion     string
+	heapRegion    string
+	stackRegion   string
+	defines       []string
 	noBootloader  bool
 	keepWorkDir   bool
 	debugLowering bool
@@ -66,7 +72,10 @@ var (
 				os.Exit(1)
 			}
 
-			if cfg != nil && cfg.IsMultiCore() {
+			// A flash loader (.flm output) is one freestanding build of the
+			// named package for --cpu, never a per-core build.
+			loader := builder.IsFlashLoaderOutput(buildOpts.output)
+			if cfg != nil && cfg.IsMultiCore() && !loader {
 				cores, cErr := cfg.ExpandCores(buildOpts.coreName)
 				if cErr != nil {
 					fmt.Fprintf(os.Stderr, "Configuration error: %v\n", cErr)
@@ -190,6 +199,11 @@ func bindBuildFlags(cmd *cobra.Command, opts *buildFlagValues) {
 	cmd.Flags().IntVarP(&opts.stackSize, "stack-size", "s", 4096, "stack size of each goroutine")
 	cmd.Flags().IntVar(&opts.coroStackSize, "coro-stack-size", 512, "default stack size of each coroutine (iter.Pull)")
 	cmd.Flags().Uint64Var(&opts.textOffset, "text-offset", 0, "byte offset from start of TEXT flash region (e.g. 0x2000 for SAM-BA bootloader)")
+	cmd.Flags().StringVar(&opts.textRegion, "text-region", "", "memory region for code and read-only data (TEXT_REGION), from the chip's memory map")
+	cmd.Flags().StringVar(&opts.ramRegion, "ram-region", "", "memory region for data and bss (RAM_REGION)")
+	cmd.Flags().StringVar(&opts.heapRegion, "heap-region", "", "memory region for the heap (HEAP_REGION)")
+	cmd.Flags().StringVar(&opts.stackRegion, "stack-region", "", "memory region for the main stack (STACK_REGION)")
+	cmd.Flags().StringArrayVarP(&opts.defines, "define", "D", nil, "linker-script and assembler define NAME=value (repeatable)")
 	cmd.Flags().BoolVar(&opts.noBootloader, "no-bootloader", false, "ignore board/package bootloader text offset and build for bare flash origin (0x0)")
 	cmd.Flags().BoolVar(&opts.keepWorkDir, "work", false, "do not delete the work directory upon build")
 	cmd.Flags().BoolVar(&opts.debugLowering, "debug-lowering", false, "output the IR before and after each lowering pass")
@@ -386,6 +400,10 @@ func resolveBuildOptions(
 		builderOptions.LinkerDefines["TEXT_OFFSET"] = fmt.Sprintf("0x%x", *cfg.TextOffset)
 	}
 
+	if err := applyLinkerOverrides(opts, cfg, builderOptions.LinkerDefines); err != nil {
+		return builder.BuildOptions{}, err
+	}
+
 	if cmd.Flags().Changed("tags") {
 		if len(opts.tags) > 0 {
 			for _, tag := range strings.Split(opts.tags, ",") {
@@ -461,4 +479,35 @@ func findModuleRoot(start string) (string, error) {
 		}
 		dir = parent
 	}
+}
+
+// applyLinkerOverrides adds the linker-script defines set by target.yaml's
+// regions and linkerDefines, then by the --*-region and -D flags, which win.
+// A name set both by a region and by a define, at the same level, is an error.
+func applyLinkerOverrides(opts *buildFlagValues, cfg *programmer.TargetConfigFile, defines map[string]string) error {
+	fromConfig, err := cfg.LinkerOverrides()
+	if err != nil {
+		return err
+	}
+	maps.Copy(defines, fromConfig)
+
+	regions := programmer.RegionsYAMLConfig{
+		Text:  opts.textRegion,
+		RAM:   opts.ramRegion,
+		Heap:  opts.heapRegion,
+		Stack: opts.stackRegion,
+	}.Defines()
+	for _, def := range opts.defines {
+		name, value, _ := strings.Cut(def, "=")
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return fmt.Errorf("-D %q: expected NAME=value", def)
+		}
+		if _, ok := regions[name]; ok {
+			return fmt.Errorf("%s is set by both a --*-region flag and -D; keep one", name)
+		}
+		defines[name] = value
+	}
+	maps.Copy(defines, regions)
+	return nil
 }

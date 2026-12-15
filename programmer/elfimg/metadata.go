@@ -51,9 +51,6 @@ type FlashSpec struct {
 	QEMUMachine       string `json:"qemuMachine,omitempty" yaml:"qemuMachine,omitempty"`
 	QEMUCPU           string `json:"qemuCPU,omitempty" yaml:"qemuCPU,omitempty"`
 	ESPChip           string `json:"espChip,omitempty" yaml:"espChip,omitempty"`
-	// ExternalLoader names a built-in flash algorithm (programmer/flm) for
-	// external flash the target's image may occupy.
-	ExternalLoader string `json:"externalLoader,omitempty" yaml:"externalLoader,omitempty"`
 }
 
 // Merge returns a copy of f with non-zero fields from override applied on top.
@@ -100,9 +97,6 @@ func (f FlashSpec) Merge(override FlashSpec) FlashSpec {
 	}
 	if override.ESPChip != "" {
 		out.ESPChip = override.ESPChip
-	}
-	if override.ExternalLoader != "" {
-		out.ExternalLoader = override.ExternalLoader
 	}
 	return out
 }

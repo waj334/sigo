@@ -2,7 +2,9 @@ package programmer
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +28,14 @@ type TargetConfigFile struct {
 	Tags          []string `yaml:"tags,omitempty"`
 	Output        string   `yaml:"output,omitempty"`
 
+	// Regions picks the memory regions the linker script places code and
+	// data in, overriding the chip variant's defaults.
+	Regions RegionsYAMLConfig `yaml:"regions,omitempty"`
+	// LinkerDefines are passed as -DNAME=value to the linker-script
+	// preprocessor and the assembler, over the variant's defaults and
+	// //sigo:define pragmas.
+	LinkerDefines map[string]string `yaml:"linkerDefines,omitempty"`
+
 	Flash FlashYAMLConfig `yaml:"flash,omitempty"`
 
 	// Cores defines an AMP / multi-image target project where each entry builds
@@ -41,19 +51,87 @@ type TargetConfigFile struct {
 
 // CoreTargetYAMLConfig describes a single core image within a multi-core target.yaml.
 type CoreTargetYAMLConfig struct {
-	Name          string          `yaml:"name"`
-	Package       string          `yaml:"package,omitempty"`
-	CPU           string          `yaml:"cpu,omitempty"`
-	Float         string          `yaml:"float,omitempty"`
-	Optimization  string          `yaml:"opt,omitempty"`
-	Debug         *bool           `yaml:"debug,omitempty"`
-	StackSize     int             `yaml:"stackSize,omitempty"`
-	CoroStackSize int             `yaml:"coroStackSize,omitempty"`
-	TextOffset    *uint64         `yaml:"textOffset,omitempty"`
-	Bootloader    *bool           `yaml:"bootloader,omitempty"`
-	Tags          []string        `yaml:"tags,omitempty"`
-	Output        string          `yaml:"output,omitempty"`
-	Flash         FlashYAMLConfig `yaml:"flash,omitempty"`
+	Name          string            `yaml:"name"`
+	Package       string            `yaml:"package,omitempty"`
+	CPU           string            `yaml:"cpu,omitempty"`
+	Float         string            `yaml:"float,omitempty"`
+	Optimization  string            `yaml:"opt,omitempty"`
+	Debug         *bool             `yaml:"debug,omitempty"`
+	StackSize     int               `yaml:"stackSize,omitempty"`
+	CoroStackSize int               `yaml:"coroStackSize,omitempty"`
+	TextOffset    *uint64           `yaml:"textOffset,omitempty"`
+	Bootloader    *bool             `yaml:"bootloader,omitempty"`
+	Tags          []string          `yaml:"tags,omitempty"`
+	Output        string            `yaml:"output,omitempty"`
+	Regions       RegionsYAMLConfig `yaml:"regions,omitempty"`
+	LinkerDefines map[string]string `yaml:"linkerDefines,omitempty"`
+	Flash         FlashYAMLConfig   `yaml:"flash,omitempty"`
+}
+
+// RegionsYAMLConfig names the memory regions, from the chip variant's memory
+// map, that the generated linker scripts use for each kind of content.
+type RegionsYAMLConfig struct {
+	Text  string `yaml:"text,omitempty"`  // TEXT_REGION: code and read-only data
+	RAM   string `yaml:"ram,omitempty"`   // RAM_REGION: data and bss
+	Heap  string `yaml:"heap,omitempty"`  // HEAP_REGION
+	Stack string `yaml:"stack,omitempty"` // STACK_REGION
+}
+
+// Defines returns the linker-script defines r sets.
+func (r RegionsYAMLConfig) Defines() map[string]string {
+	out := map[string]string{}
+	for name, value := range map[string]string{
+		"TEXT_REGION":  r.Text,
+		"RAM_REGION":   r.RAM,
+		"HEAP_REGION":  r.Heap,
+		"STACK_REGION": r.Stack,
+	} {
+		if value = strings.TrimSpace(value); value != "" {
+			out[name] = value
+		}
+	}
+	return out
+}
+
+// merge returns r with the regions over sets replaced.
+func (r RegionsYAMLConfig) merge(over RegionsYAMLConfig) RegionsYAMLConfig {
+	if over.Text != "" {
+		r.Text = over.Text
+	}
+	if over.RAM != "" {
+		r.RAM = over.RAM
+	}
+	if over.Heap != "" {
+		r.Heap = over.Heap
+	}
+	if over.Stack != "" {
+		r.Stack = over.Stack
+	}
+	return r
+}
+
+// LinkerOverrides returns the linker-script defines c sets through regions
+// and linkerDefines. Setting one name both ways is an error.
+func (c *TargetConfigFile) LinkerOverrides() (map[string]string, error) {
+	out := map[string]string{}
+	if c == nil {
+		return out, nil
+	}
+	regions := c.Regions.Defines()
+	for name, value := range c.LinkerDefines {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return nil, errors.New("linkerDefines: empty name")
+		}
+		if _, ok := regions[name]; ok {
+			return nil, fmt.Errorf("%s is set by both regions and linkerDefines; keep one", name)
+		}
+		out[name] = value
+	}
+	for name, value := range regions {
+		out[name] = value
+	}
+	return out, nil
 }
 
 // CombinedOutput returns the resolved path of the combined image for a
@@ -206,6 +284,8 @@ func (c *TargetConfigFile) ExpandCores(coreFilter string) ([]*TargetConfigFile, 
 			Bootloader:    c.Bootloader,
 			Tags:          append([]string(nil), c.Tags...),
 			Output:        core.Output,
+			Regions:       c.Regions.merge(core.Regions),
+			LinkerDefines: maps.Clone(c.LinkerDefines),
 			Flash:         mergeFlashYAML(c.Flash, core.Flash),
 			BaseDir:       c.BaseDir,
 			FallbackDir:   c.FallbackDir,
@@ -239,6 +319,12 @@ func (c *TargetConfigFile) ExpandCores(coreFilter string) ([]*TargetConfigFile, 
 		}
 		if len(core.Tags) > 0 {
 			merged.Tags = append(merged.Tags, core.Tags...)
+		}
+		if len(core.LinkerDefines) > 0 {
+			if merged.LinkerDefines == nil {
+				merged.LinkerDefines = map[string]string{}
+			}
+			maps.Copy(merged.LinkerDefines, core.LinkerDefines)
 		}
 		if merged.Output == "" {
 			merged.Output = name + ".elf"

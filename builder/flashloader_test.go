@@ -14,8 +14,8 @@ func TestIsFlashLoaderOutput(t *testing.T) {
 		"build/fw.bin":   false,
 		"build/flm":      false,
 	} {
-		if got := isFlashLoaderOutput(output); got != want {
-			t.Errorf("isFlashLoaderOutput(%q) = %v, want %v", output, got, want)
+		if got := IsFlashLoaderOutput(output); got != want {
+			t.Errorf("IsFlashLoaderOutput(%q) = %v, want %v", output, got, want)
 		}
 	}
 }

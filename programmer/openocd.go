@@ -84,7 +84,8 @@ func (d *openocdDriver) Plan(req *Request) (*Plan, error) {
 		args = append(args, "-c", fmt.Sprintf("adapter speed %d", req.SpeedKHz))
 	}
 
-	// Register any CMSIS .FLM external flash banks via OpenOCD's cmsis_flash driver.
+	// Register any CMSIS .FLM external flash banks with a cmsis_flash driver.
+	// Upstream OpenOCD has none: this needs an OpenOCD build that adds one.
 	for _, ldr := range req.Loaders {
 		args = append(args, "-c", fmt.Sprintf(
 			"flash bank %s cmsis_flash 0x%08x 0x%08x 1 1 $_TARGETNAME {%s}",

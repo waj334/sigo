@@ -1,5 +1,5 @@
-// Command uart echoes text over the header serial port of the EC Buying
-// STM32H750VBT6 core board: USART1, TX on PA9 and RX on PA10, at 115200
+// Command uart echoes text over the header serial port of the FANKE
+// FK750M1-VBT6 board: USART1, TX on PA9 and RX on PA10, at 115200
 // 8N1. Connect a 3.3 V USB-to-UART adapter (its RX to PA9, its TX to PA10,
 // and GND). The LED toggles at the end of each line.
 //
@@ -10,7 +10,7 @@ import (
 	"os"
 	"strconv"
 
-	"pkg.si-go.dev/board/ecbuying/stm32h750core"
+	"pkg.si-go.dev/board/fanke/fk750m1"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7/hal"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7/hal/pin"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7/hal/uart"
@@ -21,16 +21,16 @@ var buf [64]byte
 
 func main() {
 	hal.ConfigureClocks()
-	stm32h750core.LED.SetMode(pin.Output)
+	fk750m1.LED.SetMode(pin.Output)
 
-	port := stm32h750core.UART
+	port := fk750m1.UART
 	if err := port.Configure(uart.Config{
 		Enable:          true,
 		ReceiveEnabled:  true,
 		TransmitEnabled: true,
 		Baud:            115200,
-		TX:              stm32h750core.TX,
-		RX:              stm32h750core.RX,
+		TX:              fk750m1.TX,
+		RX:              fk750m1.RX,
 	}); err != nil {
 		panic(err)
 	}
@@ -52,7 +52,7 @@ func main() {
 		}
 		for _, c := range buf[:n] {
 			if c == '\r' || c == '\n' {
-				stm32h750core.LED.Toggle()
+				fk750m1.LED.Toggle()
 			}
 		}
 		_, _ = port.Write(buf[:n])

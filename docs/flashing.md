@@ -94,6 +94,13 @@ coroStackSize: 512
 tags:
   - enable_tls
 output: ./bin/firmware.elf
+regions:                   # Optional memory regions from the chip's memory map
+  text: FLASH              # TEXT_REGION: code and read-only data
+  ram: SRAM_AXI            # RAM_REGION: data and bss
+  heap: SRAM_AXI           # HEAP_REGION
+  stack: SRAM_AXI          # STACK_REGION
+linkerDefines:             # Optional -DNAME=value for linker scripts and assembly
+  EXAMPLE_DEFINE: "1"
 
 # Device programming configuration
 flash:
@@ -157,7 +164,7 @@ When `--programmer=auto` (the default), SiGo uses `Target.Flash.DefaultProgramme
 | `jlink` | `JLinkExe` / `JLink.exe` | `$JLINK` | `.elf`, `.hex`, `.bin` | Automatic (`JLinkDevices.xml` staged) |
 | `probe-rs` | `probe-rs` | `$PROBE_RS` | `.elf`, `.hex`, `.bin`, `.uf2` | Automatic (target YAML or `.FLM` synthesis) |
 | `cubeprog` | `STM32_Programmer_CLI` | `$STM32_PROGRAMMER_CLI` | `.elf`, `.hex`, `.bin` | Automatic (stages `.stldr` via `-el`) |
-| `openocd` | `openocd` | `$OPENOCD` | `.elf`, `.hex`, `.bin` | Automatic (`cmsis_flash` bank registration) |
+| `openocd` | `openocd` | `$OPENOCD` | `.elf`, `.hex`, `.bin` | Needs an OpenOCD build with a `cmsis_flash` driver (not in upstream OpenOCD) |
 | `stlink` | `st-flash` | `$ST_FLASH` | `.elf`, `.hex`, `.bin` | Internal STM32 flash only |
 | `dfu` | `dfu-util` | `$DFU_UTIL` | `.elf`, `.bin` | Multi-bank via `dfu.altSettings` |
 | `bossac` | `bossac` | `$BOSSAC` | `.elf`, `.bin` | Internal SAMD/SAMx5x flash |
@@ -197,19 +204,45 @@ SiGo parses standard CMSIS v1.01 `.FLM` ELF files in pure Go (`programmer/flm`),
 From a single `.FLM` entry in `target.yaml` (or `--flash-loader path/to/loader.FLM[@base[:size]]`):
 
 - **J-Link**: Stages a temporary directory containing a generated `JLinkDevices.xml` (`<ChipInfo>` + `<FlashBankInfo LoaderType="FLASH_ALGO_TYPE_CMSIS">`) and the `.FLM` file, setting `exec JLinkDevicesXMLPath=<staged_dir>/` before selecting the device. No manual copying into `~/.config/SEGGER/JLinkDevices/` is required.
-- **OpenOCD**: Registers `flash bank <name> cmsis_flash <base> <size> 1 1 $_TARGETNAME <loader.FLM>` automatically before `program`.
+- **OpenOCD**: Registers `flash bank <name> cmsis_flash <base> <size> 1 1 $_TARGETNAME <loader.FLM>` before `program`. Upstream OpenOCD has no `cmsis_flash` driver, so this works only with an OpenOCD build that adds one; with upstream OpenOCD, program external flash through J-Link or probe-rs instead.
 - **STM32CubeProgrammer**: Stages `<name>.stldr` and passes `-el <staged.stldr>`.
-- **probe-rs**: Uses `flash.probeRs.chipDescription` if configured, or synthesizes a temporary `probe-rs` target YAML directly from the `.FLM` binary and chip memory map.
+- **probe-rs**: Uses `flash.probeRs.chipDescription` if configured. Otherwise it synthesizes a temporary target, `<chip>-external`, from the `.FLM` binary and the chip's RAM, and downloads the image segment by segment: segments in a loader's range through that target, the rest through probe-rs's built-in chip and its internal-flash algorithm.
 
-### Built-In Loaders
+Loaders are matched by content, not by name: a `.flm` extension in any case works everywhere, and J-Link gets a staged copy named `.FLM`.
 
-Some targets run code from external flash that their start-up code wires up itself, so the loader is part of the target rather than the project. Such a chip variant names a built-in loader in its flash metadata (`externalLoader` in the `.td` `FlashConfig`, carried in the image's `.sigo.target`), and `sigoc flash` adds it automatically unless a configured loader already covers that range:
+### Running a Program From External Flash
 
-| Built-in loader | Target | Flash |
-| --- | --- | --- |
-| `stm32h750-w25q64` | `stm32h750vb-qspi` | W25Q64 (8 MB) on the QUADSPI bank 1 pins of WeAct-style STM32H750VB core boards, at `0x90000000` |
+`regions` in `target.yaml` (or `--text-region`, `--ram-region`, `--heap-region` and `--stack-region`) moves code or data into another region of the chip's memory map. An unknown name is an error that lists the valid ones. The image's `.sigo.target` metadata records the regions in use, so the size report and the default load address follow them.
 
-The loaders are CMSIS `.FLM` files embedded in `sigoc`; their sources and build scripts are in `programmer/flm/builtin/src`. They work with the J-Link, probe-rs and OpenOCD (`cmsis_flash`) paths above. To use a different flash or wiring, list your own loader in `flash.loaders`.
+`linkerDefines` (or a repeatable `-D NAME=value`) passes any other define to the linker-script preprocessor and the assembler. These override the chip's defaults and the `//sigo:define` pragmas of the packages being built. Setting one name both through `regions` and through `linkerDefines` is an error. Both keys are also accepted per core, under `cores:`.
+
+A chip usually cannot run from external flash out of reset, so the board package supplies a boot stub that enables memory-mapped mode. On the FANKE FK750M1-VBT6 it is built with the `qspi_boot` tag, which also places it in internal flash ahead of the program:
+
+```yaml
+cpu: stm32h750vb
+tags: [qspi_boot]
+regions:
+  text: QSPI
+flash:
+  loaders:
+    - path: build/qspiloader.flm
+```
+
+See `examples/st/stm32h7/stm32h750/qspi-xip`.
+
+### Writing a Loader in Go
+
+A CMSIS loader is a Go package without `main`, built to a `.flm` output:
+
+```bash
+sigoc build --cpu stm32h750vb --opt z -o build/qspiloader.flm ./qspiloader
+```
+
+The package exports the CMSIS entry points (`Init`, `UnInit`, `EraseSector`, `ProgramPage`, and optionally `EraseChip`, `BlankCheck` and `Verify`) with `//sigo:export`, and a `FlashDevice` descriptor (`pkg.si-go.dev/chip/core/cmsis/flashloader.Device`) in section `DevDscr`. It must import the chip's platform package so `sigoc` can find the target.
+
+A `.flm` output builds the package *freestanding*: position-independent (ARM's ropi-rwpi), with no runtime, scheduler, heap or garbage collector, and no package initialization. Bounds, nil and division checks are removed, and a panic traps. The build fails with a source location if the code allocates, converts to an interface, needs package initialization, or reads `FlashDevice` (hosts do not load `DevDscr` into target RAM). Hosts reject a loader without the CMSIS entry points, so a missing one is an error too.
+
+`sigoc` does not build loaders on its own: build one from a Makefile next to the program, as the `qspi-xip` example does with the board's `qspiloader` package, and list it under `flash.loaders`. A `.flm` build is always a single build of the named package for `--cpu`: a `cores:` list in the `target.yaml` it finds does not apply, so a dual-core program can build its loader with `--cpu` set to the core that runs it (for the Arduino GIGA R1, `--cpu stm32h747xi-cm7`).
 
 ### Disjoint Segment Extraction & Safety Checks
 

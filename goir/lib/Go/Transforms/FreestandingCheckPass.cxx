@@ -67,6 +67,16 @@ std::string forbiddenReason(Operation* sym, StringRef name)
   return {};
 }
 
+// Returns the source position in loc. Locations of globals and functions are
+// fused with their debug-info metadata, which would otherwise be printed in
+// full with the diagnostic.
+Location sourceLoc(Location loc)
+{
+  if (auto fileLoc = loc->findInstanceOf<FileLineColLoc>())
+    return fileLoc;
+  return loc;
+}
+
 } // namespace
 
 // FreestandingCheckPass runs after the closing SymbolDCE. Whatever survived is
@@ -172,7 +182,7 @@ struct FreestandingCheckPass : impl::FreestandingCheckPassBase<FreestandingCheck
         }
         if (!isRuntimeSymbol(use.owner))
         {
-          auto diag = use.user->emitError("freestanding build: ") << reason;
+          auto diag = mlir::emitError(sourceLoc(use.user->getLoc()), "freestanding build: ") << reason;
           if (current != name)
           {
             diag << ", reached through";
@@ -191,7 +201,7 @@ struct FreestandingCheckPass : impl::FreestandingCheckPassBase<FreestandingCheck
 
     // Nothing outside package runtime leads here.
     if (!usedByForbidden)
-      sym.emitError("freestanding build: ") << reason;
+      mlir::emitError(sourceLoc(sym.getLoc()), "freestanding build: ") << reason;
   }
 };
 

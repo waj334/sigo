@@ -81,7 +81,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	// freestanding. The extension changes compilation, not just the final
 	// conversion, so it is read before anything else. Loaders are soft-float:
 	// hosts call them without setting up the FPU.
-	freestanding := isFlashLoaderOutput(options.Output)
+	freestanding := IsFlashLoaderOutput(options.Output)
 	if freestanding {
 		options.Float = "softfp"
 	}
@@ -407,11 +407,10 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		// A loader runs wherever the host loads it: code and read-only data
 		// are PC-relative, and writable data is addressed from r9, which the
 		// host sets to the PrgData base.
+		// CMSIS loaders are an ARM format: elsewhere a .flm still builds,
+		// but at fixed addresses, and no flasher there takes one.
 		relocMode := mlir.LLVMRelocStatic
-		if freestanding {
-			if archFamily(arch) != "arm" {
-				return fmt.Errorf("%s: flash loaders (.flm) are supported only on ARM targets", options.Output)
-			}
+		if freestanding && archFamily(arch) == "arm" {
 			relocMode = mlir.LLVMRelocROPIRWPI
 		}
 
@@ -903,9 +902,6 @@ type linkOptions struct {
 	module        mlir.LLVMModuleRef
 	preambleObj   string // path to compiled C preamble object file (empty if none)
 	targetMeta    *elfimg.TargetMetadata
-	ramRegion     string
-	heapRegion    string
-	stackRegion   string
 	linkerDefines map[string]string
 	outSizeReport **elfimg.SizeReport
 	freestanding  bool // a CMSIS flash loader (.flm output)
@@ -944,13 +940,18 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 		return errors.New("no linker script found")
 	}
 
+	defines := collectLinkerDefines(options)
+	if err := applyRegionDefines(defines, options.targetMeta); err != nil {
+		return err
+	}
+
 	// Preprocess the linker script.
 	linkerFilePath := filepath.Join(buildOptions.BuildDir, "linker.ld")
 	if err := preprocess(preprocessParameters{
 		toolchain:    toolchain,
 		triplet:      options.triplet,
 		includePaths: collectLinkerIncludePaths(options),
-		defines:      collectLinkerDefines(options),
+		defines:      defines,
 		input:        options.prog.LinkerScript,
 		output:       linkerFilePath,
 		stderr:       buildOptions.stderr(),
@@ -1027,7 +1028,7 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 			assemblerArgs = append(assemblerArgs, "-g")
 		}
 
-		for def, val := range options.prog.Defines {
+		for def, val := range defines {
 			if val == "" {
 				assemblerArgs = append(assemblerArgs, "-D"+def)
 			} else {

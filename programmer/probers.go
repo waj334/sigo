@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"pkg.si-go.dev/sigo/programmer/elfimg"
+	"pkg.si-go.dev/sigo/programmer/flm"
 )
 
 type probeRsDriver struct{}
@@ -67,20 +68,28 @@ func (d *probeRsDriver) Plan(req *Request) (*Plan, error) {
 	}
 
 	chipDescPath := req.ChipDescription
+	// externalChip names the target synthesized for the .FLM loaders: a chip
+	// of its own, so probe-rs's built-in definition of chip, with its
+	// internal-flash algorithm, still programs everything else.
+	externalChip := ""
+	externalDescPath := ""
 	if chipDescPath == "" && len(req.Loaders) > 0 && req.Target != nil {
 		// Synthesize a temporary probe-rs target description YAML from TargetMetadata + .FLM loaders.
-		yamlText, err := d.synthesizeTargetYAML(chip, req)
-		if err == nil && yamlText != "" {
-			stagedYAML := filepath.Join(req.WorkDir, "probe_rs_target.yaml")
-			if writeErr := os.WriteFile(stagedYAML, []byte(yamlText), 0o644); writeErr == nil {
-				chipDescPath = stagedYAML
-				plan.StagedFiles = append(plan.StagedFiles, StagedFile{
-					Description: "probe-rs target description YAML",
-					Path:        stagedYAML,
-					Content:     yamlText,
-				})
-			}
+		externalChip = chip + "-external"
+		yamlText, err := d.synthesizeTargetYAML(externalChip, req)
+		if err != nil {
+			return nil, err
 		}
+		stagedYAML := filepath.Join(req.WorkDir, "probe_rs_target.yaml")
+		if err := os.WriteFile(stagedYAML, []byte(yamlText), 0o644); err != nil {
+			return nil, err
+		}
+		externalDescPath, _ = filepath.Abs(stagedYAML)
+		plan.StagedFiles = append(plan.StagedFiles, StagedFile{
+			Description: "probe-rs target description YAML",
+			Path:        stagedYAML,
+			Content:     yamlText,
+		})
 	}
 
 	var commonArgs []string
@@ -126,6 +135,22 @@ func (d *probeRsDriver) Plan(req *Request) (*Plan, error) {
 				Args:   stepArgs,
 			})
 		}
+		if req.Reset {
+			resetArgs := append([]string{"reset"}, commonArgs...)
+			plan.Steps = append(plan.Steps, CommandStep{
+				Binary: bin,
+				Args:   resetArgs,
+			})
+		}
+		return plan, nil
+	}
+
+	if externalChip != "" {
+		steps, err := d.splitDownload(bin, chip, externalChip, externalDescPath, commonArgs, req)
+		if err != nil {
+			return nil, err
+		}
+		plan.Steps = append(plan.Steps, steps...)
 		if req.Reset {
 			resetArgs := append([]string{"reset"}, commonArgs...)
 			plan.Steps = append(plan.Steps, CommandStep{
@@ -192,6 +217,53 @@ func (d *probeRsDriver) Execute(ctx context.Context, req *Request, plan *Plan) e
 	return runSteps(ctx, req, plan.Steps)
 }
 
+// splitDownload programs each of the image's segments with its own download:
+// a segment in a loader's range through externalChip, described by descPath,
+// and every other one through probe-rs's built-in chip.
+func (d *probeRsDriver) splitDownload(bin, chip, externalChip, descPath string, commonArgs []string, req *Request) ([]CommandStep, error) {
+	if len(req.Image.Segments) == 0 {
+		return nil, errors.New("probe-rs: no loadable segments to program")
+	}
+	paths, err := writeSegmentBins(req.WorkDir, req.Image.Segments)
+	if err != nil {
+		return nil, err
+	}
+	// commonArgs starts with --non-interactive --chip <chip>.
+	rest := commonArgs[3:]
+	var steps []CommandStep
+	for i, seg := range req.Image.Segments {
+		args := []string{"download", "--non-interactive"}
+		if inLoaderRange(req.Loaders, seg.Addr, uint64(len(seg.Data))) {
+			args = append(args, "--chip", externalChip, "--chip-description-path", descPath)
+		} else {
+			args = append(args, "--chip", chip)
+		}
+		args = append(args, rest...)
+		args = append(args, "--binary-format", "bin", "--base-address", fmt.Sprintf("0x%08x", seg.Addr))
+		if i == 0 && req.EraseMode == EraseChip {
+			args = append(args, "--chip-erase")
+		}
+		if req.Verify {
+			args = append(args, "--verify")
+		}
+		args = append(args, paths[i])
+		steps = append(steps, CommandStep{Binary: bin, Args: args})
+	}
+	return steps, nil
+}
+
+// inLoaderRange reports whether [addr, addr+size) lies in one loader's range.
+func inLoaderRange(loaders []flm.Loader, addr, size uint64) bool {
+	for _, ldr := range loaders {
+		if addr >= ldr.BaseAddr && addr+size <= ldr.BaseAddr+ldr.Size {
+			return true
+		}
+	}
+	return false
+}
+
+// synthesizeTargetYAML describes chip to probe-rs with the target's RAM, for
+// the algorithms to run in, and the loaders' ranges as its only flash.
 func (d *probeRsDriver) synthesizeTargetYAML(chip string, req *Request) (string, error) {
 	coreType := "armv7em"
 	if req.Target != nil {
@@ -209,10 +281,10 @@ func (d *probeRsDriver) synthesizeTargetYAML(chip string, req *Request) (string,
 	fmt.Fprintf(&b, "name: %s Family\nvariants:\n  - name: %s\n    cores:\n      - name: main\n        type: %s\n        core_access_options: !Arm\n          ap: !v1 0\n    memory_map:\n", chip, chip, coreType)
 	if req.Target != nil {
 		for _, m := range req.Target.Memories {
-			tag := "!Ram"
 			if m.NonVolatile {
-				tag = "!Nvm"
+				continue
 			}
+			tag := "!Ram"
 			fmt.Fprintf(&b, "      - %s\n        name: %s\n        range:\n          start: 0x%x\n          end: 0x%x\n        cores:\n          - main\n", tag, m.Name, m.Origin, m.Origin+m.Size)
 		}
 	}

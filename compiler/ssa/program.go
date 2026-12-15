@@ -30,6 +30,10 @@ import (
 
 var pragmaRegex = regexp.MustCompile(`^//[\t\f\v ]*(?:go|sigo):[\t\f\v ]*([a-zA-Z0-9 ./_]+)$`)
 var embedRegex = regexp.MustCompile(`^//[\t\f\v ]*go:embed[\t\f\v ]+(.+)$`)
+
+// defineRegex matches //sigo:define NAME [VALUE]. VALUE is free text, such as
+// a linker-script fragment, which pragmaRegex's character set would reject.
+var defineRegex = regexp.MustCompile(`^//[\t\f\v ]*sigo:define[\t\f\v ]+([A-Za-z_][A-Za-z0-9_]*)(?:[\t\f\v ]+(.*?))?[\t\f\v ]*$`)
 var assetRegex = regexp.MustCompile(`//[ \t\f\v]*sigo:asset[ \t\f\v]+([^ \t\f\v]+)(?:[ \t\f\v]+(.*))?$`)
 
 type ProgramConfig struct {
@@ -1253,6 +1257,11 @@ func (p *Program) parsePragmas(file *ast.File, pkg *types.Package) error {
 
 		// Process each comment in the group
 		for _, comment := range commentGroup.List {
+			if matches := defineRegex.FindStringSubmatch(comment.Text); len(matches) > 0 {
+				p.Defines[matches[1]] = matches[2]
+				continue
+			}
+
 			// Check for //go:embed directive first (separate regex due to glob chars)
 			if matches := embedRegex.FindStringSubmatch(comment.Text); len(matches) > 0 {
 				if symbolName != "" {
@@ -1378,12 +1387,6 @@ func (p *Program) parsePragmas(file *ast.File, pkg *types.Package) error {
 					if info.Section == "" {
 						info.Section = ".text.interrupt"
 					}
-				}
-			case "define":
-				if count == 2 {
-					p.Defines[parts[1]] = ""
-				} else if count >= 3 {
-					p.Defines[parts[1]] = strings.Join(parts[2:], " ")
 				}
 			case "textoffset":
 				if count != 2 {

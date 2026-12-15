@@ -23,9 +23,9 @@ var flashLoaderScript []byte
 // also call EraseChip, BlankCheck and Verify when a loader has them.
 var flashLoaderRequired = []string{"FlashDevice", "Init", "UnInit", "EraseSector", "ProgramPage"}
 
-// isFlashLoaderOutput reports whether output names a CMSIS flash loader, which
+// IsFlashLoaderOutput reports whether output names a CMSIS flash loader, which
 // selects freestanding mode. The extension is matched in any case.
-func isFlashLoaderOutput(output string) bool {
+func IsFlashLoaderOutput(output string) bool {
 	return strings.EqualFold(filepath.Ext(output), ".flm")
 }
 
@@ -96,6 +96,15 @@ func linkFlashLoader(
 
 	if err := checkFlashLoaderEntries(elfOut); err != nil {
 		return err
+	}
+
+	// A PrgData holding only zero-initialized data links as NOBITS. Some
+	// hosts read only a section's file contents, so write it out as zeros.
+	// It already sits inside its segment's file image, so nothing moves.
+	objCopyCmd := exec.Command(toolchain.ObjCopy, "--set-section-flags", "PrgData=alloc,load,contents,data", elfOut)
+	objCopyCmd.Stderr = buildOptions.stderr()
+	if err := objCopyCmd.Run(); err != nil {
+		return errors.Join(ErrCompilerFailed, fmt.Errorf("making PrgData PROGBITS: %w", err))
 	}
 
 	elfBytes, err := os.ReadFile(elfOut)

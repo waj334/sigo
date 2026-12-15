@@ -183,7 +183,9 @@ func (d *jlinkDriver) Plan(req *Request) (*Plan, error) {
 		}
 
 		for _, ldr := range req.Loaders {
-			flmBase := filepath.Base(ldr.Path)
+			// Stage under the .FLM extension J-Link expects, whatever the
+			// case of the source file's (sigoc builds loaders to any case).
+			flmBase := strings.TrimSuffix(filepath.Base(ldr.Path), filepath.Ext(ldr.Path)) + ".FLM"
 			dstFLM := filepath.Join(devRoot, flmBase)
 			if err := stageFileOrCopy(ldr.Path, dstFLM); err != nil {
 				return nil, fmt.Errorf("staging .FLM loader %s: %w", ldr.Path, err)
@@ -241,6 +243,11 @@ func (d *jlinkDriver) Plan(req *Request) (*Plan, error) {
 	)
 
 	if req.EraseMode == EraseChip {
+		// J-Link's erase skips external banks (QSPI, CFI) unless told
+		// otherwise; with a loader configured, chip erase means all of them.
+		if len(req.Loaders) > 0 {
+			cmdLines = append(cmdLines, "exec EnableEraseAllFlashBanks")
+		}
 		cmdLines = append(cmdLines, "erase")
 	}
 

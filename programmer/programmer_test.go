@@ -800,31 +800,3 @@ func TestESP32C3BackendsPlan(t *testing.T) {
 		t.Fatalf("resolveVendor = %q, want Espressif", gotVendor)
 	}
 }
-
-func TestAddBuiltinLoader(t *testing.T) {
-	target := &elfimg.TargetMetadata{Flash: elfimg.FlashSpec{ExternalLoader: "stm32h750-w25q64"}}
-
-	req := &Request{Target: target, WorkDir: t.TempDir()}
-	if err := addBuiltinLoader(req); err != nil {
-		t.Fatal(err)
-	}
-	if len(req.Loaders) != 1 || req.Loaders[0].BaseAddr != 0x9000_0000 {
-		t.Fatalf("loaders %+v; want the built-in QSPI loader", req.Loaders)
-	}
-
-	// A loader the user configured for the same range wins.
-	user := flm.Loader{Path: "user.FLM", BaseAddr: 0x9000_0000, Size: 16 << 20}
-	req = &Request{Target: target, WorkDir: t.TempDir(), Loaders: []flm.Loader{user}}
-	if err := addBuiltinLoader(req); err != nil {
-		t.Fatal(err)
-	}
-	if len(req.Loaders) != 1 || req.Loaders[0].Path != "user.FLM" {
-		t.Fatalf("loaders %+v; want only the configured one", req.Loaders)
-	}
-
-	// No built-in loader named: nothing changes.
-	req = &Request{Target: &elfimg.TargetMetadata{}, WorkDir: t.TempDir()}
-	if err := addBuiltinLoader(req); err != nil || len(req.Loaders) != 0 {
-		t.Fatalf("loaders %+v, err %v; want none", req.Loaders, err)
-	}
-}

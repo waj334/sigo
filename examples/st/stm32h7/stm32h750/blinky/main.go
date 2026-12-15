@@ -1,16 +1,16 @@
-// Command blinky toggles the LED of the EC Buying STM32H750VBT6 core board.
+// Command blinky toggles the LED of the FANKE FK750M1-VBT6 board.
 package main
 
 import (
 	"time"
 
-	"pkg.si-go.dev/board/ecbuying/stm32h750core"
+	"pkg.si-go.dev/board/fanke/fk750m1"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7/hal"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7/hal/pin"
 	_ "pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x3"
 )
 
-const led = stm32h750core.LED
+const led = fk750m1.LED
 
 func main() {
 	hal.ConfigureClocks()

@@ -1,4 +1,14 @@
-cpu: stm32h750vb-qspi
+cpu: stm32h750vb
 float: hardfp
 opt: z
+# qspi_boot builds the board's boot stub into internal flash; the program
+# itself runs from the memory-mapped QSPI flash.
+tags: [qspi_boot]
+regions:
+  text: QSPI
 output: build/stm32h750-qspi-xip.elf
+flash:
+  # The board's CMSIS flash loader writes the QSPI part of the image. Build
+  # it with `make`.
+  loaders:
+    - path: build/qspiloader.flm

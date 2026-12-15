@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -673,6 +674,11 @@ func buildOptionsFromDashboardParams(params tui.BuildRequestParams, env builder.
 		if cfg.TextOffset != nil {
 			opts.LinkerDefines["TEXT_OFFSET"] = fmt.Sprintf("0x%x", *cfg.TextOffset)
 		}
+		overrides, err := cfg.LinkerOverrides()
+		if err != nil {
+			return builder.BuildOptions{}, "", err
+		}
+		maps.Copy(opts.LinkerDefines, overrides)
 		for _, tag := range cfg.Tags {
 			if t := strings.TrimSpace(tag); t != "" {
 				opts.BuildTags = append(opts.BuildTags, strings.ToLower(t))

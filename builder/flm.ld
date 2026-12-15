@@ -14,7 +14,10 @@ PHDRS {
 }
 SECTIONS {
   PrgCode 0 : { *(.text .text.*) *(.rodata .rodata.*) } :code
-  PrgData : { *(.data .data.*) *(.bss .bss.* COMMON) } :data
+  /* Hosts reject a loader without PrgData, so it holds at least one word
+   * even when the loader has no writable data. The builder rewrites it as
+   * PROGBITS after linking, since some hosts read only its file contents. */
+  PrgData : ALIGN(4) { *(.data .data.*) *(.bss .bss.* COMMON) LONG(0) } :data
   DevDscr : { KEEP(*(DevDscr)) } :data
   /DISCARD/ : { *(.init_array*) *(.preinit_array*) *(.fini_array*) *(.ARM.exidx*) *(.ARM.extab*) *(.comment) }
 }

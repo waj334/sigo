@@ -34,7 +34,7 @@ Directives are placed immediately above a function or variable declaration (with
 | `//sigo:align <Bytes>` | `var` | Enforces minimum byte alignment (power of two) on a global variable (e.g. DMA descriptors or vector tables). |
 | `//sigo:required` | `func` or `var` | Prevents dead-code / linker garbage collection from stripping an unreferenced symbol. |
 | `//sigo:stacksize <Bytes>` | `func`, `go ...`, or `func(){}` | Overrides the goroutine or coroutine stack size (rounded up to 8 bytes) for a specific function or `go` statement. |
-| `//sigo:define <NAME> [VALUE]` | package/file | Passes `-D<NAME>[=<VALUE>]` when preprocessing linker scripts (`.ld`) and assembling `.s`/`.asm` files. |
+| `//sigo:define <NAME> [VALUE]` | package/file | Passes `-D<NAME>[=<VALUE>]` when preprocessing linker scripts (`.ld`) and assembling `.s`/`.asm` files. `VALUE` is the rest of the line, verbatim, so it can hold a linker-script fragment. `target.yaml`'s `regions` and `linkerDefines` and the `-D` flag override it. |
 | `//sigo:asset <path> [args...]` | `var` | Invokes SiGo's asset pipeline on `<path>` for custom binary asset embedding. |
 | `//go:embed <pattern>` | `var` (`string`, `[]byte`) | Embeds static files into read-only flash memory (`import _ "embed"`). |
 | `//go:noinline` / `//go:nosplit` / `//go:nowritebarrier` | `func` | Low-level function attributes for runtime and ISR code. |
@@ -107,6 +107,11 @@ In addition to standard `Mutex`, `RWMutex`, `WaitGroup`, `Once`, `Cond`, and `Ma
 - **Coroutine stacks (`--coro-stack-size`, default `512`)**: Used by pull iterators (`iter.Pull`).
 - **Main stack (`runtime.MainStackSize`)**: Configurable in an `init()` function when `main()` needs a larger stack than the default goroutine stack size.
 - **Custom memory layout (`target.ld`)**: Place a `target.ld` file in your package or module root alongside `target.yaml` to define custom `MEMORY` regions or output sections (such as `.qspi_flash` or DMA buffers in uncached `SRAM`).
+- **Region selection (`regions`, `linkerDefines`)**: To move code or data into another region of the chip's memory map, such as running from QSPI flash, set `regions` in `target.yaml` instead of writing a linker script (see [Running a Program From External Flash](flashing.md#running-a-program-from-external-flash)).
+
+## Freestanding Builds (CMSIS Flash Loaders)
+
+A package without `main` built to a `.flm` output is compiled freestanding, as a CMSIS flash loader: `//sigo:export` names its entry points and `//sigo:section DevDscr` places its `FlashDevice`. It runs without the runtime: no heap, scheduler, garbage collector or package initialization, and a panic traps. The language rules that need those are build errors with a source location, not silent changes. See [Writing a Loader in Go](flashing.md#writing-a-loader-in-go).
 
 ---
 
