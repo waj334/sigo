@@ -50,6 +50,8 @@ func espImageOptions(chip string) (elfimg.ESPImageOptions, error) {
 	switch chip {
 	case "esp32c3":
 		return elfimg.ESP32C3ImageOptions, nil
+	case "esp32s2":
+		return elfimg.ESP32S2ImageOptions, nil
 	case "esp32s3":
 		return elfimg.ESP32S3ImageOptions, nil
 	}

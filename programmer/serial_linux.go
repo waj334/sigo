@@ -146,8 +146,19 @@ func usbPortVendorPriority(devPath string) int {
 // touchSerial1200bps opens devPath at 1200 baud with DTR cleared and closes it
 // to trigger the Arduino/Adafruit USB CDC 1200-bps bootloader auto-reset.
 func touchSerial1200bps(devPath string) error {
+	return touchSerialBaud(devPath, 1200)
+}
+
+// touchSerialBaud opens devPath at baud with DTR cleared and closes it: the
+// "touch" USB CDC programs watch for to reboot into their bootloader (1200
+// baud on Arduino-style boards, 134 baud on Teensy).
+func touchSerialBaud(devPath string, baud int) error {
 	if !strings.HasPrefix(devPath, "/dev/") {
 		devPath = "/dev/" + devPath
+	}
+	speed, err := linuxBaudConstant(baud)
+	if err != nil {
+		return err
 	}
 	fd, err := syscall.Open(devPath, syscall.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0o666)
 	if err != nil {
@@ -162,15 +173,15 @@ func touchSerial1200bps(devPath string) error {
 
 	const cbaudMask = 0x100f
 	tio.Cflag &^= cbaudMask | syscall.PARENB | syscall.CSTOPB | syscall.CSIZE
-	tio.Cflag |= syscall.B1200 | syscall.CS8 | syscall.CREAD | syscall.CLOCAL | syscall.HUPCL
-	tio.Ispeed = syscall.B1200
-	tio.Ospeed = syscall.B1200
+	tio.Cflag |= speed | syscall.CS8 | syscall.CREAD | syscall.CLOCAL | syscall.HUPCL
+	tio.Ispeed = speed
+	tio.Ospeed = speed
 
 	if _, _, errno := syscall.Syscall6(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TCSETS), uintptr(unsafe.Pointer(&tio)), 0, 0, 0); errno != 0 {
 		return errno
 	}
 
-	// Explicitly drop DTR so CDC SET_CONTROL_LINE_STATE(DTR=0) is sent while at 1200 bps.
+	// Explicitly drop DTR so CDC SET_CONTROL_LINE_STATE(DTR=0) is sent at the touch rate.
 	dtrBit := int32(syscall.TIOCM_DTR)
 	_, _, _ = syscall.Syscall6(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TIOCMBIC), uintptr(unsafe.Pointer(&dtrBit)), 0, 0, 0)
 

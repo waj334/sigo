@@ -286,3 +286,22 @@ func TestESPROMSessionAppAndVerify(t *testing.T) {
 		t.Fatal("written flash contents mismatch")
 	}
 }
+
+func TestESPROMLoaderUSBProducts(t *testing.T) {
+	for product, want := range map[string]bool{
+		"1001": true,  // USB Serial/JTAG (C3, C6, S3)
+		"0002": true,  // ESP32-S2 ROM USB-OTG CDC loader
+		"4001": false, // an app's TinyUSB CDC
+		"":     false,
+	} {
+		if got := isESPROMLoaderUSB(product); got != want {
+			t.Errorf("isESPROMLoaderUSB(%q) = %v, want %v", product, got, want)
+		}
+	}
+	if _, ok := espTargetSpecs["esp32s2"]; !ok {
+		t.Fatal("no esp32s2 target spec")
+	}
+	if _, err := espImageOptions("esp32s2"); err != nil {
+		t.Fatal(err)
+	}
+}

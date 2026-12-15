@@ -1,0 +1,3 @@
+cpu: esp32s2
+opt: z
+output: build/s2mini-haltest.elf

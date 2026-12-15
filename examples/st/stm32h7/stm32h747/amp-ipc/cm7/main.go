@@ -9,10 +9,10 @@ import (
 	"unsafe"
 	"volatile"
 
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7/hal"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7/hal/pin"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7/hal/uart"
 	cm7 "pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal/pin"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal/uart"
 	"pkg.si-go.dev/drivers/ipc"
 	"pkg.si-go.dev/sigo/examples/st/stm32h7/stm32h747/amp-ipc/messages"
 )

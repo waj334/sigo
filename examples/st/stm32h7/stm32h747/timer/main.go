@@ -1,10 +1,10 @@
 package main
 
 import (
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7/hal"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7/hal/pin"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7/hal/timer"
 	_ "pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal/pin"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal/timer"
 )
 
 const (

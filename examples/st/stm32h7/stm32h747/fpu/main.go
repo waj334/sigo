@@ -4,9 +4,9 @@ import (
 	"math"
 	"time"
 
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7/hal"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7/hal/dac"
 	_ "pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal/dac"
 )
 
 // Build with `--float hardfp` on FPU-equipped Cortex-M7 targets to emit

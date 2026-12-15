@@ -50,6 +50,7 @@ func extractFlashSpec(rec *tablegen.Record) elfimg.FlashSpec {
 		QEMUMachine:       getStr("qemuMachine"),
 		QEMUCPU:           getStr("qemuCPU"),
 		ESPChip:           getStr("espChip"),
+		ExternalLoader:    getStr("externalLoader"),
 	}
 }
 

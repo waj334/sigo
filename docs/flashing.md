@@ -201,6 +201,16 @@ From a single `.FLM` entry in `target.yaml` (or `--flash-loader path/to/loader.F
 - **STM32CubeProgrammer**: Stages `<name>.stldr` and passes `-el <staged.stldr>`.
 - **probe-rs**: Uses `flash.probeRs.chipDescription` if configured, or synthesizes a temporary `probe-rs` target YAML directly from the `.FLM` binary and chip memory map.
 
+### Built-In Loaders
+
+Some targets run code from external flash that their start-up code wires up itself, so the loader is part of the target rather than the project. Such a chip variant names a built-in loader in its flash metadata (`externalLoader` in the `.td` `FlashConfig`, carried in the image's `.sigo.target`), and `sigoc flash` adds it automatically unless a configured loader already covers that range:
+
+| Built-in loader | Target | Flash |
+| --- | --- | --- |
+| `stm32h750-w25q64` | `stm32h750vb-qspi` | W25Q64 (8 MB) on the QUADSPI bank 1 pins of WeAct-style STM32H750VB core boards, at `0x90000000` |
+
+The loaders are CMSIS `.FLM` files embedded in `sigoc`; their sources and build scripts are in `programmer/flm/builtin/src`. They work with the J-Link, probe-rs and OpenOCD (`cmsis_flash`) paths above. To use a different flash or wiring, list your own loader in `flash.loaders`.
+
 ### Disjoint Segment Extraction & Safety Checks
 
 Before invoking any programmer, SiGo inspects all `PT_LOAD` segments in the ELF (`programmer/elfimg`):

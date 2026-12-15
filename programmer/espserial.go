@@ -96,6 +96,21 @@ var espTargetSpecs = map[string]espTargetSpec{
 		spiW0Off:         0x58,
 		encryptBeginFlag: true,
 	},
+	"esp32s2": {
+		name:             "ESP32-S2",
+		magicValues:      []uint32{0x000007C6},
+		forceDownloadReg: 0x3F408128, // RTC_CNTL_OPTION1_REG
+		efuseBase:        0x3F41A000,
+		spiConfigEfuse:   false,
+		spiBase:          0x3F402000,
+		spiUsrOff:        0x18,
+		spiUsr1Off:       0x1C,
+		spiUsr2Off:       0x20,
+		spiMOSIDLenOff:   0x24,
+		spiMISODLenOff:   0x28,
+		spiW0Off:         0x58,
+		encryptBeginFlag: true,
+	},
 	"esp32s3": {
 		name:             "ESP32-S3",
 		magicValues:      []uint32{0x00000009},
@@ -450,23 +465,32 @@ func isEspressifUSBPort(portPath string) bool {
 	return usbVendorID(portPath) == "303a"
 }
 
+// isESPROMLoaderUSB reports whether an Espressif (303a) USB product ID is
+// one the chip's ROM presents: the USB Serial/JTAG controller of the C3, C6
+// and S3 (1001), which is there whatever runs, or the ESP32-S2's ROM USB-OTG
+// CDC loader (0002), which appears only in download mode.
+func isESPROMLoaderUSB(product string) bool {
+	return product == "1001" || product == "0002"
+}
+
 // isAppUSBCDCPort reports whether portPath is a USB CDC port of firmware
-// running on the chip, rather than a UART bridge or the ROM-reachable USB
-// Serial/JTAG: Arduino's ESP32 boards (vendor 2341) and Espressif's
-// USB-OTG CDC (303a, any product but 1001).
+// running on the chip, rather than a UART bridge or a ROM loader port:
+// Arduino's ESP32 boards (vendor 2341) and Espressif's USB-OTG CDC (303a,
+// any product but the ROM's).
 func isAppUSBCDCPort(portPath string) bool {
 	switch usbVendorID(portPath) {
 	case "2341":
 		return true
 	case "303a":
-		return usbProductID(portPath) != "1001"
+		return !isESPROMLoaderUSB(usbProductID(portPath))
 	}
 	return false
 }
 
 // touchIntoESPROMLoader asks the firmware behind portPath to reboot into the
 // ROM loader with the Arduino 1200-bps touch (DTR dropped at 1200 baud),
-// then waits for the chip's USB Serial/JTAG port to appear and returns it.
+// then waits for the chip's ROM loader port (USB Serial/JTAG, or the
+// ESP32-S2's USB-OTG CDC) to appear and returns it.
 func touchIntoESPROMLoader(ctx context.Context, portPath string) (string, bool) {
 	_ = touchSerial1200bps(portPath)
 	deadline := time.Now().Add(8 * time.Second)
@@ -474,7 +498,7 @@ func touchIntoESPROMLoader(ctx context.Context, portPath string) (string, bool) 
 		time.Sleep(250 * time.Millisecond)
 		matches, _ := filepath.Glob("/dev/ttyACM*")
 		for _, m := range matches {
-			if usbVendorID(m) == "303a" && usbProductID(m) == "1001" {
+			if usbVendorID(m) == "303a" && isESPROMLoaderUSB(usbProductID(m)) {
 				// Give udev a moment to apply permissions.
 				time.Sleep(300 * time.Millisecond)
 				return m, true
@@ -717,6 +741,14 @@ func (s *espROMSession) enterBootloader() error {
 
 func (s *espROMSession) hardReset() error {
 	if err := s.port.SetDTRRTS(false, true); err != nil {
+		return err
+	}
+	if s.port.IsUSBSerialJTAG() {
+		// A native USB port needs longer to act on the line state (as
+		// esptool waits).
+		time.Sleep(200 * time.Millisecond)
+		err := s.port.SetDTRRTS(false, false)
+		time.Sleep(200 * time.Millisecond)
 		return err
 	}
 	time.Sleep(100 * time.Millisecond)

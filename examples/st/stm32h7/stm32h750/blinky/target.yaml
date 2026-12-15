@@ -1,0 +1,4 @@
+cpu: stm32h750vb
+float: hardfp
+opt: z
+output: build/stm32h750-blinky.elf
