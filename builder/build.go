@@ -490,7 +490,9 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 
 	// Ask the C compiler for its resource directory so we can find builtin
 	// headers like stddef.h and stdarg.h.
+	var clangPath string
 	if cc, err := findToolchain(options.Environment); err == nil {
+		clangPath = cc.CC
 		if out, err := exec.Command(cc.CC, "-print-resource-dir").Output(); err == nil {
 			builtinInclude := filepath.Join(strings.TrimSpace(string(out)), "include")
 			if _, err := os.Stat(builtinInclude); err == nil {
@@ -511,6 +513,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		Sizes:          &sizes,
 		DependencyDirs: depDirs,
 		TargetTriplet:  triplet,
+		ClangPath:      clangPath,
 		CpuName:        options.Cpu,
 		NoBootloader:   options.NoBootloader,
 		IncludePaths:   cIncludePaths,

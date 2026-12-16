@@ -51,6 +51,7 @@ type ProgramConfig struct {
 	Sizes              types.Sizes
 	DependencyDirs     map[string]string // pkgPath -> absolute directory (from first packages.Load)
 	TargetTriplet      string            // target triple for C preprocessing
+	ClangPath          string            // resolved clang binary for CGo AST dumping (defaults to "clang")
 	CpuName            string
 	NoBootloader       bool
 	IncludePaths       []string // system include paths for C preprocessing
@@ -1618,7 +1619,7 @@ func (p *Program) scanCGoFiles() (map[string][]byte, error) {
 	var astFuncs []ASTFuncDecl
 	if p.Config.TargetTriplet != "" {
 		includePaths := append(p.Config.IncludePaths, extraIncludePaths...)
-		jsonData, err := clangJSONAST(combinedPreamble.String(), p.Config.TargetTriplet, includePaths, nil)
+		jsonData, err := clangJSONAST(p.Config.ClangPath, combinedPreamble.String(), p.Config.TargetTriplet, includePaths, nil)
 		if err != nil {
 			return nil, fmt.Errorf("clang AST dump failed: %w", err)
 		}

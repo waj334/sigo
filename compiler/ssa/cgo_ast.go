@@ -37,7 +37,10 @@ type ASTFuncDecl struct {
 //	clang -Xclang -ast-dump=json -fsyntax-only -target <triple> -I<paths>...
 //
 // returning the raw JSON bytes.
-func clangJSONAST(preamble, triple string, includePaths []string, extraDefines []string) ([]byte, error) {
+func clangJSONAST(clangBin, preamble, triple string, includePaths []string, extraDefines []string) ([]byte, error) {
+	if clangBin == "" {
+		clangBin = "clang"
+	}
 	tmpDir, err := os.MkdirTemp("", "sigo-cgo-*")
 	if err != nil {
 		return nil, err
@@ -64,7 +67,7 @@ func clangJSONAST(preamble, triple string, includePaths []string, extraDefines [
 	}
 	args = append(args, preambleFile)
 
-	cmd := exec.Command("clang", args...)
+	cmd := exec.Command(clangBin, args...)
 	out, err := cmd.Output()
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
