@@ -4,6 +4,7 @@ package programmer
 
 import (
 	"fmt"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -19,6 +20,9 @@ var (
 
 	procHidDGetHidGuid               = modHID.NewProc("HidD_GetHidGuid")
 	procHidDGetAttributes            = modHID.NewProc("HidD_GetAttributes")
+	procHidDGetPreparsedData         = modHID.NewProc("HidD_GetPreparsedData")
+	procHidDFreePreparsedData        = modHID.NewProc("HidD_FreePreparsedData")
+	procHidPGetCaps                  = modHID.NewProc("HidP_GetCaps")
 	procSetupDiGetClassDevsW         = modSetupAPI.NewProc("SetupDiGetClassDevsW")
 	procSetupDiEnumDeviceInterfaces  = modSetupAPI.NewProc("SetupDiEnumDeviceInterfaces")
 	procSetupDiGetDeviceInterfaceDet = modSetupAPI.NewProc("SetupDiGetDeviceInterfaceDetailW")
@@ -31,7 +35,7 @@ var (
 	procResetEvent          = modKernel32.NewProc("ResetEvent")
 	procWriteFile           = modKernel32.NewProc("WriteFile")
 	procWaitForSingleObject = modKernel32.NewProc("WaitForSingleObject")
-	procCancelIo            = modKernel32.NewProc("CancelIo")
+	procCancelIoEx          = modKernel32.NewProc("CancelIoEx")
 	procGetOverlappedResult = modKernel32.NewProc("GetOverlappedResult")
 
 	procRegQueryValueExW = modAdvapi32.NewProc("RegQueryValueExW")
@@ -50,8 +54,9 @@ const (
 	waitObject0 = 0x00000000
 	waitTimeout = 0x00000102
 
+	hidpStatusSuccess = 0x00110000
+
 	errDeviceNotConnected syscall.Errno = 1167
-	errGenFailure         syscall.Errno = 31
 )
 
 type windowsGUID struct {
@@ -88,6 +93,25 @@ type hiddAttributes struct {
 	vendorID      uint16
 	productID     uint16
 	versionNumber uint16
+}
+
+type hidpCaps struct {
+	usage                     uint16
+	usagePage                 uint16
+	inputReportByteLength     uint16
+	outputReportByteLength    uint16
+	featureReportByteLength   uint16
+	reserved                  [17]uint16
+	numberLinkCollectionNodes uint16
+	numberInputButtonCaps     uint16
+	numberInputValueCaps      uint16
+	numberInputDataIndices    uint16
+	numberOutputButtonCaps    uint16
+	numberOutputValueCaps     uint16
+	numberOutputDataIndices   uint16
+	numberFeatureButtonCaps   uint16
+	numberFeatureValueCaps    uint16
+	numberFeatureDataIndices  uint16
 }
 
 type windowsHalfKay struct {
@@ -187,9 +211,23 @@ func openHalfKay() (halfKayDevice, error) {
 		var attr hiddAttributes
 		attr.size = uint32(unsafe.Sizeof(attr))
 		rAttr, _, _ := procHidDGetAttributes.Call(uintptr(h), uintptr(unsafe.Pointer(&attr)))
-		if rAttr == 0 || attr.vendorID != halfKayVID || attr.productID != halfKayPID {
+		if byte(rAttr) == 0 || attr.vendorID != halfKayVID || attr.productID != halfKayPID {
 			_ = syscall.CloseHandle(h)
 			continue
+		}
+
+		// Lockable Teensy 4.x bootloaders can expose a secondary HID collection
+		// (e.g. UsagePage 0xFF00 for HAB); match HalfKay's 0xFF9C collection.
+		var preparsed uintptr
+		rPP, _, _ := procHidDGetPreparsedData.Call(uintptr(h), uintptr(unsafe.Pointer(&preparsed)))
+		if byte(rPP) != 0 && preparsed != 0 {
+			var caps hidpCaps
+			rCaps, _, _ := procHidPGetCaps.Call(preparsed, uintptr(unsafe.Pointer(&caps)))
+			procHidDFreePreparsedData.Call(preparsed)
+			if uint32(rCaps) == hidpStatusSuccess && caps.usagePage != halfKayUsagePage {
+				_ = syscall.CloseHandle(h)
+				continue
+			}
 		}
 
 		rEv, _, evErr := procCreateEventW.Call(0, 1, 0, 0)
@@ -204,13 +242,18 @@ func openHalfKay() (halfKayDevice, error) {
 }
 
 func (h *windowsHalfKay) WriteReport(report []byte, timeout time.Duration) error {
+	// Pin the goroutine to one OS thread so Win32 overlapped IRPs issued via
+	// WriteFile are never orphaned or cancelled by Go thread migration.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	buf := make([]byte, 1+len(report)) // report ID 0 prefix + report
 	copy(buf[1:], report)
 	isReboot := len(report) >= 3 && report[0] == 0xFF && report[1] == 0xFF && report[2] == 0xFF
 
 	deadline := time.Now().Add(timeout)
 	var lastErr error
-	for {
+	for attempt := 0; ; attempt++ {
 		remMs := time.Until(deadline).Milliseconds()
 		if remMs < 1 {
 			remMs = 1
@@ -233,20 +276,24 @@ func (h *windowsHalfKay) WriteReport(report []byte, timeout time.Duration) error
 		)
 		if r1 == 0 {
 			if e1 != syscall.ERROR_IO_PENDING {
-				if isReboot && (e1 == errDeviceNotConnected || e1 == errGenFailure) {
+				// NOTE: Do NOT treat ERROR_GEN_FAILURE (31) as reboot success:
+				// hidclass.sys returns ERROR_GEN_FAILURE whenever HalfKay
+				// STALLs while finishing the previous flash block write! Only
+				// ERROR_DEVICE_NOT_CONNECTED (1167) indicates USB detach.
+				if isReboot && attempt > 0 && e1 == errDeviceNotConnected {
 					return nil
 				}
 				lastErr = e1
 				if time.Now().After(deadline) {
 					return lastErr
 				}
-				time.Sleep(10 * time.Millisecond)
+				time.Sleep(15 * time.Millisecond)
 				continue
 			}
 
 			waitRes, _, waitErr := procWaitForSingleObject.Call(uintptr(h.event), uintptr(remMs))
 			if waitRes == waitTimeout {
-				procCancelIo.Call(uintptr(h.handle))
+				procCancelIoEx.Call(uintptr(h.handle), uintptr(unsafe.Pointer(&ov)))
 				// Drain the cancelled IRP before ov leaves scope.
 				procGetOverlappedResult.Call(
 					uintptr(h.handle),
@@ -257,7 +304,7 @@ func (h *windowsHalfKay) WriteReport(report []byte, timeout time.Duration) error
 				return fmt.Errorf("HalfKay write timed out after %s", timeout)
 			}
 			if waitRes != waitObject0 {
-				procCancelIo.Call(uintptr(h.handle))
+				procCancelIoEx.Call(uintptr(h.handle), uintptr(unsafe.Pointer(&ov)))
 				procGetOverlappedResult.Call(
 					uintptr(h.handle),
 					uintptr(unsafe.Pointer(&ov)),
@@ -277,7 +324,7 @@ func (h *windowsHalfKay) WriteReport(report []byte, timeout time.Duration) error
 		if r2 != 0 && int(written) == len(buf) {
 			return nil
 		}
-		if isReboot && (e2 == errDeviceNotConnected || e2 == errGenFailure) {
+		if isReboot && e2 == errDeviceNotConnected {
 			return nil
 		}
 		lastErr = e2
@@ -287,7 +334,7 @@ func (h *windowsHalfKay) WriteReport(report []byte, timeout time.Duration) error
 			}
 			return lastErr
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(15 * time.Millisecond)
 	}
 }
 

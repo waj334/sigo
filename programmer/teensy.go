@@ -23,8 +23,9 @@ func init() {
 // 24-bit flash offset, then the block. A header with offset 0xFFFFFF
 // reboots into the new program.
 const (
-	halfKayVID = 0x16C0
-	halfKayPID = 0x0478
+	halfKayVID       = 0x16C0
+	halfKayPID       = 0x0478
+	halfKayUsagePage = 0xFF9C
 
 	// pjrcVID is the vendor ID of a running Teensy program's USB device
 	// (serial ports, HID). A 134-baud touch on one of its serial ports
@@ -218,6 +219,9 @@ func (d *teensyDriver) Execute(ctx context.Context, req *Request, _ *Plan) error
 			return fmt.Errorf("teensy: writing block at offset 0x%06x: %w", b.offset, err)
 		}
 	}
+	// Allow HalfKay to finish committing the final flash block before
+	// sending the reboot report; WriteReport also retries on STALL.
+	time.Sleep(20 * time.Millisecond)
 	if out != nil {
 		fmt.Fprintln(out, "Rebooting into the new program...")
 	}

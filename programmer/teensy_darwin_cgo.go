@@ -16,12 +16,12 @@ typedef struct {
 	IOHIDDeviceRef  dev;
 } sigo_halfkay_t;
 
-// sigo_halfkay_open locates and opens the first HalfKay HID device (vid:pid).
+// sigo_halfkay_open locates and opens the first HalfKay HID device (vid:pid:usagePage).
 // Returns:
 //   1  on success (*out_handle populated),
 //   0  when no matching HalfKay device is attached,
 //  <0  when opening the manager or device failed with an IOReturn error.
-static int sigo_halfkay_open(int32_t vid, int32_t pid, sigo_halfkay_t **out_handle, int *out_kr) {
+static int sigo_halfkay_open(int32_t vid, int32_t pid, int32_t usagePage, sigo_halfkay_t **out_handle, int *out_kr) {
 	*out_handle = NULL;
 	*out_kr = 0;
 
@@ -33,7 +33,7 @@ static int sigo_halfkay_open(int32_t vid, int32_t pid, sigo_halfkay_t **out_hand
 
 	CFMutableDictionaryRef match = CFDictionaryCreateMutable(
 		kCFAllocatorDefault,
-		2,
+		3,
 		&kCFTypeDictionaryKeyCallBacks,
 		&kCFTypeDictionaryValueCallBacks
 	);
@@ -45,12 +45,15 @@ static int sigo_halfkay_open(int32_t vid, int32_t pid, sigo_halfkay_t **out_hand
 
 	CFNumberRef vidNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &vid);
 	CFNumberRef pidNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pid);
-	if (vidNum != NULL && pidNum != NULL) {
+	CFNumberRef upNum  = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &usagePage);
+	if (vidNum != NULL && pidNum != NULL && upNum != NULL) {
 		CFDictionarySetValue(match, CFSTR(kIOHIDVendorIDKey), vidNum);
 		CFDictionarySetValue(match, CFSTR(kIOHIDProductIDKey), pidNum);
+		CFDictionarySetValue(match, CFSTR(kIOHIDPrimaryUsagePageKey), upNum);
 	}
 	if (vidNum != NULL) CFRelease(vidNum);
 	if (pidNum != NULL) CFRelease(pidNum);
+	if (upNum != NULL) CFRelease(upNum);
 
 	IOHIDManagerSetDeviceMatching(mgr, match);
 	CFRelease(match);
@@ -162,7 +165,6 @@ import (
 const (
 	ioReturnNotAttached = -0x1ffffd27 // kIOReturnNotAttached (0xe00002d9)
 	ioReturnOffline     = -0x1ffffd1f // kIOReturnOffline     (0xe00002e1)
-	ioReturnAborted     = -0x1ffffd15 // kIOReturnAborted     (0xe00002eb)
 )
 
 type darwinHalfKay struct {
@@ -174,7 +176,7 @@ func halfKaySupported() bool { return true }
 func openHalfKay() (halfKayDevice, error) {
 	var h *C.sigo_halfkay_t
 	var kr C.int
-	rc := C.sigo_halfkay_open(C.int32_t(halfKayVID), C.int32_t(halfKayPID), &h, &kr)
+	rc := C.sigo_halfkay_open(C.int32_t(halfKayVID), C.int32_t(halfKayPID), C.int32_t(halfKayUsagePage), &h, &kr)
 	if rc == 0 {
 		return nil, errNoHalfKay
 	}
@@ -199,7 +201,7 @@ func (d *darwinHalfKay) WriteReport(report []byte, timeout time.Duration) error 
 		if kr == 0 {
 			return nil
 		}
-		if isReboot && (kr == ioReturnNotAttached || kr == ioReturnOffline || kr == ioReturnAborted) {
+		if isReboot && (kr == ioReturnNotAttached || kr == ioReturnOffline) {
 			return nil
 		}
 		if time.Now().After(deadline) {
