@@ -26,6 +26,10 @@ func listCandidateBossacPorts() []string {
 }
 
 func touchSerial1200bps(devPath string) error {
+	return touchSerialBaud(devPath, 1200)
+}
+
+func touchSerialBaud(devPath string, baud int) error {
 	if !strings.HasPrefix(devPath, "/dev/") {
 		devPath = "/dev/" + devPath
 	}
@@ -42,11 +46,14 @@ func touchSerial1200bps(devPath string) error {
 
 	tio.Cflag &^= syscall.PARENB | syscall.CSTOPB | syscall.CSIZE
 	tio.Cflag |= syscall.CS8 | syscall.CREAD | syscall.CLOCAL | syscall.HUPCL
-	tio.Ispeed = 1200
-	tio.Ospeed = 1200
+	tio.Ispeed = uint64(baud)
+	tio.Ospeed = uint64(baud)
 
 	if _, _, errno := syscall.Syscall6(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TIOCSETA), uintptr(unsafe.Pointer(&tio)), 0, 0, 0); errno != 0 {
-		return errno
+		spd := uintptr(baud)
+		if _, _, errno2 := syscall.Syscall6(syscall.SYS_IOCTL, uintptr(fd), darwinIOSSIOSPEED, uintptr(unsafe.Pointer(&spd)), 0, 0, 0); errno2 != 0 {
+			return errno
+		}
 	}
 
 	dtrBit := int32(syscall.TIOCM_DTR)

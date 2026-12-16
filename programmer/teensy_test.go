@@ -59,6 +59,60 @@ func TestHalfKayReport(t *testing.T) {
 	}
 }
 
+func TestHalfKayHostDiscoveryHelpers(t *testing.T) {
+	if !isTeensyUSBInstanceID(`USB\VID_16C0&PID_048B&MI_00\7&2A3B4C5D&0&0000`) {
+		t.Fatal("expected PJRC Dual Serial Windows instance ID to match")
+	}
+	if isTeensyUSBInstanceID(`USB\VID_303A&PID_1001\123456`) {
+		t.Fatal("non-PJRC Windows instance ID must not match")
+	}
+
+	const sampleIOReg = `
++-o Espressif USB JTAG  <class IOUSBHostDevice, id 0x100000910, registered, matched, active, busy 0 (2 ms), retain 15>
+  | {
+  |   "idVendor" = 12346
+  |   "idProduct" = 4097
+  | }
+  | +-o IOUSBHostInterface@0  <class IOUSBHostInterface, id 0x100000915>
+  |   +-o AppleUSBACMData  <class AppleUSBACMData, id 0x100000918>
+  |     +-o IOModemSerialStreamSync  <class IOModemSerialStreamSync, id 0x10000091a>
+  |       +-o IOSerialBSDClient  <class IOSerialBSDClient, id 0x10000091b>
+  |         {
+  |           "IOCalloutDevice" = "/dev/cu.usbmodem1101"
+  |         }
++-o Teensy 4.1 Dual Serial@02400000  <class IOUSBHostDevice, id 0x100000a20, registered, matched, active, busy 0 (4 ms), retain 22>
+  | {
+  |   "idProduct" = 1163
+  |   "idVendor" = 5824
+  | }
+  | +-o stdio@0  <class IOUSBHostInterface, id 0x100000a26>
+  |   +-o AppleUSBACMData  <class AppleUSBACMData, id 0x100000a29>
+  |     +-o IOModemSerialStreamSync  <class IOModemSerialStreamSync, id 0x100000a2b>
+  |       +-o IOSerialBSDClient  <class IOSerialBSDClient, id 0x100000a2c>
+  |         {
+  |           "IOCalloutDevice" = "/dev/cu.usbmodem14203"
+  |         }
+  | +-o debug@2  <class IOUSBHostInterface, id 0x100000a30>
+  |   +-o AppleUSBACMData  <class AppleUSBACMData, id 0x100000a33>
+  |     +-o IOModemSerialStreamSync  <class IOModemSerialStreamSync, id 0x100000a35>
+  |       +-o IOSerialBSDClient  <class IOSerialBSDClient, id 0x100000a36>
+  |         {
+  |           "IOCalloutDevice" = "/dev/cu.usbmodem14201"
+  |         }
++-o FT232R USB UART@02500000  <class IOUSBHostDevice, id 0x100000b10>
+  | {
+  |   "idVendor" = 1027
+  | }
+  | +-o IOSerialBSDClient  <class IOSerialBSDClient, id 0x100000b19>
+  |   {
+  |     "IOCalloutDevice" = "/dev/cu.usbserial-A50285BI"
+  |   }
+`
+	if got := parseDarwinTeensySerialPort(sampleIOReg); got != "/dev/cu.usbmodem14201" {
+		t.Fatalf("parseDarwinTeensySerialPort = %q, want /dev/cu.usbmodem14201", got)
+	}
+}
+
 func offsets(blocks []halfKayBlock) []int {
 	var o []int
 	for _, b := range blocks {

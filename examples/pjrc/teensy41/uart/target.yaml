@@ -1,0 +1,4 @@
+cpu: imxrt1062
+float: hardfp
+opt: z
+output: build/teensy41-uart.elf

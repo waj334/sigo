@@ -100,6 +100,7 @@ type RegisterElement struct {
 	Fields        FieldElements  `xml:"fields"`
 	Count         common.Address `xml:"dim"`
 	Increment     common.Address `xml:"dimIncrement"`
+	DimIndex      string         `xml:"dimIndex"`
 	Access        string         `xml:"access"`
 	Alternative   string         `xml:"alternateRegister"`
 	// ModifiedWriteValues and ReadAction are the defaults of the register's
@@ -139,7 +140,7 @@ type EnumeratedValuesElement struct {
 }
 
 type EnumeratedValueElement struct {
-	Name        string         `xml:"name"`
-	Description string         `xml:"description"`
-	Value       common.Address `xml:"value"`
+	Name        string `xml:"name"`
+	Description string `xml:"description"`
+	Value       string `xml:"value"`
 }

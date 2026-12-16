@@ -47,9 +47,15 @@ func (a *Address) decode(input string) error {
 	input = strings.ToLower(input)
 	input = strings.Trim(input, "\"")
 
-	if strings.Contains(input, "0x") {
+	if strings.HasPrefix(input, "0x") {
 		input = strings.TrimPrefix(input, "0x")
 		value, err = strconv.ParseUint(input, 16, 64)
+	} else if strings.HasPrefix(input, "0b") {
+		input = strings.TrimPrefix(input, "0b")
+		value, err = strconv.ParseUint(input, 2, 64)
+	} else if strings.HasPrefix(input, "#") {
+		input = strings.TrimPrefix(input, "#")
+		value, err = strconv.ParseUint(input, 2, 64)
 	} else {
 		value, err = strconv.ParseUint(input, 10, 64)
 	}

@@ -3,7 +3,6 @@
 package programmer
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,9 +53,10 @@ func openHalfKay() (halfKayDevice, error) {
 		if err != nil {
 			return nil, fmt.Errorf("opening /dev/%s: %w (check the Teensy udev rules)", name, err)
 		}
+		_ = syscall.Flock(fd, syscall.LOCK_EX)
 		return &linuxHalfKay{fd: fd}, nil
 	}
-	return nil, errors.New("no HalfKay bootloader (16c0:0478) attached")
+	return nil, errNoHalfKay
 }
 
 // WriteReport writes report as HID output report 0. HalfKay NAKs while it

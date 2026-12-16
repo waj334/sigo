@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
+	"pkg.si-go.dev/sigo/cmd/tbdef-gen/common"
 	"pkg.si-go.dev/sigo/cmd/tbdef-gen/svd"
 )
 
@@ -137,7 +139,101 @@ func hasRegistersOrClusters(p svd.PeripheralElement) bool {
 	return len(p.Registers.RegisterElements) > 0 || len(p.Registers.ClusterElements) > 0
 }
 
+func expandStridedRegisters(regs []svd.RegisterElement) []svd.RegisterElement {
+	out := make([]svd.RegisterElement, 0, len(regs))
+	for _, reg := range regs {
+		width := 32
+		if reg.Size != 0 {
+			width = int(reg.Size.Value())
+		}
+		count := int(reg.Count.Value())
+		inc := int(reg.Increment.Value())
+		if count > 1 && inc > 0 && inc != width/8 {
+			indices := parseDimIndices(reg.DimIndex, count)
+			for i := 0; i < count; i++ {
+				elem := reg
+				elem.Count = 0
+				elem.Increment = 0
+				elem.DimIndex = ""
+				elem.AddressOffset = common.Address(int(reg.AddressOffset.Value()) + i*inc)
+				idx := indices[i]
+				if strings.Contains(elem.Name, "%s") {
+					elem.Name = strings.ReplaceAll(elem.Name, "[%s]", idx)
+					elem.Name = strings.ReplaceAll(elem.Name, "%s", idx)
+				} else {
+					elem.Name = elem.Name + idx
+				}
+				if strings.Contains(elem.DisplayName, "%s") {
+					elem.DisplayName = strings.ReplaceAll(elem.DisplayName, "[%s]", idx)
+					elem.DisplayName = strings.ReplaceAll(elem.DisplayName, "%s", idx)
+				} else if elem.DisplayName != "" {
+					elem.DisplayName = elem.DisplayName + idx
+				}
+				out = append(out, elem)
+			}
+			continue
+		}
+		out = append(out, reg)
+	}
+	return out
+}
+
+func parseDimIndices(dimIndex string, count int) []string {
+	dimIndex = strings.TrimSpace(dimIndex)
+	if dimIndex != "" {
+		if strings.Contains(dimIndex, ",") {
+			parts := strings.Split(dimIndex, ",")
+			if len(parts) == count {
+				for i := range parts {
+					parts[i] = strings.TrimSpace(parts[i])
+				}
+				return parts
+			}
+		} else if loStr, hiStr, ok := strings.Cut(dimIndex, "-"); ok {
+			lo, err1 := strconv.Atoi(strings.TrimSpace(loStr))
+			hi, err2 := strconv.Atoi(strings.TrimSpace(hiStr))
+			if err1 == nil && err2 == nil && hi-lo+1 == count {
+				res := make([]string, count)
+				for i := 0; i < count; i++ {
+					res[i] = strconv.Itoa(lo + i)
+				}
+				return res
+			}
+		}
+	}
+	res := make([]string, count)
+	for i := 0; i < count; i++ {
+		res[i] = strconv.Itoa(i)
+	}
+	return res
+}
+
+func parseSVDEnumValue(raw string) (uint64, bool) {
+	s := strings.ToLower(strings.TrimSpace(strings.Trim(raw, "\"")))
+	if s == "" || strings.Contains(s, "x") && !strings.HasPrefix(s, "0x") {
+		return 0, false
+	}
+	if strings.HasPrefix(s, "0x") {
+		if strings.Contains(s[2:], "x") {
+			return 0, false
+		}
+		v, err := strconv.ParseUint(s[2:], 16, 64)
+		return v, err == nil
+	}
+	if strings.HasPrefix(s, "0b") {
+		v, err := strconv.ParseUint(s[2:], 2, 64)
+		return v, err == nil
+	}
+	if strings.HasPrefix(s, "#") {
+		v, err := strconv.ParseUint(s[1:], 2, 64)
+		return v, err == nil
+	}
+	v, err := strconv.ParseUint(s, 10, 64)
+	return v, err == nil
+}
+
 func writeRegistersList(builder *strings.Builder, regs []svd.RegisterElement) {
+	regs = expandStridedRegisters(regs)
 	if len(regs) == 0 {
 		return
 	}
@@ -220,16 +316,25 @@ func writeRegistersList(builder *strings.Builder, regs []svd.RegisterElement) {
 			}
 
 			namedEnums := []string{}
+			seenEnumNames := map[string]int{}
 			for _, enum := range field.EnumeratedValues.Elements {
 				enumName := sanitizeName(enum.Name, "")
 				if enumName == "" {
 					continue // skip unnamed enums
 				}
+				val, ok := parseSVDEnumValue(enum.Value)
+				if !ok {
+					continue // skip default or wildcard (don't-care 'x') SVD enums
+				}
+				key := strings.ToLower(enumName)
+				if seenEnumNames[key] > 0 {
+					enumName = fmt.Sprintf("%s_%d", enumName, val)
+				}
+				seenEnumNames[key]++
 				enumDesc := ""
 				if len(enum.Description) > 0 {
 					enumDesc = sanitizeDescription(enum.Description)
 				}
-				val := enum.Value.Value()
 
 				var enumBuilder strings.Builder
 				fmt.Fprintf(&enumBuilder, "        Enum<\"%s\", %d", enumName, val)

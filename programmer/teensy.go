@@ -34,11 +34,14 @@ const (
 	halfKayHeaderSize = 64
 	halfKayRebootAddr = 0xFFFFFF
 
-	// halfKayFirstBlockTimeout covers the flash erase HalfKay runs before
-	// writing the first block.
-	halfKayFirstBlockTimeout = 5 * time.Second
-	halfKayBlockTimeout      = 500 * time.Millisecond
+	// halfKayFirstBlockTimeout covers the multi-sector QSPI flash erase
+	// HalfKay performs across the first few blocks on Teensy 4.x (matching
+	// teensy_loader_cli's 45 s window for block_count <= 4).
+	halfKayFirstBlockTimeout = 45 * time.Second
+	halfKayBlockTimeout      = 5 * time.Second
 )
+
+var errNoHalfKay = errors.New("no HalfKay bootloader (16c0:0478) attached")
 
 // teensyModel describes one Teensy board's HalfKay flash layout.
 type teensyModel struct {
@@ -177,6 +180,9 @@ func (d *teensyDriver) Execute(ctx context.Context, req *Request, _ *Plan) error
 
 	dev, err := openHalfKay()
 	if err != nil {
+		if !errors.Is(err, errNoHalfKay) {
+			return fmt.Errorf("teensy: %w", err)
+		}
 		// Not in HalfKay yet: ask a running SiGo or Teensyduino program
 		// to reboot into it with a 134-baud touch.
 		port := strings.TrimSpace(req.Probe)
@@ -205,7 +211,7 @@ func (d *teensyDriver) Execute(ctx context.Context, req *Request, _ *Plan) error
 			return err
 		}
 		timeout := halfKayBlockTimeout
-		if i == 0 {
+		if i <= 4 {
 			timeout = halfKayFirstBlockTimeout
 		}
 		if err := dev.WriteReport(halfKayReport(model, b.offset, b.data), timeout); err != nil {
@@ -235,4 +241,58 @@ func waitHalfKay(ctx context.Context, timeout time.Duration) (halfKayDevice, err
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// isTeensyUSBInstanceID reports whether a Windows PNP / SetupAPI device
+// instance ID (e.g. `USB\VID_16C0&PID_048B&MI_00\7&1A2B3C4D&0&0000`) belongs
+// to a PJRC Teensy USB device (vendor 0x16C0).
+func isTeensyUSBInstanceID(id string) bool {
+	upper := strings.ToUpper(id)
+	return strings.Contains(upper, fmt.Sprintf("VID_%04X", pjrcVID))
+}
+
+// parseDarwinTeensySerialPort extracts the first `/dev/cu.*` callout device
+// belonging to a PJRC Teensy USB device (`"idVendor" = 5824`) from `ioreg -r
+// -c IOUSBHostDevice -l -w0` (or `IOUSBDevice`) output.
+func parseDarwinTeensySerialPort(ioregOut string) string {
+	wantVendor := fmt.Sprintf("= %d", pjrcVID)
+	inTeensy := false
+	teensyIndent := 0
+	var ports []string
+
+	for _, line := range strings.Split(ioregOut, "\n") {
+		trimmed := strings.TrimLeft(line, " \t|")
+		indent := len(line) - len(trimmed)
+
+		if strings.HasPrefix(trimmed, "+-o ") &&
+			(strings.Contains(trimmed, "class IOUSBHostDevice,") || strings.Contains(trimmed, "class IOUSBDevice,")) {
+			if inTeensy && indent <= teensyIndent {
+				inTeensy = false
+			}
+		}
+
+		if strings.HasPrefix(trimmed, `"idVendor"`) {
+			if strings.HasSuffix(strings.TrimSpace(trimmed), wantVendor) {
+				inTeensy = true
+				teensyIndent = indent
+			} else if inTeensy && indent <= teensyIndent {
+				inTeensy = false
+			}
+			continue
+		}
+
+		if inTeensy && strings.HasPrefix(trimmed, `"IOCalloutDevice"`) {
+			if _, rhs, ok := strings.Cut(trimmed, "="); ok {
+				dev := strings.Trim(strings.TrimSpace(rhs), `"`)
+				if strings.HasPrefix(dev, "/dev/") {
+					ports = append(ports, dev)
+				}
+			}
+		}
+	}
+	if len(ports) == 0 {
+		return ""
+	}
+	sort.Strings(ports)
+	return ports[0]
 }
