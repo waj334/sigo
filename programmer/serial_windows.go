@@ -13,10 +13,10 @@ import (
 )
 
 var (
-	modKernel32Serial          = syscall.NewLazyDLL("kernel32.dll")
-	procGetCommState           = modKernel32Serial.NewProc("GetCommState")
-	procSetCommState           = modKernel32Serial.NewProc("SetCommState")
-	procEscapeCommFunction     = modKernel32Serial.NewProc("EscapeCommFunction")
+	modKernel32Serial      = syscall.NewLazyDLL("kernel32.dll")
+	procGetCommState       = modKernel32Serial.NewProc("GetCommState")
+	procSetCommState       = modKernel32Serial.NewProc("SetCommState")
+	procEscapeCommFunction = modKernel32Serial.NewProc("EscapeCommFunction")
 )
 
 // winDCB mirrors Win32 DCB (28 bytes).
