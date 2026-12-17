@@ -126,8 +126,12 @@ type ideInfo struct {
 	Core string `json:"core,omitempty"`
 	// ActiveTags are the selected core's build tags: the IDE's custom build
 	// tags.
-	ActiveTags []string      `json:"activeTags"`
-	Cores      []ideCoreInfo `json:"cores"`
+	ActiveTags []string `json:"activeTags"`
+	// GOOS and GOARCH are the selected core's: the IDE's OS and
+	// architecture, which select GOOS/GOARCH-suffixed files (_arm.go).
+	GOOS   string        `json:"goos,omitempty"`
+	GOARCH string        `json:"goarch,omitempty"`
+	Cores  []ideCoreInfo `json:"cores"`
 	// TargetError says why no target resolved, such as no cpu given or a
 	// broken target.yaml; the fields above it are still valid.
 	TargetError string `json:"targetError,omitempty"`
@@ -140,6 +144,9 @@ type ideCoreInfo struct {
 	CPU        string `json:"cpu"`
 	Series     string `json:"series"`
 	Arch       string `json:"arch"`
+	// GOOS and GOARCH are what sigoc loads the core's packages with.
+	GOOS   string `json:"goos"`
+	GOARCH string `json:"goarch"`
 	// Float is the float mode in effect: softfp on a part without an FPU.
 	Float      string           `json:"float"`
 	ActiveTags []string         `json:"activeTags"`
@@ -222,6 +229,8 @@ func resolveIDETargets(cmd *cobra.Command, args []string, env builder.Env, info 
 	}
 	info.Core = info.Cores[selected].Name
 	info.ActiveTags = info.Cores[selected].ActiveTags
+	info.GOOS = info.Cores[selected].GOOS
+	info.GOARCH = info.Cores[selected].GOARCH
 	return nil
 }
 
@@ -281,6 +290,8 @@ func resolveIDECore(cmd *cobra.Command, opts *buildFlagValues, env builder.Env, 
 	core.CPU = active.CPU
 	core.Series = active.Series
 	core.Arch = active.Arch
+	core.GOOS = "linux"
+	core.GOARCH = builder.GoArch(active.Arch)
 	core.Float = active.Float
 	core.ActiveTags = active.Tags
 

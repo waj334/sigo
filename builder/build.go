@@ -1390,6 +1390,12 @@ func dumpMLIRModuleToFile(module mlir.Module, filename string) error {
 	return nil
 }
 
+// GoArch returns the GOARCH the build loads packages with for a .td arch
+// value (GOOS is always linux). Go tooling, IDEs included, needs the same
+// pair to select the files the build does: it matches GOARCH file name
+// suffixes such as _arm.go against GOARCH alone.
+func GoArch(arch string) string { return goarch(arch) }
+
 // goarch maps a .td arch value to a valid Go GOARCH value.
 // The .td files use LLVM-oriented names (e.g. "thumb2") that don't
 // correspond to Go's architecture identifiers.
