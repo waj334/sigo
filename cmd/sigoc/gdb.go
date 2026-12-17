@@ -19,6 +19,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"pkg.si-go.dev/sigo/builder"
+	"pkg.si-go.dev/sigo/debugger/cmsisdap"
+	"pkg.si-go.dev/sigo/debugger/espjtag"
 	"pkg.si-go.dev/sigo/debugger/forward"
 	"pkg.si-go.dev/sigo/debugger/jlink"
 	"pkg.si-go.dev/sigo/debugger/middleware"
@@ -67,9 +69,10 @@ var (
 		Aliases: []string{"debug"},
 		Short:   "Launch a unified GDB RSP server/forwarder and attach GDB with SiGo runtime support",
 		Long: `Build (with debug symbols enabled) or load an existing ELF image, launch or
-attach to the target's GDB server (J-Link, OpenOCD, probe-rs, QEMU, or built-in
-Cortex-M USB DebugMonitor stub), run SiGo's goroutine-aware RSP middleware on
---listen, and attach GDB with gdb.py runtime pretty-printers preloaded.`,
+attach to the target's GDB server (J-Link, OpenOCD, probe-rs, QEMU, native
+CMSIS-DAP v1/v2, native Espressif USB-JTAG, or built-in Cortex-M USB
+DebugMonitor stub), run SiGo's goroutine-aware RSP middleware on --listen, and
+attach GDB with gdb.py runtime pretty-printers preloaded.`,
 		Run: func(cmd *cobra.Command, args []string) {
 			if err := runGDBCommand(cmd, args); err != nil {
 				fmt.Fprintf(os.Stderr, "GDB error: %v\n", err)
@@ -173,13 +176,6 @@ func findGDBClient(explicit string, meta *elfimg.TargetMetadata) (string, error)
 func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[string]string, remoteAddr string, dryRun bool) (string, string, error) {
 	req := normalizeGDBBackendName(requested)
 
-	switch req {
-	case "esp-usb-jtag":
-		return "", "", errors.New("GDB backend \"esp-usb-jtag\" is not yet implemented (scheduled for Phase 4)")
-	case "cmsis-dap":
-		return "", "", errors.New("GDB backend \"cmsis-dap\" is not yet implemented (scheduled for Phase 4)")
-	}
-
 	// When attaching to --remote <host:port>, no local GDB server binary is required.
 	if remoteAddr != "" {
 		if req == "auto" {
@@ -192,10 +188,10 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[s
 			return "remote", "", nil
 		}
 		switch req {
-		case "jlink", "openocd", "probe-rs", "qemu", "usb-stub":
+		case "jlink", "openocd", "probe-rs", "qemu", "usb-stub", "esp-usb-jtag", "cmsis-dap":
 			return req, "", nil
 		default:
-			return "", "", fmt.Errorf("unsupported --remote GDB backend %q (expected jlink, openocd, probe-rs, qemu, or usb-stub)", req)
+			return "", "", fmt.Errorf("unsupported --remote GDB backend %q (expected jlink, openocd, probe-rs, qemu, usb-stub, esp-usb-jtag, or cmsis-dap)", req)
 		}
 	}
 
@@ -206,6 +202,16 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[s
 				return "", "", err
 			}
 			return "usb-stub", "", nil
+		case "esp-usb-jtag":
+			if err := validateESPUSBJTAGTarget(meta); err != nil {
+				return "", "", err
+			}
+			return "esp-usb-jtag", "", nil
+		case "cmsis-dap":
+			if err := validateCMSISDAPTarget(meta); err != nil {
+				return "", "", err
+			}
+			return "cmsis-dap", "", nil
 		case "jlink":
 			if bin, ok := programmer.FindJLinkGDBServer(env); ok {
 				return "jlink", bin, nil
@@ -232,7 +238,7 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[s
 			}
 			return "qemu", binName, nil
 		default:
-			return "", "", fmt.Errorf("unsupported GDB backend %q (expected jlink, openocd, probe-rs, qemu, or usb-stub)", req)
+			return "", "", fmt.Errorf("unsupported GDB backend %q (expected jlink, openocd, probe-rs, qemu, usb-stub, esp-usb-jtag, or cmsis-dap)", req)
 		}
 	}
 
@@ -242,8 +248,14 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[s
 			candidates = []string{"qemu"}
 		} else if meta != nil && normalizeGDBBackendName(meta.Flash.DefaultProgrammer) == "usb-stub" {
 			candidates = []string{"usb-stub"}
+		} else if meta != nil && normalizeGDBBackendName(meta.Flash.DefaultProgrammer) == "esp-usb-jtag" {
+			candidates = []string{"esp-usb-jtag"}
+		} else if meta != nil && normalizeGDBBackendName(meta.Flash.DefaultProgrammer) == "cmsis-dap" {
+			candidates = []string{"cmsis-dap"}
+		} else if isEspressifRISCVTarget(meta) {
+			candidates = []string{"esp-usb-jtag", "openocd", "probe-rs", "jlink", "qemu"}
 		} else {
-			candidates = []string{"jlink", "probe-rs", "openocd", "qemu"}
+			candidates = []string{"jlink", "probe-rs", "openocd", "cmsis-dap", "qemu"}
 		}
 	}
 
@@ -254,6 +266,28 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[s
 				return "", "", err
 			}
 			return "usb-stub", "", nil
+		case "esp-usb-jtag":
+			if err := validateESPUSBJTAGTarget(meta); err != nil {
+				if req == "auto" {
+					continue
+				}
+				return "", "", err
+			}
+			if req == "auto" && !espjtag.HasConnectedDevice() {
+				continue
+			}
+			return "esp-usb-jtag", "", nil
+		case "cmsis-dap":
+			if err := validateCMSISDAPTarget(meta); err != nil {
+				if req == "auto" {
+					continue
+				}
+				return "", "", err
+			}
+			if req == "auto" && !cmsisdap.HasConnectedProbe() {
+				continue
+			}
+			return "cmsis-dap", "", nil
 		case "jlink":
 			if bin, ok := programmer.FindJLinkGDBServer(env); ok {
 				if req != "auto" || (meta != nil && meta.Flash.JLinkDevice != "") {
@@ -283,10 +317,57 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[s
 				}
 			}
 		default:
-			return "", "", fmt.Errorf("unsupported GDB backend %q (expected jlink, openocd, probe-rs, qemu, or usb-stub)", c)
+			return "", "", fmt.Errorf("unsupported GDB backend %q (expected jlink, openocd, probe-rs, qemu, usb-stub, esp-usb-jtag, or cmsis-dap)", c)
 		}
 	}
-	return "", "", errors.New("no compatible GDB server found on PATH (install JLinkGDBServerCLExe, probe-rs, openocd, or qemu-system-arm, or pass -p usb-stub / --remote)")
+	return "", "", errors.New("no compatible GDB server found on PATH (install JLinkGDBServerCLExe, probe-rs, openocd, or qemu-system-arm, or pass -p usb-stub / -p esp-usb-jtag / -p cmsis-dap / --remote)")
+}
+
+func isEspressifRISCVTarget(meta *elfimg.TargetMetadata) bool {
+	if meta == nil || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(meta.Arch)), "riscv") {
+		return false
+	}
+	chip := strings.ToLower(strings.TrimSpace(meta.Flash.ESPChip))
+	if chip == "" {
+		chip = strings.ToLower(strings.TrimSpace(meta.CPU))
+	}
+	return strings.HasPrefix(chip, "esp32")
+}
+
+func validateESPUSBJTAGTarget(meta *elfimg.TargetMetadata) error {
+	if meta == nil {
+		return nil
+	}
+	arch := strings.ToLower(strings.TrimSpace(meta.Arch))
+	if arch == "xtensa" {
+		return fmt.Errorf(
+			"esp-usb-jtag supports RISC-V Espressif targets (ESP32-C3/C6/H2); target %q uses Xtensa — use '-p openocd' instead",
+			meta.CPU,
+		)
+	}
+	if arch != "" && !strings.HasPrefix(arch, "riscv") {
+		return fmt.Errorf(
+			"esp-usb-jtag requires a RISC-V Espressif target (ESP32-C3/C6/H2); target architecture is %q",
+			meta.Arch,
+		)
+	}
+	return nil
+}
+
+func validateCMSISDAPTarget(meta *elfimg.TargetMetadata) error {
+	if meta == nil {
+		return nil
+	}
+	arch := strings.ToLower(strings.TrimSpace(meta.Arch))
+	switch arch {
+	case "", "arm", "thumb", "thumb2", "armv6m", "armv7m", "armv7em", "armv8m":
+		return nil
+	default:
+		return fmt.Errorf(
+			"cmsis-dap supports ARM Cortex-M targets (SWD/CoreSight); target architecture is %q",
+			meta.Arch,
+		)
+	}
 }
 
 func validateUSBStubTarget(meta *elfimg.TargetMetadata) error {
@@ -611,7 +692,7 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 			return errors.New("--flash cannot be combined with --remote (use GDB 'load' over the remote connection instead)")
 		}
 		flashProg := backend
-		if backend == "usb-stub" {
+		if backend == "usb-stub" || backend == "esp-usb-jtag" || backend == "cmsis-dap" {
 			flashProg = "auto"
 			if cfg != nil && cfg.Flash.Programmer != "" {
 				flashProg = cfg.Flash.Programmer
@@ -667,7 +748,7 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 		// Reuse any probe serial resolved during flash so we don't prompt twice
 		// (except for usb-stub, where --flash talks to a DFU/UF2/HalfKay bootloader
 		// whose USB VID:PID/serial differs from the booted application).
-		if flashReq.Probe != "" && probe == "" && backend != "usb-stub" {
+		if flashReq.Probe != "" && probe == "" && backend != "usb-stub" && backend != "esp-usb-jtag" {
 			probe = flashReq.Probe
 		}
 	}
@@ -792,6 +873,33 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 				Target:       targetMeta,
 				Probe:        gdbOpts.probe,
 				DeviceID:     gdbOpts.deviceID,
+				SelectDevice: selectDeviceFn,
+				HaltOnAttach: gdbOpts.halt,
+				LogWriter:    childLogOut,
+			})
+
+		case "esp-usb-jtag":
+			espSpeed := speed
+			if !explicitSpeed {
+				espSpeed = 5000
+			}
+			spawner = espjtag.New(espjtag.Config{
+				Target:       targetMeta,
+				Probe:        probe,
+				DeviceID:     deviceID,
+				SpeedKHz:     espSpeed,
+				SelectDevice: selectDeviceFn,
+				HaltOnAttach: gdbOpts.halt,
+				LogWriter:    childLogOut,
+			})
+
+		case "cmsis-dap":
+			spawner = cmsisdap.New(cmsisdap.Config{
+				Target:       targetMeta,
+				Loaders:      loaders,
+				Probe:        probe,
+				DeviceID:     deviceID,
+				SpeedKHz:     speed,
 				SelectDevice: selectDeviceFn,
 				HaltOnAttach: gdbOpts.halt,
 				LogWriter:    childLogOut,
