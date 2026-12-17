@@ -326,3 +326,26 @@ func TestUSBStubReconnectDiscardsInitialStopReply(t *testing.T) {
 		t.Fatalf("expected clean qSupported reply without T02 desync, got %q", ev.Payload)
 	}
 }
+
+func TestPromoteFlashSWBreakPacket(t *testing.T) {
+	bp := &bridgeProcess{
+		cfg: Config{
+			Target: &elfimg.TargetMetadata{
+				Memories: []elfimg.MemoryRegion{
+					{Name: "FLASH", Origin: 0x10000000, Size: 0x400000, NonVolatile: true},
+					{Name: "SRAM", Origin: 0x20000000, Size: 0x82000, NonVolatile: false},
+				},
+			},
+		},
+	}
+
+	if got, ok := bp.promoteFlashSWBreakPacket("Z0,1000ac26,2"); !ok || got != "Z1,1000ac26,2" {
+		t.Fatalf("promote Z0 in FLASH = (%q, %v), want (Z1,1000ac26,2, true)", got, ok)
+	}
+	if got, ok := bp.promoteFlashSWBreakPacket("z0,1000ac26,2"); !ok || got != "z1,1000ac26,2" {
+		t.Fatalf("promote z0 in FLASH = (%q, %v), want (z1,1000ac26,2, true)", got, ok)
+	}
+	if got, ok := bp.promoteFlashSWBreakPacket("Z0,20001000,2"); ok {
+		t.Fatalf("unexpected promotion for SRAM Z0: %q", got)
+	}
+}

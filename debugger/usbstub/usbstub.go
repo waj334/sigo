@@ -486,11 +486,16 @@ func (p *bridgeProcess) serveClient(ctx context.Context, tcpConn net.Conn) {
 				sessionNoAck = false
 			}
 
-			if err := targetConn.SendPacket(cev.ev.Payload); err != nil {
+			outPayload := cev.ev.Payload
+			if promoted, ok := p.promoteFlashSWBreakPacket(pkt); ok {
+				outPayload = []byte(promoted)
+			}
+
+			if err := targetConn.SendPacket(outPayload); err != nil {
 				if rErr := connectTarget(true); rErr != nil {
 					return
 				}
-				if err := targetConn.SendPacket(cev.ev.Payload); err != nil {
+				if err := targetConn.SendPacket(outPayload); err != nil {
 					return
 				}
 			}
@@ -975,6 +980,33 @@ func isStopReplyPacket(s string) bool {
 		return false
 	}
 	return isHexChar(s[1]) && isHexChar(s[2])
+}
+
+// promoteFlashSWBreakPacket rewrites Z0/z0 software breakpoint packets whose
+// target address falls inside a NonVolatile (.sigo.target Flash/XIP) region
+// into Z1/z1 hardware FPB breakpoints.
+func (p *bridgeProcess) promoteFlashSWBreakPacket(pkt string) (string, bool) {
+	if p.cfg.Target == nil || len(pkt) < 5 {
+		return "", false
+	}
+	if (pkt[0] != 'Z' && pkt[0] != 'z') || pkt[1] != '0' || pkt[2] != ',' {
+		return "", false
+	}
+	rest := pkt[3:]
+	comma := strings.IndexByte(rest, ',')
+	if comma <= 0 {
+		return "", false
+	}
+	addr, err := strconv.ParseUint(rest[:comma], 16, 64)
+	if err != nil {
+		return "", false
+	}
+	for _, m := range p.cfg.Target.Memories {
+		if m.NonVolatile && m.Contains(addr, 2) {
+			return string(pkt[0]) + "1," + rest, true
+		}
+	}
+	return "", false
 }
 
 func isHexChar(c byte) bool {
