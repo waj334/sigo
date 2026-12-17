@@ -24,6 +24,7 @@ type flashFlagValues struct {
 	imagePath       string
 	programmerName  string
 	probe           string
+	deviceID        string
 	device          string
 	iface           string
 	speed           int
@@ -74,6 +75,7 @@ func init() {
 
 	flashCmd.Flags().StringVar(&flashOpts.imagePath, "image", "", "prebuilt firmware image (.elf, .bin, .hex, .uf2) to flash without building")
 	flashCmd.Flags().StringVarP(&flashOpts.programmerName, "programmer", "p", "auto", "programmer backend ("+strings.Join(programmer.DriverNames(), ", ")+")")
+	flashCmd.Flags().StringVarP(&flashOpts.deviceID, "device-id", "d", "", "target device identifier when multiple devices are connected (serial port, USB serial number, VID:PID, or UF2 mount path)")
 	flashCmd.Flags().StringVar(&flashOpts.probe, "probe", "", "probe selector (serial number, VID:PID, serial port, or UF2 mount path)")
 	flashCmd.Flags().StringVar(&flashOpts.device, "device", "", "override target device/chip name for programmer")
 	flashCmd.Flags().StringVar(&flashOpts.iface, "interface", "", "debug interface (swd, jtag)")
@@ -445,6 +447,9 @@ func runSingleCoreFlash(
 		if f.Probe != "" {
 			req.Probe = f.Probe
 		}
+		if f.DeviceID != "" {
+			req.DeviceID = f.DeviceID
+		}
 		if f.Device != "" {
 			req.DeviceOverride = f.Device
 		}
@@ -514,6 +519,11 @@ func runSingleCoreFlash(
 	if cmd.Flags().Changed("probe") {
 		req.Probe = flashOpts.probe
 	}
+	if cmd.Flags().Changed("device-id") {
+		req.DeviceID = flashOpts.deviceID
+	} else if flashOpts.deviceID != "" && req.DeviceID == "" {
+		req.DeviceID = flashOpts.deviceID
+	}
 	if cmd.Flags().Changed("device") {
 		req.DeviceOverride = flashOpts.device
 	}
@@ -567,6 +577,20 @@ func runSingleCoreFlash(
 		(strings.EqualFold(req.Programmer, "auto") && targetMeta != nil && strings.EqualFold(targetMeta.Flash.DefaultProgrammer, "qemu"))
 
 	if tuiEnabled() && !req.DryRun && !isQEMU {
+		// Resolve target device (prompting interactively if multiple candidate
+		// devices are connected) before entering the non-input pipeline view.
+		req.SelectDevice = func(selCtx context.Context, drv string, cands []programmer.CandidateDevice) (programmer.CandidateDevice, error) {
+			chosen, sErr := tui.PromptDeviceSelection(selCtx, drv, cands)
+			if sErr == nil && flashOpts.deviceID == "" {
+				// Reuse selection across remaining cores of a multi-core flash.
+				flashOpts.deviceID = chosen.ID
+			}
+			return chosen, sErr
+		}
+		if err := programmer.ResolveTargetDevice(ctx, req); err != nil {
+			return err
+		}
+
 		cpuLabel := ""
 		if targetMeta != nil {
 			cpuLabel = targetMeta.CPU
@@ -607,16 +631,11 @@ func runSingleCoreFlash(
 		})
 	}
 
-	if !req.DryRun {
+	if !req.DryRun && !isQEMU {
 		fmt.Printf("Programming device (%s)...\n", filepath.Base(imagePath))
 	}
-	start := time.Now()
-	plan, err := programmer.PrepareAndProgram(ctx, req)
-	if err != nil {
+	if _, err := programmer.PrepareAndProgram(ctx, req); err != nil {
 		return err
-	}
-	if !req.DryRun {
-		fmt.Printf("Programming complete via %s (%.2fs)\n", plan.Driver, time.Since(start).Seconds())
 	}
 	return nil
 }

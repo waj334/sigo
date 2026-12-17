@@ -287,7 +287,7 @@ func (d *espserialDriver) Execute(ctx context.Context, req *Request, plan *Plan)
 		if req.Stdout != nil {
 			fmt.Fprintf(req.Stdout, "Triggering 1200-bps ROM loader reset on %s...\n", portPath)
 		}
-		if p, ok := touchIntoESPROMLoader(ctx, portPath); ok {
+		if p, ok := touchIntoESPROMLoader(ctx, portPath, chip); ok {
 			portPath = p
 		}
 	}
@@ -433,45 +433,104 @@ func (d *espserialDriver) Execute(ctx context.Context, req *Request, plan *Plan)
 	return nil
 }
 
-// discoverESPSerialPort selects the highest-priority connected USB serial port,
-// preferring Espressif's native USB Serial/JTAG (303a) and common UART bridges
-// (CP210x 10c4, CH34x/CH9102 1a86, FTDI 0403).
+// discoverESPSerialPort selects the highest-priority connected ESP32 USB serial
+// port across all supported Espressif variants.
 func discoverESPSerialPort() string {
-	patterns := []string{
-		"/dev/ttyACM*",
-		"/dev/ttyUSB*",
-		"/dev/cu.usbmodem*",
-		"/dev/cu.usbserial*",
-		"/dev/cu.SLAB*",
+	return discoverESPSerialPortForTarget("", "")
+}
+
+// discoverESPSerialPortForTarget selects the highest-priority connected USB
+// serial port compatible with chip (e.g. "esp32s2", "esp32s3", "esp32c3",
+// "esp32c6"), preferring exact board USB VID:PID matches, Espressif native USB
+// Serial/JTAG or USB-OTG ports (303a), and UART bridges (CP210x 10c4,
+// CH34x/CH9102 1a86, FTDI 0403, Prolific 067b), while strictly excluding ports
+// belonging to non-ESP native-USB MCU families or debug probes.
+func discoverESPSerialPortForTarget(chip, wantUSBVidPid string) string {
+	return matchESPSerialPort(listSerialPorts(), chip, wantUSBVidPid)
+}
+
+func isESPChipCompatibleUSB(chip, vid, pid string) bool {
+	chip = strings.ToLower(strings.TrimSpace(chip))
+	if vid != "303a" {
+		return true
 	}
-	var candidates []string
-	for _, pat := range patterns {
-		if matches, err := filepath.Glob(pat); err == nil {
-			candidates = append(candidates, matches...)
-		}
+	switch chip {
+	case "esp32s2":
+		// ESP32-S2 has USB-OTG (ROM 303a:0002 or app CDC) and NO hardware
+		// USB-Serial/JTAG controller (303a:1001).
+		return pid != "1001"
+	case "esp32c3", "esp32c6":
+		// ESP32-C3 and ESP32-C6 have USB-Serial/JTAG (303a:1001) and NO USB-OTG
+		// ROM loader (303a:0002).
+		return pid == "" || pid == "1001"
+	default:
+		return true
 	}
-	if len(candidates) == 0 {
+}
+
+func matchESPSerialPort(ports []serialPortInfo, chip, wantUSBVidPid string) string {
+	if len(ports) == 0 {
 		return ""
 	}
-	best := candidates[0]
-	bestScore := portScore(best)
-	for _, c := range candidates[1:] {
-		if s := portScore(c); s > bestScore {
-			best = c
+	wantVID, wantPID := splitVIDPID(wantUSBVidPid)
+	anyUSB := false
+	for _, p := range ports {
+		if p.IsUSB || p.VID != "" {
+			anyUSB = true
+			break
+		}
+	}
+
+	best := ""
+	bestScore := 0
+	for _, p := range ports {
+		s := espPortScore(p, chip, wantVID, wantPID, anyUSB)
+		if s > bestScore {
 			bestScore = s
+			best = p.Name
 		}
 	}
 	return best
 }
 
-func portScore(portPath string) int {
-	switch usbVendorID(portPath) {
-	case "303a": // Espressif native USB Serial/JTAG or USB-OTG
-		return 100
-	case "10c4", "1a86", "0403": // Silicon Labs CP210x, WCH CH34x/CH9102, FTDI
+func espPortScore(p serialPortInfo, chip, wantVID, wantPID string, anyUSB bool) int {
+	if !p.IsUSB && p.VID == "" {
+		if anyUSB {
+			return -1
+		}
+		if strings.Contains(p.Name, "usbserial") || strings.Contains(p.Name, "SLAB") ||
+			strings.Contains(p.Name, "wchusbserial") || strings.HasPrefix(p.Name, "/dev/ttyUSB") {
+			return 20
+		}
+		if strings.Contains(p.Name, "usbmodem") || strings.HasPrefix(p.Name, "/dev/ttyACM") {
+			return 15
+		}
+		return -1
+	}
+
+	fam := classifyUSBPortFamily(p.VID, p.PID)
+	switch fam {
+	case portFamilyESP:
+		if !isESPChipCompatibleUSB(chip, p.VID, p.PID) {
+			return -1
+		}
+		if exact, sameVID := isMatchingBoardUSBPort(p.VID, p.PID, wantVID, wantPID); exact {
+			return 130
+		} else if sameVID && p.VID != "303a" {
+			return 115
+		}
+		if p.VID == "303a" && isESPROMLoaderUSB(p.PID) {
+			return 120
+		}
+		return 105
+	case portFamilyUARTBridge:
 		return 80
-	default:
+	case portFamilyUnknown:
 		return 10
+	default:
+		// Positively identified as Teensy, RP2040/RP2350, SAMD, nRF52, STM32,
+		// or a hardware debug probe VCP (J-Link, ST-LINK, DAPLink, EDBG).
+		return -1
 	}
 }
 
@@ -493,68 +552,61 @@ func isESPUSBOTGLoaderPort(portPath string) bool {
 
 // isAppUSBCDCPort reports whether portPath is a USB CDC port of firmware
 // running on the chip, rather than a UART bridge or a ROM loader port:
-// Arduino's ESP32 boards (vendor 2341) and Espressif's USB-OTG CDC (303a,
-// any product but the ROM's).
+// Arduino's ESP32 boards (vendor 2341, e.g. Nano ESP32 2341:0070), Adafruit/Seeed
+// ESP32 boards, and Espressif's USB-OTG CDC (303a, any product but the ROM's).
 func isAppUSBCDCPort(portPath string) bool {
-	switch usbVendorID(portPath) {
-	case "2341":
-		return true
-	case "303a":
-		return !isESPROMLoaderUSB(usbProductID(portPath))
+	vid, pid := platformUSBPortVIDPID(portPath)
+	if classifyUSBPortFamily(vid, pid) != portFamilyESP {
+		return false
 	}
-	return false
+	if vid == "303a" {
+		return !isESPROMLoaderUSB(pid)
+	}
+	return true
 }
 
 // touchIntoESPROMLoader asks the firmware behind portPath to reboot into the
 // ROM loader with the Arduino 1200-bps touch (DTR dropped at 1200 baud),
 // then waits for the chip's ROM loader port (USB Serial/JTAG, or the
 // ESP32-S2's USB-OTG CDC) to appear and returns it.
-func touchIntoESPROMLoader(ctx context.Context, portPath string) (string, bool) {
+func touchIntoESPROMLoader(ctx context.Context, portPath, chip string) (string, bool) {
+	before := map[string]bool{}
+	for _, p := range listSerialPorts() {
+		before[normalizeSerialPortPath(p.Name)] = true
+	}
 	_ = touchSerial1200bps(portPath)
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		time.Sleep(250 * time.Millisecond)
-		matches, _ := filepath.Glob("/dev/ttyACM*")
-		for _, m := range matches {
-			if usbVendorID(m) == "303a" && isESPROMLoaderUSB(usbProductID(m)) {
-				// Give udev a moment to apply permissions.
-				time.Sleep(300 * time.Millisecond)
-				return m, true
+		var fallback string
+		for _, p := range listSerialPorts() {
+			if p.VID != "303a" || !isESPROMLoaderUSB(p.PID) || !isESPChipCompatibleUSB(chip, p.VID, p.PID) {
+				continue
 			}
+			if !before[normalizeSerialPortPath(p.Name)] {
+				time.Sleep(300 * time.Millisecond)
+				return p.Name, true
+			}
+			if fallback == "" {
+				fallback = p.Name
+			}
+		}
+		if fallback != "" {
+			time.Sleep(300 * time.Millisecond)
+			return fallback, true
 		}
 	}
 	return "", false
 }
 
 func usbVendorID(portPath string) string {
-	return usbAttr(portPath, "idVendor")
+	vid, _ := platformUSBPortVIDPID(portPath)
+	return vid
 }
 
 func usbProductID(portPath string) string {
-	return usbAttr(portPath, "idProduct")
-}
-
-// usbAttr reads a sysfs attribute of the USB device behind a tty.
-func usbAttr(portPath, attr string) string {
-	base := filepath.Base(portPath)
-	sysDev := filepath.Join("/sys/class/tty", base, "device")
-	resolved, err := filepath.EvalSymlinks(sysDev)
-	if err != nil {
-		return ""
-	}
-	dir := resolved
-	for range 5 {
-		raw, err := os.ReadFile(filepath.Join(dir, attr))
-		if err == nil {
-			return strings.ToLower(strings.TrimSpace(string(raw)))
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return ""
+	_, pid := platformUSBPortVIDPID(portPath)
+	return pid
 }
 
 type espROMSession struct {
@@ -681,6 +733,13 @@ func (s *espROMSession) readSLIPPacket(ctx context.Context, deadline time.Time) 
 	}
 }
 
+type espWriteError struct {
+	err error
+}
+
+func (e *espWriteError) Error() string { return e.err.Error() }
+func (e *espWriteError) Unwrap() error { return e.err }
+
 func (s *espROMSession) sendCommand(
 	ctx context.Context,
 	cmd byte,
@@ -692,7 +751,7 @@ func (s *espROMSession) sendCommand(
 ) (uint32, []byte, error) {
 	frame := buildESPRequest(cmd, payload, data, checksum)
 	if err := s.writeAll(ctx, frame); err != nil {
-		return 0, nil, err
+		return 0, nil, &espWriteError{err: err}
 	}
 
 	deadline := time.Now().Add(timeout)
@@ -715,31 +774,78 @@ func (s *espROMSession) sendCommand(
 	}
 }
 
+// reopenUSBSerialJTAG closes a stale USB-Serial/JTAG handle after chip reset
+// causes USB CDC re-enumeration, waits for the device node (or a reassigned
+// 303a:1001 port) to reappear, and opens a fresh handle in idle (0,0) state.
+func (s *espROMSession) reopenUSBSerialJTAG() error {
+	if s.portPath == "" {
+		return errors.New("no serial port path to reopen")
+	}
+	_ = s.port.Close()
+	deadline := time.Now().Add(2500 * time.Millisecond)
+	for {
+		cand := s.portPath
+		if _, err := os.Stat(cand); err != nil {
+			for _, p := range listSerialPorts() {
+				if p.VID == "303a" && p.PID == "1001" {
+					cand = p.Name
+					break
+				}
+			}
+		}
+		if reopened, err := openESPPort(cand, espDefaultBaud, true); err == nil {
+			_ = reopened.SetDTRRTS(false, false)
+			s.port = reopened
+			s.portPath = cand
+			s.rxBuf = s.rxBuf[:0]
+			return nil
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("failed to reopen %s after USB-Serial/JTAG reset", s.portPath)
+}
+
 func (s *espROMSession) enterBootloader() error {
 	if s.port.IsUSBSerialJTAG() {
-		// Native USB Serial/JTAG internal reset state machine:
-		// DTR=1,RTS=0 latches IO9 low; DTR=0,RTS=1 pulses chip reset.
+		// Native USB Serial/JTAG internal reset state machine (per Espressif TRM
+		// & esptool USBJTAGSerialReset):
+		//   1. (DTR=0, RTS=0): clear / idle
+		//   2. (DTR=1, RTS=0): latch internal GPIO0/IO9 download override low
+		//   3. (DTR=1, RTS=1) -> (DTR=0, RTS=1): pulse USB_UART_CHIP_RESET without
+		//      passing through (0, 0), which would clear the download-mode latch
+		//   4. (DTR=0, RTS=0): release chip out of reset into ROM download mode
 		_ = s.port.SetDTRRTS(false, false)
+		time.Sleep(100 * time.Millisecond)
 		if err := s.port.SetDTRRTS(true, false); err != nil {
-			return err
+			if reopenErr := s.reopenUSBSerialJTAG(); reopenErr != nil {
+				return err
+			}
+			_ = s.port.SetDTRRTS(false, false)
+			time.Sleep(100 * time.Millisecond)
+			if err := s.port.SetDTRRTS(true, false); err != nil {
+				return err
+			}
 		}
 		time.Sleep(100 * time.Millisecond)
-		if err := s.port.SetDTRRTS(false, true); err != nil {
-			return err
-		}
+		resetErr := s.port.SetDTRRTS(false, true)
 		time.Sleep(100 * time.Millisecond)
-		_ = s.port.SetDTRRTS(false, false)
+		releaseErr := s.port.SetDTRRTS(false, false)
 		time.Sleep(150 * time.Millisecond)
-		// If USB CDC ACM re-enumerated across reset, reopen the port handle cleanly.
-		if s.portPath != "" {
-			if reopened, err := openESPPort(s.portPath, espDefaultBaud, true); err == nil {
-				_ = s.port.Close()
-				s.port = reopened
+		if resetErr != nil || releaseErr != nil || s.port.FlushInput() != nil {
+			if err := s.reopenUSBSerialJTAG(); err != nil {
+				if resetErr != nil {
+					return resetErr
+				}
+				return err
 			}
 		}
 	} else {
 		// Classic dual-transistor UART bridge auto-reset circuit:
 		// DTR=0,RTS=1 holds EN=0; DTR=1,RTS=0 releases EN=1 while holding IO9=0.
+		_ = s.port.SetDTRRTS(false, false)
 		if err := s.port.SetDTRRTS(false, true); err != nil {
 			return err
 		}
@@ -758,16 +864,21 @@ func (s *espROMSession) enterBootloader() error {
 }
 
 func (s *espROMSession) hardReset() error {
+	// Ensure RTS starts low so (DTR=0, RTS=1) produces a clean rising edge for
+	// the USB-Serial/JTAG chip-reset detector.
+	_ = s.port.SetDTRRTS(false, false)
+	time.Sleep(50 * time.Millisecond)
 	if err := s.port.SetDTRRTS(false, true); err != nil {
 		return err
 	}
 	if s.port.IsUSBSerialJTAG() {
-		// A native USB port needs longer to act on the line state (as
-		// esptool waits).
+		// A native USB port needs longer to act on the line state (as esptool
+		// waits). Ignore errors on the release write in case the newly booted
+		// firmware detached or re-initialized the USB PHY during reset.
 		time.Sleep(200 * time.Millisecond)
-		err := s.port.SetDTRRTS(false, false)
+		_ = s.port.SetDTRRTS(false, false)
 		time.Sleep(200 * time.Millisecond)
-		return err
+		return nil
 	}
 	time.Sleep(100 * time.Millisecond)
 	return s.port.SetDTRRTS(false, false)
@@ -803,6 +914,7 @@ func (s *espROMSession) syncOnce(ctx context.Context) error {
 		syncPayload[i] = 0x55
 	}
 
+	reopened := false
 	for range 8 {
 		_, _, err := s.sendCommand(ctx, espCmdSync, syncPayload[:], nil, 0, 0, 150*time.Millisecond)
 		if err == nil {
@@ -819,6 +931,23 @@ func (s *espROMSession) syncOnce(ctx context.Context) error {
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			// A non-timeout error on USB-Serial/JTAG typically means the USB CDC
+			// handle disconnected while the chip re-enumerated into ROM mode.
+			if s.port.IsUSBSerialJTAG() && !reopened && s.portPath != "" {
+				reopened = true
+				if rErr := s.reopenUSBSerialJTAG(); rErr == nil {
+					continue
+				}
+			}
+		}
+		var writeErr *espWriteError
+		if errors.As(err, &writeErr) {
+			// Bulk OUT writes timed out or failed: target is not draining RX,
+			// so discard queued bytes and let connect() re-trigger bootloader reset.
+			_ = s.port.FlushInput()
+			break
 		}
 	}
 	return errors.New("timed out waiting for ROM bootloader sync")

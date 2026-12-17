@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"time"
 
 	"pkg.si-go.dev/sigo/programmer/elfimg"
 	"pkg.si-go.dev/sigo/programmer/flm"
@@ -96,6 +98,8 @@ type Request struct {
 	Interface       string
 	SpeedKHz        int
 	Probe           string
+	DeviceID        string
+	SelectDevice    DeviceSelectorFunc
 	BaseAddress     *uint64
 	EraseMode       EraseMode
 	Verify          bool
@@ -114,6 +118,9 @@ type Request struct {
 	Env             map[string]string
 	Stdout          io.Writer
 	Stderr          io.Writer
+
+	resolvedDevice *CandidateDevice
+	deviceResolved bool
 }
 
 // Driver implements programming support for one backend tool or protocol.
@@ -208,6 +215,36 @@ func requiresFlashBootloader(driverName string, meta *elfimg.TargetMetadata) boo
 	}
 }
 
+// hasAttachedDFUWithoutDebugProbe reports whether an active USB DFU bootloader
+// matching req is currently connected while no hardware SWD/JTAG debug probe VCP
+// is attached, allowing Programmer="auto" to select built-in DFU directly when
+// a board is plugged in via USB in DFU mode without an external debug probe.
+func hasAttachedDFUWithoutDebugProbe(req *Request) bool {
+	if req == nil || req.DryRun || req.NoBootloader || !driverMatchesTarget("dfu", req) {
+		return false
+	}
+	// External flash loaders (.FLM) run in target RAM via SWD/JTAG and cannot be
+	// executed over mask-ROM DFU unless explicit dfu.altSettings map the bank.
+	if len(req.Loaders) > 0 && len(req.DFUConfig.AltSettings) == 0 {
+		for _, seg := range req.Image.Segments {
+			if seg.External {
+				return false
+			}
+		}
+	}
+	vidPid := req.DFUConfig.VidPid
+	if vidPid == "" && req.Target != nil {
+		vidPid = req.Target.Flash.DFUVidPid
+	}
+	if vidPid == "" {
+		return false
+	}
+	if len(listNativeDFUCandidates(vidPid)) == 0 {
+		return false
+	}
+	return len(listDebugProbeSerialVCPs(enumerateSerialPortsFn(), "")) == 0
+}
+
 // SelectDriver resolves the programmer driver when req.Programmer is "auto"/empty
 // or validates an explicit driver name.
 func SelectDriver(req *Request) (Driver, error) {
@@ -217,6 +254,13 @@ func SelectDriver(req *Request) (Driver, error) {
 			defName := normalizeDriverName(req.Target.Flash.DefaultProgrammer)
 			if !(req.NoBootloader && requiresFlashBootloader(defName, req.Target)) {
 				if d, ok := LookupDriver(defName); ok {
+					return d, nil
+				}
+			}
+		}
+		if hasAttachedDFUWithoutDebugProbe(req) {
+			if d, ok := LookupDriver("dfu"); ok {
+				if _, avail := d.Available(req.Env); avail {
 					return d, nil
 				}
 			}
@@ -437,6 +481,10 @@ func PrepareAndProgram(ctx context.Context, req *Request) (*Plan, error) {
 		return nil, err
 	}
 
+	if err := resolveTargetDeviceForDriver(ctx, driver, req); err != nil {
+		return nil, err
+	}
+
 	plan, err := driver.Plan(req)
 	if err != nil {
 		return nil, err
@@ -455,8 +503,12 @@ func PrepareAndProgram(ctx context.Context, req *Request) (*Plan, error) {
 		return plan, fmt.Errorf("programmer executable %q not found on PATH", binName)
 	}
 
+	start := time.Now()
 	if err := driver.Execute(ctx, req, plan); err != nil {
 		return plan, err
+	}
+	if driver.Name() != "qemu" && req.Stdout != nil {
+		fmt.Fprintf(req.Stdout, "Flashing complete via %s (%.2fs)\n", plan.Driver, time.Since(start).Seconds())
 	}
 	return plan, nil
 }
@@ -547,17 +599,35 @@ func resolveObjCopy(req *Request) string {
 }
 
 func lookPathWithEnv(exe string, env map[string]string) (string, error) {
-	if filepath.IsAbs(exe) {
-		if _, err := os.Stat(exe); err == nil {
-			return exe, nil
+	candNames := []string{exe}
+	if runtime.GOOS == "windows" && filepath.Ext(exe) == "" {
+		candNames = []string{exe + ".exe", exe + ".cmd", exe + ".bat", exe}
+	}
+
+	if filepath.IsAbs(exe) || strings.ContainsAny(exe, `/\`) {
+		for _, name := range candNames {
+			if isExecutableFile(name) {
+				return name, nil
+			}
 		}
 		return "", os.ErrNotExist
 	}
-	if pathVal := env["PATH"]; pathVal != "" {
-		for _, dir := range filepath.SplitList(pathVal) {
-			candidate := filepath.Join(dir, exe)
-			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-				return candidate, nil
+
+	if env != nil {
+		for k, pathVal := range env {
+			if strings.EqualFold(k, "PATH") {
+				for _, dir := range filepath.SplitList(pathVal) {
+					if dir == "" {
+						continue
+					}
+					for _, name := range candNames {
+						candidate := filepath.Join(dir, name)
+						if isExecutableFile(candidate) {
+							return candidate, nil
+						}
+					}
+				}
+				return "", exec.ErrNotFound
 			}
 		}
 	}

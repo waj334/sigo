@@ -21,14 +21,16 @@ import (
 // BuildRequestParams holds the user-configured build & flash parameters from
 // the interactive TUI dashboard.
 type BuildRequestParams struct {
-	Package    PackageItem
-	CPU        string
-	Float      string
-	Opt        string
-	Debug      bool
-	Programmer string
-	Probe      string
-	Output     string
+	Package      PackageItem
+	CPU          string
+	Float        string
+	Opt          string
+	Debug        bool
+	Programmer   string
+	Probe        string
+	DeviceID     string
+	Output       string
+	SelectDevice programmer.DeviceSelectorFunc
 
 	// AllCores builds (or flashes) every core of a multi-core target.yaml in
 	// order, like `sigoc build` without --core. CPU, Float and Output are
@@ -45,6 +47,7 @@ type DashboardBackend struct {
 	ProgrammerNames []string
 
 	DiscoverTargets func() ([]TargetItem, error)
+	DiscoverDevices func() []programmer.CandidateDevice
 	RunDoctor       func() ([]DoctorItem, bool)
 	ListEnv         func() []EnvItem
 
@@ -70,7 +73,20 @@ const (
 	inputFilterTargets
 	inputEditProbe
 	inputEditOutput
+	inputSelectConfigDevice
+	inputSelectJobDevice
 )
+
+type devicePromptReply struct {
+	chosen programmer.CandidateDevice
+	err    error
+}
+
+type devicePromptMsg struct {
+	driver     string
+	candidates []programmer.CandidateDevice
+	replyCh    chan devicePromptReply
+}
 
 type asyncLoadedDataMsg struct {
 	targets []TargetItem
@@ -145,9 +161,12 @@ type dashboardModel struct {
 	envVars    []EnvItem
 	toolScroll int
 
-	// Text input for search/probe/output editing
-	mode  inputMode
-	input textinput.Model
+	// Text input for search/probe/output editing & device selection modal
+	mode             inputMode
+	input            textinput.Model
+	deviceCandidates []programmer.CandidateDevice
+	deviceCursor     int
+	devicePrompt     *devicePromptMsg
 
 	// Program Send hook for streaming job messages
 	send func(tea.Msg)
@@ -276,8 +295,12 @@ func (m *dashboardModel) applySelectedPackageDefaults() {
 		} else if pkg.InferredProgrammer != "" {
 			m.progName = pkg.InferredProgrammer
 		}
-		if cfg.Flash.Probe != "" {
+		if cfg.Flash.DeviceID != "" {
+			m.probe = cfg.Flash.DeviceID
+		} else if cfg.Flash.Probe != "" {
 			m.probe = cfg.Flash.Probe
+		} else {
+			m.probe = ""
 		}
 		// In a multi-core target.yaml the top-level output is the combined
 		// image; each core builds to its own output.
@@ -300,6 +323,7 @@ func (m *dashboardModel) applySelectedPackageDefaults() {
 	} else {
 		m.progName = "auto"
 	}
+	m.probe = ""
 	m.outputPath = ""
 }
 
@@ -363,15 +387,17 @@ func (m *dashboardModel) startJob(action string) tea.Cmd {
 	m.syncLogViewport()
 
 	params := BuildRequestParams{
-		Package:    pkg,
-		CPU:        m.cpu,
-		Float:      m.floatMode,
-		Opt:        m.opt,
-		Debug:      m.debug,
-		Programmer: m.progName,
-		Probe:      m.probe,
-		Output:     m.outputPath,
-		AllCores:   allCores,
+		Package:      pkg,
+		CPU:          m.cpu,
+		Float:        m.floatMode,
+		Opt:          m.opt,
+		Debug:        m.debug,
+		Programmer:   m.progName,
+		Probe:        m.probe,
+		DeviceID:     m.probe,
+		Output:       m.outputPath,
+		AllCores:     allCores,
+		SelectDevice: m.selectDeviceFromJob,
 	}
 	sink := &programSink{send: m.send}
 
@@ -432,7 +458,7 @@ func (m *dashboardModel) saveSelectedTargetYAML() {
 		cfg.Flash.Programmer = m.progName
 	}
 	if m.probe != "" {
-		cfg.Flash.Probe = m.probe
+		cfg.Flash.DeviceID = m.probe
 	}
 	outPath := pkg.YAMLPath
 	if outPath == "" {
@@ -555,9 +581,29 @@ func (m *dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncLogViewport()
 		return m, nil
 
+	case devicePromptMsg:
+		m.devicePrompt = &msg
+		m.deviceCandidates = msg.candidates
+		m.deviceCursor = 0
+		for i, c := range msg.candidates {
+			if c.Recommended {
+				m.deviceCursor = i
+				break
+			}
+		}
+		m.mode = inputSelectJobDevice
+		m.statusLine = fmt.Sprintf("Multiple target devices detected for %s — select a device to continue flashing.", msg.driver)
+		return m, nil
+
 	case jobFinishedMsg:
 		m.running = false
 		m.jobCancel = nil
+		if m.devicePrompt != nil {
+			m.devicePrompt = nil
+		}
+		if m.mode == inputSelectJobDevice {
+			m.mode = inputNone
+		}
 		if msg.sizeReport != nil {
 			m.sizeReport = msg.sizeReport
 			m.resizeViewports()
@@ -613,7 +659,131 @@ func (m *dashboardModel) focusSelectedTarget() {
 	}
 }
 
+func (m *dashboardModel) selectDeviceFromJob(ctx context.Context, driver string, candidates []programmer.CandidateDevice) (programmer.CandidateDevice, error) {
+	if m.send == nil {
+		return programmer.CandidateDevice{}, &programmer.AmbiguousDeviceError{
+			Driver:     driver,
+			Candidates: candidates,
+		}
+	}
+	replyCh := make(chan devicePromptReply, 1)
+	m.send(devicePromptMsg{
+		driver:     driver,
+		candidates: candidates,
+		replyCh:    replyCh,
+	})
+	select {
+	case <-ctx.Done():
+		return programmer.CandidateDevice{}, ctx.Err()
+	case res := <-replyCh:
+		return res.chosen, res.err
+	}
+}
+
+func (m *dashboardModel) discoverDevices() []programmer.CandidateDevice {
+	if m.backend.DiscoverDevices != nil {
+		return m.backend.DiscoverDevices()
+	}
+	return programmer.DiscoverAllConnectedDevices()
+}
+
+func (m *dashboardModel) openConfigDevicePicker() {
+	cands := m.discoverDevices()
+	m.deviceCandidates = cands
+	m.deviceCursor = 0
+	if m.probe != "" {
+		for i, c := range cands {
+			if _, ok := c.MatchesSelector(m.probe); ok {
+				m.deviceCursor = i + 1
+				break
+			}
+		}
+	}
+	m.mode = inputSelectConfigDevice
+}
+
+func (m *dashboardModel) handleDevicePickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	isConfig := m.mode == inputSelectConfigDevice
+	total := len(m.deviceCandidates)
+	if isConfig {
+		total++ // Row 0 is "(auto)"
+	}
+
+	cancelJobPrompt := func() {
+		if m.devicePrompt != nil {
+			select {
+			case m.devicePrompt.replyCh <- devicePromptReply{err: programmer.ErrDeviceSelectionCancelled}:
+			default:
+			}
+			m.devicePrompt = nil
+		}
+		m.mode = inputNone
+	}
+
+	switch msg.String() {
+	case "ctrl+c":
+		if !isConfig {
+			cancelJobPrompt()
+		}
+		if m.jobCancel != nil {
+			m.jobCancel()
+		}
+		return m, tea.Quit
+
+	case "esc", "x":
+		if isConfig {
+			m.mode = inputNone
+		} else {
+			cancelJobPrompt()
+			m.statusLine = "Device selection cancelled."
+		}
+		return m, nil
+
+	case "up", "k":
+		if m.deviceCursor > 0 {
+			m.deviceCursor--
+		}
+		return m, nil
+
+	case "down", "j":
+		if m.deviceCursor+1 < total {
+			m.deviceCursor++
+		}
+		return m, nil
+
+	case "enter":
+		if isConfig {
+			if m.deviceCursor <= 0 || len(m.deviceCandidates) == 0 {
+				m.probe = ""
+				m.statusLine = "Device ID set to (auto)"
+			} else if idx := m.deviceCursor - 1; idx < len(m.deviceCandidates) {
+				chosen := m.deviceCandidates[idx]
+				m.probe = nonEmpty(chosen.ID, chosen.Port)
+				m.statusLine = fmt.Sprintf("Device ID set to %q", m.probe)
+			}
+			m.mode = inputNone
+			return m, nil
+		}
+
+		if m.devicePrompt != nil && m.deviceCursor >= 0 && m.deviceCursor < len(m.deviceCandidates) {
+			chosen := m.deviceCandidates[m.deviceCursor]
+			select {
+			case m.devicePrompt.replyCh <- devicePromptReply{chosen: chosen}:
+			default:
+			}
+			m.statusLine = fmt.Sprintf("Flashing selected device %s…", nonEmpty(chosen.ID, chosen.Port))
+		}
+		m.devicePrompt = nil
+		m.mode = inputNone
+		return m, nil
+	}
+	return m, nil
+}
+
 func (m *dashboardModel) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.mode == inputSelectJobDevice || m.mode == inputSelectConfigDevice {
+		return m.handleDevicePickerKey(msg)
+	}
 	switch msg.String() {
 	case "esc":
 		m.mode = inputNone
@@ -631,7 +801,11 @@ func (m *dashboardModel) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.rebuildTargetFilter()
 		case inputEditProbe:
 			m.probe = val
-			m.statusLine = fmt.Sprintf("Probe set to %q", m.probe)
+			if m.probe == "" {
+				m.statusLine = "Device ID set to (auto)"
+			} else {
+				m.statusLine = fmt.Sprintf("Device ID set to %q", m.probe)
+			}
 		case inputEditOutput:
 			m.outputPath = val
 			m.statusLine = fmt.Sprintf("Output set to %q", m.outputPath)
@@ -769,9 +943,12 @@ func (m *dashboardModel) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 			m.progName = m.backend.ProgrammerNames[idx]
+		case "d":
+			m.openConfigDevicePicker()
+			return m, nil
 		case "P":
 			m.mode = inputEditProbe
-			m.input.Prompt = "Probe / Serial Port: "
+			m.input.Prompt = "Device ID / Probe: "
 			m.input.SetValue(m.probe)
 			m.input.Focus()
 			return m, textinput.Blink
@@ -1045,7 +1222,7 @@ func (m *dashboardModel) renderWorkspaceTab(bodyHeight int) string {
 		{"[o]", "Optimize", "-O" + m.opt},
 		{"[g]", "Debug", dbgStr},
 		{"[p]", "Programmer", m.progName},
-		{"[P]", "Probe", truncateStr(probeStr, leftW-20)},
+		{"[d/P]", "Device ID", truncateStr(probeStr, leftW-20)},
 		{"[O]", "Output", truncateStr(outStr, leftW-20)},
 	}
 	for _, r := range rows {
@@ -1059,8 +1236,35 @@ func (m *dashboardModel) renderWorkspaceTab(bodyHeight int) string {
 
 	leftCol := lipgloss.JoinVertical(lipgloss.Left, pkgCard, cfgCard)
 
-	// Right column: pipeline stages + compact memory + logs
+	// Right column: active device picker modal (if open) + pipeline stages + compact memory + logs
 	var rightParts []string
+
+	switch m.mode {
+	case inputSelectJobDevice:
+		drv := m.progName
+		if m.devicePrompt != nil && m.devicePrompt.driver != "" {
+			drv = m.devicePrompt.driver
+		}
+		rightParts = append(rightParts, RenderDevicePickerCard(
+			fmt.Sprintf("Select Target Device (%s)", drv),
+			"Multiple candidate devices are connected — choose which device to program:",
+			m.deviceCandidates,
+			m.deviceCursor,
+			false,
+			"",
+			rightW+4,
+		))
+	case inputSelectConfigDevice:
+		rightParts = append(rightParts, RenderDevicePickerCard(
+			"Select Target Device ID",
+			"Pin a connected device for flashing, or keep (auto) to ask when multiple devices are connected:",
+			m.deviceCandidates,
+			m.deviceCursor,
+			true,
+			m.probe,
+			rightW+4,
+		))
+	}
 
 	var stageBuf strings.Builder
 	hdr := StyleTitle.Render("Compiler & Programmer Pipeline")
@@ -1279,6 +1483,13 @@ func (m *dashboardModel) renderToolchainTab(_ int) string {
 }
 
 func (m *dashboardModel) renderFooterBar() string {
+	if m.mode == inputSelectJobDevice || m.mode == inputSelectConfigDevice {
+		notice := ""
+		if m.statusLine != "" {
+			notice = StyleSubtitle.Render(m.statusLine) + "\n"
+		}
+		return notice + StyleMuted.Render("[↑/↓] select device • [Enter] confirm • [Esc] cancel")
+	}
 	if m.mode != inputNone {
 		return StyleActiveCard.Width(max(40, m.width-2)).Render(
 			m.input.View() + "  " + StyleMuted.Render("(Enter confirm • Esc cancel)"),
@@ -1288,7 +1499,7 @@ func (m *dashboardModel) renderFooterBar() string {
 	var keys string
 	switch m.tab {
 	case tabWorkspace:
-		keys = "[←/→] folders • [b] build • [r] flash • [s] size • [c] pick cpu • [a] all cores • [f] float • [o] opt • [p] prog • [P] probe • [w] save yaml • [/] filter • [q] quit"
+		keys = "[←/→] folders • [b] build • [r] flash • [s] size • [c] pick cpu • [d] pick device • [P] device id • [f] float • [o] opt • [p] prog • [w] save yaml • [/] filter • [q] quit"
 	case tabTargets:
 		keys = "[↑/↓] navigate • [/] search • [Enter] select target • [y] copy tags (-tags=) • [Y] copy tags (GoLand) • [1-4] switch tab • [q] quit"
 	case tabMemory:

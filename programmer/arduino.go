@@ -10,6 +10,20 @@ import (
 	"unicode"
 )
 
+func envLookupCI(env map[string]string, key string) string {
+	if env != nil {
+		if v, ok := env[key]; ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+		for k, v := range env {
+			if strings.EqualFold(k, key) && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+	}
+	return strings.TrimSpace(os.Getenv(key))
+}
+
 // arduinoDataDirs returns candidate Arduino IDE / arduino-cli data directories
 // (containing a "packages/<vendor>/tools/<tool>/<version>" hierarchy) ordered
 // from highest to lowest priority.
@@ -30,12 +44,7 @@ func arduinoDataDirs(env map[string]string) []string {
 	}
 
 	get := func(k string) string {
-		if env != nil {
-			if v, ok := env[k]; ok && strings.TrimSpace(v) != "" {
-				return strings.TrimSpace(v)
-			}
-		}
-		return strings.TrimSpace(os.Getenv(k))
+		return envLookupCI(env, k)
 	}
 
 	if custom := get("ARDUINO_DATA_DIR"); custom != "" {
@@ -151,12 +160,182 @@ func findArduinoTool(toolDir, binName string, env map[string]string) (string, bo
 	return "", false
 }
 
+// findBossacTool locates bossac when it is not on PATH, checking Arduino IDE /
+// arduino-cli packages first and then standard standalone BOSSA, package
+// manager, and PlatformIO installation directories on Windows, macOS, and Linux.
+func findBossacTool(env map[string]string) (string, bool) {
+	if p, ok := findArduinoTool("bossac", "bossac", env); ok {
+		return p, true
+	}
+	return findStandaloneBossacForOS(runtime.GOOS, env)
+}
+
+func findStandaloneBossacForOS(goos string, env map[string]string) (string, bool) {
+	for _, cand := range defaultBossacCandidatePaths(goos, env) {
+		if isExecutableFileForOS(goos, cand) {
+			return cand, true
+		}
+	}
+	return "", false
+}
+
+// defaultBossacCandidatePaths returns well-known non-PATH installation paths
+// for Shumatech BOSSA (bossac / bossac.exe) across Windows, macOS, and Linux.
+func defaultBossacCandidatePaths(goos string, env map[string]string) []string {
+	var out []string
+	seen := map[string]struct{}{}
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		if _, dup := seen[clean]; dup {
+			return
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+
+	exe := "bossac"
+	if goos == "windows" {
+		exe = "bossac.exe"
+	}
+
+	get := func(k string) string {
+		return envLookupCI(env, k)
+	}
+
+	home := get("HOME")
+	if home == "" {
+		home = get("USERPROFILE")
+	}
+	if home == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			home = h
+		}
+	}
+
+	if bossaDir := get("BOSSA_DIR"); bossaDir != "" {
+		add(filepath.Join(bossaDir, exe))
+		add(filepath.Join(bossaDir, "bin", exe))
+	}
+
+	addPlatformIO := func(baseHome string) {
+		if baseHome == "" {
+			return
+		}
+		matches, err := filepath.Glob(filepath.Join(baseHome, ".platformio", "packages", "tool-bossac*"))
+		if err != nil || len(matches) == 0 {
+			return
+		}
+		sort.Sort(sort.Reverse(sort.StringSlice(matches)))
+		for _, m := range matches {
+			add(filepath.Join(m, exe))
+			add(filepath.Join(m, "bin", exe))
+		}
+	}
+
+	switch goos {
+	case "windows":
+		// Official Shumatech BOSSA .msi installer defaults to
+		// "C:\Program Files (x86)\BOSSA\bossac.exe" (even for x64 builds) or
+		// "C:\Program Files\BOSSA\bossac.exe" without updating PATH.
+		for _, pfKey := range []string{"ProgramFiles(x86)", "ProgramFiles", "ProgramW6432"} {
+			if pf := get(pfKey); pf != "" {
+				add(filepath.Join(pf, "BOSSA", exe))
+				add(filepath.Join(pf, "BOSSA", "bin", exe))
+			}
+		}
+		add(`C:\Program Files (x86)\BOSSA\bossac.exe`)
+		add(`C:\Program Files\BOSSA\bossac.exe`)
+
+		if localAppData := get("LOCALAPPDATA"); localAppData != "" {
+			add(filepath.Join(localAppData, "Programs", "BOSSA", exe))
+			add(filepath.Join(localAppData, "BOSSA", exe))
+		}
+		if home != "" {
+			add(filepath.Join(home, "AppData", "Local", "Programs", "BOSSA", exe))
+			add(filepath.Join(home, "scoop", "apps", "bossa", "current", exe))
+			add(filepath.Join(home, "scoop", "shims", exe))
+		}
+		if scoop := get("SCOOP"); scoop != "" {
+			add(filepath.Join(scoop, "apps", "bossa", "current", exe))
+			add(filepath.Join(scoop, "shims", exe))
+		}
+		if choco := get("ChocolateyInstall"); choco != "" {
+			add(filepath.Join(choco, "bin", exe))
+		}
+		add(`C:\ProgramData\chocolatey\bin\bossac.exe`)
+		add(`C:\BOSSA\bossac.exe`)
+		add(`C:\BOSSA\bin\bossac.exe`)
+		addPlatformIO(home)
+
+		for _, pfKey := range []string{"ProgramFiles(x86)", "ProgramFiles"} {
+			if pf := get(pfKey); pf != "" {
+				add(filepath.Join(pf, "Arduino", "hardware", "tools", exe))
+			}
+		}
+		add(`C:\Program Files (x86)\Arduino\hardware\tools\bossac.exe`)
+		add(`C:\Program Files\Arduino\hardware\tools\bossac.exe`)
+
+	case "darwin":
+		if brewPrefix := get("HOMEBREW_PREFIX"); brewPrefix != "" {
+			add(filepath.Join(brewPrefix, "bin", exe))
+		}
+		add("/opt/homebrew/bin/bossac")
+		add("/usr/local/bin/bossac")
+		add("/opt/local/bin/bossac")
+		add("/Applications/BOSSA.app/Contents/MacOS/bossac")
+		add("/Applications/BOSSA/bossac")
+		add("/Applications/bossac")
+		if home != "" {
+			add(filepath.Join(home, "Applications", "BOSSA.app", "Contents", "MacOS", exe))
+			add(filepath.Join(home, "Applications", "BOSSA", exe))
+			add(filepath.Join(home, "Applications", exe))
+			add(filepath.Join(home, ".local", "bin", exe))
+			add(filepath.Join(home, "bin", exe))
+			add(filepath.Join(home, ".nix-profile", "bin", exe))
+		}
+		add("/Volumes/BOSSA/bossac")
+		addPlatformIO(home)
+		add("/Applications/Arduino.app/Contents/Java/hardware/tools/bossac")
+		if home != "" {
+			add(filepath.Join(home, "Applications", "Arduino.app", "Contents", "Java", "hardware", "tools", exe))
+		}
+
+	default:
+		if home != "" {
+			add(filepath.Join(home, ".local", "bin", exe))
+			add(filepath.Join(home, "bin", exe))
+			add(filepath.Join(home, ".linuxbrew", "bin", exe))
+			add(filepath.Join(home, ".nix-profile", "bin", exe))
+		}
+		add("/usr/local/bin/bossac")
+		add("/opt/bossa/bin/bossac")
+		add("/opt/bossa/bossac")
+		add("/opt/BOSSA/bin/bossac")
+		add("/opt/BOSSA/bossac")
+		add("/snap/bin/bossac")
+		add("/home/linuxbrew/.linuxbrew/bin/bossac")
+		add("/usr/bin/bossac")
+		addPlatformIO(home)
+		add("/opt/arduino/hardware/tools/bossac")
+	}
+
+	return out
+}
+
 func isExecutableFile(path string) bool {
+	return isExecutableFileForOS(runtime.GOOS, path)
+}
+
+func isExecutableFileForOS(goos, path string) bool {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() {
 		return false
 	}
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		return true
 	}
 	return info.Mode()&0o111 != 0

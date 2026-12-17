@@ -28,6 +28,7 @@ func init() {
 		ProductID:    0x800B,
 		Manufacturer: "Adafruit",
 		Product:      "Feather M0 WiFi (SiGo)",
+		Magic:        bootloader.UF2Magic,
 		RXBuffer:     usbRxBuf[:],
 		TXBuffer:     usbTxBuf[:],
 	})

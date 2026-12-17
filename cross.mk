@@ -213,6 +213,9 @@ ifeq ($(IS_CROSS),1)
             -DCMAKE_FIND_ROOT_PATH="$(WINDOWS_TOOLCHAIN_DIR)/$(CROSS_TRIPLE)" \
             -DHAVE_WINDOWS_ICU=0
 
+        # -static links libc++, libunwind and winpthreads into clang,
+        # ld.lld and llvm-objcopy, so a release needs no llvm-mingw DLLs
+        # next to them; they import only DLLs Windows ships.
         BUNDLED_TOOLCHAIN_CONFIGURE_DEPS := $(_WINDOWS_TC_STAMP)
         BUNDLED_TOOLCHAIN_CROSS_CMAKE_ARGS := \
             $(_COMMON_BUNDLED_TOOLCHAIN_CROSS_CMAKE_ARGS) \
@@ -220,6 +223,7 @@ ifeq ($(IS_CROSS),1)
             -DCMAKE_RANLIB=$(WINDOWS_TOOLCHAIN_DIR)/bin/llvm-ranlib \
             -DCMAKE_RC_COMPILER=$(WINDOWS_TOOLCHAIN_DIR)/bin/$(CROSS_TRIPLE)-windres \
             -DCMAKE_FIND_ROOT_PATH="$(WINDOWS_TOOLCHAIN_DIR)/$(CROSS_TRIPLE)" \
+            -DCMAKE_EXE_LINKER_FLAGS=-static \
             -DHAVE_WINDOWS_ICU=0
 
         GOIR_EXTRA_CMAKE_ARGS := \

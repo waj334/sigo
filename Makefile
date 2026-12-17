@@ -457,7 +457,9 @@ stage-release: release-bin toolchain
 	@install -m 0755 "$(SIGO_EXE)" "$(RELEASE_STAGE_DIR)/bin/sigoc$(EXECUTABLE_POSTFIX)"
 	@install -m 0755 "$(TBDEF_GEN_EXE)" "$(RELEASE_STAGE_DIR)/bin/tbdef-gen$(EXECUTABLE_POSTFIX)"
 	@install -m 0755 "$(TABLEGEN_CSP_EXE)" "$(RELEASE_STAGE_DIR)/bin/tablegen-csp$(EXECUTABLE_POSTFIX)"
-	@tar -C "$(ROOT_DIR)" --exclude='.git*' -cf - \
+	@# go.work files name modules by paths on the build machine; on
+	@# another machine they break every build that picks them up.
+	@tar -C "$(ROOT_DIR)" --exclude='.git*' --exclude='go.work' --exclude='go.work.sum' -cf - \
 		src docs examples README.md LICENSE gdb.py rtos.js \
 		| tar -C "$(RELEASE_STAGE_DIR)" -xf -
 	@rm -rf "$(RELEASE_STAGE_DIR)"/src/runtime/arm/cortexm/*/chip
@@ -465,6 +467,22 @@ stage-release: release-bin toolchain
 	@tar -C "$(SYSROOT_OUT)" -h --exclude='clang-resource-dir' -cf - . \
 		| tar -C "$(RELEASE_STAGE_DIR)/sysroots" -xf -
 	$(call stage-toolchain,$(RELEASE_STAGE_DIR))
+ifeq ($(TARGET_OS)_$(IS_CROSS),windows_1)
+	$(call check-windows-static,$(RELEASE_STAGE_DIR)/bin)
+endif
+
+# check-windows-static DIR fails if an executable in DIR imports a C++ or
+# threading runtime DLL that Windows does not ship (libc++, libunwind,
+# winpthreads, libgcc, libstdc++): a release must run from a bare zip.
+define check-windows-static
+	@bad=0; for f in "$(1)"/*.exe; do \
+		dlls=$$("$(WINDOWS_TOOLCHAIN_DIR)/bin/llvm-readobj" --coff-imports "$$f" \
+			| sed -n 's/^ *Name: //p' \
+			| grep -iE '^(libc\+\+|libunwind|libwinpthread|libgcc|libstdc\+\+)[^ ]*\.dll$$' | sort -u | tr '\n' ' '); \
+		if [ -n "$$dlls" ]; then echo "$$(basename "$$f") imports $$dlls" >&2; bad=1; fi; \
+	done; \
+	if [ $$bad -ne 0 ]; then echo "Windows release executables must link their runtimes statically" >&2; exit 1; fi
+endef
 
 release: stage-release
 	@echo "---- Packaging $(RELEASE_ARCHIVE) ----"
@@ -476,10 +494,13 @@ else ifeq ($(RELEASE_ARCHIVE_FMT),tar.xz)
 else ifeq ($(RELEASE_ARCHIVE_FMT),tar.zst)
 	@tar -C "$(DIST_DIR)" --zstd -cf "$(RELEASE_ARCHIVE)" "$(RELEASE_NAME)"
 else ifeq ($(RELEASE_ARCHIVE_FMT),zip)
+	@# The zip holds the release's contents at its root, without a
+	@# $(RELEASE_NAME)/ folder: Windows' "Extract All" already extracts
+	@# into a folder named after the zip.
 	@if command -v zip >/dev/null 2>&1; then \
-		(cd "$(DIST_DIR)" && zip -qr "$(notdir $(RELEASE_ARCHIVE))" "$(RELEASE_NAME)"); \
+		(cd "$(RELEASE_STAGE_DIR)" && zip -qr "$(abspath $(RELEASE_ARCHIVE))" .); \
 	else \
-		(cd "$(DIST_DIR)" && python3 -m zipfile -c "$(notdir $(RELEASE_ARCHIVE))" "$(RELEASE_NAME)"); \
+		(cd "$(RELEASE_STAGE_DIR)" && python3 -m zipfile -c "$(abspath $(RELEASE_ARCHIVE))" $$(ls -A)); \
 	fi
 else
 	$(error Unsupported RELEASE_ARCHIVE_FMT '$(RELEASE_ARCHIVE_FMT)' (expected tar.gz, tar.xz, tar.zst, or zip))

@@ -43,11 +43,15 @@ func findToolchain(env Env) (Toolchain, error) {
 	}, nil
 }
 
-// findTool resolves one tool: the environment variable envVar when set, else
-// the preferred tool shipped with a SiGo release (in one of bundled), else the
-// newest versioned preferred tool on PATH, else fallback on PATH.
+// findTool resolves one cross-compilation tool in priority order:
+//  1. Explicit SiGo override SIGO_<envVar> (SIGO_CC, SIGO_LD, SIGO_OBJCOPY)
+//  2. Bundled tool shipped alongside sigoc or in $SIGOROOT/bin (so host shell
+//     CC/LD settings such as CC=gcc or stock clang without Xtensa never shadow
+//     SiGo's bundled multi-target LLVM toolchain)
+//  3. Generic envVar (CC, LD, OBJCOPY) when no bundled toolchain is present
+//  4. Newest versioned preferred tool on PATH, else fallback on PATH.
 func findTool(env Env, envVar string, bundled []string, preferred, fallback string) (string, error) {
-	if v := env.Value(envVar); v != "" {
+	if v := env.Value("SIGO_" + envVar); v != "" {
 		return v, nil
 	}
 	for _, dir := range bundled {
@@ -55,6 +59,9 @@ func findTool(env Env, envVar string, bundled []string, preferred, fallback stri
 		if info, err := os.Stat(p); err == nil && !info.IsDir() {
 			return p, nil
 		}
+	}
+	if v := env.Value(envVar); v != "" {
+		return v, nil
 	}
 	if p, err := findVersionedExecutable(preferred, "-"); err == nil {
 		return p, nil

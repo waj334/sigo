@@ -188,7 +188,7 @@ func (d *nrfDFUDriver) Plan(req *Request) (*Plan, error) {
 	}
 	port := strings.TrimSpace(req.Probe)
 	if port == "" {
-		if dfuPort := findNRFSerialDFUPort(); dfuPort != "" {
+		if dfuPort := findNRFSerialDFUPortForTarget(req.Target); dfuPort != "" {
 			port = dfuPort
 		} else if ports := listCandidateSerialPortsForTarget(req.Target); len(ports) > 0 {
 			port = ports[0]
@@ -220,14 +220,17 @@ func executeNRFSerialDFU(ctx context.Context, req *Request) error {
 	portPath := strings.TrimSpace(req.Probe)
 	alreadyDFU := false
 	if portPath == "" {
-		if dfuPort := findNRFSerialDFUPort(); dfuPort != "" {
+		if dfuPort := findNRFSerialDFUPortForTarget(req.Target); dfuPort != "" {
 			portPath = dfuPort
 			alreadyDFU = true
 		} else if ports := listCandidateSerialPortsForTarget(req.Target); len(ports) > 0 {
 			portPath = ports[0]
 		}
-	} else if dfuPort := findNRFSerialDFUPort(); dfuPort == portPath {
-		alreadyDFU = true
+	} else {
+		vid, pid := platformUSBPortVIDPID(portPath)
+		if isKnownNRFSerialDFUPort(vid, pid) {
+			alreadyDFU = true
+		}
 	}
 	if portPath == "" {
 		return errors.New("no nRF52 USB CDC serial port found for nrfdfu; double-tap Reset or pass --probe /dev/ttyACMx")
@@ -245,7 +248,7 @@ func executeNRFSerialDFU(ctx context.Context, req *Request) error {
 				return ctx.Err()
 			case <-time.After(200 * time.Millisecond):
 			}
-			if dfuPort := findNRFSerialDFUPort(); dfuPort != "" {
+			if dfuPort := findNRFSerialDFUPortForTarget(req.Target); dfuPort != "" {
 				portPath = dfuPort
 				alreadyDFU = true
 				break

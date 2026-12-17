@@ -27,6 +27,7 @@ type gdbFlagValues struct {
 	imagePath      string
 	programmerName string
 	probe          string
+	deviceID       string
 	device         string
 	iface          string
 	speed          int
@@ -62,6 +63,7 @@ func init() {
 	bindBuildFlags(gdbCmd, &gdbOpts.buildFlagValues)
 	gdbCmd.Flags().StringVar(&gdbOpts.imagePath, "image", "", "prebuilt ELF image with DWARF debug info")
 	gdbCmd.Flags().StringVarP(&gdbOpts.programmerName, "programmer", "p", "auto", "debug backend (auto, jlink, openocd, probe-rs, qemu)")
+	gdbCmd.Flags().StringVarP(&gdbOpts.deviceID, "device-id", "d", "", "target debug probe / device identifier (serial number or VID:PID)")
 	gdbCmd.Flags().StringVar(&gdbOpts.probe, "probe", "", "probe selector (serial number or VID:PID)")
 	gdbCmd.Flags().StringVar(&gdbOpts.device, "device", "", "override target device/chip name")
 	gdbCmd.Flags().StringVar(&gdbOpts.iface, "interface", "", "debug interface (swd, jtag)")
@@ -351,9 +353,16 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 		speed = 4000
 	}
 
-	probe := gdbOpts.probe
+	probe := gdbOpts.deviceID
+	if probe == "" {
+		probe = gdbOpts.probe
+	}
 	if probe == "" && cfg != nil {
-		probe = cfg.Flash.Probe
+		if cfg.Flash.DeviceID != "" {
+			probe = cfg.Flash.DeviceID
+		} else {
+			probe = cfg.Flash.Probe
+		}
 	}
 
 	var serverArgs []string

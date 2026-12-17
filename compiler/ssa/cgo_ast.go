@@ -32,6 +32,18 @@ type ASTFuncDecl struct {
 	CParams     []cParam // name + C type (goType field holds the C type here)
 }
 
+// cLineStringEscaper escapes backslashes and double quotes for C #line
+// directive filename string literals so Windows paths like
+// C:\Users\15126\...\src\fmt\format.go are not rejected by Clang as invalid C
+// escape sequences (\U, \151, \A, etc.).
+var cLineStringEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
+// FormatCLineDirective formats a C preprocessor #line directive with file
+// properly escaped as a C string literal.
+func FormatCLineDirective(line int, file string) string {
+	return fmt.Sprintf("#line %d \"%s\"\n", line, cLineStringEscaper.Replace(file))
+}
+
 // clangJSONAST writes preamble to a temp file and runs
 //
 //	clang -Xclang -ast-dump=json -fsyntax-only -target <triple> -I<paths>...

@@ -340,6 +340,9 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		fpuEnabled = platform.FPUEnabled
 		targetMeta = extractTargetMetadata(series, matchedVariant, arch, options.Cpu, platform.Float)
 		targetMeta.Optimization = normalizeOptimizationLevel(options.Optimization)
+		if targetMeta.Flash.USBVidPid == "" {
+			targetMeta.Flash.USBVidPid = extractBoardUSBVidPid(allPkgs)
+		}
 
 		archType = arch.GetValueAsString("arch")
 		cpuType = arch.GetValueAsString("name")
@@ -597,7 +600,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 
 	for _, p := range program.CGoPreambles {
 		if p.GoFile != "" {
-			fmt.Fprintf(&preambleBuf, "#line %d \"%s\"\n", p.GoLine, p.GoFile)
+			preambleBuf.WriteString(ssa.FormatCLineDirective(p.GoLine, p.GoFile))
 		}
 		preambleBuf.WriteString(p.Text)
 		preambleBuf.WriteByte('\n')
@@ -1020,6 +1023,10 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 			buildOptions.Float,
 			options.cflags,
 		)
+
+		if strings.HasSuffix(filepath.Base(asm), ".S") || strings.HasSuffix(filepath.Base(fname), ".S") {
+			assemblerArgs = append(assemblerArgs, "-x", "assembler-with-cpp")
+		}
 
 		assemblerArgs = append(
 			assemblerArgs,

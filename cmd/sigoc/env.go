@@ -32,15 +32,9 @@ var (
 				os.Exit(1)
 			}
 			if tc, tcErr := builder.FindToolchain(env); tcErr == nil {
-				if env["CC"] == "" {
-					env["CC"] = tc.CC
-				}
-				if env["LD"] == "" {
-					env["LD"] = tc.LD
-				}
-				if env["OBJCOPY"] == "" {
-					env["OBJCOPY"] = tc.ObjCopy
-				}
+				env["CC"] = tc.CC
+				env["LD"] = tc.LD
+				env["OBJCOPY"] = tc.ObjCopy
 			}
 			env["SIGO_VERSION"] = version.Short()
 
@@ -228,8 +222,11 @@ func runDoctorChecks() ([]doctorCheck, bool) {
 		{"STM32CubeProg", "cubeprog", []string{"STM32_Programmer_CLI"}},
 		{"OpenOCD", "openocd", []string{"openocd"}},
 		{"stlink", "stlink", []string{"st-flash"}},
-		{"dfu-util", "dfu", []string{"dfu-util"}},
+		{"USB DFU", "dfu", []string{"dfu-util"}},
 		{"bossac", "bossac", []string{"bossac"}},
+		{"ESP ROM Serial", "espserial", nil},
+		{"Teensy HalfKay", "teensy", nil},
+		{"UF2 Bootloader", "uf2", nil},
 		{"QEMU (ARM)", "qemu", []string{"qemu-system-arm"}},
 		{"GDB", "", []string{"gdb-multiarch", "arm-none-eabi-gdb", "gdb"}},
 	}
@@ -238,7 +235,11 @@ func runDoctorChecks() ([]doctorCheck, bool) {
 		if tool.driver != "" {
 			if drv, ok := programmer.LookupDriver(tool.driver); ok {
 				if p, avail := drv.Available(env); avail {
-					foundTools = append(foundTools, fmt.Sprintf("%s (%s)", tool.label, filepath.Base(p)))
+					if strings.Contains(p, "(built-in)") {
+						foundTools = append(foundTools, fmt.Sprintf("%s (built-in)", tool.label))
+					} else {
+						foundTools = append(foundTools, fmt.Sprintf("%s (%s)", tool.label, filepath.Base(p)))
+					}
 					continue
 				}
 			}

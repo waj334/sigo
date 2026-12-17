@@ -305,3 +305,89 @@ func TestESPROMLoaderUSBProducts(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// usbJTAGStateSim models the ESP32-S3/C3/C6 USB_SERIAL_JTAG silicon reset &
+// download-mode latch when driven even via sequential DTR/RTS packets:
+//   - (DTR=1, RTS=0) latches downloadOverride = true
+//   - (DTR=0, RTS=0) clears downloadOverride = false
+//   - (DTR=1, RTS=1) holds downloadOverride unchanged
+//   - rising edge of RTS into (DTR=0, RTS=1) triggers chip reset into ROM
+//     download mode iff downloadOverride is true (else normal flash boot).
+type usbJTAGStateSim struct {
+	*mockESPRomPort
+	curDTR           bool
+	curRTS           bool
+	downloadOverride bool
+	inROMLoader      bool
+	appResets        int
+	romResets        int
+}
+
+func (u *usbJTAGStateSim) applyLines(dtr, rts bool) {
+	prevWasReset := !u.curDTR && u.curRTS
+	u.curDTR = dtr
+	u.curRTS = rts
+
+	switch {
+	case dtr && !rts:
+		u.downloadOverride = true
+	case !dtr && !rts:
+		u.downloadOverride = false
+	case !dtr && rts && !prevWasReset:
+		if u.downloadOverride {
+			u.inROMLoader = true
+			u.romResets++
+		} else {
+			u.inROMLoader = false
+			u.appResets++
+		}
+	}
+}
+
+func (u *usbJTAGStateSim) SetDTRRTS(dtr, rts bool) error {
+	// Simulate Windows/generic sequential updates: RTS first for (0,1)/(0,0)/(1,1),
+	// DTR first for (1,0), proving no intermediate (0,0) clears downloadOverride.
+	if dtr && !rts {
+		u.applyLines(true, u.curRTS)
+		u.applyLines(true, false)
+	} else {
+		u.applyLines(u.curDTR, rts)
+		u.applyLines(dtr, rts)
+	}
+	return u.mockESPRomPort.SetDTRRTS(dtr, rts)
+}
+
+func (u *usbJTAGStateSim) Write(p []byte) (int, error) {
+	if !u.inROMLoader {
+		// Simulate running app firmware that never drains USB-Serial/JTAG RX.
+		return 0, context.DeadlineExceeded
+	}
+	return u.mockESPRomPort.Write(p)
+}
+
+func TestUSBSerialJTAGResetStateMachine(t *testing.T) {
+	// Start with DTR=1, RTS=1 as Linux cdc_acm and Windows CreateFile often open.
+	sim := &usbJTAGStateSim{
+		mockESPRomPort: newMockESPRomPort(4<<20, true),
+		curDTR:         true,
+		curRTS:         true,
+	}
+	s := &espROMSession{port: sim, spec: espTargetSpecs["esp32c3"]}
+	if err := s.connect(context.Background()); err != nil {
+		t.Fatalf("connect failed: %v (romResets=%d appResets=%d)", err, sim.romResets, sim.appResets)
+	}
+	if !sim.inROMLoader || sim.romResets != 1 || sim.appResets != 0 {
+		t.Fatalf("after connect: inROM=%v romResets=%d appResets=%d", sim.inROMLoader, sim.romResets, sim.appResets)
+	}
+
+	// Simulate RTS accidentally high before hardReset to ensure hardReset creates
+	// a clean (0,0)->(0,1) rising edge and boots back into the application.
+	sim.curDTR = false
+	sim.curRTS = true
+	if err := s.hardReset(); err != nil {
+		t.Fatalf("hardReset failed: %v", err)
+	}
+	if sim.inROMLoader || sim.appResets != 1 {
+		t.Fatalf("after hardReset: inROM=%v appResets=%d, want app boot", sim.inROMLoader, sim.appResets)
+	}
+}

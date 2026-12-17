@@ -1592,7 +1592,7 @@ func (p *Program) scanCGoFiles() (map[string][]byte, error) {
 	}
 	for _, pre := range p.CGoPreambles {
 		if pre.GoFile != "" {
-			fmt.Fprintf(&combinedPreamble, "#line %d \"%s\"\n", pre.GoLine, pre.GoFile)
+			combinedPreamble.WriteString(FormatCLineDirective(pre.GoLine, pre.GoFile))
 		}
 		combinedPreamble.WriteString(pre.Text)
 		combinedPreamble.WriteByte('\n')

@@ -2,6 +2,7 @@ package programmer
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -21,24 +22,38 @@ func init() {
 	registerDriver(&uf2Driver{})
 }
 
-// --- USB DFU (dfu-util) ---
+// --- USB DFU (built-in native USB DFU 1.1 / ST DfuSe 1.1a, optional DFU_UTIL override) ---
 
 type dfuDriver struct{}
 
 func (d *dfuDriver) Name() string { return "dfu" }
 
-func (d *dfuDriver) Available(env map[string]string) (string, bool) {
-	bin := "dfu-util"
-	if v := env["DFU_UTIL"]; v != "" {
-		bin = v
+func (d *dfuDriver) useExternalTool(env map[string]string) (string, bool) {
+	if explicit := envLookupCI(env, "DFU_UTIL"); explicit != "" {
+		p, err := lookPathWithEnv(explicit, env)
+		return p, err == nil
 	}
-	if p, err := lookPathWithEnv(bin, env); err == nil {
+	if nativeDFUSupported() {
+		return "", false
+	}
+	if p, err := lookPathWithEnv("dfu-util", env); err == nil {
 		return p, true
 	}
-	if env["DFU_UTIL"] == "" {
-		return findArduinoTool("dfu-util", "dfu-util", env)
+	return findArduinoTool("dfu-util", "dfu-util", env)
+}
+
+func (d *dfuDriver) Available(env map[string]string) (string, bool) {
+	if explicit := envLookupCI(env, "DFU_UTIL"); explicit != "" {
+		p, err := lookPathWithEnv(explicit, env)
+		return p, err == nil
 	}
-	return "", false
+	if nativeDFUSupported() {
+		return "dfu (built-in)", true
+	}
+	if p, err := lookPathWithEnv("dfu-util", env); err == nil {
+		return p, true
+	}
+	return findArduinoTool("dfu-util", "dfu-util", env)
 }
 
 func (d *dfuDriver) Plan(req *Request) (*Plan, error) {
@@ -46,9 +61,11 @@ func (d *dfuDriver) Plan(req *Request) (*Plan, error) {
 		return nil, errors.New("dfu programmer requires an ELF or .bin image with at least one loadable segment")
 	}
 
-	bin := "dfu-util"
-	if resolved, ok := d.Available(req.Env); ok {
-		bin = resolved
+	bin := "dfu"
+	if extBin, useExt := d.useExternalTool(req.Env); useExt {
+		bin = extBin
+	} else if envLookupCI(req.Env, "DFU_UTIL") != "" {
+		bin = envLookupCI(req.Env, "DFU_UTIL")
 	}
 
 	vidPid := req.DFUConfig.VidPid
@@ -70,7 +87,7 @@ func (d *dfuDriver) Plan(req *Request) (*Plan, error) {
 		if req.Probe != "" {
 			if strings.Contains(req.Probe, ":") && vidPid == "" {
 				args = append(args, "-d", req.Probe)
-			} else {
+			} else if bin == "dfu" || !strings.Contains(req.Probe, `\`) {
 				args = append(args, "-S", req.Probe)
 			}
 		}
@@ -134,12 +151,21 @@ func probeDFUDevice(ctx context.Context, dfuBin, vidPid string) bool {
 }
 
 func (d *dfuDriver) Execute(ctx context.Context, req *Request, plan *Plan) error {
+	if len(plan.Steps) > 0 && plan.Steps[0].Binary == "dfu" {
+		return executeNativeDFU(ctx, req, plan, d)
+	}
 	if len(plan.Steps) > 0 && !probeDFUDevice(ctx, plan.Steps[0].Binary, plan.TargetDesc) {
-		if ports := listCandidateBossacPorts(); len(ports) > 0 {
+		var touchPort string
+		if req.resolvedDevice != nil && req.resolvedDevice.Kind == "serial" {
+			touchPort = req.resolvedDevice.Port
+		} else if ports := listCandidateDFUPortsForTarget(req.Target, plan.TargetDesc); len(ports) > 0 {
+			touchPort = ports[0]
+		}
+		if touchPort != "" {
 			if req.Stdout != nil {
-				fmt.Fprintf(req.Stdout, "Triggering 1200-bps DFU bootloader reset on %s...\n", ports[0])
+				fmt.Fprintf(req.Stdout, "Triggering 1200-bps DFU bootloader reset on %s...\n", touchPort)
 			}
-			_ = touchSerial1200bps(ports[0])
+			_ = touchSerial1200bps(touchPort)
 			deadline := time.Now().Add(4500 * time.Millisecond)
 			for time.Now().Before(deadline) {
 				select {
@@ -164,20 +190,25 @@ func (d *bossacDriver) Name() string { return "bossac" }
 
 func (d *bossacDriver) Available(env map[string]string) (string, bool) {
 	bin := "bossac"
-	if v := env["BOSSAC"]; v != "" {
-		bin = v
+	explicit := envLookupCI(env, "BOSSAC")
+	if explicit != "" {
+		bin = explicit
 	}
 	if p, err := lookPathWithEnv(bin, env); err == nil {
 		return p, true
 	}
-	if env["BOSSAC"] == "" {
-		return findArduinoTool("bossac", "bossac", env)
+	if explicit == "" {
+		return findBossacTool(env)
 	}
 	return "", false
 }
 
 func normalizeBossacPortArg(port string) string {
-	return strings.TrimPrefix(strings.TrimSpace(port), "/dev/")
+	p := strings.TrimSpace(port)
+	p = strings.TrimPrefix(p, "/dev/")
+	p = strings.TrimPrefix(p, `\\.\`)
+	p = strings.TrimSuffix(p, ":")
+	return p
 }
 
 func requiredBootloaderOffset(meta *elfimg.TargetMetadata) uint64 {
@@ -224,7 +255,7 @@ func (d *bossacDriver) Plan(req *Request) (*Plan, error) {
 
 	probe := req.Probe
 	if probe == "" {
-		if ports := listCandidateBossacPorts(); len(ports) > 0 {
+		if ports := listCandidateBossacPortsForTarget(req.Target); len(ports) > 0 {
 			probe = ports[0]
 		}
 	}
@@ -286,6 +317,39 @@ func replaceBossacPortArg(args []string, newPort string) []string {
 	return out
 }
 
+func waitBossacBootloaderReady(ctx context.Context, bossacBin, port string, maxWait time.Duration) {
+	if bossacBin == "" || normalizeBossacPortArg(port) == "" {
+		return
+	}
+	deadline := time.Now().Add(maxWait)
+	for {
+		if probeBossacBootloader(ctx, bossacBin, port) {
+			return
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+func findUniqueActiveSAMBAPort(ports []serialPortInfo) string {
+	var matches []string
+	for _, p := range ports {
+		if isKnownSAMBABootloaderPort(p.VID, p.PID) {
+			matches = append(matches, p.Name)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0]
+	}
+	return ""
+}
+
 func (d *bossacDriver) Execute(ctx context.Context, req *Request, plan *Plan) error {
 	if len(plan.Steps) == 0 {
 		return errors.New("empty bossac plan")
@@ -297,60 +361,92 @@ func (d *bossacDriver) Execute(ctx context.Context, req *Request, plan *Plan) er
 		port = plan.TargetDesc
 	}
 	if port == "" {
-		if ports := listCandidateBossacPorts(); len(ports) > 0 {
+		if ports := listCandidateBossacPortsForTarget(req.Target); len(ports) > 0 {
 			port = ports[0]
 		}
 	}
 
-	// If a serial port is present and not already responding to SAM-BA (`bossac -i`),
-	// perform the Arduino/Adafruit 1200-bps DTR touch to reset user firmware into
-	// the SAM-BA bootloader and wait for the bootloader port to enumerate.
-	if port != "" && !probeBossacBootloader(ctx, step.Binary, port) {
-		beforePorts := map[string]bool{}
-		for _, p := range listCandidateBossacPorts() {
-			beforePorts[p] = true
-		}
+	initialPorts := enumerateSerialPortsFn()
+	beforePorts := map[string]serialPortInfo{}
+	for _, p := range initialPorts {
+		beforePorts[normalizeSerialPortPath(p.Name)] = p
+	}
+	origKey := normalizeSerialPortPath(port)
+	origInfo, origExists := beforePorts[origKey]
 
+	// If the requested application port (e.g. COM6) is no longer present because
+	// the board already reset into its SAM-BA bootloader on another COM number
+	// (e.g. COM10), switch to the active SAM-BA bootloader port when unambiguous.
+	if port != "" && !origExists {
+		if activeBoot := findUniqueActiveSAMBAPort(initialPorts); activeBoot != "" {
+			if req.Stdout != nil && normalizeBossacPortArg(activeBoot) != normalizeBossacPortArg(port) {
+				fmt.Fprintf(req.Stdout, "Detected SAM-BA bootloader on %s\n", activeBoot)
+			}
+			port = activeBoot
+			origKey = normalizeSerialPortPath(port)
+			origInfo, origExists = beforePorts[origKey]
+			step.Args = replaceBossacPortArg(step.Args, port)
+			plan.TargetDesc = port
+			plan.Steps[0] = step
+		}
+	}
+
+	// Unless the port already enumerates with a known SAM-BA bootloader USB
+	// VID:PID (e.g. after a manual double-tap reset), trigger the 1200-bps DTR
+	// touch and watch serial port enumeration for the SAM-BA port (which often
+	// gets a different COM number on Windows, such as COM6 -> COM10) without
+	// probing the running port with bossac first (which can cancel Arduino's
+	// 250 ms reset timer or block on non-SAM-BA ports on Windows).
+	initVID, initPID := origInfo.VID, origInfo.PID
+	if port != "" && origExists && !isKnownSAMBABootloaderPort(initVID, initPID) {
 		if req.Stdout != nil {
 			fmt.Fprintf(req.Stdout, "Triggering 1200-bps bootloader reset on %s...\n", port)
 		}
 		_ = touchSerial1200bps(port)
 
-		// Give the running USB CDC device time to detach before polling for SAM-BA.
+		// Give the running USB CDC device a brief window to fire its reset timer
+		// (25 ms on SiGo CDC, 250 ms on Arduino cores) without opening any port.
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(350 * time.Millisecond):
 		}
 
-		deadline := time.Now().Add(4500 * time.Millisecond)
+		touchTime := time.Now()
+		deadline := touchTime.Add(10 * time.Second)
+		sawDetach := false
 		bootPort := ""
+
 		for time.Now().Before(deadline) {
-			current := listCandidateBossacPorts()
-			// Check newly appeared ports first (in case the OS assigned ttyACM1 while ttyACM0 closed).
-			var ordered []string
+			current := enumerateSerialPortsFn()
+			stillThere := false
 			for _, p := range current {
-				if !beforePorts[p] {
-					ordered = append(ordered, p)
-				}
-			}
-			for _, p := range current {
-				if beforePorts[p] {
-					ordered = append(ordered, p)
-				}
-			}
-			if len(ordered) == 0 {
-				ordered = []string{port}
-			}
-			for _, cand := range ordered {
-				if probeBossacBootloader(ctx, step.Binary, cand) {
-					bootPort = cand
+				if normalizeSerialPortPath(p.Name) == origKey {
+					stillThere = true
+					if (p.VID != "" || p.PID != "") && (p.VID != origInfo.VID || p.PID != origInfo.PID) {
+						sawDetach = true
+					}
 					break
 				}
 			}
+			if !stillThere {
+				sawDetach = true
+			}
+
+			bootPort = selectReenumeratedSAMBAPort(beforePorts, current, port, origKey, initVID, sawDetach, stillThere)
 			if bootPort != "" {
+				// Wait until the OS serial driver (e.g. Windows usbser.sys on COM10)
+				// finishes binding and responds to SAM-BA (`bossac -i`).
+				waitBossacBootloaderReady(ctx, step.Binary, bootPort, 2500*time.Millisecond)
 				break
 			}
+
+			// If the port never detached after 3 s, the board may already be
+			// sitting in SAM-BA bootloader mode under a custom VID:PID.
+			if !sawDetach && time.Since(touchTime) > 3*time.Second {
+				break
+			}
+
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -359,12 +455,93 @@ func (d *bossacDriver) Execute(ctx context.Context, req *Request, plan *Plan) er
 		}
 
 		if bootPort != "" {
+			if req.Stdout != nil && normalizeBossacPortArg(bootPort) != normalizeBossacPortArg(port) {
+				fmt.Fprintf(req.Stdout, "Detected SAM-BA bootloader on %s\n", bootPort)
+			}
 			step.Args = replaceBossacPortArg(step.Args, bootPort)
+			plan.TargetDesc = bootPort
 			plan.Steps[0] = step
 		}
 	}
 
 	return runSteps(ctx, req, plan.Steps)
+}
+
+func selectReenumeratedSAMBAPort(
+	beforePorts map[string]serialPortInfo,
+	current []serialPortInfo,
+	origPort, origKey, initVID string,
+	sawDetach, stillThere bool,
+) string {
+	anyUSB := false
+	for _, p := range current {
+		if p.IsUSB || p.VID != "" {
+			anyUSB = true
+			break
+		}
+	}
+
+	best := ""
+	bestRank := 99
+	var origCurr *serialPortInfo
+
+	for i := range current {
+		p := current[i]
+		key := normalizeSerialPortPath(p.Name)
+		if key == origKey {
+			origCurr = &current[i]
+		}
+		prev, existed := beforePorts[key]
+
+		// Filter out known non-USB ports (like pre-existing Windows Bluetooth COM
+		// ports), while still accepting a brand-new port (!existed) even if the OS
+		// temporarily returned fallback enumeration without USB VID:PID metadata.
+		if !p.IsUSB && p.VID == "" && anyUSB && existed {
+			continue
+		}
+
+		fam := classifyUSBPortFamily(p.VID, p.PID)
+		if fam != portFamilySAMD && fam != portFamilyUnknown {
+			continue
+		}
+
+		changed := !existed || ((p.VID != "" || p.PID != "") && (p.VID != prev.VID || p.PID != prev.PID))
+		isSAMBA := isKnownSAMBABootloaderPort(p.VID, p.PID)
+
+		// Ignore pre-existing ports that did not change across the 1200-bps touch.
+		if !changed && !(isSAMBA && key == origKey) {
+			continue
+		}
+
+		sameVID := initVID != "" && p.VID == initVID
+		rank := 4
+		switch {
+		case isSAMBA && sameVID:
+			rank = 0
+		case isSAMBA:
+			rank = 1
+		case !existed && sameVID:
+			rank = 2
+		case !existed:
+			rank = 3
+		}
+		if rank < bestRank {
+			bestRank = rank
+			best = p.Name
+		}
+	}
+
+	if best != "" {
+		return best
+	}
+	// Only fall back to origPort re-appearing under the same name when USB
+	// VID:PID metadata is unavailable (e.g. POSIX fallback without udev/IOKit).
+	// If origPort still advertises its original non-SAM-BA application VID:PID,
+	// it bounced back into user firmware rather than entering SAM-BA mode.
+	if sawDetach && stillThere && origCurr != nil && origCurr.VID == "" && origCurr.PID == "" {
+		return origPort
+	}
+	return ""
 }
 
 // --- UF2 Mass-Storage Bootloader ---
@@ -414,9 +591,20 @@ func (d *uf2Driver) Plan(req *Request) (*Plan, error) {
 		}
 	}
 
-	mountDir := req.Probe
-	if mountDir == "" {
-		detected, _ := detectUF2Mount()
+	uf2Target := effectiveUF2Target(req)
+	mountDir := ""
+	if req.resolvedDevice != nil {
+		if req.resolvedDevice.Kind == "uf2" {
+			mountDir = req.resolvedDevice.Port
+		}
+	} else if req.Probe != "" {
+		if req.DryRun {
+			mountDir = req.Probe
+		} else if info, err := os.Stat(req.Probe); err == nil && info.IsDir() {
+			mountDir = req.Probe
+		}
+	} else {
+		detected, _ := detectUF2MountForTarget(uf2Target)
 		mountDir = detected
 	}
 	if mountDir == "" {
@@ -436,7 +624,44 @@ func (d *uf2Driver) Plan(req *Request) (*Plan, error) {
 	}, nil
 }
 
-func tryMountUF2BlockByLabel(ctx context.Context) string {
+func peekUF2FileFamilyID(path string) uint32 {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	var hdr [32]byte
+	if _, err := f.Read(hdr[:]); err != nil {
+		return 0
+	}
+	if binary.LittleEndian.Uint32(hdr[0:4]) != 0x0A324655 ||
+		binary.LittleEndian.Uint32(hdr[4:8]) != 0x9E5D5157 {
+		return 0
+	}
+	if binary.LittleEndian.Uint32(hdr[8:12])&0x00002000 == 0 {
+		return 0
+	}
+	return binary.LittleEndian.Uint32(hdr[28:32])
+}
+
+func effectiveUF2Target(req *Request) *elfimg.TargetMetadata {
+	if req == nil {
+		return nil
+	}
+	if req.Target != nil {
+		return req.Target
+	}
+	if req.Image.Format == elfimg.FormatUF2 && req.Image.Path != "" {
+		if famID := peekUF2FileFamilyID(req.Image.Path); famID != 0 {
+			return &elfimg.TargetMetadata{
+				Flash: elfimg.FlashSpec{UF2FamilyID: famID},
+			}
+		}
+	}
+	return nil
+}
+
+func tryMountUF2BlockByLabel(ctx context.Context, meta *elfimg.TargetMetadata) string {
 	if runtime.GOOS != "linux" {
 		return ""
 	}
@@ -450,33 +675,72 @@ func tryMountUF2BlockByLabel(ctx context.Context) string {
 			_ = exec.CommandContext(mCtx, udisks, "mount", "--no-user-interaction", "-b", devPath).Run()
 			cancel()
 		}
-		if mounted, mErr := detectUF2Mount(); mErr == nil && mounted != "" {
+		if mounted, mErr := detectUF2MountForTarget(meta); mErr == nil && mounted != "" {
 			return mounted
 		}
 	}
 	return ""
 }
 
+func isLikelySerialPortName(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	up := strings.ToUpper(strings.TrimPrefix(s, `\\.\`))
+	if strings.HasPrefix(up, "COM") && len(up) > 3 {
+		return true
+	}
+	return strings.HasPrefix(s, "/dev/tty") || strings.HasPrefix(s, "/dev/cu.")
+}
+
 func resolveOrResetUF2Mount(ctx context.Context, req *Request) (string, error) {
-	if req.Probe != "" {
+	uf2Target := effectiveUF2Target(req)
+	var resetPort string
+
+	if req.resolvedDevice != nil {
+		switch req.resolvedDevice.Kind {
+		case "uf2":
+			if info, err := os.Stat(req.resolvedDevice.Port); err == nil && info.IsDir() {
+				return req.resolvedDevice.Port, nil
+			}
+			return "", fmt.Errorf("UF2 mount path %q does not exist", req.resolvedDevice.Port)
+		case "serial":
+			resetPort = req.resolvedDevice.Port
+		}
+	} else if req.Probe != "" {
 		if info, err := os.Stat(req.Probe); err == nil && info.IsDir() {
 			return req.Probe, nil
 		}
-		return "", fmt.Errorf("UF2 mount path %q does not exist", req.Probe)
+		if isLikelySerialPortName(req.Probe) {
+			resetPort = req.Probe
+		} else {
+			return "", fmt.Errorf("UF2 mount path %q does not exist", req.Probe)
+		}
 	}
-	if mounted, err := detectUF2Mount(); err == nil && mounted != "" {
-		return mounted, nil
-	}
-	if mounted := tryMountUF2BlockByLabel(ctx); mounted != "" {
-		return mounted, nil
+
+	if resetPort == "" {
+		if mounted, err := detectUF2MountForTarget(uf2Target); err == nil && mounted != "" {
+			return mounted, nil
+		}
+		if mounted := tryMountUF2BlockByLabel(ctx, uf2Target); mounted != "" {
+			return mounted, nil
+		}
+		if ports := listCandidateSerialPortsForTarget(uf2Target); len(ports) > 0 {
+			resetPort = ports[0]
+		}
 	}
 
 	// Attempt 1200-bps USB CDC auto-reset into UF2 bootloader (e.g. RP2040 / Adafruit UF2).
-	if ports := listCandidateSerialPortsForTarget(req.Target); len(ports) > 0 {
-		if req.Stdout != nil {
-			fmt.Fprintf(req.Stdout, "Triggering 1200-bps UF2 bootloader reset on %s...\n", ports[0])
+	if resetPort != "" {
+		beforeMounts := map[string]bool{}
+		for _, m := range enumerateUF2MountsFn() {
+			beforeMounts[m] = true
 		}
-		_ = touchSerial1200bps(ports[0])
+		if req.Stdout != nil {
+			fmt.Fprintf(req.Stdout, "Triggering 1200-bps UF2 bootloader reset on %s...\n", resetPort)
+		}
+		_ = touchSerial1200bps(resetPort)
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {
 			select {
@@ -484,16 +748,23 @@ func resolveOrResetUF2Mount(ctx context.Context, req *Request) (string, error) {
 				return "", ctx.Err()
 			case <-time.After(250 * time.Millisecond):
 			}
-			if mounted, err := detectUF2Mount(); err == nil && mounted != "" {
-				return mounted, nil
+			for _, m := range enumerateUF2MountsFn() {
+				if !beforeMounts[m] {
+					return m, nil
+				}
 			}
-			if mounted := tryMountUF2BlockByLabel(ctx); mounted != "" {
+			if len(beforeMounts) == 0 {
+				if mounted, err := detectUF2MountForTarget(uf2Target); err == nil && mounted != "" {
+					return mounted, nil
+				}
+			}
+			if mounted := tryMountUF2BlockByLabel(ctx, uf2Target); mounted != "" && !beforeMounts[mounted] {
 				return mounted, nil
 			}
 		}
 	}
 
-	return "", errors.New("no UF2 bootloader volume (containing INFO_UF2.TXT) detected; hold BOOTSEL while plugging in USB or pass --probe <mount-dir>")
+	return "", errors.New("no UF2 bootloader volume (containing INFO_UF2.TXT) detected; hold BOOTSEL while plugging in USB or pass --device-id / --probe <mount-dir>")
 }
 
 func (d *uf2Driver) Execute(ctx context.Context, req *Request, plan *Plan) error {
@@ -507,8 +778,12 @@ func (d *uf2Driver) Execute(ctx context.Context, req *Request, plan *Plan) error
 			// Adafruit_nRF52_Bootloader enters Serial-Only DFU mode (no UF2 volume)
 			// when Arduino/mbed firmware responds to a 1200-bps touch with GPREGRET=0x4E.
 			// Transparently stream the image over Serial DFU when detected.
-			if isNRF52Target(req.Target) && len(req.Image.Segments) > 0 && findNRFSerialDFUPort() != "" {
-				return executeNRFSerialDFU(ctx, req)
+			if isNRF52Target(req.Target) && len(req.Image.Segments) > 0 {
+				if dfuPort := findNRFSerialDFUPortForTarget(req.Target); dfuPort != "" {
+					dfuReq := *req
+					dfuReq.Probe = dfuPort
+					return executeNRFSerialDFU(ctx, &dfuReq)
+				}
 			}
 			return err
 		}
@@ -528,15 +803,63 @@ func (d *uf2Driver) Execute(ctx context.Context, req *Request, plan *Plan) error
 	if err != nil {
 		return err
 	}
-	if _, wErr := f.Write(data); wErr != nil {
+	n, wErr := f.Write(data)
+	if wErr != nil {
 		_ = f.Close()
 		return wErr
 	}
-	_ = f.Sync()
-	return f.Close()
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if (syncErr != nil || closeErr != nil) && n == len(data) {
+		// UF2 bootloaders (such as RP2040/RP2350 BootROM) immediately reset off
+		// the USB bus upon receiving the final UF2 block, which can cause
+		// Windows fastfat.sys to report a disconnect error during Flush/Close.
+		time.Sleep(250 * time.Millisecond)
+		if _, statErr := os.Stat(filepath.Join(filepath.Dir(dst), "INFO_UF2.TXT")); statErr != nil {
+			return nil
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		return syncErr
+	}
+	return closeErr
 }
 
-func detectUF2Mount() (string, error) {
+func classifyUF2InfoFamily(infoText string) usbPortFamily {
+	s := strings.ToLower(infoText)
+	switch {
+	case strings.Contains(s, "rpi-rp2") || strings.Contains(s, "raspberry pi rp2") ||
+		strings.Contains(s, "rp2040") || strings.Contains(s, "rp2350"):
+		return portFamilyRP
+	case strings.Contains(s, "nrf52") || strings.Contains(s, "lib/nrfx"):
+		return portFamilyNRF52
+	case strings.Contains(s, "samd21") || strings.Contains(s, "samd51") || strings.Contains(s, "same5") ||
+		strings.Contains(s, "feather m0") || strings.Contains(s, "feather m4") ||
+		strings.Contains(s, "itsybitsy m0") || strings.Contains(s, "itsybitsy m4") ||
+		strings.Contains(s, "trinket m0") || strings.Contains(s, "qt py m0"):
+		return portFamilySAMD
+	case strings.Contains(s, "esp32"):
+		return portFamilyESP
+	case strings.Contains(s, "stm32"):
+		return portFamilySTM32
+	default:
+		return portFamilyUnknown
+	}
+}
+
+func listUF2Mounts() []string {
+	var mounts []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			mounts = append(mounts, p)
+		}
+	}
+	for _, m := range listPlatformUF2Mounts() {
+		add(m)
+	}
 	var roots []string
 	switch runtime.GOOS {
 	case "darwin":
@@ -558,9 +881,45 @@ func detectUF2Mount() (string, error) {
 			}
 			cand := filepath.Join(root, e.Name())
 			if info, statErr := os.Stat(filepath.Join(cand, "INFO_UF2.TXT")); statErr == nil && !info.IsDir() {
-				return cand, nil
+				add(cand)
 			}
 		}
 	}
-	return "", os.ErrNotExist
+	return mounts
+}
+
+func selectUF2MountForTarget(mounts []string, readInfo func(string) string, meta *elfimg.TargetMetadata) string {
+	if len(mounts) == 0 {
+		return ""
+	}
+	wantFamily := targetPortFamily(meta)
+	if wantFamily == portFamilyUnknown {
+		return mounts[0]
+	}
+	fallback := ""
+	for _, m := range mounts {
+		volFamily := classifyUF2InfoFamily(readInfo(m))
+		if volFamily == wantFamily {
+			return m
+		}
+		if volFamily == portFamilyUnknown && fallback == "" {
+			fallback = m
+		}
+	}
+	return fallback
+}
+
+func detectUF2MountForTarget(meta *elfimg.TargetMetadata) (string, error) {
+	mounts := listUF2Mounts()
+	chosen := selectUF2MountForTarget(mounts, func(dir string) string {
+		b, err := os.ReadFile(filepath.Join(dir, "INFO_UF2.TXT"))
+		if err != nil {
+			return ""
+		}
+		return string(b)
+	}, meta)
+	if chosen == "" {
+		return "", os.ErrNotExist
+	}
+	return chosen, nil
 }

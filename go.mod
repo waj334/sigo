@@ -8,6 +8,8 @@ require (
 	github.com/charmbracelet/bubbletea v1.3.11
 	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/spf13/cobra v1.10.2
+	github.com/sstallion/go-hid v0.15.0
+	go.bug.st/serial v1.8.0
 	golang.org/x/exp v0.0.0-20261201173642-769317750722
 	golang.org/x/mod v0.43.0
 	golang.org/x/sys v0.50.0

@@ -23,7 +23,7 @@ A Go compiler and language implementation for embedded systems.
 - **CMake** and **Ninja** — for building the LLVM/MLIR submodule and the GoIR dialect
 - **System libraries** — on Debian/Ubuntu:
   ```sh
-  sudo apt install clang-20 lld-20 cmake ninja-build libzstd-dev
+  sudo apt install clang-20 lld-20 cmake ninja-build libzstd-dev libudev-dev
   ```
 
 > **Heads-up on `clang-21`**: as of this writing, `clang-21` crashes when compiling parts of MLIR. Stick with `clang-20` (or GCC) as the host compiler for building LLVM. This is a clang frontend bug, not a SiGo issue.

@@ -586,6 +586,70 @@ func TestArduinoBossacDiscovery(t *testing.T) {
 			t.Fatalf("expected %q in bossac args %q", want, joinedArgs)
 		}
 	}
+
+	// Verify standalone non-PATH BOSSA discovery across Windows, macOS, and Linux.
+	t.Run("standalone_windows_program_files_x86", func(t *testing.T) {
+		pf86 := t.TempDir()
+		winBossac := filepath.Join(pf86, "BOSSA", "bossac.exe")
+		if err := os.MkdirAll(filepath.Dir(winBossac), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(winBossac, []byte("MZ"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := findStandaloneBossacForOS("windows", map[string]string{
+			"ProgramFiles(x86)": pf86,
+			"ProgramFiles":      t.TempDir(),
+			"ProgramW6432":      t.TempDir(),
+			"LOCALAPPDATA":      t.TempDir(),
+			"USERPROFILE":       t.TempDir(),
+			"HOME":              t.TempDir(),
+		})
+		if !ok || got != winBossac {
+			t.Fatalf("windows standalone bossac = (%q, %v), want %q", got, ok, winBossac)
+		}
+	})
+
+	t.Run("standalone_darwin_homebrew_and_app", func(t *testing.T) {
+		brew := t.TempDir()
+		macBossac := filepath.Join(brew, "bin", "bossac")
+		if err := os.MkdirAll(filepath.Dir(macBossac), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(macBossac, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := findStandaloneBossacForOS("darwin", map[string]string{
+			"HOMEBREW_PREFIX": brew,
+			"HOME":            t.TempDir(),
+		})
+		if !ok || got != macBossac {
+			t.Fatalf("darwin standalone bossac = (%q, %v), want %q", got, ok, macBossac)
+		}
+	})
+
+	t.Run("standalone_linux_local_bin_and_platformio", func(t *testing.T) {
+		home := t.TempDir()
+		localBossac := filepath.Join(home, ".local", "bin", "bossac")
+		if err := os.MkdirAll(filepath.Dir(localBossac), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(localBossac, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := findStandaloneBossacForOS("linux", map[string]string{
+			"HOME": home,
+		})
+		if !ok || got != localBossac {
+			t.Fatalf("linux standalone bossac = (%q, %v), want %q", got, ok, localBossac)
+		}
+	})
+	if !isKnownSAMBABootloaderPort("239a", "000b") || isKnownSAMBABootloaderPort("239a", "800b") {
+		t.Fatal("expected 239a:000b to be recognized as SAM-BA bootloader and 239a:800b as application")
+	}
+	if !isKnownSAMBABootloaderPort("2341", "004d") || isKnownSAMBABootloaderPort("2341", "804d") {
+		t.Fatal("expected 2341:004d to be recognized as SAM-BA bootloader and 2341:804d as application")
+	}
 }
 
 func TestMultiCoreTargetConfigAndQEMULoader(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
@@ -58,11 +59,32 @@ func espImageOptions(chip string) (elfimg.ESPImageOptions, error) {
 	return elfimg.ESPImageOptions{}, fmt.Errorf("esptool: unsupported chip %q", chip)
 }
 
+func resolveESPTargetChip(req *Request) string {
+	if req == nil {
+		return ""
+	}
+	chip := ""
+	if req.Target != nil {
+		chip = req.Target.Flash.ESPChip
+	}
+	if chip == "" && req.DeviceOverride != "" {
+		chip = strings.ToLower(strings.ReplaceAll(req.DeviceOverride, "-", ""))
+	}
+	if chip == "" && req.Target != nil {
+		chip = strings.ToLower(req.Target.CPU)
+	}
+	return strings.ToLower(strings.TrimSpace(chip))
+}
+
 func espSerialPort(req *Request) (string, error) {
 	if req.Probe != "" {
 		return req.Probe, nil
 	}
-	if p := discoverESPSerialPort(); p != "" {
+	var usbVidPid string
+	if req.Target != nil {
+		usbVidPid = req.Target.Flash.USBVidPid
+	}
+	if p := discoverESPSerialPortForTarget(resolveESPTargetChip(req), usbVidPid); p != "" {
 		return p, nil
 	}
 	if req.DryRun {

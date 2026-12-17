@@ -47,6 +47,7 @@ type FlashSpec struct {
 	OpenOCDInterface  string `json:"openocdInterface,omitempty" yaml:"openocdInterface,omitempty"`
 	OpenOCDTarget     string `json:"openocdTarget,omitempty" yaml:"openocdTarget,omitempty"`
 	DFUVidPid         string `json:"dfuVidPid,omitempty" yaml:"dfuVidPid,omitempty"`
+	USBVidPid         string `json:"usbVidPid,omitempty" yaml:"usbVidPid,omitempty"`
 	UF2FamilyID       uint32 `json:"uf2FamilyID,omitempty" yaml:"uf2FamilyID,omitempty"`
 	QEMUMachine       string `json:"qemuMachine,omitempty" yaml:"qemuMachine,omitempty"`
 	QEMUCPU           string `json:"qemuCPU,omitempty" yaml:"qemuCPU,omitempty"`
@@ -85,6 +86,9 @@ func (f FlashSpec) Merge(override FlashSpec) FlashSpec {
 	}
 	if override.DFUVidPid != "" {
 		out.DFUVidPid = override.DFUVidPid
+	}
+	if override.USBVidPid != "" {
+		out.USBVidPid = override.USBVidPid
 	}
 	if override.UF2FamilyID != 0 {
 		out.UF2FamilyID = override.UF2FamilyID

@@ -504,3 +504,101 @@ func TestPackageBrowsing(t *testing.T) {
 		t.Fatalf("filter %q selected %q after opening a match", m.pkgFilter, selected())
 	}
 }
+
+func TestDashboardDeviceSelectionPromptAndPicker(t *testing.T) {
+	tmp := t.TempDir()
+	_ = os.WriteFile(filepath.Join(tmp, "go.mod"), []byte("module example.com/devpick\n\ngo 1.25\n"), 0o644)
+	pkgDir := filepath.Join(tmp, "feather")
+	_ = os.MkdirAll(pkgDir, 0o755)
+	_ = os.WriteFile(filepath.Join(pkgDir, "main.go"), []byte("//go:build atsamd21g18a\npackage main\nfunc main() {}\n"), 0o644)
+
+	candidates := []programmer.CandidateDevice{
+		{ID: "COM5", Port: "COM5", VID: "2e8a", PID: "000a", Product: "RP2040 USB CDC", Kind: "serial"},
+		{ID: "COM8", Port: "COM8", VID: "239a", PID: "800b", Serial: "993A1B2C", Product: "Adafruit Feather M0", Kind: "serial", Recommended: true},
+	}
+
+	var flashedDeviceID string
+	msgCh := make(chan tea.Msg, 8)
+
+	backend := DashboardBackend{
+		StartDir: tmp,
+		DiscoverDevices: func() []programmer.CandidateDevice {
+			return candidates
+		},
+		Flash: func(ctx context.Context, params BuildRequestParams, _ PipelineSink) (*elfimg.SizeReport, string, error) {
+			if params.DeviceID != "" {
+				flashedDeviceID = params.DeviceID
+				return nil, "bossac", nil
+			}
+			chosen, err := params.SelectDevice(ctx, "bossac", candidates)
+			if err != nil {
+				return nil, "", err
+			}
+			flashedDeviceID = chosen.ID
+			return nil, "bossac", nil
+		},
+	}
+
+	m := newDashboardModel(context.Background(), backend)
+	m.send = func(msg tea.Msg) { msgCh <- msg }
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+
+	// Select the feather package row.
+	for i, row := range m.pkgRows {
+		if row.pkg != nil {
+			m.pkgCursor = i
+			m.applySelectedPackageDefaults()
+			break
+		}
+	}
+	m.cpu = "atsamd21g18a"
+
+	// 1. Start FLASH with auto device ID -> background job requests disambiguation via m.send.
+	_, flashCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	if flashCmd == nil {
+		t.Fatalf("expected non-nil flashCmd (status=%s)", m.statusLine)
+	}
+
+	doneCh := make(chan tea.Msg, 1)
+	go func() {
+		doneCh <- flashCmd()
+	}()
+
+	promptMsg := <-msgCh
+	m.Update(promptMsg)
+	if m.mode != inputSelectJobDevice {
+		t.Fatalf("expected inputSelectJobDevice, got %v", m.mode)
+	}
+	// Cursor must pre-select the Recommended candidate (index 1 = COM8).
+	if m.deviceCursor != 1 {
+		t.Fatalf("expected recommended candidate index 1 pre-selected, got %d", m.deviceCursor)
+	}
+	view := m.View()
+	if !strings.Contains(view, "Select Target Device (bossac)") || !strings.Contains(view, "COM8") {
+		t.Fatalf("expected device picker modal in View(), got:\n%s", view)
+	}
+
+	// Confirm COM8 with Enter.
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	finMsg := <-doneCh
+	m.Update(finMsg)
+	if m.lastErr != nil || flashedDeviceID != "COM8" {
+		t.Fatalf("expected FLASH to succeed on COM8, got device=%q err=%v", flashedDeviceID, m.lastErr)
+	}
+
+	// 2. Open manual device picker ('d'), select COM5 (row 1; row 0 is "(auto)"), and save target.yaml.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if m.mode != inputSelectConfigDevice {
+		t.Fatalf("expected inputSelectConfigDevice, got %v", m.mode)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown}) // move from (auto) -> COM5
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.probe != "COM5" {
+		t.Fatalf("expected m.probe = COM5, got %q", m.probe)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
+	loadedCfg, err := programmer.LoadTargetConfig(filepath.Join(pkgDir, "target.yaml"))
+	if err != nil || loadedCfg.Flash.DeviceID != "COM5" {
+		t.Fatalf("expected saved target.yaml flash.deviceId=COM5, got cfg=%+v err=%v", loadedCfg, err)
+	}
+}

@@ -6,10 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -46,6 +50,7 @@ func extractFlashSpec(rec *tablegen.Record) elfimg.FlashSpec {
 		OpenOCDInterface:  getStr("openocdInterface"),
 		OpenOCDTarget:     getStr("openocdTarget"),
 		DFUVidPid:         getStr("dfuVidPid"),
+		USBVidPid:         getStr("usbVidPid"),
 		UF2FamilyID:       uint32(getInt("uf2FamilyID")),
 		QEMUMachine:       getStr("qemuMachine"),
 		QEMUCPU:           getStr("qemuCPU"),
@@ -225,6 +230,9 @@ func ResolveTargetMetadata(ctx context.Context, moduleDir, packageDir, cpuName, 
 								}
 								inc = append(inc, filepath.Dir(fname))
 								if meta, ok := parsePlatformTDForCPU(fname, inc, cpu, floatMode); ok {
+									if meta.Flash.USBVidPid == "" {
+										meta.Flash.USBVidPid = extractBoardUSBVidPid(collectAllPackages(pkgs))
+									}
 									return meta, nil
 								}
 							}
@@ -256,4 +264,121 @@ func ResolveTargetMetadata(ctx context.Context, moduleDir, packageDir, cpuName, 
 	}
 
 	return nil, fmt.Errorf("could not find platform definition for CPU %q", cpuName)
+}
+
+// extractBoardUSBVidPid inspects imported board/application packages for
+// USBVendorID/USBProductID constants (as defined across pkg.si-go.dev/board/*)
+// or VendorID/ProductID composite literal fields (e.g. bootloader.Config /
+// cdc.Config) so programmers can disambiguate multiple attached USB boards
+// even when they share the same MCU variant.
+func extractBoardUSBVidPid(pkgs []*packages.Package) string {
+	parseUint16Lit := func(expr ast.Expr) (uint16, bool) {
+		lit, ok := expr.(*ast.BasicLit)
+		if !ok || lit.Kind != token.INT {
+			return 0, false
+		}
+		val, err := strconv.ParseUint(lit.Value, 0, 16)
+		if err != nil || val == 0 {
+			return 0, false
+		}
+		return uint16(val), true
+	}
+
+	fset := token.NewFileSet()
+	for _, pkg := range pkgs {
+		if pkg == nil || len(pkg.GoFiles) == 0 {
+			continue
+		}
+		pkgID := pkg.PkgPath
+		if pkgID == "" {
+			pkgID = pkg.ID
+		}
+		if strings.HasPrefix(pkgID, "pkg.si-go.dev/chip/") ||
+			strings.HasPrefix(pkgID, "pkg.si-go.dev/drivers/") {
+			continue
+		}
+		if pkg.Name != "main" && !strings.Contains(pkgID, ".") && !strings.HasPrefix(pkgID, "command-line-arguments") {
+			continue
+		}
+
+		var (
+			vid, pid       uint16
+			hasVID, hasPID bool
+		)
+		for _, goFile := range pkg.GoFiles {
+			f, err := parser.ParseFile(fset, goFile, nil, 0)
+			if err != nil {
+				continue
+			}
+			for _, decl := range f.Decls {
+				gd, ok := decl.(*ast.GenDecl)
+				if !ok || gd.Tok != token.CONST {
+					continue
+				}
+				for _, spec := range gd.Specs {
+					vs, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					for i, name := range vs.Names {
+						if i >= len(vs.Values) {
+							continue
+						}
+						switch name.Name {
+						case "USBVendorID":
+							if v, ok := parseUint16Lit(vs.Values[i]); ok {
+								vid, hasVID = v, true
+							}
+						case "USBProductID":
+							if v, ok := parseUint16Lit(vs.Values[i]); ok {
+								pid, hasPID = v, true
+							}
+						}
+					}
+				}
+			}
+			if hasVID && hasPID {
+				return fmt.Sprintf("%04x:%04x", vid, pid)
+			}
+
+			// Also recognize VendorID/ProductID integer literals in USB config structs
+			// (such as bootloader.Config{VendorID: 0x239A, ProductID: 0x800B}).
+			var litVID, litPID uint16
+			var hasLitVID, hasLitPID bool
+			ast.Inspect(f, func(n ast.Node) bool {
+				cl, ok := n.(*ast.CompositeLit)
+				if !ok {
+					return true
+				}
+				var cVID, cPID uint16
+				var okVID, okPID bool
+				for _, elt := range cl.Elts {
+					kv, ok := elt.(*ast.KeyValueExpr)
+					if !ok {
+						continue
+					}
+					ident, ok := kv.Key.(*ast.Ident)
+					if !ok {
+						continue
+					}
+					switch ident.Name {
+					case "VendorID":
+						cVID, okVID = parseUint16Lit(kv.Value)
+					case "ProductID":
+						cPID, okPID = parseUint16Lit(kv.Value)
+					}
+				}
+				if okVID && okPID {
+					litVID, litPID = cVID, cPID
+					hasLitVID, hasLitPID = true, true
+					return false
+				}
+				return true
+			})
+			if hasLitVID && hasLitPID {
+				return fmt.Sprintf("%04x:%04x", litVID, litPID)
+			}
+		}
+	}
+	return ""
 }

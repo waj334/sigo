@@ -25,6 +25,7 @@ func TestCollectLinkerDefinesTextOffsetPrecedence(t *testing.T) {
 		PkgPath: tp.Path(),
 		Types:   tp,
 	}
+	_ = prog
 	_ = f
 	_ = pkg
 

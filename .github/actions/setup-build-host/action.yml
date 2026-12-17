@@ -50,7 +50,7 @@ runs:
       run: |
         sudo apt-get update -q
         sudo apt-get install -y -q --no-install-recommends \
-          clang lld llvm cmake ninja-build ccache python3 xz-utils zstd zip \
+          clang lld llvm cmake ninja-build ccache python3 xz-utils zstd zip libudev-dev \
           ${{ inputs.extra-packages }}
         clang --version | head -1
         cmake --version | head -1

@@ -162,6 +162,9 @@ func mergeFlashYAML(base, over FlashYAMLConfig) FlashYAMLConfig {
 	if over.Probe != "" {
 		out.Probe = over.Probe
 	}
+	if over.DeviceID != "" {
+		out.DeviceID = over.DeviceID
+	}
 	if over.Device != "" {
 		out.Device = over.Device
 	}
@@ -342,6 +345,7 @@ type FlashYAMLConfig struct {
 	Image           string             `yaml:"image,omitempty"`
 	Programmer      string             `yaml:"programmer,omitempty"`
 	Probe           string             `yaml:"probe,omitempty"`
+	DeviceID        string             `yaml:"deviceId,omitempty"`
 	Device          string             `yaml:"device,omitempty"`
 	Interface       string             `yaml:"interface,omitempty"`
 	Speed           int                `yaml:"speed,omitempty"`

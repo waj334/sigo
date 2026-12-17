@@ -9,6 +9,8 @@
 - [How Target Metadata Is Resolved](#how-target-metadata-is-resolved)
 - [Project Configuration (`target.yaml` or Custom YAML)](#project-configuration-targetyaml-or-custom-yaml)
 - [Supported Programmer Backends](#supported-programmer-backends)
+  - [Host USB Permissions & Drivers (DFU, HalfKay, Serial)](#host-usb-permissions--drivers-dfu-halfkay-serial)
+  - [Multi-Device Disambiguation (`--device-id`)](#multi-device-disambiguation---device-id)
   - [Backend Examples](#backend-examples)
 - [External Flash, QSPI & Multi-Bank Images](#external-flash-qspi--multi-bank-images)
   - [Zero-Install CMSIS `.FLM` Loaders](#zero-install-cmsis-flm-loaders)
@@ -105,7 +107,8 @@ linkerDefines:             # Optional -DNAME=value for linker scripts and assemb
 # Device programming configuration
 flash:
   image: ""                  # Optional prebuilt image path when flashing via YAML without compiling
-  programmer: jlink          # auto | jlink | probe-rs | cubeprog | openocd | stlink | dfu | bossac | uf2 | qemu
+  programmer: jlink          # auto | jlink | probe-rs | cubeprog | openocd | stlink | dfu | bossac | espserial | esptool | nrfdfu | teensy | uf2 | qemu
+  deviceId: ""               # Optional target device selector (COMx, /dev/ttyACM*, USB serial, VID:PID, or UF2 mount)
   probe: ""                  # Optional probe serial, VID:PID, /dev/ttyACM*, or UF2 mount directory
   device: ""                 # Optional global device/chip override
   interface: swd             # swd | jtag
@@ -157,19 +160,78 @@ flash:
 
 ## Supported Programmer Backends
 
-When `--programmer=auto` (the default), SiGo uses `Target.Flash.DefaultProgrammer` if set (for example, `qemu` on `mps2an500`), or selects the first installed host tool matching the target's metadata in priority order: `jlink`, `probe-rs`, `cubeprog`, `openocd`, `stlink`, `dfu`, `bossac`, `uf2`.
+When `--programmer=auto` (the default), SiGo uses `Target.Flash.DefaultProgrammer` if set (for example, `espserial` on ESP32 targets, `teensy` on PJRC Teensy 4.x, `uf2` on RP2040/RP2350/nRF52, or `qemu` on `mps2an500`), prefers built-in `dfu` when a matching USB DFU bootloader is connected on USB with no SWD/JTAG debug probe attached, or selects the first available backend matching the target's metadata in priority order: `jlink`, `probe-rs`, `cubeprog`, `openocd`, `stlink`, `dfu`, `bossac`, `espserial`, `esptool`, `nrfdfu`, `teensy`, `uf2`.
 
-| Backend (`-p`) | Host Tool | Env Override | Supported Formats | External `.FLM` Support |
+| Backend (`-p`) | Host Tool | Env Override | Supported Formats | Notes / External Flash Support |
 | --- | --- | --- | --- | --- |
-| `jlink` | `JLinkExe` / `JLink.exe` | `$JLINK` | `.elf`, `.hex`, `.bin` | Automatic (`JLinkDevices.xml` staged) |
-| `probe-rs` | `probe-rs` | `$PROBE_RS` | `.elf`, `.hex`, `.bin`, `.uf2` | Automatic (target YAML or `.FLM` synthesis) |
-| `cubeprog` | `STM32_Programmer_CLI` | `$STM32_PROGRAMMER_CLI` | `.elf`, `.hex`, `.bin` | Automatic (stages `.stldr` via `-el`) |
-| `openocd` | `openocd` | `$OPENOCD` | `.elf`, `.hex`, `.bin` | Needs an OpenOCD build with a `cmsis_flash` driver (not in upstream OpenOCD) |
+| `jlink` | `JLinkExe` / `JLink.exe` | `$JLINK` | `.elf`, `.hex`, `.bin` | Automatic CMSIS `.FLM` (`JLinkDevices.xml` staged) |
+| `probe-rs` | `probe-rs` | `$PROBE_RS` | `.elf`, `.hex`, `.bin`, `.uf2` | Automatic CMSIS `.FLM` (target YAML or `.FLM` synthesis) |
+| `cubeprog` | `STM32_Programmer_CLI` | `$STM32_PROGRAMMER_CLI` | `.elf`, `.hex`, `.bin` | Automatic CMSIS `.FLM` (stages `.stldr` via `-el`) |
+| `openocd` | `openocd` | `$OPENOCD` | `.elf`, `.hex`, `.bin` | Needs an OpenOCD build with a `cmsis_flash` driver for `.FLM` |
 | `stlink` | `st-flash` | `$ST_FLASH` | `.elf`, `.hex`, `.bin` | Internal STM32 flash only |
-| `dfu` | `dfu-util` | `$DFU_UTIL` | `.elf`, `.bin` | Multi-bank via `dfu.altSettings` |
-| `bossac` | `bossac` | `$BOSSAC` | `.elf`, `.bin` | Internal SAMD/SAMx5x flash |
-| `uf2` | Built-in (no external tool) | — | `.elf`, `.bin`, `.uf2` | Encodes UF2 & copies to `INFO_UF2.TXT` volume |
+| `dfu` | Built-in USB DFU 1.1 & ST DfuSe 1.1a | `$DFU_UTIL` (optional external `dfu-util` override) | `.elf`, `.bin` | Auto-parses DfuSe sector maps & `dfu.altSettings`; readback verify & `:leave` |
+| `bossac` | `bossac` (PATH, BOSSA install dir, or Arduino packages) | `$BOSSAC` | `.elf`, `.bin` | Internal SAMD/SAMx5x flash via 1200-bps SAM-BA auto-reset |
+| `espserial` | Built-in Espressif ROM serial / USB-Serial-JTAG flasher | — | `.elf` | ESP32-C3, ESP32-C6, ESP32-S2, ESP32-S3 (deflated write + MD5 verify) |
+| `esptool` | `esptool` / `esptool.py` | `$ESPTOOL` | `.elf` | External Espressif serial flasher alternative |
+| `nrfdfu` | Built-in Nordic / Adafruit Serial DFU | — | `.elf`, `.bin` | nRF52840 SLIP/HCI Serial DFU over USB CDC |
+| `teensy` | Built-in PJRC HalfKay USB HID loader | — | `.elf`, `.hex` | Teensy 4.0 / 4.1 (134-bps CDC auto-reboot into HalfKay HID `16c0:0478`) |
+| `uf2` | Built-in UF2 encoder & volume writer | — | `.elf`, `.bin`, `.uf2` | 1200-bps auto-reset, encodes UF2, writes to `INFO_UF2.TXT` volume |
 | `qemu` | `qemu-system-<arch>` | `$QEMU_SYSTEM_ARM`, etc. | `.elf`, `.bin` | Emulated execution with semihosting |
+
+### Host USB Permissions & Drivers (DFU, HalfKay, Serial)
+
+SiGo's built-in `dfu`, `teensy`, `espserial`, `nrfdfu`, and `uf2` backends talk directly to OS USB/HID/CDC interfaces without requiring `libusb`, `dfu-util`, `esptool`, or `teensy_loader_cli`:
+
+#### Linux (`udev` rules)
+
+On Linux, raw USB DFU devices (`/dev/bus/usb/*`, such as STM32 mask-ROM DFU `0483:df11` or Arduino GIGA R1 / Portenta H7 DFU `2341:0366` / `2341:035b`) and USB HID bootloaders (`/dev/hidraw*`, such as Teensy HalfKay `16c0:0478`) default to `root`-only permissions unless granted user access via `udev`:
+
+```sh
+# Grant logged-in desktop/console users access to STM32 ROM DFU (0483:df11) and Arduino H7 DFU bootloaders
+cat <<'EOF' | sudo tee /etc/udev/rules.d/60-stm32-dfu.rules
+SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="df11", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="2341", ATTR{idProduct}=="0366", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="2341", ATTR{idProduct}=="035b", MODE="0660", TAG+="uaccess"
+EOF
+sudo udevadm control --reload-rules && sudo udevadm trigger --action=change --subsystem-match=usb
+```
+
+For PJRC Teensy HalfKay (`16c0:0478`), install [PJRC's `00-teensy.rules`](https://www.pjrc.com/teensy/00-teensy.rules) into `/etc/udev/rules.d/` (which also sets `ID_MM_DEVICE_IGNORE=1` so `ModemManager` does not probe Teensy CDC ports).
+
+On Linux desktop distributions running `ModemManager` (such as Ubuntu and Fedora), prevent `ModemManager` from opening and sending `AT` probe commands to microcontroller USB CDC / SAM-BA bootloaders (`/dev/ttyACM*`):
+
+```sh
+cat <<'EOF' | sudo tee /etc/udev/rules.d/60-sigo-cdc.rules
+ACTION!="add|change|move|bind", GOTO="sigo_cdc_end"
+ATTRS{idVendor}=="2341", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+ATTRS{idVendor}=="239a", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+ATTRS{idVendor}=="2886", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+ATTRS{idVendor}=="2e8a", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+ATTRS{idVendor}=="303a", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+ATTRS{idVendor}=="1915", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+LABEL="sigo_cdc_end"
+EOF
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+#### Windows (`WinUSB` driver for legacy USB DFU)
+
+- **ESP32 (`usbser.sys`), SAM-BA / nRF52 / RP2040 CDC (`usbser.sys`), UF2 drives (`USBSTOR.SYS`), and Teensy HalfKay (`HidUsb.sys`)** use built-in Windows class drivers automatically with no driver installation.
+- **STM32 mask-ROM USB DFU (`0483:df11`, "DFU in FS Mode")** does not embed a Microsoft OS `WINUSB` compatible-ID descriptor in silicon ROM, so a fresh Windows machine leaves the device without a driver (**Device Manager Error Code 28**). Perform a one-time `WinUSB` driver binding as Administrator:
+  1. Download and open **[Zadig](https://zadig.akeo.ie/)** (with the board connected in DFU mode).
+  2. Select **`DFU in FS Mode`** (`0483:df11`) from the device list (enable *Options -> List All Devices* if already bound to another driver such as `STTub30`).
+  3. Select **`WinUSB`** as the target driver and click **Install Driver** (or **Replace Driver**).
+  *(Alternatively, installing recent versions of **STM32CubeProgrammer** registers ST's signed WinUSB DFU driver automatically.)*
+
+#### macOS
+
+No driver or kernel extension installation is needed on macOS; `sigoc` accesses USB DFU, HID, and `cu.usbmodem*` / `cu.usbserial*` interfaces natively via IOKit.
+
+### Multi-Device Disambiguation (`--device-id`)
+
+When multiple compatible target devices are connected at the same time, `sigoc` refuses to guess:
+- **`sigoc tui`**: Opens an interactive **Select Target Device** modal (also accessible anytime with **`d`**) listing each attached board's port/ID, USB `VID:PID`, hardware serial number, and `[recommended]` match.
+- **`sigoc flash` / `sigoc gdb`**: Pass `-d, --device-id <id>` (or set `flash.deviceId` in `target.yaml`) using a serial port (`COM11`, `/dev/ttyACM0`), UF2 mount path (`E:\`), USB serial number (`200364500000`), or `VID:PID[:SERIAL]` (`0483:df11`).
 
 ### Backend Examples
 
@@ -304,6 +366,7 @@ Programming Flags:
   -c, --config string              path to target YAML configuration file
       --target string              path to target YAML configuration file (alias for --config)
       --device string              override target device/chip name for programmer
+  -d, --device-id string           target device selector when multiple boards are attached (port, USB serial, VID:PID, or UF2 mount)
       --dry-run                    print planned programmer config and commands without executing
       --erase string               flash erase mode (sector, chip, none) (default "sector")
       --flash-loader stringArray   CMSIS .FLM external flash loader path[@base[:size]] (repeatable)
@@ -311,7 +374,7 @@ Programming Flags:
       --interface string           debug interface (swd, jtag)
       --jlink-script string        J-Link script file (.jlinkscript)
       --probe string               probe selector (serial number, VID:PID, serial port, or UF2 mount path)
-  -p, --programmer string          programmer backend (jlink, probe-rs, cubeprog, openocd, stlink, dfu, bossac, uf2, qemu) (default "auto")
+  -p, --programmer string          programmer backend (jlink, probe-rs, cubeprog, openocd, stlink, dfu, bossac, espserial, esptool, nrfdfu, teensy, uf2, qemu) (default "auto")
       --reset                      reset and run target after programming (default true)
       --skip-region stringArray    skip ELF section, region, or base address (e.g. .qspi_flash or 0x90000000)
       --speed int                  interface clock speed in kHz

@@ -119,6 +119,7 @@ func runInteractiveTUI(startDir string) error {
 		Version:         version.Full(),
 		StartDir:        absStart,
 		ProgrammerNames: programmer.DriverNames(),
+		DiscoverDevices: programmer.DiscoverAllConnectedDevices,
 
 		DiscoverTargets: func() ([]tui.TargetItem, error) {
 			env, envErr := builder.Environment()
@@ -149,15 +150,9 @@ func runInteractiveTUI(startDir string) error {
 				return nil
 			}
 			if tc, tcErr := builder.FindToolchain(env); tcErr == nil {
-				if env["CC"] == "" {
-					env["CC"] = tc.CC
-				}
-				if env["LD"] == "" {
-					env["LD"] = tc.LD
-				}
-				if env["OBJCOPY"] == "" {
-					env["OBJCOPY"] = tc.ObjCopy
-				}
+				env["CC"] = tc.CC
+				env["LD"] = tc.LD
+				env["OBJCOPY"] = tc.ObjCopy
 			}
 			env["SIGO_VERSION"] = version.Short()
 			keys := []string{
@@ -468,21 +463,26 @@ func programDashboardImage(ctx context.Context, params tui.BuildRequestParams, s
 	lw := tui.NewLogWriter(sink)
 	defer lw.Flush()
 	req := &programmer.Request{
-		Programmer: params.Programmer,
-		Probe:      params.Probe,
-		Image:      programmer.Image{Path: imagePath, Format: imgFormat},
-		Target:     targetMeta,
-		Verify:     true,
-		Reset:      true,
-		WorkDir:    workDir,
-		Env:        env,
-		Stdout:     lw,
-		Stderr:     lw,
+		Programmer:   params.Programmer,
+		Probe:        params.Probe,
+		DeviceID:     nonEmptyStr(params.DeviceID, params.Probe),
+		SelectDevice: params.SelectDevice,
+		Image:        programmer.Image{Path: imagePath, Format: imgFormat},
+		Target:       targetMeta,
+		Verify:       true,
+		Reset:        true,
+		WorkDir:      workDir,
+		Env:          env,
+		Stdout:       lw,
+		Stderr:       lw,
 	}
 	if cfg := dashboardConfig(params); cfg != nil {
 		applyYAMLFlashConfig(cfg, req)
 		if params.Programmer != "" {
 			req.Programmer = params.Programmer
+		}
+		if params.DeviceID != "" {
+			req.DeviceID = params.DeviceID
 		}
 		if params.Probe != "" {
 			req.Probe = params.Probe
@@ -524,6 +524,26 @@ func flashAllDashboardCores(ctx context.Context, params tui.BuildRequestParams, 
 		return nil, "", err
 	}
 	defer os.RemoveAll(workDir)
+
+	// Share any interactive device selection across all cores of a multi-core flash
+	// so the user is only prompted once.
+	if params.SelectDevice != nil && params.DeviceID == "" && params.Probe == "" {
+		origSelect := params.SelectDevice
+		var cached *programmer.CandidateDevice
+		params.SelectDevice = func(selCtx context.Context, drv string, cands []programmer.CandidateDevice) (programmer.CandidateDevice, error) {
+			if cached != nil {
+				if matches := programmer.MatchCandidateDevices(cands, nonEmptyStr(cached.ID, cached.Port)); len(matches) == 1 {
+					return matches[0], nil
+				}
+			}
+			chosen, sErr := origSelect(selCtx, drv, cands)
+			if sErr == nil {
+				cp := chosen
+				cached = &cp
+			}
+			return chosen, sErr
+		}
+	}
 
 	var (
 		reports    []*elfimg.SizeReport
@@ -696,6 +716,12 @@ func applyYAMLFlashConfig(cfg *programmer.TargetConfigFile, req *programmer.Requ
 		req.NoBootloader = !*cfg.Bootloader
 	}
 	f := cfg.Flash
+	if f.Probe != "" && req.Probe == "" {
+		req.Probe = f.Probe
+	}
+	if f.DeviceID != "" && req.DeviceID == "" {
+		req.DeviceID = f.DeviceID
+	}
 	if f.Device != "" {
 		req.DeviceOverride = f.Device
 	}
@@ -749,4 +775,11 @@ func applyYAMLFlashConfig(cfg *programmer.TargetConfigFile, req *programmer.Requ
 			req.Loaders = append(req.Loaders, ldr)
 		}
 	}
+}
+
+func nonEmptyStr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }

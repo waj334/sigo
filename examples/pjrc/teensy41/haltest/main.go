@@ -320,6 +320,10 @@ func main() {
 	for {
 		teensy41.LED.Toggle()
 		if failed == 0 {
+			for range 5 {
+				teensy41.LED.Toggle()
+				time.Sleep(100 * time.Millisecond)
+			}
 			time.Sleep(500 * time.Millisecond)
 		} else {
 			time.Sleep(100 * time.Millisecond)

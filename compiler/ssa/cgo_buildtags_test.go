@@ -2,6 +2,7 @@ package ssa
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -186,5 +187,32 @@ func TestMatchBuildConstraintsLegacyPlusBuild(t *testing.T) {
 	}
 	if !matchBuildConstraints(src, map[string]bool{"enable_tls": true, "arm": true}) {
 		t.Errorf("expected true when both enable_tls and arm are present")
+	}
+}
+
+func TestFormatCLineDirectiveWindowsBackslashes(t *testing.T) {
+	winPath := `C:\Users\15126\Downloads\sigo-dev-42c5b5938a1c-windows-amd64\src\fmt\format.go`
+	got := FormatCLineDirective(4, winPath)
+	want := "#line 4 \"C:\\\\Users\\\\15126\\\\Downloads\\\\sigo-dev-42c5b5938a1c-windows-amd64\\\\src\\\\fmt\\\\format.go\"\n"
+	if got != want {
+		t.Fatalf("FormatCLineDirective = %q, want %q", got, want)
+	}
+
+	preamble := got + "int sigo_win_line_test(int x);\n"
+	clangBin := filepath.Join("..", "..", "bin", "clang")
+	if _, err := os.Stat(clangBin); err != nil {
+		var lookErr error
+		clangBin, lookErr = exec.LookPath("clang")
+		if lookErr != nil {
+			t.Skip("clang not found on PATH")
+		}
+	}
+	jsonData, err := clangJSONAST(clangBin, preamble, "thumbv7em-unknown-none-eabihf", nil, nil)
+	if err != nil {
+		t.Fatalf("clangJSONAST rejected escaped Windows #line directive: %v", err)
+	}
+	decls, err := parseClangAST(jsonData, nil)
+	if err != nil || len(decls) != 1 || decls[0].Name != "sigo_win_line_test" {
+		t.Fatalf("parseClangAST = %+v, %v; want sigo_win_line_test", decls, err)
 	}
 }

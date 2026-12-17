@@ -71,6 +71,7 @@ func Environment() (Env, error) {
 	for _, key := range []string{
 		"GOWORK", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE", "GOFLAGS",
 		"HOME", "USERPROFILE", "LOCALAPPDATA", "ARDUINO_DATA_DIR",
+		"SIGO_CC", "SIGO_LD", "SIGO_OBJCOPY",
 		"BOSSAC", "DFU_UTIL", "OPENOCD", "JLINK", "PROBE_RS", "STM32_PROGRAMMER_CLI", "QEMU_SYSTEM_ARM",
 	} {
 		if val := strings.TrimSpace(os.Getenv(key)); val != "" {

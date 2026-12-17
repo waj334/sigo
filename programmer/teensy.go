@@ -179,27 +179,55 @@ func (d *teensyDriver) Execute(ctx context.Context, req *Request, _ *Plan) error
 	}
 	out := req.Stdout
 
-	dev, err := openHalfKay()
-	if err != nil {
-		if !errors.Is(err, errNoHalfKay) {
-			return fmt.Errorf("teensy: %w", err)
+	var (
+		dev halfKayDevice
+	)
+	forceSerialPort := ""
+	preferredHKPath := ""
+	if req.resolvedDevice != nil {
+		switch req.resolvedDevice.Kind {
+		case "halfkay":
+			preferredHKPath = req.resolvedDevice.Port
+		case "serial":
+			forceSerialPort = req.resolvedDevice.Port
 		}
-		// Not in HalfKay yet: ask a running SiGo or Teensyduino program
-		// to reboot into it with a 134-baud touch.
-		port := strings.TrimSpace(req.Probe)
-		if port == "" {
-			port = findTeensySerialPort()
-		}
-		if port == "" {
-			return errors.New("teensy: no HalfKay bootloader or Teensy serial port found; press the Teensy's program button")
+	} else if p := strings.TrimSpace(req.Probe); p != "" {
+		forceSerialPort = p
+	}
+
+	if forceSerialPort != "" {
+		beforeHK := map[string]bool{}
+		for _, hk := range listHalfKayHIDCandidates() {
+			beforeHK[hk.Port] = true
 		}
 		if out != nil {
-			fmt.Fprintf(out, "Rebooting %s into HalfKay (134-baud touch on %s)...\n", model.name, port)
+			fmt.Fprintf(out, "Rebooting %s into HalfKay (134-baud touch on %s)...\n", model.name, forceSerialPort)
 		}
-		_ = touchSerialBaud(port, 134)
-		dev, err = waitHalfKay(ctx, 10*time.Second)
+		_ = touchSerialBaud(forceSerialPort, 134)
+		dev, err = waitHalfKayFiltered(ctx, 10*time.Second, beforeHK)
 		if err != nil {
 			return fmt.Errorf("teensy: HalfKay did not appear after the reboot request; press the program button: %w", err)
+		}
+	} else {
+		dev, err = openHalfKayFiltered(preferredHKPath, nil)
+		if err != nil {
+			if !errors.Is(err, errNoHalfKay) {
+				return fmt.Errorf("teensy: %w", err)
+			}
+			// Not in HalfKay yet: ask a running SiGo or Teensyduino program
+			// to reboot into it with a 134-baud touch.
+			port := findTeensySerialPort()
+			if port == "" {
+				return errors.New("teensy: no HalfKay bootloader or Teensy serial port found; press the Teensy's program button")
+			}
+			if out != nil {
+				fmt.Fprintf(out, "Rebooting %s into HalfKay (134-baud touch on %s)...\n", model.name, port)
+			}
+			_ = touchSerialBaud(port, 134)
+			dev, err = waitHalfKay(ctx, 10*time.Second)
+			if err != nil {
+				return fmt.Errorf("teensy: HalfKay did not appear after the reboot request; press the program button: %w", err)
+			}
 		}
 	}
 	defer dev.Close()
@@ -218,10 +246,19 @@ func (d *teensyDriver) Execute(ctx context.Context, req *Request, _ *Plan) error
 		if err := dev.WriteReport(halfKayReport(model, b.offset, b.data), timeout); err != nil {
 			return fmt.Errorf("teensy: writing block at offset 0x%06x: %w", b.offset, err)
 		}
+		// HalfKay ACKs each HID report once buffered in RAM and then programs
+		// QSPI flash (performing the multi-sector erase right after block 0).
+		// Pace subsequent blocks so Windows hidusb.sys does not immediately hit
+		// EP0/OUT STALLs mid-erase/commit.
+		if i == 0 {
+			time.Sleep(100 * time.Millisecond)
+		} else {
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 	// Allow HalfKay to finish committing the final flash block before
 	// sending the reboot report; WriteReport also retries on STALL.
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
 	if out != nil {
 		fmt.Fprintln(out, "Rebooting into the new program...")
 	}
@@ -230,11 +267,21 @@ func (d *teensyDriver) Execute(ctx context.Context, req *Request, _ *Plan) error
 
 // waitHalfKay polls for the HalfKay device until timeout.
 func waitHalfKay(ctx context.Context, timeout time.Duration) (halfKayDevice, error) {
+	return waitHalfKayFiltered(ctx, timeout, nil)
+}
+
+func waitHalfKayFiltered(ctx context.Context, timeout time.Duration, excludePaths map[string]bool) (halfKayDevice, error) {
 	deadline := time.Now().Add(timeout)
 	for {
-		dev, err := openHalfKay()
+		dev, err := openHalfKayFiltered("", excludePaths)
 		if err == nil {
 			return dev, nil
+		}
+		if len(excludePaths) > 0 && time.Until(deadline) < timeout/2 {
+			// If the rebooted board re-bound to the same OS HID path, allow it.
+			if dev2, err2 := openHalfKayFiltered("", nil); err2 == nil {
+				return dev2, nil
+			}
 		}
 		if time.Now().After(deadline) {
 			return nil, err
@@ -247,56 +294,20 @@ func waitHalfKay(ctx context.Context, timeout time.Duration) (halfKayDevice, err
 	}
 }
 
-// isTeensyUSBInstanceID reports whether a Windows PNP / SetupAPI device
-// instance ID (e.g. `USB\VID_16C0&PID_048B&MI_00\7&1A2B3C4D&0&0000`) belongs
-// to a PJRC Teensy USB device (vendor 0x16C0).
-func isTeensyUSBInstanceID(id string) bool {
-	upper := strings.ToUpper(id)
-	return strings.Contains(upper, fmt.Sprintf("VID_%04X", pjrcVID))
-}
-
-// parseDarwinTeensySerialPort extracts the first `/dev/cu.*` callout device
-// belonging to a PJRC Teensy USB device (`"idVendor" = 5824`) from `ioreg -r
-// -c IOUSBHostDevice -l -w0` (or `IOUSBDevice`) output.
-func parseDarwinTeensySerialPort(ioregOut string) string {
-	wantVendor := fmt.Sprintf("= %d", pjrcVID)
-	inTeensy := false
-	teensyIndent := 0
-	var ports []string
-
-	for _, line := range strings.Split(ioregOut, "\n") {
-		trimmed := strings.TrimLeft(line, " \t|")
-		indent := len(line) - len(trimmed)
-
-		if strings.HasPrefix(trimmed, "+-o ") &&
-			(strings.Contains(trimmed, "class IOUSBHostDevice,") || strings.Contains(trimmed, "class IOUSBDevice,")) {
-			if inTeensy && indent <= teensyIndent {
-				inTeensy = false
-			}
-		}
-
-		if strings.HasPrefix(trimmed, `"idVendor"`) {
-			if strings.HasSuffix(strings.TrimSpace(trimmed), wantVendor) {
-				inTeensy = true
-				teensyIndent = indent
-			} else if inTeensy && indent <= teensyIndent {
-				inTeensy = false
-			}
-			continue
-		}
-
-		if inTeensy && strings.HasPrefix(trimmed, `"IOCalloutDevice"`) {
-			if _, rhs, ok := strings.Cut(trimmed, "="); ok {
-				dev := strings.Trim(strings.TrimSpace(rhs), `"`)
-				if strings.HasPrefix(dev, "/dev/") {
-					ports = append(ports, dev)
-				}
-			}
-		}
+// isHalfKayDisconnectErr reports whether a hidapi error indicates that HalfKay
+// detached from the USB bus while rebooting into the newly programmed image
+// (excluding transient USB STALL errors such as Windows "not functioning" or
+// Linux "broken pipe").
+func isHalfKayDisconnectErr(err error) bool {
+	if err == nil {
+		return false
 	}
-	if len(ports) == 0 {
-		return ""
-	}
-	sort.Strings(ports)
-	return ports[0]
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "device is not connected") ||
+		strings.Contains(msg, "device is disconnected") ||
+		strings.Contains(msg, "not attached") ||
+		strings.Contains(msg, "0xe00002d9") ||
+		strings.Contains(msg, "offline") ||
+		strings.Contains(msg, "0xe00002e1") ||
+		strings.Contains(msg, "no such device")
 }
