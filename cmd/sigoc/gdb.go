@@ -323,6 +323,87 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[s
 	return "", "", errors.New("no compatible GDB server found on PATH (install JLinkGDBServerCLExe, probe-rs, openocd, or qemu-system-arm, or pass -p usb-stub / -p esp-usb-jtag / -p cmsis-dap / --remote)")
 }
 
+// flashSpecFromYAML returns the probe and debug settings a target.yaml flash
+// section overrides, to merge over the chip's defaults.
+func flashSpecFromYAML(f programmer.FlashYAMLConfig) elfimg.FlashSpec {
+	return elfimg.FlashSpec{
+		DefaultProgrammer: f.Programmer,
+		DebugInterface:    f.Interface,
+		DefaultSpeedKHz:   f.Speed,
+		JLinkDevice:       f.JLink.Device,
+		JLinkCore:         f.JLink.Core,
+		JLinkVendor:       f.JLink.Vendor,
+		ProbeRsChip:       f.ProbeRs.Chip,
+		OpenOCDInterface:  f.OpenOCD.Interface,
+		OpenOCDTarget:     f.OpenOCD.Target,
+		DFUVidPid:         f.DFU.VidPid,
+		UF2FamilyID:       f.UF2.FamilyID,
+		QEMUMachine:       f.QEMU.Machine,
+		QEMUCPU:           f.QEMU.CPU,
+	}
+}
+
+// gdbBackendInfo is one debug backend as 'sigoc ide info' reports it.
+type gdbBackendInfo struct {
+	Name string `json:"name"`
+	// Configured reports that the target names what the backend needs (a
+	// J-Link device, probe-rs chip, OpenOCD target or QEMU machine), or that
+	// the target supports the built-in backend at all. 'sigoc gdb' only
+	// picks configured backends on its own.
+	Configured bool `json:"configured"`
+	// Installed reports that the backend's server program is on this host.
+	// Built-in backends (usb-stub, esp-usb-jtag, cmsis-dap) are always
+	// installed.
+	Installed bool `json:"installed"`
+}
+
+// gdbBackendSupport reports, for every 'sigoc gdb' backend, whether the target
+// is set up for it and whether its server is installed, in the order 'sigoc
+// gdb -p auto' tries them. It doesn't probe for connected hardware.
+func gdbBackendSupport(meta *elfimg.TargetMetadata, env map[string]string) []gdbBackendInfo {
+	order := []string{"jlink", "probe-rs", "openocd", "cmsis-dap", "qemu", "esp-usb-jtag", "usb-stub"}
+	if isEspressifRISCVTarget(meta) {
+		order = []string{"esp-usb-jtag", "openocd", "probe-rs", "jlink", "qemu", "cmsis-dap", "usb-stub"}
+	}
+	installed := func(driver string) bool {
+		if drv, ok := programmer.LookupDriver(driver); ok {
+			_, avail := drv.Available(env)
+			return avail
+		}
+		return false
+	}
+	var out []gdbBackendInfo
+	for _, name := range order {
+		b := gdbBackendInfo{Name: name}
+		switch name {
+		case "jlink":
+			b.Configured = meta != nil && meta.Flash.JLinkDevice != ""
+			_, b.Installed = programmer.FindJLinkGDBServer(env)
+		case "probe-rs":
+			b.Configured = meta != nil && meta.Flash.ProbeRsChip != ""
+			b.Installed = installed("probe-rs")
+		case "openocd":
+			b.Configured = meta != nil && meta.Flash.OpenOCDTarget != ""
+			b.Installed = installed("openocd")
+		case "qemu":
+			b.Configured = meta != nil && meta.Flash.QEMUMachine != ""
+			_, err := exec.LookPath(qemu.BinaryNameForTarget(meta, env))
+			b.Installed = err == nil
+		case "cmsis-dap":
+			b.Configured = meta != nil && validateCMSISDAPTarget(meta) == nil
+			b.Installed = true
+		case "esp-usb-jtag":
+			b.Configured = isEspressifRISCVTarget(meta)
+			b.Installed = true
+		case "usb-stub":
+			b.Configured = meta != nil && validateUSBStubTarget(meta) == nil
+			b.Installed = true
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
 func isEspressifRISCVTarget(meta *elfimg.TargetMetadata) bool {
 	if meta == nil || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(meta.Arch)), "riscv") {
 		return false
@@ -578,22 +659,7 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 		}
 	}
 	if cfg != nil && targetMeta != nil {
-		yamlFlash := elfimg.FlashSpec{
-			DefaultProgrammer: cfg.Flash.Programmer,
-			DebugInterface:    cfg.Flash.Interface,
-			DefaultSpeedKHz:   cfg.Flash.Speed,
-			JLinkDevice:       cfg.Flash.JLink.Device,
-			JLinkCore:         cfg.Flash.JLink.Core,
-			JLinkVendor:       cfg.Flash.JLink.Vendor,
-			ProbeRsChip:       cfg.Flash.ProbeRs.Chip,
-			OpenOCDInterface:  cfg.Flash.OpenOCD.Interface,
-			OpenOCDTarget:     cfg.Flash.OpenOCD.Target,
-			DFUVidPid:         cfg.Flash.DFU.VidPid,
-			UF2FamilyID:       cfg.Flash.UF2.FamilyID,
-			QEMUMachine:       cfg.Flash.QEMU.Machine,
-			QEMUCPU:           cfg.Flash.QEMU.CPU,
-		}
-		targetMeta.Flash = targetMeta.Flash.Merge(yamlFlash)
+		targetMeta.Flash = targetMeta.Flash.Merge(flashSpecFromYAML(cfg.Flash))
 	}
 
 	requestedBackend := gdbOpts.programmerName

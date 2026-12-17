@@ -630,6 +630,35 @@ func DiscoverProbes(selector string) ([]probeCandidate, error) {
 	return cands, nil
 }
 
+// ProbeInfo describes an attached CMSIS-DAP probe for listing.
+type ProbeInfo struct {
+	// ID is the selector --probe accepts: the serial number, else the USB path.
+	ID      string
+	Serial  string
+	VID     uint16
+	PID     uint16
+	Product string
+	// Version is the CMSIS-DAP protocol version used: 2 (bulk) or 1 (HID).
+	Version int
+}
+
+// ListProbes lists the attached CMSIS-DAP probes, as DiscoverProbes finds them.
+func ListProbes() ([]ProbeInfo, error) {
+	cands, err := DiscoverProbes("")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ProbeInfo, 0, len(cands))
+	for _, c := range cands {
+		v := 1
+		if c.isV2 {
+			v = 2
+		}
+		out = append(out, ProbeInfo{ID: c.id, Serial: c.serial, VID: c.vid, PID: c.pid, Product: c.product, Version: v})
+	}
+	return out, nil
+}
+
 // HasConnectedProbe reports whether at least one CMSIS-DAP v1 or v2 probe is attached.
 func HasConnectedProbe() bool {
 	cands, err := DiscoverProbes("")

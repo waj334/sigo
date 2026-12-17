@@ -2,237 +2,127 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"os"
-
-	"io/ioutil"
-	"log"
 	"path/filepath"
-	"strings"
 
 	"github.com/spf13/cobra"
-	"pkg.si-go.dev/sigo/builder"
-)
 
-const (
-	SKIP     = 0
-	CONCRETE = 1
-	SYMLINK  = 2
+	"pkg.si-go.dev/sigo/builder"
+	"pkg.si-go.dev/sigo/internal/goroot"
+	"pkg.si-go.dev/sigo/internal/version"
 )
 
 var (
-	sigoRootInclude = map[string]bool{
-		"src": true,
-	}
-
-	goRootInclude = map[string]bool{
-		"src/internal": true,
-		"src/builtin":  true,
-		"src/unicode":  true,
-		"pkg":          true,
-	}
-
-	inclusionFileList = []string{
-		"bin/go",
-		"bin/gofmt",
-
-		"bin/go.exe",
-		"bin/gofmt.exe",
-	}
-
-	sigoRoot string
-	goRoot   string
-	rootDir  string
+	sigoRoot    string
+	goRoot      string
+	rootDir     string
+	rootIfStale bool
+	rootJSON    bool
 
 	rootCmd = &cobra.Command{
 		Use:   "root",
 		Short: "Create a root runtime directory",
-		Long:  "Create a directory containing the SiGo runtime. This is for language support in IDEs.",
+		Long: `Create a directory containing the SiGo runtime, merged over the host Go
+standard library, for language support in IDEs: point the IDE's Go SDK (GOROOT)
+at it.
+
+The directory records what it was built from in ` + goroot.StampFile + `. With --if-stale,
+an up-to-date directory is left alone.`,
 		Run: func(cmd *cobra.Command, args []string) {
+			fail := func(err error) {
+				if rootJSON {
+					writeJSONError(err)
+				} else {
+					fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				}
+				os.Exit(1)
+			}
+
 			env, err := builder.Environment()
 			if err != nil {
-				_, _ = fmt.Fprintf(os.Stderr, "Toolchain error: %v\n", err)
-				os.Exit(1)
+				fail(fmt.Errorf("toolchain error: %w", err))
 			}
-			if sigoRoot == "" {
-				sigoRoot = env.Value("SIGOROOT")
-			}
-			if goRoot == "" {
-				goRoot = env.Value("GOROOT")
-			}
-			if rootDir == "" {
-				rootDir = filepath.Join(sigoRoot, "root")
-			}
-			env["SIGOROOT"] = sigoRoot
-			env["GOROOT"] = goRoot
+			sRoot, gRoot, dir := resolveRootPaths(env)
 
-			println("SIGOROOT: ", sigoRoot)
-			println("GOROOT: ", goRoot)
-
-			// Remove the root
-			err = os.RemoveAll(filepath.ToSlash(rootDir))
-			if err != nil {
-				_, _ = fmt.Fprintf(os.Stderr, "Error removing root directory: %v", err)
-				os.Exit(1)
+			status := ""
+			if rootIfStale {
+				s, _, cErr := goroot.CheckStamp(dir, sRoot, gRoot, version.Short())
+				if cErr != nil {
+					fail(cErr)
+				}
+				status = s
 			}
-
-			// Create the root directory.
-			if err := os.MkdirAll(rootDir, os.ModePerm); err != nil {
-				_, _ = fmt.Fprintf(os.Stderr, "error: %v", err)
-				os.Exit(1)
+			result := rootResult{Root: dir, SigoRoot: sRoot, GoRoot: gRoot}
+			if status == goroot.StatusOK {
+				result.Action = "unchanged"
+				if st, rErr := goroot.ReadStamp(dir); rErr == nil {
+					result.Stamp = &st
+				}
+			} else {
+				st, sErr := goroot.StageStamped(dir, sRoot, gRoot, version.Short())
+				if sErr != nil {
+					fail(fmt.Errorf("staging %s: %w", dir, sErr))
+				}
+				result.Action = "staged"
+				result.Stamp = &st
 			}
 
-			if err := builder.StageGoRoot(rootDir, env); err != nil {
-				_, _ = fmt.Fprintf(os.Stderr, "Error while staging: %v", err)
-				os.Exit(1)
+			if rootJSON {
+				writeJSON(result)
+				return
+			}
+			fmt.Printf("SIGOROOT: %s\nGOROOT:   %s\n", sRoot, gRoot)
+			if result.Action == "unchanged" {
+				fmt.Printf("%s is up to date\n", dir)
+				return
+			}
+			fmt.Printf("Staged %s (%s)\n", dir, result.Stamp.Mode)
+			if result.Stamp.Mode != goroot.ModeSymlink {
+				fmt.Fprintf(os.Stderr, "note: symlinks are not available, so files were %s; run 'sigoc root' again after editing SIGOROOT/src\n",
+					map[string]string{goroot.ModeHardlink: "hardlinked", goroot.ModeCopy: "copied"}[result.Stamp.Mode])
 			}
 		},
 	}
 )
 
+// rootResult is what 'sigoc root --json' prints.
+type rootResult struct {
+	Root     string `json:"root"`
+	SigoRoot string `json:"sigoRoot"`
+	GoRoot   string `json:"goRoot"`
+	// Action is staged or unchanged (--if-stale, up to date).
+	Action string        `json:"action"`
+	Stamp  *goroot.Stamp `json:"stamp,omitempty"`
+}
+
 func init() {
 	rootCmd.Flags().StringVarP(&sigoRoot, "sigoRoot", "s", "", "SiGo root directory to merge (default: $SIGOROOT)")
 	rootCmd.Flags().StringVarP(&goRoot, "goRoot", "g", "", "Go root directory to merge (default: $GOROOT)")
 	rootCmd.Flags().StringVarP(&rootDir, "dir", "o", "", "Resulting directory (default: $SIGOROOT/root)")
+	rootCmd.Flags().BoolVar(&rootIfStale, "if-stale", false, "stage only when the directory is missing or out of date")
+	rootCmd.Flags().BoolVar(&rootJSON, "json", false, "print the result as JSON")
 }
 
-func createDirsForConflicts(srcDir1 string, srcDir2 string, targetDir string, inclusionDirList1 map[string]bool, inclusionDirList2 map[string]bool) {
-	filepath.Walk(srcDir1, func(path1 string, info1 os.FileInfo, err1 error) error {
-		if err1 != nil {
-			log.Fatalf("Failed to access path %s: %v", path1, err1)
-		}
-
-		if info1.IsDir() {
-			relPath, err := filepath.Rel(srcDir1, path1)
-			if err != nil {
-				log.Fatalf("Failed to get relative path: %v", err)
-			}
-
-			path2 := filepath.Join(srcDir2, relPath)
-
-			// Check if directory exists in srcDir2
-			_, err2 := os.Stat(path2)
-
-			// If the directory is in the inclusion list of both directories and exists in both, create it
-			if isInclusionList(relPath, inclusionDirList1) && isInclusionList(relPath, inclusionDirList2) && err2 == nil {
-				targetPath := filepath.Join(targetDir, relPath)
-				if err := os.MkdirAll(targetPath, os.ModePerm); err != nil {
-					log.Fatalf("Failed to create directory %s: %v", targetPath, err)
-				}
-			}
-		}
-
-		return nil
-	})
+// resolveRootPaths returns the SiGo root, host GOROOT and staged directory
+// for 'sigoc root', from its flags or the environment.
+func resolveRootPaths(env builder.Env) (sRoot, gRoot, dir string) {
+	sRoot, gRoot, dir = sigoRoot, goRoot, rootDir
+	if sRoot == "" {
+		sRoot = env.Value("SIGOROOT")
+	}
+	if gRoot == "" {
+		gRoot = env.Value("GOROOT")
+	}
+	if dir == "" {
+		dir = defaultSDKRoot(sRoot)
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	return sRoot, gRoot, dir
 }
 
-func createSymlinks(srcDir1, srcDir2, targetDir string, inclusionDirList1, inclusionDirList2 map[string]bool) {
-	// First, symlink all directories from the first source directory.
-	symlinkDirs(srcDir1, targetDir, inclusionDirList1, isInclusionList)
-
-	// Then, symlink directories from the second source directory.
-	symlinkDirs(srcDir2, targetDir, inclusionDirList2, isExplicitlyIncluded)
-}
-
-func symlinkDirs(srcDir, targetDir string, inclusionDirList map[string]bool, inclusionCheck func(string, map[string]bool) bool) {
-	// Open the source directory.
-	dir, err := ioutil.ReadDir(srcDir)
-	if err != nil {
-		log.Fatalf("Failed to open directory: %v", err)
-	}
-
-	// Iterate over each item in the source directory.
-	for _, info := range dir {
-		// Get the relative path of this directory.
-		rel, err := filepath.Rel(srcDir, filepath.Join(srcDir, info.Name()))
-		if err != nil {
-			log.Fatalf("Failed to get relative path: %v", err)
-		}
-
-		// Symlink this directory if it's a directory and either no inclusion list is provided or this directory is in the inclusion list.
-		if info.IsDir() && (inclusionDirList == nil || inclusionCheck(filepath.ToSlash(rel), inclusionDirList)) {
-			err = createSymlink(filepath.Join(srcDir, info.Name()), filepath.Join(targetDir, info.Name()))
-			if err != nil {
-				log.Fatalf("Failed to create symlink: %v", err)
-			}
-		}
-	}
-}
-
-func symlinkFiles(srcDir, targetDir string, fileList []string) {
-	for _, file := range fileList {
-		os.MkdirAll(filepath.Dir(filepath.Join(targetDir, file)), os.ModePerm)
-		err := createSymlink(filepath.Join(srcDir, file), filepath.Join(targetDir, file))
-		if err != nil {
-			if os.IsNotExist(err) {
-				log.Printf("Skipping non-existent file: %s", file)
-				continue
-			}
-			log.Fatalf("Failed to create symlink for file: %v", err)
-		}
-	}
-}
-
-func createSymlink(src, target string) error {
-	// Check if the target exists
-	_, err := os.Stat(target)
-	if err == nil {
-		// Skip if the target already exists
-		return nil
-	}
-
-	// Create a new symlink.
-	return os.Symlink(src, target)
-}
-
-func isInclusionList(dirPath string, inclusionList map[string]bool) bool {
-	for includedPath := range inclusionList {
-		// Check if dirPath is exactly includedPath
-		if dirPath == includedPath {
-			return true
-		}
-		// Check if includedPath is a subdirectory of dirPath
-		if strings.HasPrefix(includedPath, dirPath+"/") {
-			return true
-		}
-		// Check if dirPath is a subdirectory of includedPath
-		if strings.HasPrefix(dirPath+"/", includedPath+"/") {
-			return true
-		}
-	}
-	return false
-}
-
-func isExplicitlyIncluded(dirPath string, inclusionList map[string]bool) bool {
-	// Check if the given directory is in the inclusion list.
-	if inclusionList[dirPath] {
-		return true
-	}
-
-	return false
-}
-
-func copyFile(src, dest string) error {
-	// Open the source file.
-	srcFile, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer srcFile.Close()
-
-	// Create the destination file.
-	destFile, err := os.Create(dest)
-	if err != nil {
-		return err
-	}
-	defer destFile.Close()
-
-	// Copy the contents of the source file to the destination file.
-	_, err = io.Copy(destFile, srcFile)
-
-	if err != nil {
-		return err
-	}
-
-	return nil
+// defaultSDKRoot is where 'sigoc root' stages the IDE's Go SDK by default.
+func defaultSDKRoot(sigoRoot string) string {
+	return filepath.Join(sigoRoot, "root")
 }

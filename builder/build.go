@@ -68,6 +68,24 @@ func BuildPackages(ctx context.Context, options BuildOptions) error {
 	return nil
 }
 
+// OutputPath returns the file BuildPackages writes for options: Output, or
+// <Output>/<package directory name>.elf when Output is a directory.
+func OutputPath(options BuildOptions) string {
+	outInfo, err := os.Stat(options.Output)
+	if err != nil || !outInfo.IsDir() {
+		return options.Output
+	}
+	for moduleRoot, pkgDir := range options.Packages {
+		if !filepath.IsAbs(pkgDir) && moduleRoot != "" {
+			pkgDir = filepath.Join(moduleRoot, pkgDir)
+		}
+		if abs, aErr := filepath.Abs(pkgDir); aErr == nil {
+			return filepath.Join(options.Output, filepath.Base(abs)+".elf")
+		}
+	}
+	return options.Output
+}
+
 func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	// Get the options from the context and clone Environment so GOROOT/GOARCH/GOOS
 	// staging mutations do not leak across sequential multi-core or multi-package builds.
@@ -355,25 +373,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		stackAlignment = arch.GetValueAsInt("stackAlignment")
 
 		features = append(features, platform.FPUFeatures...)
-		tags = append(tags, platform.Tags...)
-
-		hasTag := func(want string) bool {
-			for _, t := range tags {
-				if strings.EqualFold(t, want) {
-					return true
-				}
-			}
-			return false
-		}
-		if hasTag("nosmp") {
-			targetMeta.NumCores = 1
-		} else if targetMeta.NumCores > 1 {
-			if !hasTag("smp") {
-				tags = append(tags, "smp")
-			}
-		} else if hasTag("smp") {
-			targetMeta.NumCores = 2
-		}
+		tags, targetMeta.NumCores = targetTags(options.BuildTags, options.NoBootloader, platform.Tags, targetMeta.NumCores)
 
 		// Set GOARCH and GOOS so that go/packages.Load() correctly
 		// evaluates file-name suffixes and //go:build constraints

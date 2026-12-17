@@ -1,0 +1,329 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"pkg.si-go.dev/sigo/builder"
+	"pkg.si-go.dev/sigo/compiler/ssa"
+	"pkg.si-go.dev/sigo/internal/goroot"
+	"pkg.si-go.dev/sigo/internal/version"
+	"pkg.si-go.dev/sigo/programmer"
+)
+
+// ideInterfaceVersion is the version of the machine-readable interface IDE
+// plugins use: the 'sigoc ide' commands and the --json output of root,
+// devices, schema, build and flash. Raise it on any incompatible change to
+// that output; adding a field is compatible.
+const ideInterfaceVersion = 1
+
+// writeJSON prints v to stdout as one indented JSON document.
+func writeJSON(v any) {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+// writeJSONError prints {"error": "..."} to stdout, for --json commands to
+// report a failure before exiting non-zero.
+func writeJSONError(err error) {
+	writeJSON(struct {
+		Error string `json:"error"`
+	}{err.Error()})
+}
+
+// runJSON runs fn and prints its result as JSON, or {"error": ...} with exit
+// status 1 if it fails.
+func runJSON(fn func() (any, error)) {
+	v, err := fn()
+	if err != nil {
+		writeJSONError(err)
+		os.Exit(1)
+	}
+	writeJSON(v)
+}
+
+var ideCmd = &cobra.Command{
+	Use:   "ide",
+	Short: "Machine-readable project information for IDE plugins",
+	Long: `Commands an IDE plugin runs to configure itself. Each prints one JSON
+document to stdout; on failure it prints {"error": "..."} and exits non-zero.
+--json is accepted for uniformity with other commands' JSON output.`,
+}
+
+var ideVersionCmd = &cobra.Command{
+	Use:   "version",
+	Short: "Print the sigoc version and IDE interface version",
+	Args:  cobra.NoArgs,
+	Run: func(cmd *cobra.Command, args []string) {
+		runJSON(func() (any, error) {
+			return ideVersionResult{Sigoc: version.Short(), IDEInterface: ideInterfaceVersion, Version: version.Resolve()}, nil
+		})
+	},
+}
+
+type ideVersionResult struct {
+	Sigoc        string       `json:"sigoc"`
+	IDEInterface int          `json:"ideInterface"`
+	Version      version.Info `json:"version"`
+}
+
+var ideDirectivesCmd = &cobra.Command{
+	Use:   "directives",
+	Short: "List the //sigo: and //go: compiler directives",
+	Args:  cobra.NoArgs,
+	Run: func(cmd *cobra.Command, args []string) {
+		runJSON(func() (any, error) {
+			return struct {
+				Directives []ssa.DirectiveInfo `json:"directives"`
+			}{ssa.Directives}, nil
+		})
+	},
+}
+
+var (
+	ideInfoOpts buildFlagValues
+
+	ideInfoCmd = &cobra.Command{
+		Use:   "info [target.yaml] [package]",
+		Short: "Describe the SDK and the active target: build tags, output, programmer and debug backends",
+		Long: `Describe what an IDE needs to mirror a build: the Go SDK directory to use
+(from 'sigoc root') and whether it is up to date, and for each core of the
+target its CPU, float mode, build tags, output ELF, programmer and debug
+backends.
+
+The target comes from target.yaml (given, or found as 'sigoc build' finds it)
+or from --cpu and --float. --core selects the core whose tags are reported
+at the top level; every core is listed under "cores".`,
+		Args: cobra.MaximumNArgs(2),
+		Run: func(cmd *cobra.Command, args []string) {
+			runJSON(func() (any, error) { return resolveIDEInfo(cmd, args) })
+		},
+	}
+)
+
+// ideInfo is what 'sigoc ide info' prints.
+type ideInfo struct {
+	IDEInterface int    `json:"ideInterface"`
+	Sigoc        string `json:"sigoc"`
+	SigoRoot     string `json:"sigoRoot"`
+	// HostGoRoot is the host Go installation SiGo merges over.
+	HostGoRoot string `json:"hostGoRoot"`
+	// SDKRoot is the directory to use as the IDE's Go SDK (GOROOT), staged
+	// by 'sigoc root'. SDKStatus is ok, missing or stale; run 'sigoc root
+	// --if-stale' unless it is ok.
+	SDKRoot   string `json:"sdkRoot"`
+	SDKStatus string `json:"sdkStatus"`
+	// TargetConfig is the target.yaml in effect, if any.
+	TargetConfig string `json:"targetConfig,omitempty"`
+	// Core is the selected core's name ("" for a single-core target).
+	Core string `json:"core,omitempty"`
+	// ActiveTags are the selected core's build tags: the IDE's custom build
+	// tags.
+	ActiveTags []string      `json:"activeTags"`
+	Cores      []ideCoreInfo `json:"cores"`
+	// TargetError says why no target resolved, such as no cpu given or a
+	// broken target.yaml; the fields above it are still valid.
+	TargetError string `json:"targetError,omitempty"`
+}
+
+type ideCoreInfo struct {
+	Name string `json:"name,omitempty"`
+	// PackageDir is the directory of the package the core builds.
+	PackageDir string `json:"packageDir,omitempty"`
+	CPU        string `json:"cpu"`
+	Series     string `json:"series"`
+	Arch       string `json:"arch"`
+	// Float is the float mode in effect: softfp on a part without an FPU.
+	Float      string           `json:"float"`
+	ActiveTags []string         `json:"activeTags"`
+	OutputELF  string           `json:"outputElf,omitempty"`
+	Programmer string           `json:"programmer,omitempty"`
+	GDB        []gdbBackendInfo `json:"gdbBackends"`
+}
+
+func resolveIDEInfo(cmd *cobra.Command, args []string) (*ideInfo, error) {
+	env, err := builder.Environment()
+	if err != nil {
+		return nil, fmt.Errorf("toolchain error: %w", err)
+	}
+	info := &ideInfo{
+		IDEInterface: ideInterfaceVersion,
+		Sigoc:        version.Short(),
+		SigoRoot:     env.Value("SIGOROOT"),
+		HostGoRoot:   env.Value("GOROOT"),
+	}
+	info.SDKRoot = defaultSDKRoot(info.SigoRoot)
+	status, _, err := goroot.CheckStamp(info.SDKRoot, info.SigoRoot, info.HostGoRoot, version.Short())
+	if err != nil {
+		return nil, fmt.Errorf("checking %s: %w", info.SDKRoot, err)
+	}
+	info.SDKStatus = status
+	info.ActiveTags, info.Cores = []string{}, []ideCoreInfo{}
+	if err := resolveIDETargets(cmd, args, env, info); err != nil {
+		info.TargetError = err.Error()
+	}
+	return info, nil
+}
+
+// resolveIDETargets fills in info's target fields.
+func resolveIDETargets(cmd *cobra.Command, args []string, env builder.Env, info *ideInfo) error {
+	opts := &ideInfoOpts
+	yamlPath, pkgArgs, err := extractYAMLArg(opts, args)
+	if err != nil {
+		return err
+	}
+	cfg, err := loadOptionalTargetYAML(yamlPath, pkgArgs)
+	if err != nil {
+		return err
+	}
+	if cfg != nil {
+		info.TargetConfig = cfg.Path
+	}
+
+	cores := []*programmer.TargetConfigFile{nil}
+	if cfg != nil {
+		if cores, err = cfg.ExpandCores(""); err != nil {
+			return err
+		}
+	}
+
+	var resolved []ideCoreInfo
+	for _, coreCfg := range cores {
+		core, err := resolveIDECore(cmd, opts, env, coreCfg, pkgArgs)
+		if err != nil {
+			if coreCfg != nil && coreCfg.Name != "" && len(cores) > 1 {
+				return fmt.Errorf("core %s: %w", coreCfg.Name, err)
+			}
+			return err
+		}
+		resolved = append(resolved, core)
+	}
+	info.Cores = resolved
+
+	selected := 0
+	if opts.coreName != "" {
+		selected = -1
+		for i, c := range info.Cores {
+			if strings.EqualFold(c.Name, opts.coreName) || strings.EqualFold(c.CPU, opts.coreName) {
+				selected = i
+				break
+			}
+		}
+		if selected < 0 {
+			return fmt.Errorf("core %q not found", opts.coreName)
+		}
+	}
+	info.Core = info.Cores[selected].Name
+	info.ActiveTags = info.Cores[selected].ActiveTags
+	return nil
+}
+
+// resolveIDECore resolves one core (or the whole target, single-core) the
+// way 'sigoc build' would: flags win over target.yaml.
+func resolveIDECore(cmd *cobra.Command, opts *buildFlagValues, env builder.Env, cfg *programmer.TargetConfigFile, pkgArgs []string) (ideCoreInfo, error) {
+	changed := cmd.Flags().Changed
+	core := ideCoreInfo{}
+	if cfg != nil {
+		core.Name = cfg.Name
+	}
+
+	cpu := opts.cpu
+	if !changed("cpu") && cfg != nil && cfg.CPU != "" {
+		cpu = cfg.CPU
+	}
+	if cpu == "" {
+		return core, errors.New("no target CPU specified: pass --cpu or a target.yaml with 'cpu:'")
+	}
+	floatMode := opts.float
+	if !changed("float") && cfg != nil && cfg.Float != "" {
+		floatMode = cfg.Float
+	}
+	if floatMode != "softfp" && floatMode != "hardfp" {
+		return core, fmt.Errorf("invalid floating-point mode %q", floatMode)
+	}
+	var tags []string
+	if changed("tags") {
+		tags = strings.Split(opts.tags, ",")
+	} else if cfg != nil {
+		tags = cfg.Tags
+	}
+	noBootloader := cfg != nil && cfg.Bootloader != nil && !*cfg.Bootloader
+	if changed("no-bootloader") {
+		noBootloader = opts.noBootloader
+	}
+
+	switch {
+	case len(pkgArgs) > 0:
+		core.PackageDir = pkgArgs[0]
+	case cfg != nil && cfg.Package != "":
+		core.PackageDir = cfg.ResolvePackagePath(cfg.Package)
+	case cfg != nil && cfg.FallbackDir != "":
+		core.PackageDir = cfg.FallbackDir
+	default:
+		core.PackageDir, _ = os.Getwd()
+	}
+	if abs, err := filepath.Abs(core.PackageDir); err == nil {
+		core.PackageDir = abs
+	}
+	moduleDir, _ := findModuleRoot(core.PackageDir)
+
+	active, err := builder.ResolveActiveTarget(moduleDir, env, cpu, floatMode, tags, noBootloader)
+	if err != nil {
+		return core, err
+	}
+	core.CPU = active.CPU
+	core.Series = active.Series
+	core.Arch = active.Arch
+	core.Float = active.Float
+	core.ActiveTags = active.Tags
+
+	switch {
+	case changed("output"):
+		core.OutputELF = opts.output
+	case cfg != nil && cfg.Output != "":
+		core.OutputELF = cfg.ResolveOutputPath(cfg.Output)
+	}
+	if core.OutputELF != "" {
+		if abs, err := filepath.Abs(core.OutputELF); err == nil {
+			core.OutputELF = abs
+		}
+	}
+
+	meta := active.Metadata
+	if meta != nil && cfg != nil {
+		m := *meta
+		m.Flash = m.Flash.Merge(flashSpecFromYAML(cfg.Flash))
+		meta = &m
+	}
+	if cfg != nil && cfg.Flash.Programmer != "" {
+		core.Programmer = cfg.Flash.Programmer
+	} else if meta != nil {
+		core.Programmer = meta.Flash.DefaultProgrammer
+	}
+	core.GDB = gdbBackendSupport(meta, env)
+	return core, nil
+}
+
+func init() {
+	for _, c := range []*cobra.Command{ideVersionCmd, ideDirectivesCmd, ideInfoCmd} {
+		c.Flags().Bool("json", true, "print JSON (always on)")
+		ideCmd.AddCommand(c)
+	}
+	f := ideInfoCmd.Flags()
+	f.StringVar(&ideInfoOpts.cpu, "cpu", "", "target cpu (overrides target.yaml)")
+	f.StringVar(&ideInfoOpts.float, "float", "softfp", "floating-point mode (softfp, hardfp)")
+	f.StringVarP(&ideInfoOpts.tags, "tags", "t", "", "build tags (overrides target.yaml)")
+	f.StringVarP(&ideInfoOpts.output, "output", "o", "", "output file (overrides target.yaml)")
+	f.BoolVar(&ideInfoOpts.noBootloader, "no-bootloader", false, "build for bare flash origin (adds the no_bootloader tag)")
+	f.StringVarP(&ideInfoOpts.configPath, "config", "c", "", "path to target YAML configuration file")
+	f.StringVar(&ideInfoOpts.targetPath, "target", "", "path to target YAML configuration file (alias for --config)")
+	f.StringVar(&ideInfoOpts.coreName, "core", "", "core whose tags to report at the top level (multi-core target.yaml)")
+	sigoCmd.AddCommand(ideCmd)
+}

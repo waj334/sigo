@@ -15,66 +15,68 @@ import (
 // TargetConfigFile represents the optional project/board target.yaml file.
 // It intentionally aligns with SiGo's target.ld / target_<cpu>.ld convention.
 type TargetConfigFile struct {
-	Name          string   `yaml:"name,omitempty"`
-	Package       string   `yaml:"package,omitempty"`
-	CPU           string   `yaml:"cpu,omitempty"`
-	Float         string   `yaml:"float,omitempty"`
-	Optimization  string   `yaml:"opt,omitempty"`
-	Debug         *bool    `yaml:"debug,omitempty"`
-	StackSize     int      `yaml:"stackSize,omitempty"`
-	CoroStackSize int      `yaml:"coroStackSize,omitempty"`
-	TextOffset    *uint64  `yaml:"textOffset,omitempty"`
-	Bootloader    *bool    `yaml:"bootloader,omitempty"`
-	Tags          []string `yaml:"tags,omitempty"`
-	Output        string   `yaml:"output,omitempty"`
+	Name          string   `yaml:"name,omitempty" desc:"Name of the configuration; in cores, the core's name (selected with --core)."`
+	Package       string   `yaml:"package,omitempty" desc:"Go package to build when none is given on the command line, relative to this file (falling back to the module root)."`
+	CPU           string   `yaml:"cpu,omitempty" desc:"Target CPU variant, as 'sigoc targets' lists it, such as stm32h747xi-cm7 or rp2040."`
+	Float         string   `yaml:"float,omitempty" desc:"Floating-point mode: hardfp uses the FPU, softfp doesn't. A part without an FPU always builds softfp."`
+	Optimization  string   `yaml:"opt,omitempty" desc:"Optimization level: 0, 1, 2, 3, s or z."`
+	Debug         *bool    `yaml:"debug,omitempty" desc:"Generate DWARF debug information (-g)."`
+	StackSize     int      `yaml:"stackSize,omitempty" desc:"Default goroutine stack size in bytes."`
+	CoroStackSize int      `yaml:"coroStackSize,omitempty" desc:"Default coroutine (iter.Pull) stack size in bytes."`
+	TextOffset    *uint64  `yaml:"textOffset,omitempty" desc:"Byte offset of the image from the start of the text region, for example to leave room for a bootloader."`
+	Bootloader    *bool    `yaml:"bootloader,omitempty" desc:"false builds for the bare flash origin, ignoring a board's bootloader offset (adds the no_bootloader tag)."`
+	Tags          []string `yaml:"tags,omitempty" desc:"Extra build tags."`
+	Output        string   `yaml:"output,omitempty" desc:"Output file; its extension (.elf, .bin, .hex, .uf2, .flm) picks the format."`
 
 	// Regions picks the memory regions the linker script places code and
 	// data in, overriding the chip variant's defaults.
-	Regions RegionsYAMLConfig `yaml:"regions,omitempty"`
+	Regions RegionsYAMLConfig `yaml:"regions,omitempty" desc:"Memory regions, from the chip's memory map, for each kind of content; overrides the variant's defaults."`
 	// LinkerDefines are passed as -DNAME=value to the linker-script
 	// preprocessor and the assembler, over the variant's defaults and
 	// //sigo:define pragmas.
-	LinkerDefines map[string]string `yaml:"linkerDefines,omitempty"`
+	LinkerDefines map[string]string `yaml:"linkerDefines,omitempty" desc:"Defines passed as -DNAME=value to the linker-script preprocessor and the assembler, over the variant's defaults and //sigo:define."`
 
-	Flash FlashYAMLConfig `yaml:"flash,omitempty"`
+	Flash FlashYAMLConfig `yaml:"flash,omitempty" desc:"Device programming settings for 'sigoc flash' and 'sigoc gdb'."`
 
 	// Cores defines an AMP / multi-image target project where each entry builds
 	// and programs a distinct core firmware image (inheriting top-level defaults).
-	Cores []CoreTargetYAMLConfig `yaml:"cores,omitempty"`
+	Cores []CoreTargetYAMLConfig `yaml:"cores,omitempty" desc:"Images of a multi-core (AMP) target; each core inherits the top-level settings and builds and flashes its own image."`
 
 	// BaseDir is populated on load so relative paths inside TargetConfigFile resolve
 	// relative to the directory containing the YAML file (falling back to FallbackDir
 	// such as the Go module root when the YAML lives in a subdirectory like configs/).
 	BaseDir     string `yaml:"-"`
 	FallbackDir string `yaml:"-"`
+	// Path is the absolute path of the file LoadTargetConfig read.
+	Path string `yaml:"-"`
 }
 
 // CoreTargetYAMLConfig describes a single core image within a multi-core target.yaml.
 type CoreTargetYAMLConfig struct {
-	Name          string            `yaml:"name"`
-	Package       string            `yaml:"package,omitempty"`
-	CPU           string            `yaml:"cpu,omitempty"`
-	Float         string            `yaml:"float,omitempty"`
-	Optimization  string            `yaml:"opt,omitempty"`
-	Debug         *bool             `yaml:"debug,omitempty"`
-	StackSize     int               `yaml:"stackSize,omitempty"`
-	CoroStackSize int               `yaml:"coroStackSize,omitempty"`
-	TextOffset    *uint64           `yaml:"textOffset,omitempty"`
-	Bootloader    *bool             `yaml:"bootloader,omitempty"`
-	Tags          []string          `yaml:"tags,omitempty"`
-	Output        string            `yaml:"output,omitempty"`
-	Regions       RegionsYAMLConfig `yaml:"regions,omitempty"`
-	LinkerDefines map[string]string `yaml:"linkerDefines,omitempty"`
-	Flash         FlashYAMLConfig   `yaml:"flash,omitempty"`
+	Name          string            `yaml:"name" desc:"Name of the configuration; in cores, the core's name (selected with --core)."`
+	Package       string            `yaml:"package,omitempty" desc:"Go package to build when none is given on the command line, relative to this file (falling back to the module root)."`
+	CPU           string            `yaml:"cpu,omitempty" desc:"Target CPU variant, as 'sigoc targets' lists it, such as stm32h747xi-cm7 or rp2040."`
+	Float         string            `yaml:"float,omitempty" desc:"Floating-point mode: hardfp uses the FPU, softfp doesn't. A part without an FPU always builds softfp."`
+	Optimization  string            `yaml:"opt,omitempty" desc:"Optimization level: 0, 1, 2, 3, s or z."`
+	Debug         *bool             `yaml:"debug,omitempty" desc:"Generate DWARF debug information (-g)."`
+	StackSize     int               `yaml:"stackSize,omitempty" desc:"Default goroutine stack size in bytes."`
+	CoroStackSize int               `yaml:"coroStackSize,omitempty" desc:"Default coroutine (iter.Pull) stack size in bytes."`
+	TextOffset    *uint64           `yaml:"textOffset,omitempty" desc:"Byte offset of the image from the start of the text region, for example to leave room for a bootloader."`
+	Bootloader    *bool             `yaml:"bootloader,omitempty" desc:"false builds for the bare flash origin, ignoring a board's bootloader offset (adds the no_bootloader tag)."`
+	Tags          []string          `yaml:"tags,omitempty" desc:"Extra build tags."`
+	Output        string            `yaml:"output,omitempty" desc:"Output file; its extension (.elf, .bin, .hex, .uf2, .flm) picks the format."`
+	Regions       RegionsYAMLConfig `yaml:"regions,omitempty" desc:"Memory regions, from the chip's memory map, for each kind of content; overrides the variant's defaults."`
+	LinkerDefines map[string]string `yaml:"linkerDefines,omitempty" desc:"Defines passed as -DNAME=value to the linker-script preprocessor and the assembler, over the variant's defaults and //sigo:define."`
+	Flash         FlashYAMLConfig   `yaml:"flash,omitempty" desc:"Device programming settings for 'sigoc flash' and 'sigoc gdb'."`
 }
 
 // RegionsYAMLConfig names the memory regions, from the chip variant's memory
 // map, that the generated linker scripts use for each kind of content.
 type RegionsYAMLConfig struct {
-	Text  string `yaml:"text,omitempty"`  // TEXT_REGION: code and read-only data
-	RAM   string `yaml:"ram,omitempty"`   // RAM_REGION: data and bss
-	Heap  string `yaml:"heap,omitempty"`  // HEAP_REGION
-	Stack string `yaml:"stack,omitempty"` // STACK_REGION
+	Text  string `yaml:"text,omitempty" desc:"TEXT_REGION: code and read-only data."`
+	RAM   string `yaml:"ram,omitempty" desc:"RAM_REGION: data and bss."`
+	Heap  string `yaml:"heap,omitempty" desc:"HEAP_REGION: the heap."`
+	Stack string `yaml:"stack,omitempty" desc:"STACK_REGION: the main stack."`
 }
 
 // Defines returns the linker-script defines r sets.
@@ -342,68 +344,68 @@ func (c *TargetConfigFile) ExpandCores(coreFilter string) ([]*TargetConfigFile, 
 }
 
 type FlashYAMLConfig struct {
-	Image           string             `yaml:"image,omitempty"`
-	Programmer      string             `yaml:"programmer,omitempty"`
-	Probe           string             `yaml:"probe,omitempty"`
-	DeviceID        string             `yaml:"deviceId,omitempty"`
-	Device          string             `yaml:"device,omitempty"`
-	Interface       string             `yaml:"interface,omitempty"`
-	Speed           int                `yaml:"speed,omitempty"`
-	Address         *uint64            `yaml:"address,omitempty"`
-	Erase           string             `yaml:"erase,omitempty"`
-	Verify          *bool              `yaml:"verify,omitempty"`
-	Reset           *bool              `yaml:"reset,omitempty"`
-	WriteBootloader *bool              `yaml:"writeBootloader,omitempty"`
-	SkipRegion      []string           `yaml:"skipRegion,omitempty"`
-	Loaders         []LoaderYAMLConfig `yaml:"loaders,omitempty"`
+	Image           string             `yaml:"image,omitempty" desc:"Prebuilt image to flash instead of building."`
+	Programmer      string             `yaml:"programmer,omitempty" desc:"Flash programmer, or auto to pick one from the target and attached hardware."`
+	Probe           string             `yaml:"probe,omitempty" desc:"Probe selector: serial number, VID:PID, serial port or UF2 mount directory."`
+	DeviceID        string             `yaml:"deviceId,omitempty" desc:"Target device selector: serial port (COMx, /dev/ttyACM*), USB serial number, VID:PID[:SERIAL] or UF2 mount."`
+	Device          string             `yaml:"device,omitempty" desc:"Device or chip name override for the programmer."`
+	Interface       string             `yaml:"interface,omitempty" desc:"Debug interface: swd or jtag."`
+	Speed           int                `yaml:"speed,omitempty" desc:"Debug interface clock in kHz."`
+	Address         *uint64            `yaml:"address,omitempty" desc:"Load address for a raw .bin image."`
+	Erase           string             `yaml:"erase,omitempty" desc:"Erase mode: sector (default), chip or none."`
+	Verify          *bool              `yaml:"verify,omitempty" desc:"Verify flash after programming (default true)."`
+	Reset           *bool              `yaml:"reset,omitempty" desc:"Reset and start the target after programming (default true)."`
+	WriteBootloader *bool              `yaml:"writeBootloader,omitempty" desc:"Also write the bundled bootloader and default partition table (blank ESP chips)."`
+	SkipRegion      []string           `yaml:"skipRegion,omitempty" desc:"Sections, regions or addresses not to program, such as .qspi_flash."`
+	Loaders         []LoaderYAMLConfig `yaml:"loaders,omitempty" desc:"External CMSIS .FLM flash loaders, for example for QSPI flash."`
 
-	JLink   JLinkYAMLConfig   `yaml:"jlink,omitempty"`
-	ProbeRs ProbeRsYAMLConfig `yaml:"probeRs,omitempty"`
-	OpenOCD OpenOCDYAMLConfig `yaml:"openocd,omitempty"`
-	DFU     DFUYAMLConfig     `yaml:"dfu,omitempty"`
-	UF2     UF2YAMLConfig     `yaml:"uf2,omitempty"`
-	QEMU    QEMUYAMLConfig    `yaml:"qemu,omitempty"`
+	JLink   JLinkYAMLConfig   `yaml:"jlink,omitempty" desc:"SEGGER J-Link settings."`
+	ProbeRs ProbeRsYAMLConfig `yaml:"probeRs,omitempty" desc:"probe-rs settings."`
+	OpenOCD OpenOCDYAMLConfig `yaml:"openocd,omitempty" desc:"OpenOCD settings."`
+	DFU     DFUYAMLConfig     `yaml:"dfu,omitempty" desc:"USB DFU settings."`
+	UF2     UF2YAMLConfig     `yaml:"uf2,omitempty" desc:"UF2 settings."`
+	QEMU    QEMUYAMLConfig    `yaml:"qemu,omitempty" desc:"QEMU settings."`
 }
 
 type LoaderYAMLConfig struct {
-	Name          string  `yaml:"name,omitempty"`
-	Path          string  `yaml:"path"`
-	Base          *uint64 `yaml:"base,omitempty"`
-	Size          *uint64 `yaml:"size,omitempty"`
-	AlwaysPresent *bool   `yaml:"alwaysPresent,omitempty"`
+	Name          string  `yaml:"name,omitempty" desc:"Override of the loader's FlashDevice name."`
+	Path          string  `yaml:"path" desc:"Path of the .FLM file, relative to this file."`
+	Base          *uint64 `yaml:"base,omitempty" desc:"Override of the flash base address (FlashDevice.addr)."`
+	Size          *uint64 `yaml:"size,omitempty" desc:"Override of the flash size (FlashDevice.size)."`
+	AlwaysPresent *bool   `yaml:"alwaysPresent,omitempty" desc:"The flash is always fitted, so the loader is used without probing for it."`
 }
 
 type JLinkYAMLConfig struct {
-	Device string `yaml:"device,omitempty"`
-	Core   string `yaml:"core,omitempty"`
-	Vendor string `yaml:"vendor,omitempty"`
-	Script string `yaml:"script,omitempty"`
+	Device string `yaml:"device,omitempty" desc:"J-Link device name, such as STM32H747XI_M7."`
+	Core   string `yaml:"core,omitempty" desc:"J-Link core, overriding the one derived from the target."`
+	Vendor string `yaml:"vendor,omitempty" desc:"Vendor of the device entry staged for J-Link (JLinkDevices.xml)."`
+	Script string `yaml:"script,omitempty" desc:"J-Link script file (.jlinkscript)."`
 }
 
 type ProbeRsYAMLConfig struct {
-	Chip            string `yaml:"chip,omitempty"`
-	ChipDescription string `yaml:"chipDescription,omitempty"`
+	Chip            string `yaml:"chip,omitempty" desc:"probe-rs chip name, such as STM32H747XI."`
+	ChipDescription string `yaml:"chipDescription,omitempty" desc:"probe-rs chip description YAML (CMSIS-Pack target), relative to this file."`
 }
 
 type OpenOCDYAMLConfig struct {
-	Interface string   `yaml:"interface,omitempty"`
-	Target    string   `yaml:"target,omitempty"`
-	ExtraArgs []string `yaml:"extraArgs,omitempty"`
+	Interface string   `yaml:"interface,omitempty" desc:"OpenOCD interface configuration, such as interface/cmsis-dap.cfg."`
+	Target    string   `yaml:"target,omitempty" desc:"OpenOCD target configuration, such as target/stm32h7x_dual_bank.cfg."`
+	ExtraArgs []string `yaml:"extraArgs,omitempty" desc:"Extra OpenOCD command-line arguments."`
 }
 
 type DFUYAMLConfig struct {
-	VidPid      string         `yaml:"vidPid,omitempty"`
-	AltSettings map[uint64]int `yaml:"altSettings,omitempty"`
+	VidPid      string         `yaml:"vidPid,omitempty" desc:"USB VID:PID of the DFU bootloader."`
+	AltSettings map[uint64]int `yaml:"altSettings,omitempty" desc:"Map of flash bank base address to USB DFU alternate setting."`
 }
 
 type UF2YAMLConfig struct {
-	FamilyID uint32 `yaml:"familyID,omitempty"`
+	FamilyID uint32 `yaml:"familyID,omitempty" desc:"UF2 family ID (also used by 'sigoc build -o firmware.uf2')."`
 }
 
 type QEMUYAMLConfig struct {
-	Machine   string   `yaml:"machine,omitempty"`
-	CPU       string   `yaml:"cpu,omitempty"`
-	ExtraArgs []string `yaml:"extraArgs,omitempty"`
+	Machine   string   `yaml:"machine,omitempty" desc:"QEMU machine, such as mps2-an500."`
+	CPU       string   `yaml:"cpu,omitempty" desc:"QEMU CPU, such as cortex-m7."`
+	ExtraArgs []string `yaml:"extraArgs,omitempty" desc:"Extra QEMU command-line arguments."`
 }
 
 // ResolvePath resolves relOrAbs relative to BaseDir first; if that path does not
@@ -556,7 +558,7 @@ func LoadTargetConfig(path string) (*TargetConfigFile, error) {
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		abs, _ := filepath.Abs(path)
-		return &TargetConfigFile{BaseDir: filepath.Dir(abs)}, nil
+		return &TargetConfigFile{BaseDir: filepath.Dir(abs), Path: abs}, nil
 	}
 
 	// Detect accidental probe-rs CMSIS-Pack target YAML passed to --config / --target.
@@ -581,6 +583,7 @@ func LoadTargetConfig(path string) (*TargetConfigFile, error) {
 		abs = path
 	}
 	cfg.BaseDir = filepath.Dir(abs)
+	cfg.Path = abs
 
 	if cfg.Float != "" && cfg.Float != "softfp" && cfg.Float != "hardfp" {
 		return nil, fmt.Errorf("%s: float must be \"softfp\" or \"hardfp\"", path)

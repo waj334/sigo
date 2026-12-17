@@ -1,0 +1,108 @@
+package ssa
+
+// DirectiveInfo describes one compiler directive comment, for tools such as
+// IDE completion. The parser in Program (see pragmaRegex and the switch over
+// the directive verb) is the authority; TestDirectiveTableMatchesParser keeps
+// this table in step with it.
+type DirectiveInfo struct {
+	// Name is the verb: "interrupt" in //sigo:interrupt.
+	Name string `json:"name"`
+	// Prefixes are the accepted comment prefixes: "sigo", "go" or both.
+	Prefixes []string `json:"prefixes"`
+	// Syntax is the argument form after the verb, such as "<LinkName>".
+	// Square brackets mark an optional argument. Empty means no arguments.
+	Syntax string `json:"syntax"`
+	// MinArgs and MaxArgs bound the argument count; MaxArgs -1 means any.
+	MinArgs int `json:"minArgs"`
+	MaxArgs int `json:"maxArgs"`
+	// AppliesTo lists the declarations the directive may precede: func,
+	// bodyless-func, var, go-statement or file (anywhere in the file).
+	AppliesTo []string `json:"appliesTo"`
+	// Doc is a one-paragraph description.
+	Doc string `json:"doc"`
+}
+
+var (
+	sigoAndGo = []string{"sigo", "go"}
+	sigoOnly  = []string{"sigo"}
+	goOnly    = []string{"go"}
+)
+
+// Directives lists the directive comments the compiler acts on.
+var Directives = []DirectiveInfo{
+	{
+		Name: "interrupt", Prefixes: sigoAndGo, Syntax: "<VectorSymbol>", MinArgs: 1, MaxArgs: 1,
+		AppliesTo: []string{"func"},
+		Doc:       "Marks the function as a hardware interrupt handler, exported under <VectorSymbol> (the vector table entry), placed in .text.interrupt and compiled without write barriers.",
+	},
+	{
+		Name: "section", Prefixes: sigoAndGo, Syntax: "<SectionName>", MinArgs: 1, MaxArgs: 1,
+		AppliesTo: []string{"func", "var"},
+		Doc:       "Places the function or global variable in a custom ELF section, such as .ramfunc or .qspi_flash.",
+	},
+	{
+		Name: "export", Prefixes: sigoAndGo, Syntax: "[LinkName]", MinArgs: 0, MaxArgs: 1,
+		AppliesTo: []string{"func", "var"},
+		Doc:       "Exports the symbol with external linkage under LinkName, or under its Go name if LinkName is omitted.",
+	},
+	{
+		Name: "extern", Prefixes: sigoAndGo, Syntax: "<LinkName>", MinArgs: 1, MaxArgs: 1,
+		AppliesTo: []string{"bodyless-func", "var"},
+		Doc:       "Binds a body-less Go declaration to the external C or assembly symbol <LinkName>.",
+	},
+	{
+		Name: "linkname", Prefixes: sigoAndGo, Syntax: "<LinkName>", MinArgs: 1, MaxArgs: 1,
+		AppliesTo: []string{"func", "var"},
+		Doc:       "Emits the symbol under <LinkName> instead of its Go name.",
+	},
+	{
+		Name: "linkage", Prefixes: sigoAndGo, Syntax: "<Linkage>", MinArgs: 1, MaxArgs: 1,
+		AppliesTo: []string{"func", "var"},
+		Doc:       "Sets the symbol's linkage, such as weak, so an application or board package can override a default handler or hook.",
+	},
+	{
+		Name: "align", Prefixes: sigoAndGo, Syntax: "<Bytes>", MinArgs: 1, MaxArgs: 1,
+		AppliesTo: []string{"var"},
+		Doc:       "Sets the minimum alignment, a power of two in bytes, of a global variable, such as a DMA descriptor or vector table.",
+	},
+	{
+		Name: "required", Prefixes: sigoAndGo, Syntax: "", MinArgs: 0, MaxArgs: 0,
+		AppliesTo: []string{"func", "var"},
+		Doc:       "Keeps an unreferenced symbol from being removed by dead-code elimination or linker garbage collection.",
+	},
+	{
+		Name: "nosplit", Prefixes: sigoAndGo, Syntax: "", MinArgs: 0, MaxArgs: 0,
+		AppliesTo: []string{"func"},
+		Doc:       "Marks the function nosplit.",
+	},
+	{
+		Name: "nowritebarrier", Prefixes: sigoAndGo, Syntax: "", MinArgs: 0, MaxArgs: 0,
+		AppliesTo: []string{"func"},
+		Doc:       "Compiles the function without garbage-collector write barriers. Interrupt handlers get this automatically.",
+	},
+	{
+		Name: "stacksize", Prefixes: sigoAndGo, Syntax: "<Bytes>", MinArgs: 1, MaxArgs: 1,
+		AppliesTo: []string{"func", "go-statement"},
+		Doc:       "Overrides the goroutine or coroutine stack size, rounded up to 8 bytes, for the function or for one go statement.",
+	},
+	{
+		Name: "textoffset", Prefixes: sigoAndGo, Syntax: "<Bytes>", MinArgs: 1, MaxArgs: 1,
+		AppliesTo: []string{"file"},
+		Doc:       "Offsets the image from the start of the text region, for example to leave room for a bootloader. Ignored with --no-bootloader.",
+	},
+	{
+		Name: "define", Prefixes: sigoOnly, Syntax: "<NAME> [VALUE]", MinArgs: 1, MaxArgs: -1,
+		AppliesTo: []string{"file"},
+		Doc:       "Passes -D<NAME>[=<VALUE>] when preprocessing linker scripts and assembling .s/.S files. VALUE is the rest of the line, verbatim. target.yaml regions and linkerDefines and the -D flag override it.",
+	},
+	{
+		Name: "asset", Prefixes: sigoOnly, Syntax: "<Path> [Args...]", MinArgs: 1, MaxArgs: -1,
+		AppliesTo: []string{"var"},
+		Doc:       "Runs SiGo's asset pipeline on <Path> and embeds the result in the variable.",
+	},
+	{
+		Name: "embed", Prefixes: goOnly, Syntax: "<Patterns...>", MinArgs: 1, MaxArgs: -1,
+		AppliesTo: []string{"var"},
+		Doc:       "Embeds files matching the patterns, as in standard Go.",
+	},
+}

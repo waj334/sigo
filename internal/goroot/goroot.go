@@ -36,23 +36,33 @@ func LoadIndex(sigoRoot string) (Index, error) {
 
 // Stage populates stageDir with a merged GOROOT combining SiGo's standard
 // library (<sigoRoot>/src) with the subset of the host Go standard library
-// (<goRoot>/src) listed in <sigoRoot>/src/index.yaml.
+// (<goRoot>/src) listed in <sigoRoot>/src/index.yaml. Entries are symlinks
+// where the host allows them, else hardlinks or copies (files) and junctions
+// (directories), as on Windows without Developer Mode.
 func Stage(stageDir, sigoRoot, goRoot string) error {
+	_, err := stage(stageDir, sigoRoot, goRoot)
+	return err
+}
+
+// stage is Stage, also returning the weakest link mode it used.
+func stage(stageDir, sigoRoot, goRoot string) (string, error) {
 	if sigoRoot == "" {
-		return errors.New("goroot: empty sigoRoot")
+		return "", errors.New("goroot: empty sigoRoot")
 	}
 	if goRoot == "" {
-		return errors.New("goroot: empty goRoot")
+		return "", errors.New("goroot: empty goRoot")
 	}
+	l := &linker{}
 
 	// Symlink the "pkg" and "bin" directories plus go.env and VERSION from
 	// GOROOT into the staging directory when present.
 	for _, entry := range []struct {
 		name     string
 		required bool
+		dir      bool
 	}{
-		{name: "pkg", required: true},
-		{name: "bin", required: false},
+		{name: "pkg", required: true, dir: true},
+		{name: "bin", required: false, dir: true},
 		{name: "go.env", required: false},
 		{name: "VERSION", required: false},
 	} {
@@ -63,15 +73,19 @@ func Stage(stageDir, sigoRoot, goRoot string) error {
 			}
 		}
 		dstEntry := filepath.Join(stageDir, entry.name)
-		if err := os.Symlink(srcEntry, dstEntry); err != nil && !errors.Is(err, os.ErrExist) {
-			return err
+		link := l.file
+		if entry.dir {
+			link = l.dir
+		}
+		if err := link(srcEntry, dstEntry); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
 		}
 	}
 
 	// Ensure the SiGo stdlib directory exists.
 	sigoStlPath := filepath.Join(sigoRoot, "src")
 	if err := os.MkdirAll(sigoStlPath, os.ModePerm); err != nil {
-		return err
+		return "", err
 	}
 
 	// Symlink the SiGo standard library into the staged directory.
@@ -84,15 +98,12 @@ func Stage(stageDir, sigoRoot, goRoot string) error {
 		relPath, _ := filepath.Rel(sigoStlPath, path)
 		stagedPath := filepath.Join(stageDir, "src", relPath)
 		if d.IsDir() {
-			if relPath == "." {
-				return nil
-			}
 			if err := os.MkdirAll(stagedPath, os.ModePerm); err != nil {
 				walkErr = err
 				return err
 			}
 		} else {
-			if err := os.Symlink(path, stagedPath); err != nil {
+			if err := l.file(path, stagedPath); err != nil {
 				walkErr = err
 				return err
 			}
@@ -100,13 +111,13 @@ func Stage(stageDir, sigoRoot, goRoot string) error {
 		return nil
 	})
 	if walkErr != nil {
-		return walkErr
+		return "", walkErr
 	}
 
 	// Read the index.yaml filter from <sigoRoot>/src/index.yaml.
 	filter, err := LoadIndex(sigoRoot)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	// Symlink the included subset of the host Go standard library where SiGo
@@ -134,7 +145,7 @@ func Stage(stageDir, sigoRoot, goRoot string) error {
 		} else {
 			if slices.Contains(filter.Include, filepath.ToSlash(filepath.Dir(relPath))) {
 				if _, err := os.Stat(stagedPath); errors.Is(err, os.ErrNotExist) {
-					if err := os.Symlink(path, stagedPath); err != nil {
+					if err := l.file(path, stagedPath); err != nil {
 						walkErr = err
 						return err
 					}
@@ -143,7 +154,7 @@ func Stage(stageDir, sigoRoot, goRoot string) error {
 		}
 		return nil
 	})
-	return walkErr
+	return l.Mode(), walkErr
 }
 
 // ListStagedPackages returns the sorted import paths of all non-internal-only

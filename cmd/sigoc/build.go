@@ -43,6 +43,7 @@ type buildFlagValues struct {
 	configPath    string
 	targetPath    string
 	coreName      string
+	jsonEvents    bool
 }
 
 var (
@@ -53,133 +54,151 @@ var (
 		Short: "Build a package or .go file",
 		Long:  "Build a package or .go file and output a flashable image for a target system",
 		Run: func(cmd *cobra.Command, args []string) {
-			env, err := builder.Environment()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Toolchain error: %v\n", err)
-				os.Exit(1)
+			var ev *eventStream
+			if buildOpts.jsonEvents {
+				ev = newEventStream("build")
 			}
-
-			yamlPath, pkgArgs, err := extractYAMLArg(&buildOpts, args)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Configuration error: %v\n", err)
-				os.Exit(1)
-			}
-
-			cfg, err := loadOptionalTargetYAML(yamlPath, pkgArgs)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Configuration error: %v\n", err)
-				os.Exit(1)
-			}
-
-			// A flash loader (.flm output) is one freestanding build of the
-			// named package for --cpu, never a per-core build.
-			loader := builder.IsFlashLoaderOutput(buildOpts.output)
-			if cfg != nil && cfg.IsMultiCore() && !loader {
-				cores, cErr := cfg.ExpandCores(buildOpts.coreName)
-				if cErr != nil {
-					fmt.Fprintf(os.Stderr, "Configuration error: %v\n", cErr)
-					os.Exit(1)
-				}
-				// Building every core also writes the combined image: -o when
-				// given (each core keeps its own output), else the top-level
-				// 'output:'.
-				combinedOut := ""
-				if buildOpts.coreName == "" && len(cores) > 1 {
-					if cmd.Flags().Changed("output") {
-						combinedOut = buildOpts.output
-					} else {
-						combinedOut = cfg.CombinedOutput()
-					}
-				}
-				combineInputs := make([]elfimg.CombineInput, 0, len(cores))
-				for _, coreCfg := range cores {
-					coreBuildOpts, bErr := resolveBuildOptions(cmd, &buildOpts, pkgArgs, coreCfg, env)
-					if bErr != nil {
-						fmt.Fprintln(os.Stderr, bErr)
-						os.Exit(1)
-					}
-					if combinedOut != "" && cmd.Flags().Changed("output") {
-						coreBuildOpts.Output = coreCfg.ResolveOutputPath(coreCfg.Output)
-					}
-					combineInputs = append(combineInputs, elfimg.CombineInput{Name: coreCfg.Name, Path: coreBuildOpts.Output})
-					if tuiEnabled() && !coreBuildOpts.DebugLowering {
-						err = tui.RunPipeline(context.Background(), tui.PipelineConfig{
-							Action:   "BUILD [" + coreCfg.Name + "]",
-							Target:   packageDisplayLabel(coreBuildOpts.Packages),
-							CPU:      coreBuildOpts.Cpu,
-							Float:    coreBuildOpts.Float,
-							Opt:      coreBuildOpts.Optimization,
-							Output:   coreBuildOpts.Output,
-							ShowSize: coreBuildOpts.PrintSize,
-						}, func(ctx context.Context, sink tui.PipelineSink) error {
-							lw := attachSinkToBuildOptions(&coreBuildOpts, sink, nil)
-							defer lw.Flush()
-							return builder.BuildPackages(ctx, coreBuildOpts)
-						})
-					} else {
-						if !coreBuildOpts.Quiet {
-							fmt.Printf("=== Building core %s (%s -> %s) ===\n", coreCfg.Name, coreBuildOpts.Cpu, coreBuildOpts.Output)
-						}
-						err = builder.BuildPackages(context.Background(), coreBuildOpts)
-					}
-					if err != nil {
-						if errors.Is(err, builder.ErrParserError) {
-							fmt.Fprintf(os.Stderr, "Build error (%s): %v\n", coreCfg.Name, err)
-						} else {
-							fmt.Fprintf(os.Stderr, "Compiler error (%s): %v\n", coreCfg.Name, err)
-						}
-						os.Exit(1)
-					}
-				}
-				if combinedOut != "" {
-					if err := elfimg.CombineELF(combinedOut, combineInputs); err != nil {
-						fmt.Fprintf(os.Stderr, "Combine error: %v\n", err)
-						os.Exit(1)
-					}
-					fmt.Printf("Combined %s -> %s\n", combineInputNames(combineInputs), combinedOut)
-				}
-				return
-			}
-
-			builderOptions, err := resolveBuildOptions(cmd, &buildOpts, pkgArgs, cfg, env)
-			if err != nil {
+			err := runBuildCommand(cmd, args, ev)
+			if ev != nil {
+				ev.finish("", err)
+			} else if err != nil {
 				fmt.Fprintln(os.Stderr, err)
-				_ = cmd.Help()
-				os.Exit(1)
-			}
-
-			if tuiEnabled() && !builderOptions.DebugLowering {
-				err = tui.RunPipeline(context.Background(), tui.PipelineConfig{
-					Action:   "BUILD",
-					Target:   packageDisplayLabel(builderOptions.Packages),
-					CPU:      builderOptions.Cpu,
-					Float:    builderOptions.Float,
-					Opt:      builderOptions.Optimization,
-					Output:   builderOptions.Output,
-					ShowSize: builderOptions.PrintSize,
-				}, func(ctx context.Context, sink tui.PipelineSink) error {
-					lw := attachSinkToBuildOptions(&builderOptions, sink, nil)
-					defer lw.Flush()
-					return builder.BuildPackages(ctx, builderOptions)
-				})
-			} else {
-				err = builder.BuildPackages(context.Background(), builderOptions)
-			}
-
-			if err != nil {
-				if errors.Is(err, builder.ErrParserError) {
-					fmt.Fprintf(os.Stderr, "Build error: %v\n", err)
-				} else {
-					fmt.Fprintf(os.Stderr, "Compiler error: %v\n", err)
+				var uErr usageError
+				if errors.As(err, &uErr) {
+					_ = cmd.Help()
 				}
+			}
+			if err != nil {
 				os.Exit(1)
 			}
 		},
 	}
 )
 
+// usageError is a command-line error after which the command's help is shown.
+type usageError struct{ error }
+
+func (e usageError) Unwrap() error { return e.error }
+
+func runBuildCommand(cmd *cobra.Command, args []string, ev *eventStream) error {
+	ctx := context.Background()
+	env, err := builder.Environment()
+	if err != nil {
+		return fmt.Errorf("Toolchain error: %w", err)
+	}
+
+	yamlPath, pkgArgs, err := extractYAMLArg(&buildOpts, args)
+	if err != nil {
+		return fmt.Errorf("Configuration error: %w", err)
+	}
+
+	cfg, err := loadOptionalTargetYAML(yamlPath, pkgArgs)
+	if err != nil {
+		return fmt.Errorf("Configuration error: %w", err)
+	}
+
+	// A flash loader (.flm output) is one freestanding build of the
+	// named package for --cpu, never a per-core build.
+	loader := builder.IsFlashLoaderOutput(buildOpts.output)
+	if cfg != nil && cfg.IsMultiCore() && !loader {
+		cores, cErr := cfg.ExpandCores(buildOpts.coreName)
+		if cErr != nil {
+			return fmt.Errorf("Configuration error: %w", cErr)
+		}
+		// Building every core also writes the combined image: -o when
+		// given (each core keeps its own output), else the top-level
+		// 'output:'.
+		combinedOut := ""
+		if buildOpts.coreName == "" && len(cores) > 1 {
+			if cmd.Flags().Changed("output") {
+				combinedOut = buildOpts.output
+			} else {
+				combinedOut = cfg.CombinedOutput()
+			}
+		}
+		combineInputs := make([]elfimg.CombineInput, 0, len(cores))
+		for _, coreCfg := range cores {
+			coreBuildOpts, bErr := resolveBuildOptions(cmd, &buildOpts, pkgArgs, coreCfg, env)
+			if bErr != nil {
+				return bErr
+			}
+			if combinedOut != "" && cmd.Flags().Changed("output") {
+				coreBuildOpts.Output = coreCfg.ResolveOutputPath(coreCfg.Output)
+			}
+			combineInputs = append(combineInputs, elfimg.CombineInput{Name: coreCfg.Name, Path: coreBuildOpts.Output})
+			if ev == nil && !useBuildTUI(coreBuildOpts, true) && !coreBuildOpts.Quiet {
+				fmt.Printf("=== Building core %s (%s -> %s) ===\n", coreCfg.Name, coreBuildOpts.Cpu, coreBuildOpts.Output)
+			}
+			if err := runBuild(ctx, ev, "BUILD ["+coreCfg.Name+"]", coreCfg.Name, coreBuildOpts, true); err != nil {
+				return buildError(err, coreCfg.Name)
+			}
+		}
+		if combinedOut != "" {
+			if err := elfimg.CombineELF(combinedOut, combineInputs); err != nil {
+				return fmt.Errorf("Combine error: %w", err)
+			}
+			fmt.Printf("Combined %s -> %s\n", combineInputNames(combineInputs), combinedOut)
+			if ev != nil {
+				ev.artifact("", combinedOut, true)
+			}
+		}
+		return nil
+	}
+
+	builderOptions, err := resolveBuildOptions(cmd, &buildOpts, pkgArgs, cfg, env)
+	if err != nil {
+		return usageError{err}
+	}
+	if err := runBuild(ctx, ev, "BUILD", "", builderOptions, true); err != nil {
+		return buildError(err, "")
+	}
+	return nil
+}
+
+// buildError labels a failed build as the build command reports it.
+func buildError(err error, core string) error {
+	label := "Compiler error"
+	if errors.Is(err, builder.ErrParserError) {
+		label = "Build error"
+	}
+	if core != "" {
+		label += " (" + core + ")"
+	}
+	return fmt.Errorf("%s: %w", label, err)
+}
+
+// useBuildTUI reports whether a build shows the TUI pipeline view.
+func useBuildTUI(opts builder.BuildOptions, allowTUI bool) bool {
+	return allowTUI && tuiEnabled() && !opts.DebugLowering
+}
+
+// runBuild runs one build, reporting it as JSON events when ev is set, else
+// in the TUI pipeline view when allowed and interactive, else plainly.
+func runBuild(ctx context.Context, ev *eventStream, action, core string, opts builder.BuildOptions, allowTUI bool) error {
+	if ev != nil {
+		return ev.build(ctx, core, opts)
+	}
+	if !useBuildTUI(opts, allowTUI) {
+		return builder.BuildPackages(ctx, opts)
+	}
+	return tui.RunPipeline(ctx, tui.PipelineConfig{
+		Action:   action,
+		Target:   packageDisplayLabel(opts.Packages),
+		CPU:      opts.Cpu,
+		Float:    opts.Float,
+		Opt:      opts.Optimization,
+		Output:   opts.Output,
+		ShowSize: opts.PrintSize,
+	}, func(pCtx context.Context, sink tui.PipelineSink) error {
+		lw := attachSinkToBuildOptions(&opts, sink, nil)
+		defer lw.Flush()
+		return builder.BuildPackages(pCtx, opts)
+	})
+}
+
 func init() {
 	bindBuildFlags(buildCmd, &buildOpts)
+	buildCmd.Flags().BoolVar(&buildOpts.jsonEvents, "json", false, "report progress, diagnostics and outputs as JSON lines on stdout")
 }
 
 func bindBuildFlags(cmd *cobra.Command, opts *buildFlagValues) {

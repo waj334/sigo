@@ -62,16 +62,28 @@ Otherwise, sigoc compiles the specified Go package (defaulting to 'package' in
 the YAML file, or ".") using the same flags as 'sigoc build' and immediately
 programs the resulting image.`,
 		Run: func(cmd *cobra.Command, args []string) {
-			if err := runFlashCommand(cmd, args); err != nil {
+			if flashOpts.jsonEvents {
+				flashEvents = newEventStream("flash")
+			}
+			err := runFlashCommand(cmd, args)
+			if flashEvents != nil {
+				flashEvents.finish("", err)
+			} else if err != nil {
 				fmt.Fprintf(os.Stderr, "Flash error: %v\n", err)
+			}
+			if err != nil {
 				os.Exit(1)
 			}
 		},
 	}
 )
 
+// flashEvents reports 'sigoc flash --json' as JSON events; nil otherwise.
+var flashEvents *eventStream
+
 func init() {
 	bindBuildFlags(flashCmd, &flashOpts.buildFlagValues)
+	flashCmd.Flags().BoolVar(&flashOpts.jsonEvents, "json", false, "report progress, diagnostics and outputs as JSON lines on stdout (never prompts: an ambiguous device fails, listing the candidates)")
 
 	flashCmd.Flags().StringVar(&flashOpts.imagePath, "image", "", "prebuilt firmware image (.elf, .bin, .hex, .uf2) to flash without building")
 	flashCmd.Flags().StringVarP(&flashOpts.programmerName, "programmer", "p", "auto", "programmer backend ("+strings.Join(programmer.DriverNames(), ", ")+")")
@@ -137,6 +149,7 @@ func runFlashCommand(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Flash work directory: %s\n", workDir)
 	}
 
+	flashMultiCore = cfg != nil && cfg.IsMultiCore()
 	if cfg != nil && cfg.IsMultiCore() && flashOpts.imagePath == "" && !(len(remainingArgs) == 1 && isPrebuiltImageArg(remainingArgs[0])) {
 		return runMultiCoreFlash(ctx, cmd, cfg, remainingArgs, workDir, env)
 	}
@@ -187,23 +200,7 @@ func runMultiCoreFlash(
 		} else if cmd.Flags().Changed("output") {
 			buildOptions.Output = coreCfg.ResolveOutputPath(coreCfg.Output)
 		}
-		if tuiEnabled() && !buildOptions.DebugLowering && !flashOpts.dryRun {
-			bErr = tui.RunPipeline(ctx, tui.PipelineConfig{
-				Action:   "BUILD [" + coreCfg.Name + "]",
-				Target:   packageDisplayLabel(buildOptions.Packages),
-				CPU:      buildOptions.Cpu,
-				Float:    buildOptions.Float,
-				Opt:      buildOptions.Optimization,
-				Output:   buildOptions.Output,
-				ShowSize: buildOptions.PrintSize,
-			}, func(bCtx context.Context, sink tui.PipelineSink) error {
-				lw := attachSinkToBuildOptions(&buildOptions, sink, nil)
-				defer lw.Flush()
-				return builder.BuildPackages(bCtx, buildOptions)
-			})
-		} else {
-			bErr = builder.BuildPackages(ctx, buildOptions)
-		}
+		bErr = runBuild(ctx, flashEvents, "BUILD ["+coreCfg.Name+"]", coreCfg.Name, buildOptions, !flashOpts.dryRun)
 		if bErr != nil {
 			return fmt.Errorf("build failed (%s): %w", coreCfg.Name, bErr)
 		}
@@ -241,6 +238,9 @@ func runMultiCoreFlash(
 			return err
 		}
 		fmt.Printf("Combined %s -> %s\n", combineInputNames(inputs), combinedOut)
+		if flashEvents != nil {
+			flashEvents.artifact("", combinedOut, true)
+		}
 		return runSingleCoreFlash(ctx, cmd, cores[0], []string{combinedOut}, workDir, env, nil, nil)
 	}
 
@@ -308,23 +308,7 @@ func runSingleCoreFlash(
 			buildOptions.Output = filepath.Join(buildOptions.Output, "firmware.elf")
 		}
 
-		if tuiEnabled() && !buildOptions.DebugLowering && !flashOpts.dryRun {
-			err = tui.RunPipeline(ctx, tui.PipelineConfig{
-				Action:   "BUILD",
-				Target:   packageDisplayLabel(buildOptions.Packages),
-				CPU:      buildOptions.Cpu,
-				Float:    buildOptions.Float,
-				Opt:      buildOptions.Optimization,
-				Output:   buildOptions.Output,
-				ShowSize: buildOptions.PrintSize,
-			}, func(bCtx context.Context, sink tui.PipelineSink) error {
-				lw := attachSinkToBuildOptions(&buildOptions, sink, nil)
-				defer lw.Flush()
-				return builder.BuildPackages(bCtx, buildOptions)
-			})
-		} else {
-			err = builder.BuildPackages(ctx, buildOptions)
-		}
+		err = runBuild(ctx, flashEvents, "BUILD", flashCoreName(cfg), buildOptions, !flashOpts.dryRun)
 		if err != nil {
 			if errors.Is(err, builder.ErrParserError) {
 				return fmt.Errorf("build failed: %w", err)
@@ -576,6 +560,10 @@ func runSingleCoreFlash(
 	isQEMU := strings.EqualFold(req.Programmer, "qemu") ||
 		(strings.EqualFold(req.Programmer, "auto") && targetMeta != nil && strings.EqualFold(targetMeta.Flash.DefaultProgrammer, "qemu"))
 
+	if flashEvents != nil {
+		return programWithEvents(ctx, flashEvents, flashCoreName(cfg), req)
+	}
+
 	if tuiEnabled() && !req.DryRun && !isQEMU {
 		// Resolve target device (prompting interactively if multiple candidate
 		// devices are connected) before entering the non-input pipeline view.
@@ -637,5 +625,41 @@ func runSingleCoreFlash(
 	if _, err := programmer.PrepareAndProgram(ctx, req); err != nil {
 		return err
 	}
+	return nil
+}
+
+// flashMultiCore reports that the flash command's target.yaml lists cores.
+var flashMultiCore bool
+
+// flashCoreName is the core a flash configuration programs, for event
+// reports: the name of a core expanded from a multi-core target.yaml.
+func flashCoreName(cfg *programmer.TargetConfigFile) string {
+	if !flashMultiCore || cfg == nil {
+		return ""
+	}
+	return cfg.Name
+}
+
+// programWithEvents programs the device for 'sigoc flash --json', reporting
+// the programmer's output as log events. It never prompts: several matching
+// devices fail with an AmbiguousDeviceError, which the done event lists.
+func programWithEvents(ctx context.Context, ev *eventStream, core string, req *programmer.Request) error {
+	lw := &lineWriter{s: ev, core: core, stream: "flash"}
+	defer lw.Flush()
+	req.Stdout = lw
+	req.Stderr = lw
+	start := time.Now()
+	ev.progress(core, "Programming device", "started", 0, req.Programmer)
+	plan, err := programmer.PrepareAndProgram(ctx, req)
+	lw.Flush()
+	if err != nil {
+		ev.progress(core, "Programming device", "failed", time.Since(start), "")
+		return err
+	}
+	detail := ""
+	if plan != nil {
+		detail = plan.Driver
+	}
+	ev.progress(core, "Programming device", "done", time.Since(start), detail)
 	return nil
 }
