@@ -153,13 +153,13 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 355
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - id: key
         uses: ./.github/actions/llvm-cache-key
 
       - id: lookup
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.key.outputs.path }}
           key: ${{ steps.key.outputs.key }}
@@ -183,7 +183,7 @@ jobs:
       # first; losing that race is harmless.
       - if: steps.lookup.outputs.cache-hit != 'true'
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ steps.key.outputs.path }}
           key: ${{ steps.key.outputs.key }}
@@ -201,7 +201,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - id: key
         uses: ./.github/actions/llvm-cache-key
@@ -210,7 +210,7 @@ jobs:
           target: ${{ matrix.target }}
 
       - id: lookup
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.key.outputs.path }}
           key: ${{ steps.key.outputs.key }}
@@ -227,7 +227,7 @@ jobs:
 
       - name: Restore host LLVM/MLIR
         if: steps.lookup.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.host-key.outputs.path }}
           key: ${{ steps.host-key.outputs.key }}
@@ -243,7 +243,7 @@ jobs:
 
       - if: steps.lookup.outputs.cache-hit != 'true'
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ steps.key.outputs.path }}
           key: ${{ steps.key.outputs.key }}
@@ -261,7 +261,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 355
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - id: key
         uses: ./.github/actions/llvm-cache-key
@@ -270,7 +270,7 @@ jobs:
           target: ${{ matrix.target }}
 
       - id: lookup
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.key.outputs.path }}
           key: ${{ steps.key.outputs.key }}
@@ -291,7 +291,7 @@ jobs:
 
       - if: steps.lookup.outputs.cache-hit != 'true'
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ steps.key.outputs.path }}
           key: ${{ steps.key.outputs.key }}
@@ -311,7 +311,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - id: key
         uses: ./.github/actions/llvm-cache-key
@@ -319,7 +319,7 @@ jobs:
           kind: sysroots
 
       - id: lookup
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.key.outputs.path }}
           key: ${{ steps.key.outputs.key }}
@@ -358,7 +358,7 @@ jobs:
 
       - name: Restore the toolchain
         if: steps.lookup.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.toolchain-key.outputs.path }}
           key: ${{ steps.toolchain-key.outputs.key }}
@@ -372,7 +372,7 @@ jobs:
 
       - if: steps.lookup.outputs.cache-hit != 'true'
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ steps.key.outputs.path }}
           key: ${{ steps.key.outputs.key }}
