@@ -25,9 +25,10 @@ type fakeMCUStub struct {
 	closed       bool
 	disconnected bool
 
-	noAck        bool
-	sawInterrupt atomic.Int32
-	onReset      func()
+	noAck               bool
+	emitStopOnInterrupt bool
+	sawInterrupt        atomic.Int32
+	onReset             func()
 }
 
 func newFakeMCUStub() *fakeMCUStub {
@@ -96,6 +97,9 @@ func (f *fakeMCUStub) processLocked() {
 		if b == 0x03 {
 			f.hostToTarget.Next(1)
 			f.sawInterrupt.Add(1)
+			if f.emitStopOnInterrupt {
+				f.sendReplyLocked("T020d:00000420;0e:01100008;0f:00120008;")
+			}
 			continue
 		}
 		if b == '+' || b == '-' {
@@ -278,5 +282,47 @@ func TestUSBStubBridgeXMLInjectionAndReconnect(t *testing.T) {
 	ev, err = gdb.ReadEvent()
 	if err != nil || !strings.HasPrefix(string(ev.Payload), "T05") {
 		t.Fatalf("post-reset ? reply = (%q, %v), want T05...", ev.Payload, err)
+	}
+}
+
+func TestUSBStubReconnectDiscardsInitialStopReply(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	stub := newFakeMCUStub()
+	stub.noAck = true
+	stub.emitStopOnInterrupt = true
+
+	spawner := New(Config{
+		Target:       &elfimg.TargetMetadata{Arch: "thumb2", CPU: "nrf52840", Float: "hardfp"},
+		HaltOnAttach: true,
+		OpenStream:   func(_ context.Context) (Stream, error) { return stub, nil },
+	})
+	srv, err := forward.Start(ctx, forward.Config{
+		ListenAddr: "127.0.0.1:0",
+		Spawner:    spawner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	go func() { _ = srv.Serve(ctx) }()
+
+	rawConn, err := net.DialTimeout("tcp", srv.ClientConnectAddr(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawConn.Close()
+	gdb := rsp.NewConn(rawConn)
+
+	if err := gdb.SendPacketString("qSupported:swbreak+;hwbreak+"); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := gdb.ReadEvent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(string(ev.Payload), "T02") || !strings.Contains(string(ev.Payload), "PacketSize=210") {
+		t.Fatalf("expected clean qSupported reply without T02 desync, got %q", ev.Payload)
 	}
 }

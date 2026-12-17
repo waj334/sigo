@@ -444,24 +444,32 @@ func (p *bridgeProcess) serveClient(ctx context.Context, tcpConn net.Conn) {
 						return
 					}
 				}
-				// Wait synchronously for qSupported reply so we can append qXfer flags.
-				select {
-				case <-sessCtx.Done():
-					return
-				case tev := <-targetCh:
-					if tev.err != nil {
+				// Wait synchronously for qSupported reply so we can append qXfer flags
+				// (discarding any unsolicited T../S.. stop reply triggered by the initial
+				// 0x03 halt when re-attaching after an abrupt prior client disconnect).
+				for {
+					select {
+					case <-sessCtx.Done():
 						return
+					case tev := <-targetCh:
+						if tev.err != nil {
+							return
+						}
+						rep := string(tev.ev.Payload)
+						if isStopReplyPacket(rep) {
+							continue
+						}
+						if p.targetXML != "" && !strings.Contains(rep, "qXfer:features:read+") {
+							rep += ";qXfer:features:read+"
+						}
+						if p.memMapXML != "" && !strings.Contains(rep, "qXfer:memory-map:read+") {
+							rep += ";qXfer:memory-map:read+"
+						}
+						if err := client.SendPacketString(rep); err != nil {
+							return
+						}
 					}
-					rep := string(tev.ev.Payload)
-					if p.targetXML != "" && !strings.Contains(rep, "qXfer:features:read+") {
-						rep += ";qXfer:features:read+"
-					}
-					if p.memMapXML != "" && !strings.Contains(rep, "qXfer:memory-map:read+") {
-						rep += ";qXfer:memory-map:read+"
-					}
-					if err := client.SendPacketString(rep); err != nil {
-						return
-					}
+					break
 				}
 				continue
 			}
@@ -960,6 +968,17 @@ func discoverAndOpen(
 		case <-time.After(150 * time.Millisecond):
 		}
 	}
+}
+
+func isStopReplyPacket(s string) bool {
+	if len(s) < 3 || (s[0] != 'T' && s[0] != 'S') {
+		return false
+	}
+	return isHexChar(s[1]) && isHexChar(s[2])
+}
+
+func isHexChar(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
 func firstNonEmpty(vals ...string) string {
