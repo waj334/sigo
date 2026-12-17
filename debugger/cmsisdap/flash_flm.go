@@ -94,17 +94,30 @@ func (f *FlashSession) QueueWrite(addr uint32, data []byte) error {
 
 func (f *FlashSession) selectWorkRAM(minSize uint64) (uint32, uint32, error) {
 	if f.meta != nil {
+		// First prefer DefaultRAMRegion when it is writable, executable-capable, and large enough.
+		if f.meta.DefaultRAMRegion != "" {
+			for _, m := range f.meta.Memories {
+				if m.Name == f.meta.DefaultRAMRegion && !m.NonVolatile && m.Size >= minSize && m.Origin <= 0xFFFFFFFF && !isDataOnlyTCMName(m.Name) {
+					return uint32(m.Origin), uint32(min(m.Size, 0x40000)), nil
+				}
+			}
+		}
 		var bestOrigin, bestSize uint64
+		bestDataOnly := true
 		for _, m := range f.meta.Memories {
 			if m.NonVolatile || m.Size < minSize || m.Origin > 0xFFFFFFFF {
 				continue
 			}
-			// Prefer standard Cortex-M internal SRAM (0x2000_0000..0x3FFF_FFFF) when available.
+			dataOnly := isDataOnlyTCMName(m.Name)
 			inSRAM := m.Origin >= 0x20000000 && m.Origin < 0x40000000
 			bestInSRAM := bestOrigin >= 0x20000000 && bestOrigin < 0x40000000
-			if bestSize == 0 || (inSRAM && !bestInSRAM) || (inSRAM == bestInSRAM && m.Size > bestSize) {
+			if bestSize == 0 ||
+				(!dataOnly && bestDataOnly) ||
+				(dataOnly == bestDataOnly && inSRAM && !bestInSRAM) ||
+				(dataOnly == bestDataOnly && inSRAM == bestInSRAM && m.Size > bestSize) {
 				bestOrigin = m.Origin
 				bestSize = m.Size
+				bestDataOnly = dataOnly
 			}
 		}
 		if bestSize >= minSize {
@@ -116,6 +129,15 @@ func (f *FlashSession) selectWorkRAM(minSize uint64) (uint32, uint32, error) {
 		return 0x20000000, 0x10000, nil
 	}
 	return 0, 0, fmt.Errorf("insufficient target RAM for CMSIS .FLM execution (need %d bytes)", minSize)
+}
+
+func isDataOnlyTCMName(name string) bool {
+	switch name {
+	case "DTCM", "DTCMRAM", "CCM", "CCMRAM":
+		return true
+	default:
+		return false
+	}
 }
 
 // Commit executes all queued `vFlashErase` and `vFlashWrite` operations via the
@@ -131,13 +153,28 @@ func (f *FlashSession) Commit(t *Target) error {
 	}
 	t.ClearAllBreakpoints()
 
-	// Save core registers (r0..r15, xPSR, and special registers) so we restore a clean state after flashing.
+	// Save core registers (r0..r15, xPSR, special registers, and SCB->CCR cache bits)
+	// so .FLM staging over AHB-AP cannot collide with dirty L1 D-Cache/I-Cache lines on Cortex-M7.
 	var savedRegs [17]uint32
 	for i := uint16(0); i <= 16; i++ {
 		savedRegs[i], _ = t.ReadCoreReg(i)
 	}
 	savedSpecial, _ := t.ReadCoreReg(dcrsrRegSpecial)
+	var savedCCR uint32
+	var hadCCR bool
+	if t.hasCaches {
+		if ccr, err := t.ReadWord32(regCCR); err == nil {
+			savedCCR = ccr
+			hadCCR = true
+			_ = t.WriteWord32(regCCR, ccr&^(ccrDC|ccrIC))
+			_ = t.WriteWord32(regICIALLU, 0)
+		}
+	}
 	defer func() {
+		if hadCCR {
+			_ = t.WriteWord32(regICIALLU, 0)
+			_ = t.WriteWord32(regCCR, savedCCR)
+		}
 		for i := uint16(0); i <= 16; i++ {
 			_ = t.WriteCoreReg(i, savedRegs[i])
 		}

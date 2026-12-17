@@ -405,7 +405,7 @@ func (m *mockCMSISDAPWire) busWriteLocked(addr uint32, sizeMode uint32, drw uint
 				}
 			}
 			return true
-		case addr == regDCCMVAU || addr == regICIMVAU:
+		case addr == regDCCMVAU || addr == regICIMVAU || addr == regDCCIMVAC || addr == regICIALLU:
 			m.cacheSyncs++
 			return true
 		case addr == regFPBLAR || addr == regDWTLAR:

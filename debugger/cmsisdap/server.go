@@ -134,7 +134,17 @@ func synthesizeMemoryMapWithLoaders(meta *elfimg.TargetMetadata, loaders []flm.L
 			})
 		}
 	}
-	return middleware.SynthesizeMemoryMapXML(&merged)
+	xml := middleware.SynthesizeMemoryMapXML(&merged)
+	// Patch in exact .FLM erase sector blocksize when larger than the generic 0x1000 default
+	// (e.g. STM32H7 internal Flash uses 128 KB = 0x20000 sectors).
+	for _, ldr := range loaders {
+		if len(ldr.Sectors) == 1 && ldr.Sectors[0].Size > 0x1000 {
+			oldTag := fmt.Sprintf("<memory type=\"flash\" start=\"0x%x\" length=\"0x%x\">\n    <property name=\"blocksize\">0x1000</property>", ldr.BaseAddr, ldr.Size)
+			newTag := fmt.Sprintf("<memory type=\"flash\" start=\"0x%x\" length=\"0x%x\">\n    <property name=\"blocksize\">0x%x</property>", ldr.BaseAddr, ldr.Size, ldr.Sectors[0].Size)
+			xml = strings.Replace(xml, oldTag, newTag, 1)
+		}
+	}
+	return xml
 }
 
 type dapServer struct {

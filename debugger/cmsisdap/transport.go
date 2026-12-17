@@ -555,6 +555,8 @@ func isKnownCMSISDAPVIDPID(vid, pid uint16) bool {
 	switch {
 	case vid == 0x0D28 && pid == 0x0204: // ARM mbed DAPLink
 		return true
+	case vid == 0x1366 && pid == 0x1080: // SEGGER J-Link in CMSIS-DAP mode
+		return true
 	case vid == 0x2E8A && (pid == 0x000C || pid == 0x0004): // Raspberry Pi Debug Probe / Picoprobe
 		return true
 	case vid == 0x1FC9 && pid == 0x0143: // NXP MCU-Link CMSIS-DAP

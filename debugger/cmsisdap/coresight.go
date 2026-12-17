@@ -62,14 +62,20 @@ const (
 
 	regCPUID   uint32 = 0xE000ED00
 	regAIRCR   uint32 = 0xE000ED0C
+	regCCR     uint32 = 0xE000ED14
 	regDFSR    uint32 = 0xE000ED30
 	regCLIDR   uint32 = 0xE000ED78
 	regDHCSR   uint32 = 0xE000EDF0
 	regDCRSR   uint32 = 0xE000EDF4
 	regDCRDR   uint32 = 0xE000EDF8
 	regDEMCR   uint32 = 0xE000EDFC
+	regICIALLU uint32 = 0xE000EF50
 	regICIMVAU uint32 = 0xE000EF58
 	regDCCMVAU uint32 = 0xE000EF64
+	regDCCIMVAC uint32 = 0xE000EF70
+
+	ccrDC uint32 = 1 << 16
+	ccrIC uint32 = 1 << 17
 
 	coreSightUnlockKey uint32 = 0xC5ACCE55
 
@@ -602,14 +608,24 @@ func (t *Target) WriteMemory(addr uint32, src []byte) error {
 	return nil
 }
 
-// SyncICacheAddr cleans D-Cache and invalidates I-Cache to PoU on Cortex-M7/M55/M85.
+// FlushDCacheLine cleans and invalidates a 32-byte D-Cache line to PoC prior to
+// an external AHB-AP physical SRAM access on Cortex-M7/M55/M85.
+func (t *Target) FlushDCacheLine(addr uint32) {
+	if !t.hasCaches {
+		return
+	}
+	_ = t.WriteWord32(regDCCIMVAC, addr&^31)
+}
+
+// SyncICacheAddr invalidates I-Cache after an AHB-AP code modification in physical RAM.
 func (t *Target) SyncICacheAddr(addr uint32) {
 	if !t.hasCaches {
 		return
 	}
 	line := addr &^ 31
-	_ = t.WriteWord32(regDCCMVAU, line)
+	_ = t.WriteWord32(regDCCIMVAC, line)
 	_ = t.WriteWord32(regICIMVAU, line)
+	_ = t.WriteWord32(regICIALLU, 0)
 }
 
 func (t *Target) IsHalted() (bool, error) {
@@ -893,6 +909,7 @@ func (t *Target) InsertSWBreakpoint(addr uint32) error {
 			return nil
 		}
 	}
+	t.FlushDCacheLine(addr)
 	orig, err := t.readHalf16(addr)
 	if err != nil {
 		return t.InsertHWBreakpoint(addr)
