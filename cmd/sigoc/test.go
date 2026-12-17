@@ -48,6 +48,7 @@ type testFlagValues struct {
 	probe          string
 	device         string
 	dryRun         bool
+	jsonEvents     bool
 }
 
 var (
@@ -60,8 +61,17 @@ var (
 them headlessly in QEMU (mps2-an500 Cortex-M7 with semihosting by default) or on
 target hardware via a debug probe.`,
 		Run: func(cmd *cobra.Command, args []string) {
-			if err := runTestCommand(cmd, args); err != nil {
+			var ev *eventStream
+			if testOpts.jsonEvents {
+				ev = newEventStream("test")
+			}
+			err := runTestCommand(cmd, args, ev)
+			if ev != nil {
+				ev.finish("", err)
+			} else if err != nil {
 				fmt.Fprintf(os.Stderr, "%v\n", err)
+			}
+			if err != nil {
 				os.Exit(1)
 			}
 		},
@@ -97,6 +107,7 @@ func init() {
 	testCmd.Flags().StringVar(&testOpts.probe, "probe", "", "probe selector")
 	testCmd.Flags().StringVar(&testOpts.device, "device", "", "override target device/machine")
 	testCmd.Flags().BoolVar(&testOpts.dryRun, "dry-run", false, "print planned runner command without executing")
+	testCmd.Flags().BoolVar(&testOpts.jsonEvents, "json", false, "report build progress, diagnostics and test results as JSON lines on stdout (implies -v)")
 }
 
 type discoveredTestPkg struct {
@@ -735,7 +746,7 @@ func stageTestModule(stageRoot, origModRoot string, pkg *discoveredTestPkg, plat
 	}
 
 	fmt.Fprintf(&sb, "\tos.Exit(testing.RunMain(tests, %t, %t, %q, %s))\n",
-		testOpts.verboseTest, testOpts.shortTest, testOpts.runPattern, testMainExpr)
+		testOpts.verboseTest || testOpts.jsonEvents, testOpts.shortTest, testOpts.runPattern, testMainExpr)
 	sb.WriteString("}\n")
 
 	if err := os.WriteFile(filepath.Join(runnerDir, "zz_sigo_testrunner.go"), []byte(sb.String()), 0o644); err != nil {
@@ -745,7 +756,7 @@ func stageTestModule(stageRoot, origModRoot string, pkg *discoveredTestPkg, plat
 	return stageRoot, runnerRel, stagedWorkPath, nil
 }
 
-func runTestCommand(cmd *cobra.Command, args []string) error {
+func runTestCommand(cmd *cobra.Command, args []string, ev *eventStream) error {
 	env, err := builder.Environment()
 	if err != nil {
 		return fmt.Errorf("toolchain error: %w", err)
@@ -860,7 +871,11 @@ func runTestCommand(cmd *cobra.Command, args []string) error {
 		}
 		totalTests := len(discovered.internalTests) + len(discovered.externalTests)
 		if totalTests == 0 && !discovered.internalMain && !discovered.externalMain {
-			fmt.Printf("?\t%s\t[no test files]\n", label)
+			if ev != nil {
+				ev.testPackage(label, pkgDir, "skip", 0, "no test files")
+			} else {
+				fmt.Printf("?\t%s\t[no test files]\n", label)
+			}
 			continue
 		}
 
@@ -922,8 +937,13 @@ func runTestCommand(cmd *cobra.Command, args []string) error {
 			},
 		}
 
+		if ev != nil {
+			ev.testPackage(label, pkgDir, "start", 0, "")
+		}
 		var bErr error
-		if tuiEnabled() && !buildOpts.DebugLowering {
+		if ev != nil {
+			bErr = ev.build(context.Background(), "", buildOpts)
+		} else if tuiEnabled() && !buildOpts.DebugLowering {
 			bErr = tui.RunPipeline(context.Background(), tui.PipelineConfig{
 				Action:   "TEST",
 				Target:   label,
@@ -940,6 +960,9 @@ func runTestCommand(cmd *cobra.Command, args []string) error {
 			bErr = builder.BuildPackages(context.Background(), buildOpts)
 		}
 		if bErr != nil {
+			if ev != nil {
+				ev.testPackage(label, pkgDir, "fail", 0, "build failed")
+			}
 			return fmt.Errorf("FAIL\t%s [build failed]: %w", label, bErr)
 		}
 
@@ -973,9 +996,31 @@ func runTestCommand(cmd *cobra.Command, args []string) error {
 			Stdout:  os.Stdout,
 			Stderr:  os.Stderr,
 		}
+		var parser *testOutputParser
+		if ev != nil {
+			parser = newTestOutputParser(ev, label)
+			req.Stdout, req.Stderr = parser, parser
+		}
 		_, runErr := programmer.PrepareAndProgram(runCtx, req)
 		elapsed := time.Since(startRun).Seconds()
 		cancel()
+
+		if parser != nil {
+			if runErr != nil {
+				var exitErr *exec.ExitError
+				if !errors.As(runErr, &exitErr) {
+					_, _ = parser.Write([]byte("\n" + runErr.Error() + "\n"))
+				}
+			}
+			parser.Close()
+			action := "pass"
+			if runErr != nil {
+				action = "fail"
+				anyFailed = true
+			}
+			ev.testPackage(label, pkgDir, action, time.Since(startRun), "")
+			continue
+		}
 
 		if runErr != nil {
 			var exitErr *exec.ExitError

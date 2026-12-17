@@ -203,10 +203,10 @@ func (d *teensyDriver) Execute(ctx context.Context, req *Request, _ *Plan) error
 		if out != nil {
 			fmt.Fprintf(out, "Rebooting %s into HalfKay (134-baud touch on %s)...\n", model.name, forceSerialPort)
 		}
-		_ = touchSerialBaud(forceSerialPort, 134)
+		touchErr := touchSerialBaud(forceSerialPort, 134)
 		dev, err = waitHalfKayFiltered(ctx, 10*time.Second, beforeHK)
 		if err != nil {
-			return fmt.Errorf("teensy: HalfKay did not appear after the reboot request; press the program button: %w", err)
+			return halfKayMissingError(forceSerialPort, touchErr, err)
 		}
 	} else {
 		dev, err = openHalfKayFiltered(preferredHKPath, nil)
@@ -223,10 +223,10 @@ func (d *teensyDriver) Execute(ctx context.Context, req *Request, _ *Plan) error
 			if out != nil {
 				fmt.Fprintf(out, "Rebooting %s into HalfKay (134-baud touch on %s)...\n", model.name, port)
 			}
-			_ = touchSerialBaud(port, 134)
+			touchErr := touchSerialBaud(port, 134)
 			dev, err = waitHalfKay(ctx, 10*time.Second)
 			if err != nil {
-				return fmt.Errorf("teensy: HalfKay did not appear after the reboot request; press the program button: %w", err)
+				return halfKayMissingError(port, touchErr, err)
 			}
 		}
 	}
@@ -310,4 +310,14 @@ func isHalfKayDisconnectErr(err error) bool {
 		strings.Contains(msg, "offline") ||
 		strings.Contains(msg, "0xe00002e1") ||
 		strings.Contains(msg, "no such device")
+}
+
+// halfKayMissingError explains why HalfKay didn't appear after the reboot
+// request on port. When the request itself failed, the port is usually held
+// by a serial monitor, which has to let go of it first.
+func halfKayMissingError(port string, touchErr, err error) error {
+	if touchErr != nil {
+		return fmt.Errorf("teensy: cannot request a reboot into HalfKay on %s (%v); close any serial monitor using it, or press the program button: %w", port, touchErr, err)
+	}
+	return fmt.Errorf("teensy: HalfKay did not appear after the reboot request; press the program button: %w", err)
 }
