@@ -510,8 +510,13 @@ class AllocaOpLowering : public ConvertOpToLLVMPattern<AllocaOp>
       // Zero-initialize at the original allocation point so loop-local
       // variables are properly reset on every iteration. Use memset for large
       // or multi-element allocations to avoid LLVM SelectionDAG blowups.
+      // A slot the function prologue stores into before the body reads it
+      // (parameters, the receiver, captured variables; "prologueInit") is
+      // skipped: a zeroing store there, with the variable's line, would be
+      // where LLVM places prologue_end, before the real store, so a debugger
+      // stopping on the function would read garbage.
       if (const auto elemSize = dataLayout.getTypeSize(elementType).getFixedValue();
-          elemSize > 0 && numElements > 0)
+          elemSize > 0 && numElements > 0 && !op->hasAttr("prologueInit"))
       {
         const uint64_t totalSize = elemSize * static_cast<uint64_t>(numElements);
         if (numElements == 1 && totalSize <= 64)

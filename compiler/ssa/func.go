@@ -132,6 +132,15 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 		}
 	}
 
+	// The prologue (spilling parameters, the receiver and captured variables
+	// to their stack slots) has line 0, as in clang: LLVM places
+	// prologue_end on the first instruction with a line, so a breakpoint on
+	// the function stops after the parameters are stored, not before.
+	prologueLoc := mlir.LocationLike(b._noFileLoc)
+	if data.pos.IsValid() {
+		prologueLoc = mlir.NewFileLineCol(b.config.Ctx, b.resolveFilename(b.config.Fset.Position(data.pos).Filename), 0, 0)
+	}
+
 	// Create the function operation.
 	state := mlir.NewOperationState("go.func", loc)
 
@@ -187,6 +196,8 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 				resultVal, _ := fv.ptr.AsResult()
 				allocaOp := resultVal.OwningOperation()
 				goir.AllocaOperationSetName(allocaOp, fv.obj.Name())
+				// Stored below, before the body reads it: no zeroing.
+				allocaOp.SetAttributeByName("prologueInit", mlir.NewUnitAttr(b.ctx))
 				appendOperation(ctx, allocaOp)
 
 				ptrType := b.GetStoredType(ctx, types.NewPointer(fv.GoT))
@@ -194,14 +205,18 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 
 				// GEP into the context to derive the address of the free variable.
 				gepOp := goir.NewGepOperation(b.ctx,
-					ctxValue, data.contextType, []int{0, i}, nil, []bool{false, false}, refType, loc)
+					ctxValue, data.contextType, []int{0, i}, nil, []bool{false, false}, refType, prologueLoc)
 				appendOperation(ctx, gepOp)
 
-				// Load the address of the external local variable.
-				addr := b.emitLoad(ctx, resultOf(gepOp), ptrType, loc)
+				// Load the address of the external local variable. The context
+				// is the closure's own, never nil, so there is no nil check: its
+				// branch would also keep LLVM from finding the prologue's end.
+				loadOp := goir.NewLoadOperation(b.ctx, resultOf(gepOp), ptrType, prologueLoc)
+				appendOperation(ctx, loadOp)
+				addr := resultOf(loadOp).AsValue()
 
 				// Store the address of the free variable at the address of the stack allocation.
-				b.emitStore(ctx, addr, fv.ptr, loc)
+				b.emitStore(ctx, addr, fv.ptr, prologueLoc)
 			}
 
 			// Function arguments start after the capture list.
@@ -219,7 +234,7 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 					addr := b.emitLocalVar(ctx, recvVar, recvVal.Type(), true)
 
 					// Store the parameter value at the address.
-					addr.Store(ctx, recvVal, loc)
+					addr.Store(ctx, recvVal, prologueLoc)
 				}
 			}
 		}
@@ -237,7 +252,7 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 					addr := b.emitLocalVar(ctx, argVar, b.GetStoredType(ctx, argVar.Type()), true)
 
 					// Store the parameter value at the address.
-					addr.Store(ctx, argVal, loc)
+					addr.Store(ctx, argVal, prologueLoc)
 				}
 			}
 		}
