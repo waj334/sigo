@@ -25,6 +25,7 @@ import (
 	"pkg.si-go.dev/sigo/debugger/openocd"
 	"pkg.si-go.dev/sigo/debugger/probers"
 	"pkg.si-go.dev/sigo/debugger/qemu"
+	"pkg.si-go.dev/sigo/debugger/usbstub"
 	"pkg.si-go.dev/sigo/internal/tui"
 	"pkg.si-go.dev/sigo/programmer"
 	"pkg.si-go.dev/sigo/programmer/elfimg"
@@ -66,9 +67,9 @@ var (
 		Aliases: []string{"debug"},
 		Short:   "Launch a unified GDB RSP server/forwarder and attach GDB with SiGo runtime support",
 		Long: `Build (with debug symbols enabled) or load an existing ELF image, launch or
-attach to the target's GDB server (J-Link, OpenOCD, probe-rs, or QEMU), run
-SiGo's goroutine-aware RSP middleware on --listen, and attach GDB with gdb.py
-runtime pretty-printers preloaded.`,
+attach to the target's GDB server (J-Link, OpenOCD, probe-rs, QEMU, or built-in
+Cortex-M USB DebugMonitor stub), run SiGo's goroutine-aware RSP middleware on
+--listen, and attach GDB with gdb.py runtime pretty-printers preloaded.`,
 		Run: func(cmd *cobra.Command, args []string) {
 			if err := runGDBCommand(cmd, args); err != nil {
 				fmt.Fprintf(os.Stderr, "GDB error: %v\n", err)
@@ -173,8 +174,6 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[s
 	req := normalizeGDBBackendName(requested)
 
 	switch req {
-	case "usb-stub":
-		return "", "", errors.New("GDB backend \"usb-stub\" is not yet implemented (scheduled for Phase 3)")
 	case "esp-usb-jtag":
 		return "", "", errors.New("GDB backend \"esp-usb-jtag\" is not yet implemented (scheduled for Phase 4)")
 	case "cmsis-dap":
@@ -193,15 +192,20 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[s
 			return "remote", "", nil
 		}
 		switch req {
-		case "jlink", "openocd", "probe-rs", "qemu":
+		case "jlink", "openocd", "probe-rs", "qemu", "usb-stub":
 			return req, "", nil
 		default:
-			return "", "", fmt.Errorf("unsupported --remote GDB backend %q (expected jlink, openocd, probe-rs, or qemu)", req)
+			return "", "", fmt.Errorf("unsupported --remote GDB backend %q (expected jlink, openocd, probe-rs, qemu, or usb-stub)", req)
 		}
 	}
 
 	if dryRun && req != "auto" {
 		switch req {
+		case "usb-stub":
+			if err := validateUSBStubTarget(meta); err != nil {
+				return "", "", err
+			}
+			return "usb-stub", "", nil
 		case "jlink":
 			if bin, ok := programmer.FindJLinkGDBServer(env); ok {
 				return "jlink", bin, nil
@@ -228,7 +232,7 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[s
 			}
 			return "qemu", binName, nil
 		default:
-			return "", "", fmt.Errorf("unsupported GDB backend %q (expected jlink, openocd, probe-rs, or qemu)", req)
+			return "", "", fmt.Errorf("unsupported GDB backend %q (expected jlink, openocd, probe-rs, qemu, or usb-stub)", req)
 		}
 	}
 
@@ -236,6 +240,8 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[s
 	if req == "auto" {
 		if meta != nil && strings.EqualFold(meta.Flash.DefaultProgrammer, "qemu") {
 			candidates = []string{"qemu"}
+		} else if meta != nil && normalizeGDBBackendName(meta.Flash.DefaultProgrammer) == "usb-stub" {
+			candidates = []string{"usb-stub"}
 		} else {
 			candidates = []string{"jlink", "probe-rs", "openocd", "qemu"}
 		}
@@ -243,6 +249,11 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[s
 
 	for _, c := range candidates {
 		switch c {
+		case "usb-stub":
+			if err := validateUSBStubTarget(meta); err != nil {
+				return "", "", err
+			}
+			return "usb-stub", "", nil
 		case "jlink":
 			if bin, ok := programmer.FindJLinkGDBServer(env); ok {
 				if req != "auto" || (meta != nil && meta.Flash.JLinkDevice != "") {
@@ -272,10 +283,38 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[s
 				}
 			}
 		default:
-			return "", "", fmt.Errorf("unsupported GDB backend %q (expected jlink, openocd, probe-rs, or qemu)", c)
+			return "", "", fmt.Errorf("unsupported GDB backend %q (expected jlink, openocd, probe-rs, qemu, or usb-stub)", c)
 		}
 	}
-	return "", "", errors.New("no compatible GDB server found on PATH (install JLinkGDBServerCLExe, probe-rs, openocd, or qemu-system-arm, or pass --remote)")
+	return "", "", errors.New("no compatible GDB server found on PATH (install JLinkGDBServerCLExe, probe-rs, openocd, or qemu-system-arm, or pass -p usb-stub / --remote)")
+}
+
+func validateUSBStubTarget(meta *elfimg.TargetMetadata) error {
+	if meta == nil {
+		return nil
+	}
+	arch := strings.ToLower(strings.TrimSpace(meta.Arch))
+	cpu := strings.ToLower(strings.TrimSpace(meta.CPU))
+	switch cpu {
+	case "cortex-m0", "cortex-m0plus", "cortex-m0+", "cortex-m1", "cortex-m23", "rp2040", "atsamd21":
+		return fmt.Errorf(
+			"usb-stub requires ARMv7-M / ARMv8-M Mainline DebugMonitor hardware (Cortex-M3/M4/M7/M33); target CPU %q does not implement DebugMonitor",
+			meta.CPU,
+		)
+	}
+	if arch != "" && arch != "thumb2" && arch != "arm" {
+		if arch == "thumb" || arch == "armv6m" {
+			return fmt.Errorf(
+				"usb-stub requires ARMv7-M / ARMv8-M Mainline DebugMonitor hardware (Cortex-M3/M4/M7/M33); target %q (%s) does not implement DebugMonitor",
+				meta.CPU, meta.Arch,
+			)
+		}
+		return fmt.Errorf(
+			"usb-stub requires an ARM Cortex-M3/M4/M7/M33/M55/M85 target with DebugMonitor support (target architecture is %q)",
+			meta.Arch,
+		)
+	}
+	return nil
 }
 
 func resolveFrontendListenAddr(explicitListen string, explicitPort int, backend string, remoteAddr string, serverOnly bool) string {
@@ -559,7 +598,7 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 	if tuiEnabled() && !gdbOpts.dryRun && remoteAddr == "" {
 		selectDeviceFn = func(selCtx context.Context, drv string, cands []programmer.CandidateDevice) (programmer.CandidateDevice, error) {
 			chosen, sErr := tui.PromptDeviceSelection(selCtx, drv, cands)
-			if sErr == nil && deviceID == "" {
+			if sErr == nil && deviceID == "" && backend != "usb-stub" {
 				deviceID = chosen.ID
 			}
 			return chosen, sErr
@@ -625,8 +664,10 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 		if _, fErr := programmer.PrepareAndProgram(ctx, flashReq); fErr != nil {
 			return fErr
 		}
-		// Reuse any probe serial resolved during flash so we don't prompt twice.
-		if flashReq.Probe != "" && probe == "" {
+		// Reuse any probe serial resolved during flash so we don't prompt twice
+		// (except for usb-stub, where --flash talks to a DFU/UF2/HalfKay bootloader
+		// whose USB VID:PID/serial differs from the booted application).
+		if flashReq.Probe != "" && probe == "" && backend != "usb-stub" {
 			probe = flashReq.Probe
 		}
 	}
@@ -745,6 +786,16 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 				Env:           env,
 				LogWriter:     childLogOut,
 			})
+
+		case "usb-stub":
+			spawner = usbstub.New(usbstub.Config{
+				Target:       targetMeta,
+				Probe:        gdbOpts.probe,
+				DeviceID:     gdbOpts.deviceID,
+				SelectDevice: selectDeviceFn,
+				HaltOnAttach: gdbOpts.halt,
+				LogWriter:    childLogOut,
+			})
 		}
 	}
 
@@ -837,12 +888,17 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 		srvCtx = sigCtx
 	}
 
+	startupTimeout := 10 * time.Second
+	if backend == "usb-stub" {
+		startupTimeout = 15 * time.Second
+	}
+
 	srv, err := forward.Start(srvCtx, forward.Config{
 		ListenAddr:          listenAddr,
 		RemoteAddr:          remoteAddr,
 		Spawner:             spawner,
 		RespawnOnDisconnect: gdbOpts.serverOnly && remoteAddr == "",
-		StartupTimeout:      10 * time.Second,
+		StartupTimeout:      startupTimeout,
 		HandlerFactory:      handlerFactory,
 		Logf:                logf,
 	})

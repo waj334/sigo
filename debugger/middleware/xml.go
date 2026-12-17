@@ -148,7 +148,7 @@ func SynthesizeTargetXML(meta *elfimg.TargetMetadata) string {
 	b.WriteString("    <reg name=\"xpsr\" bitsize=\"32\" regnum=\"16\"/>\n")
 	b.WriteString("  </feature>\n")
 	if hasFPU {
-		b.WriteString("  <feature name=\"org.gnu.gdb.arm.vfp\">\n")
+		b.WriteString("  <feature name=\"org.gnu.gdb.arm.m-profile-vfp\">\n")
 		for i := 0; i < 32; i++ {
 			fmt.Fprintf(&b, "    <reg name=\"s%d\" bitsize=\"32\" type=\"ieee_single\" regnum=\"%d\"/>\n", i, 17+i)
 		}

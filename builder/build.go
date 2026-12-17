@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -504,12 +505,22 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		}
 	}
 
+	var additionalPackages []string
+	if slices.Contains(tags, "gdbstub") && slices.Contains(tags, "thumb2") {
+		for _, pkg := range allPkgs {
+			if strings.HasPrefix(pkg.PkgPath, "pkg.si-go.dev/chip/") {
+				additionalPackages = append(additionalPackages, "pkg.si-go.dev/chip/arm/cortexm/gdbstub/usbinit")
+				break
+			}
+		}
+	}
+
 	// Create a new program.
 	program := ssa.NewProgram(&ssa.ProgramConfig{
-		Tags:      tags,
-		KnownTags: knownTargetTags(allPkgs),
-		//AdditionalPackages: additionalPackages,
-		Environment:    options.Environment.List(),
+		Tags:               tags,
+		KnownTags:          knownTargetTags(allPkgs),
+		AdditionalPackages: additionalPackages,
+		Environment:        options.Environment.List(),
 		PackagePath:    packageDir,
 		ModuleRoot:     moduleDir,
 		GoRoot:         options.Environment.Value("GOROOT"),
