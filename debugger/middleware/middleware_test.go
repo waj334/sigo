@@ -492,3 +492,54 @@ func TestMiddlewareGoroutinesAndMonitorCommands(t *testing.T) {
 		t.Fatalf("upstream monitor halt console = %q, want %q", monHalt, "Halting CPU\n")
 	}
 }
+
+// TestLinkedSegmentsExtendMemoryMap covers a board linker script that adds
+// external memory outside the chip's memory map, as the GIGA R1 example does:
+// SDRAM at 0xC0000000 (heap and goroutine stacks) and QSPI flash at 0x90000000.
+func TestLinkedSegmentsExtendMemoryMap(t *testing.T) {
+	chip := &elfimg.TargetMetadata{
+		Memories: []elfimg.MemoryRegion{
+			{Name: "FLASH", Origin: 0x08000000, Size: 0x00200000, NonVolatile: true, Executable: true},
+			{Name: "SRAM_AXI", Origin: 0x24000000, Size: 0x00080000},
+		},
+	}
+	progs := []*elf.Prog{
+		{ProgHeader: elf.ProgHeader{Type: elf.PT_LOAD, Flags: elf.PF_R | elf.PF_W, Vaddr: 0x24000000, Memsz: 0x38400}},
+		{ProgHeader: elf.ProgHeader{Type: elf.PT_LOAD, Flags: elf.PF_R | elf.PF_W | elf.PF_X, Vaddr: 0x08000000, Memsz: 0xca51c}},
+		{ProgHeader: elf.ProgHeader{Type: elf.PT_LOAD, Flags: elf.PF_R | elf.PF_W, Vaddr: 0xC0000000, Memsz: 0x800000}},
+		{ProgHeader: elf.ProgHeader{Type: elf.PT_LOAD, Flags: elf.PF_R, Vaddr: 0x90000000, Memsz: 0x9b124}},
+		{ProgHeader: elf.ProgHeader{Type: elf.PT_GNU_STACK, Flags: elf.PF_R | elf.PF_W}},
+	}
+	meta := withLinkedSegments(chip, progs)
+	if len(chip.Memories) != 2 {
+		t.Fatalf("input metadata was modified: %+v", chip.Memories)
+	}
+	if len(meta.Memories) != 4 {
+		t.Fatalf("got %d regions, want 4: %+v", len(meta.Memories), meta.Memories)
+	}
+	syms := &Symbols{TargetMeta: meta}
+	for _, tc := range []struct {
+		addr, size uint64
+		want       bool
+	}{
+		{0x24000100, 64, true},  // chip RAM
+		{0xC047AF48, 64, true},  // goroutine on the SDRAM heap
+		{0xC07FFFF0, 64, false}, // runs past the SDRAM segment
+		{0x90000000, 4, false},  // QSPI flash is not RAM
+		{0x08000000, 4, false},  // internal flash
+		{0, 4, false},
+	} {
+		if got := syms.ValidRAMAddr(tc.addr, tc.size); got != tc.want {
+			t.Errorf("ValidRAMAddr(%#x, %d) = %v, want %v", tc.addr, tc.size, got, tc.want)
+		}
+	}
+	xml := SynthesizeMemoryMapXML(meta)
+	for _, want := range []string{
+		`<memory type="ram" start="0xc0000000" length="0x800000"/>`,
+		`<memory type="flash" start="0x90000000" length="0x9b124">`,
+	} {
+		if !strings.Contains(xml, want) {
+			t.Errorf("memory map lacks %s:\n%s", want, xml)
+		}
+	}
+}

@@ -175,7 +175,7 @@ func LoadSymbols(elfPath string) (*Symbols, error) {
 	}
 
 	if meta, mErr := elfimg.ReadTargetMetadata(elfPath); mErr == nil {
-		out.TargetMeta = meta
+		out.TargetMeta = withLinkedSegments(meta, f.Progs)
 	}
 
 	elfSyms, err := f.Symbols()
@@ -232,6 +232,46 @@ func (s *Symbols) LookupFunc(pc uint64) (string, uint64) {
 		return "", 0
 	}
 	return fn.Name, off
+}
+
+// withLinkedSegments returns a copy of meta whose memory map also covers each
+// loadable segment that lies wholly outside the chip's memory regions. A board
+// linker script can add external memory, such as the GIGA R1's SDRAM (heap,
+// goroutine stacks, framebuffer) or a QSPI flash window, that the chip's
+// `.sigo.target` map doesn't list. Without it the debugger rejects goroutines
+// on that heap and GDB refuses to read there. Writable segments become RAM,
+// read-only ones non-volatile. Only the debugger's view changes: the embedded
+// metadata that flashing reads stays as built.
+func withLinkedSegments(meta *elfimg.TargetMetadata, progs []*elf.Prog) *elfimg.TargetMetadata {
+	if meta == nil || len(meta.Memories) == 0 {
+		return meta
+	}
+	out := *meta
+	out.Memories = append([]elfimg.MemoryRegion(nil), meta.Memories...)
+	for _, p := range progs {
+		if p.Type != elf.PT_LOAD || p.Memsz == 0 || p.Vaddr+p.Memsz < p.Vaddr {
+			continue
+		}
+		start, end := p.Vaddr, p.Vaddr+p.Memsz
+		overlaps := false
+		for _, m := range out.Memories {
+			if m.Size != 0 && start < m.Origin+m.Size && m.Origin < end {
+				overlaps = true
+				break
+			}
+		}
+		if overlaps {
+			continue
+		}
+		out.Memories = append(out.Memories, elfimg.MemoryRegion{
+			Name:        fmt.Sprintf("LINKED_%08X", start),
+			Origin:      start,
+			Size:        p.Memsz,
+			Executable:  p.Flags&elf.PF_X != 0,
+			NonVolatile: p.Flags&elf.PF_W == 0,
+		})
+	}
+	return &out
 }
 
 // ValidRAMAddr reports whether addr lies inside a known RAM region when
