@@ -1,0 +1,361 @@
+package dap_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"pkg.si-go.dev/sigo/debugger/dap"
+)
+
+const dapFirmwareGoMod = `module example.com/daptest
+
+go 1.27
+
+require pkg.si-go.dev/chip v0.0.0
+`
+
+const dapFirmwareMain = `package main
+
+import (
+	_ "pkg.si-go.dev/chip/arm/cortexm/platform/qemu/mps2an500"
+)
+
+//go:noinline
+func workersDone(count int) {
+	println("workers done:", count)
+}
+
+//go:noinline
+func worker(ready chan<- int, hold <-chan struct{}, done chan<- bool, id int) {
+	ready <- id
+	<-hold
+	done <- true
+}
+
+func main() {
+	ready := make(chan int, 3)
+	hold := make(chan struct{})
+	done := make(chan bool, 3)
+
+	for i := 1; i <= 3; i++ {
+		go worker(ready, hold, done, i)
+	}
+
+	got := 0
+	for i := 0; i < 3; i++ {
+		got += <-ready
+	}
+	close(hold)
+	for i := 0; i < 3; i++ {
+		<-done
+	}
+
+	workersDone(got)
+	panic("done")
+}
+`
+
+const dapFirmwareTarget = `cpu: mps2an500
+float: hardfp
+opt: "0"
+output: firmware.elf
+flash:
+  programmer: qemu
+`
+
+// dapClient drives 'sigoc dap' in a test.
+type dapClient struct {
+	t      *testing.T
+	cmd    *exec.Cmd
+	in     io.WriteCloser
+	w      *dap.Writer
+	msgs   chan *dap.Message
+	seq    int
+	output strings.Builder
+}
+
+func startDAP(t *testing.T, sigoc, dir string, env []string) *dapClient {
+	t.Helper()
+	cmd := exec.Command(sigoc, "dap")
+	cmd.Dir = dir
+	cmd.Env = env
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	c := &dapClient{t: t, cmd: cmd, in: in, w: dap.NewWriter(in), msgs: make(chan *dap.Message, 256)}
+	go func() {
+		r := dap.NewReader(out)
+		for {
+			m, err := r.ReadMessage()
+			if err != nil {
+				close(c.msgs)
+				return
+			}
+			c.msgs <- m
+		}
+	}()
+	t.Cleanup(func() {
+		_ = in.Close()
+		done := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			_ = cmd.Process.Kill()
+			<-done
+		}
+	})
+	return c
+}
+
+func (c *dapClient) send(command string, args any) int {
+	c.seq++
+	m := &dap.Message{Seq: c.seq, Type: "request", Command: command}
+	if args != nil {
+		m.Arguments, _ = json.Marshal(args)
+	}
+	if err := c.w.Write(m); err != nil {
+		c.t.Fatalf("sending %s: %v", command, err)
+	}
+	return c.seq
+}
+
+// await returns the first message match accepts, within timeout.
+func (c *dapClient) await(what string, timeout time.Duration, match func(*dap.Message) bool) *dap.Message {
+	c.t.Helper()
+	deadline := time.After(timeout)
+	for {
+		select {
+		case m, ok := <-c.msgs:
+			if !ok {
+				c.t.Fatalf("adapter exited waiting for %s; output:\n%s", what, c.output.String())
+			}
+			if m.Type == "event" && m.Event == "output" {
+				var body struct{ Output string }
+				_ = json.Unmarshal(m.Body, &body)
+				c.output.WriteString(body.Output)
+				continue
+			}
+			if match(m) {
+				return m
+			}
+		case <-deadline:
+			c.t.Fatalf("timed out waiting for %s; output:\n%s", what, c.output.String())
+		}
+	}
+}
+
+func (c *dapClient) response(seq int, timeout time.Duration) *dap.Message {
+	c.t.Helper()
+	return c.await(fmt.Sprintf("response to %d", seq), timeout, func(m *dap.Message) bool {
+		return m.Type == "response" && m.RequestSeq == seq
+	})
+}
+
+// request sends a request and decodes its successful response's body.
+func (c *dapClient) request(command string, args any, body any) {
+	c.t.Helper()
+	r := c.response(c.send(command, args), 30*time.Second)
+	if r.Success == nil || !*r.Success {
+		c.t.Fatalf("%s failed: %s", command, r.Message)
+	}
+	if body != nil {
+		if err := json.Unmarshal(r.Body, body); err != nil {
+			c.t.Fatalf("%s: %v", command, err)
+		}
+	}
+}
+
+type stoppedBody struct {
+	Reason           string `json:"reason"`
+	ThreadID         int    `json:"threadId"`
+	HitBreakpointIDs []int  `json:"hitBreakpointIds"`
+	Description      string `json:"description"`
+}
+
+func (c *dapClient) stopped(timeout time.Duration) stoppedBody {
+	c.t.Helper()
+	m := c.await("a stop", timeout, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "stopped" })
+	var b stoppedBody
+	_ = json.Unmarshal(m.Body, &b)
+	return b
+}
+
+func (c *dapClient) evaluate(expr string, frameID int) string {
+	c.t.Helper()
+	var body struct{ Result string }
+	c.request("evaluate", map[string]any{"expression": expr, "frameId": frameID, "context": "watch"}, &body)
+	return body.Result
+}
+
+func (c *dapClient) topFrame(thread int) (id int, name string, line int) {
+	c.t.Helper()
+	var body struct {
+		StackFrames []struct {
+			ID   int    `json:"id"`
+			Name string `json:"name"`
+			Line int    `json:"line"`
+		} `json:"stackFrames"`
+	}
+	c.request("stackTrace", map[string]any{"threadId": thread, "levels": 1}, &body)
+	if len(body.StackFrames) == 0 {
+		c.t.Fatal("no stack frames")
+	}
+	f := body.StackFrames[0]
+	return f.ID, f.Name, f.Line
+}
+
+func TestQEMUDAPSession(t *testing.T) {
+	sigoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigoc := os.Getenv("SIGOC")
+	if sigoc == "" {
+		sigoc = filepath.Join(sigoRoot, "bin", "sigoc")
+	}
+	if _, err := os.Stat(sigoc); err != nil {
+		t.Skipf("sigoc not built at %s", sigoc)
+	}
+	if _, err := exec.LookPath("qemu-system-arm"); err != nil {
+		t.Skip("qemu-system-arm not on PATH")
+	}
+	if _, err := exec.LookPath("gdb-multiarch"); err != nil {
+		if _, err := exec.LookPath("arm-none-eabi-gdb"); err != nil {
+			t.Skip("no GDB for ARM on PATH")
+		}
+	}
+	chipDir := os.Getenv("SIGO_CHIP_DIR")
+	if chipDir == "" {
+		chipDir = filepath.Join(filepath.Dir(sigoRoot), "chip")
+	}
+	if _, err := os.Stat(filepath.Join(chipDir, "arm", "cortexm", "platform", "qemu", "mps2an500")); err != nil {
+		t.Skipf("chip repo not found at %s", chipDir)
+	}
+
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":      dapFirmwareGoMod + fmt.Sprintf("\nreplace pkg.si-go.dev/chip => %s\n", filepath.ToSlash(chipDir)),
+		"main.go":     dapFirmwareMain,
+		"target.yaml": dapFirmwareTarget,
+	}
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "CC=") || strings.HasPrefix(kv, "LD=") || strings.HasPrefix(kv, "GOWORK=")
+	})
+	env = append(env, "GOWORK=off", "SIGOROOT="+sigoRoot)
+
+	c := startDAP(t, sigoc, dir, env)
+	var caps struct {
+		ExceptionBreakpointFilters []struct{ Filter string } `json:"exceptionBreakpointFilters"`
+	}
+	c.request("initialize", map[string]any{"adapterID": "sigo", "linesStartAt1": true, "columnsStartAt1": true}, &caps)
+	if len(caps.ExceptionBreakpointFilters) == 0 {
+		t.Fatal("no exception breakpoint filters offered")
+	}
+
+	launch := c.send("launch", map[string]any{"args": []string{"target.yaml"}})
+	c.await("initialized", 3*time.Minute, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "initialized" })
+
+	type bpBody struct {
+		Breakpoints []struct {
+			ID       int  `json:"id"`
+			Verified bool `json:"verified"`
+			Line     int  `json:"line"`
+		} `json:"breakpoints"`
+	}
+	// main.workersDone is example.com/daptest.workersDone.
+	var fbp bpBody
+	c.request("setFunctionBreakpoints", map[string]any{"breakpoints": []map[string]any{{"name": "main.workersDone"}}}, &fbp)
+	if len(fbp.Breakpoints) != 1 || !fbp.Breakpoints[0].Verified {
+		t.Fatalf("function breakpoint not verified: %+v", fbp)
+	}
+	// A conditional line breakpoint in worker: only worker 2.
+	var lbp bpBody
+	c.request("setBreakpoints", map[string]any{
+		"source":      map[string]any{"path": filepath.Join(dir, "main.go")},
+		"breakpoints": []map[string]any{{"line": 14, "condition": "id == 2"}},
+	}, &lbp)
+	if len(lbp.Breakpoints) != 1 || !lbp.Breakpoints[0].Verified {
+		t.Fatalf("line breakpoint not verified: %+v", lbp)
+	}
+	c.request("setExceptionBreakpoints", map[string]any{"filters": []string{"panic"}}, nil)
+	c.request("configurationDone", nil, nil)
+	if r := c.response(launch, time.Minute); r.Success == nil || !*r.Success {
+		t.Fatalf("launch failed: %s\n%s", r.Message, c.output.String())
+	}
+
+	// The conditional breakpoint: worker 2, on its own goroutine.
+	st := c.stopped(time.Minute)
+	if st.Reason != "breakpoint" {
+		t.Fatalf("first stop = %+v, want the line breakpoint", st)
+	}
+	frame, name, _ := c.topFrame(st.ThreadID)
+	if got := c.evaluate("id", frame); got != "2" {
+		t.Errorf("id = %s at the conditional breakpoint in %s, want 2", got, name)
+	}
+	var threads struct {
+		Threads []struct {
+			ID   int    `json:"id"`
+			Name string `json:"name"`
+		} `json:"threads"`
+	}
+	c.request("threads", nil, &threads)
+	if len(threads.Threads) < 4 {
+		t.Errorf("threads = %+v, want main, gc and three workers", threads.Threads)
+	}
+	t.Logf("threads: %+v", threads.Threads)
+
+	// A step stays on the worker's goroutine.
+	worker := st.ThreadID
+	c.request("next", map[string]any{"threadId": worker}, nil)
+	st = c.stopped(time.Minute)
+	if _, name, line := c.topFrame(st.ThreadID); st.ThreadID != worker || line != 15 {
+		t.Errorf("step stopped on thread %d in %s:%d, want thread %d at line 15", st.ThreadID, name, line, worker)
+	}
+
+	// main.workersDone, with main.<name> in an expression.
+	c.request("continue", map[string]any{"threadId": worker}, nil)
+	st = c.stopped(time.Minute)
+	// Parameters are stored by then: prologue_end follows their spills.
+	frame, name, _ = c.topFrame(st.ThreadID)
+	if !strings.HasSuffix(name, "workersDone") || !slices.Contains(st.HitBreakpointIDs, fbp.Breakpoints[0].ID) {
+		t.Fatalf("stopped in %s (%+v), want workersDone", name, st)
+	}
+	if got := c.evaluate("count", frame); got != "6" {
+		t.Errorf("count = %s, want 6", got)
+	}
+	if got := c.evaluate("&main.workersDone", frame); !strings.Contains(got, "workersDone") {
+		t.Errorf("&main.workersDone = %q", got)
+	}
+
+	// The panic, as an exception.
+	c.request("continue", map[string]any{"threadId": st.ThreadID}, nil)
+	st = c.stopped(time.Minute)
+	if st.Reason != "exception" {
+		t.Errorf("stop at panic = %+v, want an exception", st)
+	}
+
+	c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
+}

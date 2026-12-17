@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -312,6 +314,11 @@ func TestMiddlewareGoroutinesAndMonitorCommands(t *testing.T) {
 
 	// Mock upstream hardware GDB server.
 	lastVCont := make(chan string, 2)
+	// Focus scenario (step 7): upstream packets, and whether the target has
+	// switched to gWorker.
+	var focusMode atomic.Bool
+	focusLog := make(chan string, 16)
+	switchedToWorker := false
 	go func() {
 		defer upPipe.Close()
 		up := rsp.NewConn(upPipe)
@@ -342,6 +349,32 @@ func TestMiddlewareGoroutinesAndMonitorCommands(t *testing.T) {
 					continue
 				}
 				_ = up.SendPacketString(hex.EncodeToString(ram[off : off+int(length)]))
+			case focusMode.Load() && (strings.HasPrefix(pkt, "Z1,") || strings.HasPrefix(pkt, "z1,")):
+				focusLog <- pkt
+				_ = up.SendPacketString("OK")
+			case focusMode.Load() && pkt == "s":
+				// main steps off the breakpoint.
+				focusLog <- pkt
+				binary.LittleEndian.PutUint32(liveRegs[15*4:], 0x08001052)
+				_ = up.SendPacketString("T05thread:01;")
+			case focusMode.Load() && strings.HasPrefix(pkt, "vCont;"):
+				focusLog <- pkt
+				if !switchedToWorker {
+					// main stops at the breakpoint at its PC.
+					switchedToWorker = true
+					_ = up.SendPacketString("T05thread:01;")
+					continue
+				}
+				// The scheduler runs gWorker, which stops: main parks.
+				writeU32(addrCPUs+0, addrGWorker)
+				ram[addrGWorker-ramBase+28] = 2
+				ram[addrGWorker-ramBase+30] = 0
+				ram[addrGMain-ramBase+28] = 5
+				ram[addrGMain-ramBase+30] = 0xff
+				writeU32(addrGMain+0, stackMainBase+0xd00)
+				binary.LittleEndian.PutUint32(liveRegs[13*4:], uint32(stackWorkBase+0x600))
+				binary.LittleEndian.PutUint32(liveRegs[15*4:], 0x08002010)
+				_ = up.SendPacketString("T05thread:01;")
 			case strings.HasPrefix(pkt, "vCont;"):
 				lastVCont <- pkt
 				_ = up.SendPacketString("T05thread:01;")
@@ -490,6 +523,34 @@ func TestMiddlewareGoroutinesAndMonitorCommands(t *testing.T) {
 	monHalt := readMonitor("halt")
 	if monHalt != "Halting CPU\n" {
 		t.Fatalf("upstream monitor halt console = %q, want %q", monHalt, "Halting CPU\n")
+	}
+
+	// 7. Goroutine focus: main (TID 1) stops at a breakpoint while the focus
+	// is on the worker (TID 2); the middleware steps it over and continues,
+	// and GDB sees only the worker's stop.
+	focusMode.Store(true)
+	if rep := ask("Z1,8001050,2"); rep != "OK" {
+		t.Fatalf("Z1 = %q", rep)
+	}
+	if out := readMonitor("sigo focus 2"); out != "" {
+		t.Fatalf("monitor sigo focus 2: %q", out)
+	}
+	if stop := ask("vCont;c"); stop != "T05thread:2;" {
+		t.Fatalf("stop under focus = %q, want the worker's (thread 2)", stop)
+	}
+	var upstream []string
+	for len(focusLog) > 0 {
+		upstream = append(upstream, <-focusLog)
+	}
+	want := []string{"Z1,8001050,2", "vCont;c", "z1,8001050,2", "s", "Z1,8001050,2", "vCont;c"}
+	if !slices.Equal(upstream, want) {
+		t.Fatalf("upstream packets = %q, want %q", upstream, want)
+	}
+	if out := readMonitor("sigo focus off"); out != "" {
+		t.Fatalf("monitor sigo focus off: %q", out)
+	}
+	if out := readMonitor("sigo focus"); !strings.Contains(out, "No goroutine focus") {
+		t.Fatalf("monitor sigo focus = %q", out)
 	}
 }
 

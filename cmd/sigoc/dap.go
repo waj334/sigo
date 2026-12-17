@@ -1,0 +1,171 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"pkg.si-go.dev/sigo/debugger/dap"
+	"pkg.si-go.dev/sigo/debugger/forward"
+	"pkg.si-go.dev/sigo/debugger/middleware"
+)
+
+var dapCmd = &cobra.Command{
+	Use:   "dap",
+	Short: "Debug Adapter Protocol server on stdin/stdout, for IDEs",
+	Long: `Serve the Debug Adapter Protocol on stdin and stdout, as an IDE's debug
+adapter. A launch or attach request's "args" are 'sigoc gdb' arguments
+([flags] [target.yaml] [package | image.elf]); sigoc builds with debug
+information, flashes (launch only, unless --flash=false), starts the GDB
+server with the goroutine middleware, and relays DAP to 'gdb -i=dap' with
+gdb.py loaded.
+
+Launch and attach arguments:
+  args         'sigoc gdb' arguments
+  cwd          the directory to run in
+  stopOnEntry  stay halted after attaching (otherwise the target runs)
+
+Beyond GDB's own DAP support: main.<name> in function breakpoints and
+expressions names the main package's symbols, steps stay on their goroutine,
+and exception breakpoints stop on runtime panics and hard faults. Output of
+the build and flash goes to the debug console. Requires GDB 14 or later with
+Python.`,
+	Args: cobra.NoArgs,
+	Run: func(cmd *cobra.Command, args []string) {
+		if err := runDAP(); err != nil {
+			fmt.Fprintf(os.Stderr, "sigoc dap: %v\n", err)
+			os.Exit(1)
+		}
+	},
+}
+
+func init() {
+	sigoCmd.AddCommand(dapCmd)
+}
+
+func runDAP() error {
+	noTUIFlag = true
+	// The protocol owns stdout. Whatever else is printed there (build
+	// progress, programmer output) goes to the IDE's debug console.
+	protocol := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	os.Stdout = w
+	defer func() { os.Stdout = protocol }()
+
+	var proxy *dap.Proxy
+	proxy = dap.NewProxy(os.Stdin, protocol, dapLaunch)
+	go func() {
+		s := bufio.NewScanner(r)
+		s.Buffer(make([]byte, 64*1024), 1024*1024)
+		for s.Scan() {
+			proxy.Output("console", s.Text()+"\n")
+		}
+	}()
+	return proxy.Run(context.Background())
+}
+
+// dapLaunch prepares a debug session the way 'sigoc gdb' does, from the
+// request's 'sigoc gdb' arguments, and starts its RSP server.
+func dapLaunch(ctx context.Context, command string, args dap.LaunchArguments, output func(string)) (*dap.Backend, error) {
+	if args.Cwd != "" {
+		if err := os.Chdir(args.Cwd); err != nil {
+			return nil, err
+		}
+	}
+	o := &gdbFlagValues{}
+	c := &cobra.Command{Use: "gdb"}
+	bindGDBFlags(c, o)
+	if err := c.Flags().Parse(args.Args); err != nil {
+		return nil, fmt.Errorf("launch arguments: %w", err)
+	}
+	if o.serverOnly || o.dryRun {
+		return nil, errors.New("launch arguments: --server-only and --dry-run don't apply to sigoc dap")
+	}
+	// Launching programs the target; attaching debugs what it runs.
+	if command == "launch" && !c.Flags().Changed("flash") {
+		o.flashBefore = true
+	}
+
+	sess, err := prepareGDBSession(ctx, c, c.Flags().Args(), o)
+	if err != nil {
+		return nil, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			sess.cleanup()
+		}
+	}()
+
+	gdbBin, err := findGDBClient(o.gdbBin, sess.targetMeta)
+	if err != nil {
+		return nil, err
+	}
+
+	var handlerFactory func() forward.SessionHandler
+	if o.noGoroutines {
+		handlerFactory = func() forward.SessionHandler { return forward.PassthroughHandler{} }
+	} else {
+		syms, sErr := middleware.LoadSymbols(sess.elfPath)
+		if sErr != nil {
+			return nil, sErr
+		}
+		handlerFactory = func() forward.SessionHandler { return middleware.NewHandler(syms) }
+	}
+
+	listen := "127.0.0.1:0"
+	if c.Flags().Changed("listen") || c.Flags().Changed("port") {
+		listen = sess.listenAddr
+	}
+	startupTimeout := 10 * time.Second
+	if sess.backend == "usb-stub" {
+		startupTimeout = 15 * time.Second
+	}
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	srv, err := forward.Start(srvCtx, forward.Config{
+		ListenAddr:     listen,
+		RemoteAddr:     sess.remoteAddr,
+		Spawner:        sess.spawner,
+		StartupTimeout: startupTimeout,
+		HandlerFactory: handlerFactory,
+	})
+	if err != nil {
+		srvCancel()
+		return nil, err
+	}
+	go func() { _ = srv.Serve(srvCtx) }()
+	output(fmt.Sprintf("Debugging %s with %s on %s\n", filepath.Base(sess.elfPath), sess.backend, srv.ClientConnectAddr()))
+
+	var gdbArgs []string
+	if gdbPy := filepath.Join(sess.env.Value("SIGOROOT"), "gdb.py"); fileExists(gdbPy) {
+		gdbArgs = append(gdbArgs, "-iex", "add-auto-load-safe-path "+gdbPy, "-iex", "source "+gdbPy)
+	}
+
+	// SIGO_DAP_LOG names a file for GDB's DAP log, for debugging the adapter.
+	if logFile := os.Getenv("SIGO_DAP_LOG"); logFile != "" {
+		gdbArgs = append(gdbArgs, "-iex", "set debug dap-log-file "+logFile)
+	}
+
+	ok = true
+	return &dap.Backend{
+		GDB:        gdbBin,
+		GDBArgs:    gdbArgs,
+		ELF:        sess.elfPath,
+		Target:     srv.ClientConnectAddr(),
+		MainPrefix: dap.MainPrefix(sess.elfPath),
+		Close: func() {
+			srvCancel()
+			_ = srv.Close()
+			sess.cleanup()
+		},
+	}, nil
+}

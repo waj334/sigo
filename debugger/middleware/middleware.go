@@ -108,6 +108,13 @@ type Handler struct {
 	activeTID        int
 	selectedTID      int
 	threadListCursor int
+
+	// Goroutine focus (see focus.go).
+	focusGAddr         uint64
+	breakpoints        map[uint64]breakpointSpec
+	lastResume         string
+	resumeIsStep       bool
+	interruptRequested bool
 }
 
 // NewHandler creates a per-session RSP middleware handler backed by syms.
@@ -154,6 +161,7 @@ func (h *Handler) ServeSession(ctx context.Context, client, upstream *rsp.Conn) 
 				}
 				switch cev.ev.Kind {
 				case rsp.EventInterrupt:
+					h.interruptRequested = true
 					if err := h.upstream.SendInterrupt(); err != nil {
 						return err
 					}
@@ -184,6 +192,16 @@ func (h *Handler) ServeSession(ctx context.Context, client, upstream *rsp.Conn) 
 				}
 
 				// Target stopped or exited.
+				skipped, report, err := h.skipUnfocusedStop(ctx, pkt)
+				if err != nil {
+					return err
+				}
+				if skipped {
+					continue
+				}
+				if report != "" {
+					pkt = report
+				}
 				running = false
 				rewritten, err := h.onTargetStopReply(ctx, pkt)
 				if err != nil {
@@ -435,6 +453,7 @@ func (h *Handler) handleHaltedPacket(ctx context.Context, raw []byte) (resumed b
 			return false, err
 		}
 		translated := h.translateVCont(pkt)
+		h.noteResume(translated)
 		h.invalidateSnapshot()
 		if err := h.upstream.SendPacketString(translated); err != nil {
 			return false, err
@@ -446,6 +465,7 @@ func (h *Handler) handleHaltedPacket(ctx context.Context, raw []byte) (resumed b
 		pkt == "s" || strings.HasPrefix(pkt, "s") && isHexAddrSuffix(pkt[1:]) ||
 		strings.HasPrefix(pkt, "S") ||
 		strings.HasPrefix(pkt, "vRun"):
+		h.noteResume(pkt)
 		h.invalidateSnapshot()
 		if err := h.upstream.SendPacket(raw); err != nil {
 			return false, err
@@ -458,6 +478,7 @@ func (h *Handler) handleHaltedPacket(ctx context.Context, raw []byte) (resumed b
 		return false, nil
 
 	case pkt == "D" || strings.HasPrefix(pkt, "D;"):
+		h.focusGAddr = 0
 		h.invalidateSnapshot()
 		rep, err := h.callUpstream(ctx, raw, false)
 		if err != nil {
@@ -476,6 +497,7 @@ func (h *Handler) handleHaltedPacket(ctx context.Context, raw []byte) (resumed b
 		if err != nil {
 			return false, err
 		}
+		h.trackBreakpoint(pkt, string(rep))
 		return false, h.client.SendPacket(rep)
 	}
 }
@@ -1368,10 +1390,13 @@ func (h *Handler) handleQRcmd(ctx context.Context, pkt string) error {
 		out, err = h.formatMonitorGoroutines(ctx)
 	case "heap", "mem", "memory":
 		out, err = h.formatMonitorHeap(ctx)
+	case "focus":
+		out, err = h.monitorFocus(ctx, fields[2:])
 	case "help", "?":
 		out = "SiGo monitor commands:\n" +
 			"  monitor sigo goroutines   List active and suspended SiGo goroutines\n" +
-			"  monitor sigo heap         Display heap arena and free-list usage\n"
+			"  monitor sigo heap         Display heap arena and free-list usage\n" +
+			"  monitor sigo focus <tid>  Report only this goroutine's stops (off to clear)\n"
 	default:
 		out = fmt.Sprintf("Unknown 'monitor sigo' subcommand %q (try: goroutines, heap)\n", sub)
 	}

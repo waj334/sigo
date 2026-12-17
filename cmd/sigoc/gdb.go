@@ -83,29 +83,35 @@ attach GDB with gdb.py runtime pretty-printers preloaded.`,
 )
 
 func init() {
-	bindBuildFlags(gdbCmd, &gdbOpts.buildFlagValues)
-	gdbCmd.Flags().StringVar(&gdbOpts.imagePath, "image", "", "prebuilt ELF image with DWARF debug info")
-	gdbCmd.Flags().StringVarP(&gdbOpts.programmerName, "programmer", "p", "auto", "debug backend (auto, jlink, openocd, probe-rs, qemu, usb-stub, esp-usb-jtag, cmsis-dap)")
-	gdbCmd.Flags().StringVar(&gdbOpts.remoteAddr, "remote", "", "attach RSP forwarder to an existing remote GDB server (host:port) without spawning locally")
-	gdbCmd.Flags().StringVar(&gdbOpts.listenAddr, "listen", "", "bind address for sigoc's RSP frontend (default: 127.0.0.1:2331 for jlink, 127.0.0.1:3333 otherwise)")
-	gdbCmd.Flags().StringVarP(&gdbOpts.deviceID, "device-id", "d", "", "target debug probe / device identifier (serial number or VID:PID)")
-	gdbCmd.Flags().StringVar(&gdbOpts.probe, "probe", "", "probe selector (serial number or VID:PID)")
-	gdbCmd.Flags().StringVar(&gdbOpts.device, "device", "", "override target device/chip name")
-	gdbCmd.Flags().StringVar(&gdbOpts.iface, "interface", "", "debug interface (swd, jtag)")
-	gdbCmd.Flags().IntVar(&gdbOpts.speed, "speed", 0, "interface clock speed in kHz")
-	gdbCmd.Flags().IntVar(&gdbOpts.port, "port", 0, "GDB RSP frontend TCP port (shorthand for --listen 127.0.0.1:<port>)")
-	gdbCmd.Flags().StringVar(&gdbOpts.gdbBin, "gdb", "", "GDB client executable (default: $GDB, gdb-multiarch, or arm-none-eabi-gdb)")
-	gdbCmd.Flags().StringVar(&gdbOpts.jlinkScript, "jlink-script", "", "J-Link script file (.jlinkscript)")
-	gdbCmd.Flags().StringArrayVar(&gdbOpts.flashLoaders, "flash-loader", nil, "CMSIS .FLM external flash loader path[@base[:size]] (repeatable)")
-	gdbCmd.Flags().StringVar(&gdbOpts.chipDescription, "chip-description", "", "probe-rs target description YAML file")
-	gdbCmd.Flags().BoolVar(&gdbOpts.flashBefore, "flash", false, "flash firmware to target before starting GDB session")
-	gdbCmd.Flags().BoolVar(&gdbOpts.forceStub, "stub", false, "include -tags gdbstub when building firmware")
-	gdbCmd.Flags().BoolVar(&gdbOpts.noGoroutines, "no-goroutines", false, "disable SiGo goroutine thread middleware (raw RSP passthrough)")
-	gdbCmd.Flags().BoolVar(&gdbOpts.enableRTT, "rtt", false, "stream SEGGER J-Link RTT output to stdout in --server-only mode")
-	gdbCmd.Flags().BoolVar(&gdbOpts.serverOnly, "server-only", false, "start the GDB RSP server and wait without launching a GDB client")
-	gdbCmd.Flags().BoolVar(&gdbOpts.halt, "halt", true, "halt target at entry/attach")
-	gdbCmd.Flags().BoolVar(&gdbOpts.dryRun, "dry-run", false, "print planned GDB server and client commands without executing")
-	gdbCmd.Flags().StringArrayVar(&gdbOpts.extraEx, "ex", nil, "additional GDB command to execute on attach (repeatable)")
+	bindGDBFlags(gdbCmd, &gdbOpts)
+}
+
+// bindGDBFlags binds 'sigoc gdb' flags to o; 'sigoc dap' parses launch
+// arguments with them too.
+func bindGDBFlags(cmd *cobra.Command, o *gdbFlagValues) {
+	bindBuildFlags(cmd, &o.buildFlagValues)
+	cmd.Flags().StringVar(&o.imagePath, "image", "", "prebuilt ELF image with DWARF debug info")
+	cmd.Flags().StringVarP(&o.programmerName, "programmer", "p", "auto", "debug backend (auto, jlink, openocd, probe-rs, qemu, usb-stub, esp-usb-jtag, cmsis-dap)")
+	cmd.Flags().StringVar(&o.remoteAddr, "remote", "", "attach RSP forwarder to an existing remote GDB server (host:port) without spawning locally")
+	cmd.Flags().StringVar(&o.listenAddr, "listen", "", "bind address for sigoc's RSP frontend (default: 127.0.0.1:2331 for jlink, 127.0.0.1:3333 otherwise)")
+	cmd.Flags().StringVarP(&o.deviceID, "device-id", "d", "", "target debug probe / device identifier (serial number or VID:PID)")
+	cmd.Flags().StringVar(&o.probe, "probe", "", "probe selector (serial number or VID:PID)")
+	cmd.Flags().StringVar(&o.device, "device", "", "override target device/chip name")
+	cmd.Flags().StringVar(&o.iface, "interface", "", "debug interface (swd, jtag)")
+	cmd.Flags().IntVar(&o.speed, "speed", 0, "interface clock speed in kHz")
+	cmd.Flags().IntVar(&o.port, "port", 0, "GDB RSP frontend TCP port (shorthand for --listen 127.0.0.1:<port>)")
+	cmd.Flags().StringVar(&o.gdbBin, "gdb", "", "GDB client executable (default: $GDB, gdb-multiarch, or arm-none-eabi-gdb)")
+	cmd.Flags().StringVar(&o.jlinkScript, "jlink-script", "", "J-Link script file (.jlinkscript)")
+	cmd.Flags().StringArrayVar(&o.flashLoaders, "flash-loader", nil, "CMSIS .FLM external flash loader path[@base[:size]] (repeatable)")
+	cmd.Flags().StringVar(&o.chipDescription, "chip-description", "", "probe-rs target description YAML file")
+	cmd.Flags().BoolVar(&o.flashBefore, "flash", false, "flash firmware to target before starting GDB session")
+	cmd.Flags().BoolVar(&o.forceStub, "stub", false, "include -tags gdbstub when building firmware")
+	cmd.Flags().BoolVar(&o.noGoroutines, "no-goroutines", false, "disable SiGo goroutine thread middleware (raw RSP passthrough)")
+	cmd.Flags().BoolVar(&o.enableRTT, "rtt", false, "stream SEGGER J-Link RTT output to stdout in --server-only mode")
+	cmd.Flags().BoolVar(&o.serverOnly, "server-only", false, "start the GDB RSP server and wait without launching a GDB client")
+	cmd.Flags().BoolVar(&o.halt, "halt", true, "halt target at entry/attach")
+	cmd.Flags().BoolVar(&o.dryRun, "dry-run", false, "print planned GDB server and client commands without executing")
+	cmd.Flags().StringArrayVar(&o.extraEx, "ex", nil, "additional GDB command to execute on attach (repeatable)")
 }
 
 func normalizeGDBBackendName(name string) string {
@@ -541,29 +547,46 @@ func isAllDigitsStr(s string) bool {
 	return true
 }
 
-func runGDBCommand(cmd *cobra.Command, args []string) error {
-	ctx := context.Background()
+// gdbSession is a debug session prepared by prepareGDBSession: the image
+// built (and flashed), and the backend chosen, its server not started yet.
+type gdbSession struct {
+	env        builder.Env
+	elfPath    string
+	backend    string
+	targetMeta *elfimg.TargetMetadata
+	spawner    forward.Spawner
+	remoteAddr string
+	listenAddr string
+	// cleanup removes the session's work directory.
+	cleanup func()
+}
+
+// prepareGDBSession does what 'sigoc gdb' does before starting its RSP
+// server: resolve the target, build with debug information (or take an
+// image), flash if asked, and set up the backend's server. o holds the
+// flags parsed by cmd.
+func prepareGDBSession(ctx context.Context, cmd *cobra.Command, args []string, o *gdbFlagValues) (*gdbSession, error) {
 
 	env, err := builder.Environment()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	yamlPath, remainingArgs, err := extractYAMLArg(&gdbOpts.buildFlagValues, args)
+	yamlPath, remainingArgs, err := extractYAMLArg(&o.buildFlagValues, args)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	rawCfg, err := loadOptionalTargetYAML(yamlPath, remainingArgs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	cfg := rawCfg
 	var extraCores []*programmer.TargetConfigFile
 	if rawCfg != nil && rawCfg.IsMultiCore() {
-		cores, cErr := rawCfg.ExpandCores(gdbOpts.coreName)
+		cores, cErr := rawCfg.ExpandCores(o.coreName)
 		if cErr != nil {
-			return cErr
+			return nil, cErr
 		}
 		if len(cores) > 0 {
 			cfg = cores[0]
@@ -575,15 +598,23 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 
 	workDir, err := os.MkdirTemp("", "sigo-gdb-*")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if !gdbOpts.keepWorkDir {
-		defer os.RemoveAll(workDir)
+	cleanup := func() {
+		if !o.keepWorkDir {
+			_ = os.RemoveAll(workDir)
+		}
 	}
+	ok := false
+	defer func() {
+		if !ok {
+			cleanup()
+		}
+	}()
 
-	useStubTag := gdbOpts.forceStub || normalizeGDBBackendName(gdbOpts.programmerName) == "usb-stub"
+	useStubTag := o.forceStub || normalizeGDBBackendName(o.programmerName) == "usb-stub"
 
-	elfPath := gdbOpts.imagePath
+	elfPath := o.imagePath
 	if elfPath == "" && len(remainingArgs) == 1 && isELFFileArg(remainingArgs[0]) {
 		elfPath = remainingArgs[0]
 	}
@@ -593,9 +624,9 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 
 	var secondaryELFs []string
 	if elfPath == "" {
-		buildOptions, bErr := resolveBuildOptions(cmd, &gdbOpts.buildFlagValues, remainingArgs, cfg, env)
+		buildOptions, bErr := resolveBuildOptions(cmd, &o.buildFlagValues, remainingArgs, cfg, env)
 		if bErr != nil {
-			return bErr
+			return nil, bErr
 		}
 		if useStubTag && !slices.Contains(buildOptions.BuildTags, "gdbstub") {
 			buildOptions.BuildTags = append(buildOptions.BuildTags, "gdbstub")
@@ -610,7 +641,7 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 			buildOptions.Output = filepath.Join(buildOptions.Output, "firmware.elf")
 		}
 		if err := builder.BuildPackages(ctx, buildOptions); err != nil {
-			return err
+			return nil, err
 		}
 		elfPath = buildOptions.Output
 
@@ -620,9 +651,9 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 				secondaryELFs = append(secondaryELFs, secCfg.ResolvePath(secCfg.Flash.Image))
 				continue
 			}
-			secOpts, sErr := resolveBuildOptions(cmd, &gdbOpts.buildFlagValues, nil, secCfg, env)
+			secOpts, sErr := resolveBuildOptions(cmd, &o.buildFlagValues, nil, secCfg, env)
 			if sErr != nil {
-				return sErr
+				return nil, sErr
 			}
 			if !cmd.Flags().Changed("debug") {
 				secOpts.GenerateDebugInfo = true
@@ -631,7 +662,7 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 				secOpts.Output = filepath.Join(workDir, secCfg.Name+".elf")
 			}
 			if err := builder.BuildPackages(ctx, secOpts); err != nil {
-				return fmt.Errorf("building core %s: %w", secCfg.Name, err)
+				return nil, fmt.Errorf("building core %s: %w", secCfg.Name, err)
 			}
 			secondaryELFs = append(secondaryELFs, secOpts.Output)
 		}
@@ -639,9 +670,9 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 
 	targetMeta, err := elfimg.ReadTargetMetadata(elfPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	effectiveCPU := gdbOpts.cpu
+	effectiveCPU := o.cpu
 	if !cmd.Flags().Changed("cpu") && effectiveCPU == "" && cfg != nil && cfg.CPU != "" {
 		effectiveCPU = cfg.CPU
 	}
@@ -650,7 +681,7 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 		if cfg != nil && cfg.FallbackDir != "" {
 			modDir = cfg.FallbackDir
 		}
-		floatMode := gdbOpts.float
+		floatMode := o.float
 		if !cmd.Flags().Changed("float") && cfg != nil && cfg.Float != "" {
 			floatMode = cfg.Float
 		}
@@ -662,18 +693,18 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 		targetMeta.Flash = targetMeta.Flash.Merge(flashSpecFromYAML(cfg.Flash))
 	}
 
-	requestedBackend := gdbOpts.programmerName
+	requestedBackend := o.programmerName
 	if !cmd.Flags().Changed("programmer") && cfg != nil && isGDBCapableBackend(cfg.Flash.Programmer) {
 		requestedBackend = cfg.Flash.Programmer
 	}
 
-	remoteAddr := strings.TrimSpace(gdbOpts.remoteAddr)
-	backend, serverBin, err := selectDebugBackend(requestedBackend, targetMeta, env, remoteAddr, gdbOpts.dryRun)
+	remoteAddr := strings.TrimSpace(o.remoteAddr)
+	backend, serverBin, err := selectDebugBackend(requestedBackend, targetMeta, env, remoteAddr, o.dryRun)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	listenAddr := resolveFrontendListenAddr(gdbOpts.listenAddr, gdbOpts.port, backend, remoteAddr, gdbOpts.serverOnly)
+	listenAddr := resolveFrontendListenAddr(o.listenAddr, o.port, backend, remoteAddr, o.serverOnly)
 
 	// Load CMSIS .FLM flash loaders from target.yaml and --flash-loader flags.
 	var loaders []flm.Loader
@@ -682,7 +713,7 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 			ldrPath := cfg.ResolvePath(lcfg.Path)
 			ldr, lErr := flm.ParseFile(ldrPath)
 			if lErr != nil {
-				return lErr
+				return nil, lErr
 			}
 			if lcfg.Name != "" {
 				ldr.Name = lcfg.Name
@@ -699,15 +730,15 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 			loaders = append(loaders, ldr)
 		}
 	}
-	for _, spec := range gdbOpts.flashLoaders {
+	for _, spec := range o.flashLoaders {
 		ldr, lErr := flm.ParseSpec(spec)
 		if lErr != nil {
-			return lErr
+			return nil, lErr
 		}
 		loaders = append(loaders, ldr)
 	}
 
-	iface := gdbOpts.iface
+	iface := o.iface
 	if iface == "" && cfg != nil && cfg.Flash.Interface != "" {
 		iface = cfg.Flash.Interface
 	}
@@ -718,7 +749,7 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 		iface = "swd"
 	}
 
-	speed := gdbOpts.speed
+	speed := o.speed
 	explicitSpeed := cmd.Flags().Changed("speed")
 	if speed == 0 && cfg != nil && cfg.Flash.Speed > 0 {
 		speed = cfg.Flash.Speed
@@ -732,17 +763,17 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 		speed = 4000
 	}
 
-	deviceID := gdbOpts.deviceID
+	deviceID := o.deviceID
 	if deviceID == "" && cfg != nil && cfg.Flash.DeviceID != "" {
 		deviceID = cfg.Flash.DeviceID
 	}
-	probe := gdbOpts.probe
+	probe := o.probe
 	if probe == "" && cfg != nil && cfg.Flash.Probe != "" {
 		probe = cfg.Flash.Probe
 	}
 
 	var selectDeviceFn programmer.DeviceSelectorFunc
-	if tuiEnabled() && !gdbOpts.dryRun && remoteAddr == "" {
+	if tuiEnabled() && !o.dryRun && remoteAddr == "" {
 		selectDeviceFn = func(selCtx context.Context, drv string, cands []programmer.CandidateDevice) (programmer.CandidateDevice, error) {
 			chosen, sErr := tui.PromptDeviceSelection(selCtx, drv, cands)
 			if sErr == nil && deviceID == "" && backend != "usb-stub" {
@@ -753,9 +784,9 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Optional --flash step prior to starting the GDB server.
-	if gdbOpts.flashBefore && backend != "qemu" {
+	if o.flashBefore && backend != "qemu" {
 		if remoteAddr != "" {
-			return errors.New("--flash cannot be combined with --remote (use GDB 'load' over the remote connection instead)")
+			return nil, errors.New("--flash cannot be combined with --remote (use GDB 'load' over the remote connection instead)")
 		}
 		flashProg := backend
 		if backend == "usb-stub" || backend == "esp-usb-jtag" || backend == "cmsis-dap" {
@@ -764,15 +795,15 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 				flashProg = cfg.Flash.Programmer
 			}
 		}
-		devOverride := gdbOpts.device
+		devOverride := o.device
 		if devOverride == "" && cfg != nil && cfg.Flash.Device != "" {
 			devOverride = cfg.Flash.Device
 		}
-		script := gdbOpts.jlinkScript
+		script := o.jlinkScript
 		if script == "" && cfg != nil && cfg.Flash.JLink.Script != "" {
 			script = cfg.ResolvePath(cfg.Flash.JLink.Script)
 		}
-		chipDesc := gdbOpts.chipDescription
+		chipDesc := o.chipDescription
 		if chipDesc == "" && cfg != nil && cfg.Flash.ProbeRs.ChipDescription != "" {
 			chipDesc = cfg.ResolvePath(cfg.Flash.ProbeRs.ChipDescription)
 		}
@@ -794,7 +825,7 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 			Reset:           true,
 			JLinkScript:     script,
 			ChipDescription: chipDesc,
-			DryRun:          gdbOpts.dryRun,
+			DryRun:          o.dryRun,
 			WorkDir:         filepath.Join(workDir, "flash"),
 			Env:             env,
 			Stdout:          os.Stdout,
@@ -805,11 +836,11 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 			flashReq.DFUConfig = cfg.Flash.DFU
 		}
 		_ = os.MkdirAll(flashReq.WorkDir, 0o755)
-		if !gdbOpts.dryRun {
+		if !o.dryRun {
 			fmt.Printf("Programming device (%s)...\n", filepath.Base(elfPath))
 		}
 		if _, fErr := programmer.PrepareAndProgram(ctx, flashReq); fErr != nil {
-			return fErr
+			return nil, fErr
 		}
 		// Reuse any probe serial resolved during flash so we don't prompt twice
 		// (except for usb-stub, where --flash talks to a DFU/UF2/HalfKay bootloader
@@ -822,25 +853,25 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 	var spawner forward.Spawner
 	if remoteAddr == "" {
 		var childLogOut io.Writer
-		if gdbOpts.serverOnly {
+		if o.serverOnly {
 			childLogOut = os.Stderr
 		}
 
 		switch backend {
 		case "jlink":
-			dev := gdbOpts.device
+			dev := o.device
 			if dev == "" && cfg != nil && cfg.Flash.Device != "" {
 				dev = cfg.Flash.Device
 			}
 			if dev == "" && cfg != nil && cfg.Flash.JLink.Device != "" {
 				dev = cfg.Flash.JLink.Device
 			}
-			script := gdbOpts.jlinkScript
+			script := o.jlinkScript
 			if script == "" && cfg != nil && cfg.Flash.JLink.Script != "" {
 				script = cfg.ResolvePath(cfg.Flash.JLink.Script)
 			}
 			var rttWriter io.Writer
-			if gdbOpts.enableRTT && gdbOpts.serverOnly {
+			if o.enableRTT && o.serverOnly {
 				rttWriter = os.Stdout
 			}
 			spawner = jlink.New(jlink.Config{
@@ -858,7 +889,7 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 				Env:          env,
 				LogWriter:    childLogOut,
 				RTTWriter:    rttWriter,
-				NoHalt:       !gdbOpts.halt,
+				NoHalt:       !o.halt,
 			})
 
 		case "openocd":
@@ -873,7 +904,7 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 				Binary:         serverBin,
 				InterfaceCfg:   ocdIface,
 				TargetCfg:      ocdTarget,
-				DeviceOverride: gdbOpts.device,
+				DeviceOverride: o.device,
 				Target:         targetMeta,
 				Interface:      iface,
 				SpeedKHz:       speed,
@@ -888,11 +919,11 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 			})
 
 		case "probe-rs":
-			chip := gdbOpts.device
+			chip := o.device
 			if chip == "" && cfg != nil && cfg.Flash.ProbeRs.Chip != "" {
 				chip = cfg.Flash.ProbeRs.Chip
 			}
-			chipDesc := gdbOpts.chipDescription
+			chipDesc := o.chipDescription
 			if chipDesc == "" && cfg != nil && cfg.Flash.ProbeRs.ChipDescription != "" {
 				chipDesc = cfg.ResolvePath(cfg.Flash.ProbeRs.ChipDescription)
 			}
@@ -912,7 +943,7 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 			})
 
 		case "qemu":
-			machine := gdbOpts.device
+			machine := o.device
 			cpuOverride := ""
 			var extraArgs []string
 			if cfg != nil {
@@ -937,10 +968,10 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 		case "usb-stub":
 			spawner = usbstub.New(usbstub.Config{
 				Target:       targetMeta,
-				Probe:        gdbOpts.probe,
-				DeviceID:     gdbOpts.deviceID,
+				Probe:        o.probe,
+				DeviceID:     o.deviceID,
 				SelectDevice: selectDeviceFn,
-				HaltOnAttach: gdbOpts.halt,
+				HaltOnAttach: o.halt,
 				LogWriter:    childLogOut,
 			})
 
@@ -955,7 +986,7 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 				DeviceID:     deviceID,
 				SpeedKHz:     espSpeed,
 				SelectDevice: selectDeviceFn,
-				HaltOnAttach: gdbOpts.halt,
+				HaltOnAttach: o.halt,
 				LogWriter:    childLogOut,
 			})
 
@@ -967,11 +998,33 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 				DeviceID:     deviceID,
 				SpeedKHz:     speed,
 				SelectDevice: selectDeviceFn,
-				HaltOnAttach: gdbOpts.halt,
+				HaltOnAttach: o.halt,
 				LogWriter:    childLogOut,
 			})
 		}
 	}
+	ok = true
+	return &gdbSession{
+		env:        env,
+		elfPath:    elfPath,
+		backend:    backend,
+		targetMeta: targetMeta,
+		spawner:    spawner,
+		remoteAddr: remoteAddr,
+		listenAddr: listenAddr,
+		cleanup:    cleanup,
+	}, nil
+}
+
+func runGDBCommand(cmd *cobra.Command, args []string) error {
+	ctx := context.Background()
+	sess, err := prepareGDBSession(ctx, cmd, args, &gdbOpts)
+	if err != nil {
+		return err
+	}
+	defer sess.cleanup()
+	env, elfPath, backend, targetMeta := sess.env, sess.elfPath, sess.backend, sess.targetMeta
+	spawner, remoteAddr, listenAddr := sess.spawner, sess.remoteAddr, sess.listenAddr
 
 	var gdbBin string
 	if !gdbOpts.serverOnly {
