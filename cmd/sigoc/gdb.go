@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -17,27 +19,43 @@ import (
 	"github.com/spf13/cobra"
 
 	"pkg.si-go.dev/sigo/builder"
+	"pkg.si-go.dev/sigo/debugger/forward"
+	"pkg.si-go.dev/sigo/debugger/jlink"
+	"pkg.si-go.dev/sigo/debugger/middleware"
+	"pkg.si-go.dev/sigo/debugger/openocd"
+	"pkg.si-go.dev/sigo/debugger/probers"
+	"pkg.si-go.dev/sigo/debugger/qemu"
+	"pkg.si-go.dev/sigo/internal/tui"
 	"pkg.si-go.dev/sigo/programmer"
 	"pkg.si-go.dev/sigo/programmer/elfimg"
+	"pkg.si-go.dev/sigo/programmer/flm"
 )
 
 type gdbFlagValues struct {
 	buildFlagValues
 
-	imagePath      string
-	programmerName string
-	probe          string
-	deviceID       string
-	device         string
-	iface          string
-	speed          int
-	port           int
-	gdbBin         string
-	jlinkScript    string
-	serverOnly     bool
-	halt           bool
-	dryRun         bool
-	extraEx        []string
+	imagePath       string
+	programmerName  string
+	remoteAddr      string
+	listenAddr      string
+	probe           string
+	deviceID        string
+	device          string
+	iface           string
+	speed           int
+	port            int
+	gdbBin          string
+	jlinkScript     string
+	flashLoaders    []string
+	chipDescription string
+	flashBefore     bool
+	forceStub       bool
+	noGoroutines    bool
+	enableRTT       bool
+	serverOnly      bool
+	halt            bool
+	dryRun          bool
+	extraEx         []string
 }
 
 var (
@@ -46,10 +64,11 @@ var (
 	gdbCmd = &cobra.Command{
 		Use:     "gdb [flags] [target.yaml] [package | image.elf]",
 		Aliases: []string{"debug"},
-		Short:   "Launch a GDB server and attach GDB with SiGo runtime support",
-		Long: `Build (with debug symbols enabled) or load an existing ELF image, launch the
-target's GDB server (J-Link, OpenOCD, probe-rs, or QEMU), and attach GDB with
-SiGo's gdb.py runtime pretty-printers preloaded.`,
+		Short:   "Launch a unified GDB RSP server/forwarder and attach GDB with SiGo runtime support",
+		Long: `Build (with debug symbols enabled) or load an existing ELF image, launch or
+attach to the target's GDB server (J-Link, OpenOCD, probe-rs, or QEMU), run
+SiGo's goroutine-aware RSP middleware on --listen, and attach GDB with gdb.py
+runtime pretty-printers preloaded.`,
 		Run: func(cmd *cobra.Command, args []string) {
 			if err := runGDBCommand(cmd, args); err != nil {
 				fmt.Fprintf(os.Stderr, "GDB error: %v\n", err)
@@ -62,33 +81,53 @@ SiGo's gdb.py runtime pretty-printers preloaded.`,
 func init() {
 	bindBuildFlags(gdbCmd, &gdbOpts.buildFlagValues)
 	gdbCmd.Flags().StringVar(&gdbOpts.imagePath, "image", "", "prebuilt ELF image with DWARF debug info")
-	gdbCmd.Flags().StringVarP(&gdbOpts.programmerName, "programmer", "p", "auto", "debug backend (auto, jlink, openocd, probe-rs, qemu)")
+	gdbCmd.Flags().StringVarP(&gdbOpts.programmerName, "programmer", "p", "auto", "debug backend (auto, jlink, openocd, probe-rs, qemu, usb-stub, esp-usb-jtag, cmsis-dap)")
+	gdbCmd.Flags().StringVar(&gdbOpts.remoteAddr, "remote", "", "attach RSP forwarder to an existing remote GDB server (host:port) without spawning locally")
+	gdbCmd.Flags().StringVar(&gdbOpts.listenAddr, "listen", "", "bind address for sigoc's RSP frontend (default: 127.0.0.1:2331 for jlink, 127.0.0.1:3333 otherwise)")
 	gdbCmd.Flags().StringVarP(&gdbOpts.deviceID, "device-id", "d", "", "target debug probe / device identifier (serial number or VID:PID)")
 	gdbCmd.Flags().StringVar(&gdbOpts.probe, "probe", "", "probe selector (serial number or VID:PID)")
 	gdbCmd.Flags().StringVar(&gdbOpts.device, "device", "", "override target device/chip name")
 	gdbCmd.Flags().StringVar(&gdbOpts.iface, "interface", "", "debug interface (swd, jtag)")
 	gdbCmd.Flags().IntVar(&gdbOpts.speed, "speed", 0, "interface clock speed in kHz")
-	gdbCmd.Flags().IntVar(&gdbOpts.port, "port", 0, "GDB server TCP port (default: 2331 for jlink, 3333 otherwise)")
+	gdbCmd.Flags().IntVar(&gdbOpts.port, "port", 0, "GDB RSP frontend TCP port (shorthand for --listen 127.0.0.1:<port>)")
 	gdbCmd.Flags().StringVar(&gdbOpts.gdbBin, "gdb", "", "GDB client executable (default: $GDB, gdb-multiarch, or arm-none-eabi-gdb)")
 	gdbCmd.Flags().StringVar(&gdbOpts.jlinkScript, "jlink-script", "", "J-Link script file (.jlinkscript)")
-	gdbCmd.Flags().BoolVar(&gdbOpts.serverOnly, "server-only", false, "start the GDB server and wait without launching a GDB client")
+	gdbCmd.Flags().StringArrayVar(&gdbOpts.flashLoaders, "flash-loader", nil, "CMSIS .FLM external flash loader path[@base[:size]] (repeatable)")
+	gdbCmd.Flags().StringVar(&gdbOpts.chipDescription, "chip-description", "", "probe-rs target description YAML file")
+	gdbCmd.Flags().BoolVar(&gdbOpts.flashBefore, "flash", false, "flash firmware to target before starting GDB session")
+	gdbCmd.Flags().BoolVar(&gdbOpts.forceStub, "stub", false, "include -tags gdbstub when building firmware")
+	gdbCmd.Flags().BoolVar(&gdbOpts.noGoroutines, "no-goroutines", false, "disable SiGo goroutine thread middleware (raw RSP passthrough)")
+	gdbCmd.Flags().BoolVar(&gdbOpts.enableRTT, "rtt", false, "stream SEGGER J-Link RTT output to stdout in --server-only mode")
+	gdbCmd.Flags().BoolVar(&gdbOpts.serverOnly, "server-only", false, "start the GDB RSP server and wait without launching a GDB client")
 	gdbCmd.Flags().BoolVar(&gdbOpts.halt, "halt", true, "halt target at entry/attach")
 	gdbCmd.Flags().BoolVar(&gdbOpts.dryRun, "dry-run", false, "print planned GDB server and client commands without executing")
 	gdbCmd.Flags().StringArrayVar(&gdbOpts.extraEx, "ex", nil, "additional GDB command to execute on attach (repeatable)")
 }
 
-func qemuBinaryForTarget(meta *elfimg.TargetMetadata) string {
-	arch := "arm"
-	if meta != nil {
-		switch strings.ToLower(meta.Arch) {
-		case "riscv32", "riscv64", "avr", "xtensa":
-			arch = strings.ToLower(meta.Arch)
-		}
+func normalizeGDBBackendName(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "auto":
+		return "auto"
+	case "probers", "probe_rs":
+		return "probe-rs"
+	case "usbstub", "usb_stub":
+		return "usb-stub"
+	case "espjtag", "esp_usb_jtag", "esp-jtag":
+		return "esp-usb-jtag"
+	case "cmsis_dap", "cmsisdap", "daplink":
+		return "cmsis-dap"
+	default:
+		return strings.ToLower(strings.TrimSpace(name))
 	}
-	if v := os.Getenv("QEMU_SYSTEM_" + strings.ToUpper(arch)); v != "" {
-		return v
+}
+
+func isGDBCapableBackend(name string) bool {
+	switch normalizeGDBBackendName(name) {
+	case "jlink", "openocd", "probe-rs", "qemu", "usb-stub", "esp-usb-jtag", "cmsis-dap":
+		return true
+	default:
+		return false
 	}
-	return "qemu-system-" + arch
 }
 
 func findGDBClient(explicit string, meta *elfimg.TargetMetadata) (string, error) {
@@ -130,10 +169,67 @@ func findGDBClient(explicit string, meta *elfimg.TargetMetadata) (string, error)
 	return "", errors.New("no GDB client found on PATH (install gdb-multiarch, or pass --gdb)")
 }
 
-func selectDebugBackend(requested string, meta *elfimg.TargetMetadata) (string, string, error) {
-	req := strings.ToLower(strings.TrimSpace(requested))
-	if req == "" {
-		req = "auto"
+func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[string]string, remoteAddr string, dryRun bool) (string, string, error) {
+	req := normalizeGDBBackendName(requested)
+
+	switch req {
+	case "usb-stub":
+		return "", "", errors.New("GDB backend \"usb-stub\" is not yet implemented (scheduled for Phase 3)")
+	case "esp-usb-jtag":
+		return "", "", errors.New("GDB backend \"esp-usb-jtag\" is not yet implemented (scheduled for Phase 4)")
+	case "cmsis-dap":
+		return "", "", errors.New("GDB backend \"cmsis-dap\" is not yet implemented (scheduled for Phase 4)")
+	}
+
+	// When attaching to --remote <host:port>, no local GDB server binary is required.
+	if remoteAddr != "" {
+		if req == "auto" {
+			if _, portStr, err := net.SplitHostPort(remoteAddr); err == nil && portStr == "2331" {
+				return "jlink", "", nil
+			}
+			if meta != nil && strings.EqualFold(meta.Flash.DefaultProgrammer, "qemu") {
+				return "qemu", "", nil
+			}
+			return "remote", "", nil
+		}
+		switch req {
+		case "jlink", "openocd", "probe-rs", "qemu":
+			return req, "", nil
+		default:
+			return "", "", fmt.Errorf("unsupported --remote GDB backend %q (expected jlink, openocd, probe-rs, or qemu)", req)
+		}
+	}
+
+	if dryRun && req != "auto" {
+		switch req {
+		case "jlink":
+			if bin, ok := programmer.FindJLinkGDBServer(env); ok {
+				return "jlink", bin, nil
+			}
+			return "jlink", "JLinkGDBServerCLExe", nil
+		case "openocd":
+			if drv, ok := programmer.LookupDriver("openocd"); ok {
+				if bin, avail := drv.Available(env); avail {
+					return "openocd", bin, nil
+				}
+			}
+			return "openocd", "openocd", nil
+		case "probe-rs":
+			if drv, ok := programmer.LookupDriver("probe-rs"); ok {
+				if bin, avail := drv.Available(env); avail {
+					return "probe-rs", bin, nil
+				}
+			}
+			return "probe-rs", "probe-rs", nil
+		case "qemu":
+			binName := qemu.BinaryNameForTarget(meta, env)
+			if p, err := exec.LookPath(binName); err == nil {
+				return "qemu", p, nil
+			}
+			return "qemu", binName, nil
+		default:
+			return "", "", fmt.Errorf("unsupported GDB backend %q (expected jlink, openocd, probe-rs, or qemu)", req)
+		}
 	}
 
 	candidates := []string{req}
@@ -148,27 +244,29 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata) (string, 
 	for _, c := range candidates {
 		switch c {
 		case "jlink":
-			for _, bin := range []string{"JLinkGDBServerCLExe", "JLinkGDBServerCL.exe", "JLinkGDBServer"} {
-				if p, err := exec.LookPath(bin); err == nil {
-					if req != "auto" || (meta != nil && meta.Flash.JLinkDevice != "") {
-						return "jlink", p, nil
-					}
+			if bin, ok := programmer.FindJLinkGDBServer(env); ok {
+				if req != "auto" || (meta != nil && meta.Flash.JLinkDevice != "") {
+					return "jlink", bin, nil
 				}
 			}
 		case "probe-rs":
-			if p, err := exec.LookPath("probe-rs"); err == nil {
-				if req != "auto" || (meta != nil && meta.Flash.ProbeRsChip != "") {
-					return "probe-rs", p, nil
+			if drv, ok := programmer.LookupDriver("probe-rs"); ok {
+				if bin, avail := drv.Available(env); avail {
+					if req != "auto" || (meta != nil && meta.Flash.ProbeRsChip != "") {
+						return "probe-rs", bin, nil
+					}
 				}
 			}
 		case "openocd":
-			if p, err := exec.LookPath("openocd"); err == nil {
-				if req != "auto" || (meta != nil && meta.Flash.OpenOCDTarget != "") {
-					return "openocd", p, nil
+			if drv, ok := programmer.LookupDriver("openocd"); ok {
+				if bin, avail := drv.Available(env); avail {
+					if req != "auto" || (meta != nil && meta.Flash.OpenOCDTarget != "") {
+						return "openocd", bin, nil
+					}
 				}
 			}
 		case "qemu":
-			if p, err := exec.LookPath(qemuBinaryForTarget(meta)); err == nil {
+			if p, err := exec.LookPath(qemu.BinaryNameForTarget(meta, env)); err == nil {
 				if req != "auto" || (meta != nil && meta.Flash.QEMUMachine != "") {
 					return "qemu", p, nil
 				}
@@ -177,21 +275,69 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata) (string, 
 			return "", "", fmt.Errorf("unsupported GDB backend %q (expected jlink, openocd, probe-rs, or qemu)", c)
 		}
 	}
-	return "", "", errors.New("no compatible GDB server found on PATH (install JLinkGDBServerCLExe, probe-rs, openocd, or qemu-system-arm)")
+	return "", "", errors.New("no compatible GDB server found on PATH (install JLinkGDBServerCLExe, probe-rs, openocd, or qemu-system-arm, or pass --remote)")
 }
 
-func waitForTCPPort(port int, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	for time.Now().Before(deadline) {
-		conn, err := net.DialTimeout("tcp", addr, 150*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			return nil
+func resolveFrontendListenAddr(explicitListen string, explicitPort int, backend string, remoteAddr string, serverOnly bool) string {
+	if s := strings.TrimSpace(explicitListen); s != "" {
+		if strings.HasPrefix(s, ":") {
+			return "127.0.0.1" + s
 		}
-		time.Sleep(100 * time.Millisecond)
+		if _, _, err := net.SplitHostPort(s); err != nil && isAllDigitsStr(s) {
+			return "127.0.0.1:" + s
+		}
+		return s
 	}
-	return fmt.Errorf("timed out waiting for GDB server on %s", addr)
+	if explicitPort > 0 {
+		return fmt.Sprintf("127.0.0.1:%d", explicitPort)
+	}
+
+	defaultPort := 3333
+	if backend == "jlink" {
+		defaultPort = 2331
+	}
+
+	// Avoid colliding with --remote when --remote is already bound to loopback on
+	// the same default port (e.g. `sigoc gdb -p jlink --remote 127.0.0.1:2331`).
+	if remoteAddr != "" && isSameLoopbackPort(remoteAddr, defaultPort) {
+		if !serverOnly {
+			return "127.0.0.1:0"
+		}
+		if defaultPort == 2331 {
+			defaultPort = 3333
+		} else {
+			defaultPort = 3334
+		}
+	}
+	return fmt.Sprintf("127.0.0.1:%d", defaultPort)
+}
+
+func isSameLoopbackPort(addr string, port int) bool {
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	p, err := strconv.Atoi(portStr)
+	if err != nil || p != port {
+		return false
+	}
+	if host == "" || strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
+}
+
+func isAllDigitsStr(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func runGDBCommand(cmd *cobra.Command, args []string) error {
@@ -206,17 +352,23 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := loadOptionalTargetYAML(yamlPath, remainingArgs)
+	rawCfg, err := loadOptionalTargetYAML(yamlPath, remainingArgs)
 	if err != nil {
 		return err
 	}
-	if cfg != nil && cfg.IsMultiCore() {
-		cores, cErr := cfg.ExpandCores(gdbOpts.coreName)
+
+	cfg := rawCfg
+	var extraCores []*programmer.TargetConfigFile
+	if rawCfg != nil && rawCfg.IsMultiCore() {
+		cores, cErr := rawCfg.ExpandCores(gdbOpts.coreName)
 		if cErr != nil {
 			return cErr
 		}
 		if len(cores) > 0 {
 			cfg = cores[0]
+			if len(cores) > 1 {
+				extraCores = cores[1:]
+			}
 		}
 	}
 
@@ -228,6 +380,8 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 		defer os.RemoveAll(workDir)
 	}
 
+	useStubTag := gdbOpts.forceStub || normalizeGDBBackendName(gdbOpts.programmerName) == "usb-stub"
+
 	elfPath := gdbOpts.imagePath
 	if elfPath == "" && len(remainingArgs) == 1 && isELFFileArg(remainingArgs[0]) {
 		elfPath = remainingArgs[0]
@@ -236,10 +390,14 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 		elfPath = cfg.ResolvePath(cfg.Flash.Image)
 	}
 
+	var secondaryELFs []string
 	if elfPath == "" {
 		buildOptions, bErr := resolveBuildOptions(cmd, &gdbOpts.buildFlagValues, remainingArgs, cfg, env)
 		if bErr != nil {
 			return bErr
+		}
+		if useStubTag && !slices.Contains(buildOptions.BuildTags, "gdbstub") {
+			buildOptions.BuildTags = append(buildOptions.BuildTags, "gdbstub")
 		}
 		// Force DWARF debug info on unless explicitly disabled with --debug=false.
 		if !cmd.Flags().Changed("debug") {
@@ -254,6 +412,28 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		elfPath = buildOptions.Output
+
+		// Build secondary AMP cores when running a multi-core QEMU target without --core.
+		for _, secCfg := range extraCores {
+			if secCfg.Flash.Image != "" {
+				secondaryELFs = append(secondaryELFs, secCfg.ResolvePath(secCfg.Flash.Image))
+				continue
+			}
+			secOpts, sErr := resolveBuildOptions(cmd, &gdbOpts.buildFlagValues, nil, secCfg, env)
+			if sErr != nil {
+				return sErr
+			}
+			if !cmd.Flags().Changed("debug") {
+				secOpts.GenerateDebugInfo = true
+			}
+			if secCfg.Output == "" {
+				secOpts.Output = filepath.Join(workDir, secCfg.Name+".elf")
+			}
+			if err := builder.BuildPackages(ctx, secOpts); err != nil {
+				return fmt.Errorf("building core %s: %w", secCfg.Name, err)
+			}
+			secondaryELFs = append(secondaryELFs, secOpts.Output)
+		}
 	}
 
 	targetMeta, err := elfimg.ReadTargetMetadata(elfPath)
@@ -283,9 +463,13 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 			DebugInterface:    cfg.Flash.Interface,
 			DefaultSpeedKHz:   cfg.Flash.Speed,
 			JLinkDevice:       cfg.Flash.JLink.Device,
+			JLinkCore:         cfg.Flash.JLink.Core,
+			JLinkVendor:       cfg.Flash.JLink.Vendor,
 			ProbeRsChip:       cfg.Flash.ProbeRs.Chip,
 			OpenOCDInterface:  cfg.Flash.OpenOCD.Interface,
 			OpenOCDTarget:     cfg.Flash.OpenOCD.Target,
+			DFUVidPid:         cfg.Flash.DFU.VidPid,
+			UF2FamilyID:       cfg.Flash.UF2.FamilyID,
 			QEMUMachine:       cfg.Flash.QEMU.Machine,
 			QEMUCPU:           cfg.Flash.QEMU.CPU,
 		}
@@ -293,42 +477,48 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	requestedBackend := gdbOpts.programmerName
-	if !cmd.Flags().Changed("programmer") && cfg != nil && cfg.Flash.Programmer != "" {
+	if !cmd.Flags().Changed("programmer") && cfg != nil && isGDBCapableBackend(cfg.Flash.Programmer) {
 		requestedBackend = cfg.Flash.Programmer
 	}
 
-	var backend, serverBin string
-	if gdbOpts.dryRun && requestedBackend != "" && requestedBackend != "auto" {
-		backend = strings.ToLower(requestedBackend)
-		switch backend {
-		case "jlink":
-			serverBin = "JLinkGDBServerCLExe"
-		case "openocd":
-			serverBin = "openocd"
-		case "probe-rs":
-			serverBin = "probe-rs"
-		case "qemu":
-			serverBin = qemuBinaryForTarget(targetMeta)
-		default:
-			return fmt.Errorf("unsupported GDB backend %q", backend)
-		}
-		if lookedUp, lErr := exec.LookPath(serverBin); lErr == nil {
-			serverBin = lookedUp
-		}
-	} else {
-		backend, serverBin, err = selectDebugBackend(requestedBackend, targetMeta)
-		if err != nil {
-			return err
-		}
+	remoteAddr := strings.TrimSpace(gdbOpts.remoteAddr)
+	backend, serverBin, err := selectDebugBackend(requestedBackend, targetMeta, env, remoteAddr, gdbOpts.dryRun)
+	if err != nil {
+		return err
 	}
 
-	port := gdbOpts.port
-	if port == 0 {
-		if backend == "jlink" {
-			port = 2331
-		} else {
-			port = 3333
+	listenAddr := resolveFrontendListenAddr(gdbOpts.listenAddr, gdbOpts.port, backend, remoteAddr, gdbOpts.serverOnly)
+
+	// Load CMSIS .FLM flash loaders from target.yaml and --flash-loader flags.
+	var loaders []flm.Loader
+	if cfg != nil {
+		for _, lcfg := range cfg.Flash.Loaders {
+			ldrPath := cfg.ResolvePath(lcfg.Path)
+			ldr, lErr := flm.ParseFile(ldrPath)
+			if lErr != nil {
+				return lErr
+			}
+			if lcfg.Name != "" {
+				ldr.Name = lcfg.Name
+			}
+			if lcfg.Base != nil {
+				ldr.BaseAddr = *lcfg.Base
+			}
+			if lcfg.Size != nil {
+				ldr.Size = *lcfg.Size
+			}
+			if lcfg.AlwaysPresent != nil {
+				ldr.AlwaysPresent = *lcfg.AlwaysPresent
+			}
+			loaders = append(loaders, ldr)
 		}
+	}
+	for _, spec := range gdbOpts.flashLoaders {
+		ldr, lErr := flm.ParseSpec(spec)
+		if lErr != nil {
+			return lErr
+		}
+		loaders = append(loaders, ldr)
 	}
 
 	iface := gdbOpts.iface
@@ -343,143 +533,222 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	speed := gdbOpts.speed
+	explicitSpeed := cmd.Flags().Changed("speed")
 	if speed == 0 && cfg != nil && cfg.Flash.Speed > 0 {
 		speed = cfg.Flash.Speed
+		explicitSpeed = true
 	}
 	if speed == 0 && targetMeta != nil && targetMeta.Flash.DefaultSpeedKHz > 0 {
 		speed = targetMeta.Flash.DefaultSpeedKHz
+		explicitSpeed = true
 	}
 	if speed == 0 {
 		speed = 4000
 	}
 
-	probe := gdbOpts.deviceID
-	if probe == "" {
-		probe = gdbOpts.probe
+	deviceID := gdbOpts.deviceID
+	if deviceID == "" && cfg != nil && cfg.Flash.DeviceID != "" {
+		deviceID = cfg.Flash.DeviceID
 	}
-	if probe == "" && cfg != nil {
-		if cfg.Flash.DeviceID != "" {
-			probe = cfg.Flash.DeviceID
-		} else {
-			probe = cfg.Flash.Probe
+	probe := gdbOpts.probe
+	if probe == "" && cfg != nil && cfg.Flash.Probe != "" {
+		probe = cfg.Flash.Probe
+	}
+
+	var selectDeviceFn programmer.DeviceSelectorFunc
+	if tuiEnabled() && !gdbOpts.dryRun && remoteAddr == "" {
+		selectDeviceFn = func(selCtx context.Context, drv string, cands []programmer.CandidateDevice) (programmer.CandidateDevice, error) {
+			chosen, sErr := tui.PromptDeviceSelection(selCtx, drv, cands)
+			if sErr == nil && deviceID == "" {
+				deviceID = chosen.ID
+			}
+			return chosen, sErr
 		}
 	}
 
-	var serverArgs []string
-	switch backend {
-	case "jlink":
-		dev := gdbOpts.device
-		if dev == "" && cfg != nil && cfg.Flash.Device != "" {
-			dev = cfg.Flash.Device
+	// Optional --flash step prior to starting the GDB server.
+	if gdbOpts.flashBefore && backend != "qemu" {
+		if remoteAddr != "" {
+			return errors.New("--flash cannot be combined with --remote (use GDB 'load' over the remote connection instead)")
 		}
-		if dev == "" && targetMeta != nil {
-			dev = targetMeta.Flash.JLinkDevice
+		flashProg := backend
+		if backend == "usb-stub" {
+			flashProg = "auto"
+			if cfg != nil && cfg.Flash.Programmer != "" {
+				flashProg = cfg.Flash.Programmer
+			}
 		}
-		if dev == "" {
-			return errors.New("missing J-Link device name (pass --device or set flash.jlink.device in target.yaml)")
-		}
-		sel := "USB"
-		if probe != "" {
-			sel = "USB=" + probe
-		}
-		serverArgs = []string{
-			"-select", sel,
-			"-device", dev,
-			"-if", strings.ToUpper(iface),
-			"-speed", strconv.Itoa(speed),
-			"-port", strconv.Itoa(port),
-			"-noir",
+		devOverride := gdbOpts.device
+		if devOverride == "" && cfg != nil && cfg.Flash.Device != "" {
+			devOverride = cfg.Flash.Device
 		}
 		script := gdbOpts.jlinkScript
 		if script == "" && cfg != nil && cfg.Flash.JLink.Script != "" {
 			script = cfg.ResolvePath(cfg.Flash.JLink.Script)
 		}
-		if script != "" {
-			serverArgs = append(serverArgs, "-jlinkscriptfile", script)
+		chipDesc := gdbOpts.chipDescription
+		if chipDesc == "" && cfg != nil && cfg.Flash.ProbeRs.ChipDescription != "" {
+			chipDesc = cfg.ResolvePath(cfg.Flash.ProbeRs.ChipDescription)
 		}
-	case "openocd":
-		ocdIface := ""
-		ocdTarget := gdbOpts.device
+		flashReq := &programmer.Request{
+			Programmer: flashProg,
+			Image: programmer.Image{
+				Path:   elfPath,
+				Format: elfimg.FormatELF,
+			},
+			Target:          targetMeta,
+			Loaders:         loaders,
+			DeviceOverride:  devOverride,
+			Interface:       iface,
+			SpeedKHz:        speed,
+			Probe:           probe,
+			DeviceID:        deviceID,
+			SelectDevice:    selectDeviceFn,
+			Verify:          true,
+			Reset:           true,
+			JLinkScript:     script,
+			ChipDescription: chipDesc,
+			DryRun:          gdbOpts.dryRun,
+			WorkDir:         filepath.Join(workDir, "flash"),
+			Env:             env,
+			Stdout:          os.Stdout,
+			Stderr:          os.Stderr,
+		}
 		if cfg != nil {
-			ocdIface = cfg.Flash.OpenOCD.Interface
-			if ocdTarget == "" {
+			flashReq.OpenOCDConfig = cfg.Flash.OpenOCD
+			flashReq.DFUConfig = cfg.Flash.DFU
+		}
+		_ = os.MkdirAll(flashReq.WorkDir, 0o755)
+		if !gdbOpts.dryRun {
+			fmt.Printf("Programming device (%s)...\n", filepath.Base(elfPath))
+		}
+		if _, fErr := programmer.PrepareAndProgram(ctx, flashReq); fErr != nil {
+			return fErr
+		}
+		// Reuse any probe serial resolved during flash so we don't prompt twice.
+		if flashReq.Probe != "" && probe == "" {
+			probe = flashReq.Probe
+		}
+	}
+
+	var spawner forward.Spawner
+	if remoteAddr == "" {
+		var childLogOut io.Writer
+		if gdbOpts.serverOnly {
+			childLogOut = os.Stderr
+		}
+
+		switch backend {
+		case "jlink":
+			dev := gdbOpts.device
+			if dev == "" && cfg != nil && cfg.Flash.Device != "" {
+				dev = cfg.Flash.Device
+			}
+			if dev == "" && cfg != nil && cfg.Flash.JLink.Device != "" {
+				dev = cfg.Flash.JLink.Device
+			}
+			script := gdbOpts.jlinkScript
+			if script == "" && cfg != nil && cfg.Flash.JLink.Script != "" {
+				script = cfg.ResolvePath(cfg.Flash.JLink.Script)
+			}
+			var rttWriter io.Writer
+			if gdbOpts.enableRTT && gdbOpts.serverOnly {
+				rttWriter = os.Stdout
+			}
+			spawner = jlink.New(jlink.Config{
+				Binary:       serverBin,
+				Device:       dev,
+				Target:       targetMeta,
+				Interface:    iface,
+				SpeedKHz:     speed,
+				Probe:        probe,
+				DeviceID:     deviceID,
+				SelectDevice: selectDeviceFn,
+				JLinkScript:  script,
+				Loaders:      loaders,
+				WorkDir:      workDir,
+				Env:          env,
+				LogWriter:    childLogOut,
+				RTTWriter:    rttWriter,
+				NoHalt:       !gdbOpts.halt,
+			})
+
+		case "openocd":
+			var ocdIface, ocdTarget string
+			var extraArgs []string
+			if cfg != nil {
+				ocdIface = cfg.Flash.OpenOCD.Interface
 				ocdTarget = cfg.Flash.OpenOCD.Target
+				extraArgs = cfg.Flash.OpenOCD.ExtraArgs
 			}
-		}
-		if targetMeta != nil {
-			if ocdIface == "" {
-				ocdIface = targetMeta.Flash.OpenOCDInterface
+			spawner = openocd.New(openocd.Config{
+				Binary:         serverBin,
+				InterfaceCfg:   ocdIface,
+				TargetCfg:      ocdTarget,
+				DeviceOverride: gdbOpts.device,
+				Target:         targetMeta,
+				Interface:      iface,
+				SpeedKHz:       speed,
+				ExplicitSpeed:  explicitSpeed,
+				Probe:          probe,
+				DeviceID:       deviceID,
+				SelectDevice:   selectDeviceFn,
+				Loaders:        loaders,
+				ExtraArgs:      extraArgs,
+				Env:            env,
+				LogWriter:      childLogOut,
+			})
+
+		case "probe-rs":
+			chip := gdbOpts.device
+			if chip == "" && cfg != nil && cfg.Flash.ProbeRs.Chip != "" {
+				chip = cfg.Flash.ProbeRs.Chip
 			}
-			if ocdTarget == "" {
-				ocdTarget = targetMeta.Flash.OpenOCDTarget
+			chipDesc := gdbOpts.chipDescription
+			if chipDesc == "" && cfg != nil && cfg.Flash.ProbeRs.ChipDescription != "" {
+				chipDesc = cfg.ResolvePath(cfg.Flash.ProbeRs.ChipDescription)
 			}
-		}
-		ocdTarget = programmer.NormalizeOpenOCDTargetCfg(ocdTarget)
-		if ocdIface == "" {
-			ocdIface = programmer.DefaultOpenOCDInterfaceCfgForProbe(targetMeta, ocdTarget, probe)
-		}
-		if ocdTarget == "" {
-			return errors.New("missing OpenOCD target config (pass --device or set flash.openocd.target in target.yaml)")
-		}
-		serverArgs = []string{"-f", ocdIface}
-		if !strings.Contains(strings.ToLower(ocdIface), "esp_usb_jtag") {
-			if strings.EqualFold(iface, "swd") {
-				serverArgs = append(serverArgs, "-c", "transport select swd")
-			} else if strings.EqualFold(iface, "jtag") {
-				serverArgs = append(serverArgs, "-c", "transport select jtag")
+			spawner = probers.New(probers.Config{
+				Binary:          serverBin,
+				Chip:            chip,
+				ChipDescription: chipDesc,
+				Target:          targetMeta,
+				Interface:       iface,
+				SpeedKHz:        speed,
+				ExplicitSpeed:   explicitSpeed,
+				Probe:           probe,
+				DeviceID:        deviceID,
+				SelectDevice:    selectDeviceFn,
+				Env:             env,
+				LogWriter:       childLogOut,
+			})
+
+		case "qemu":
+			machine := gdbOpts.device
+			cpuOverride := ""
+			var extraArgs []string
+			if cfg != nil {
+				if machine == "" {
+					machine = cfg.Flash.QEMU.Machine
+				}
+				cpuOverride = cfg.Flash.QEMU.CPU
+				extraArgs = cfg.Flash.QEMU.ExtraArgs
 			}
-		}
-		if serial := programmer.OpenOCDAdapterSerial(probe); serial != "" {
-			serverArgs = append(serverArgs, "-c", fmt.Sprintf("adapter serial %s", serial))
-		}
-		serverArgs = append(serverArgs, "-f", ocdTarget)
-		if cmd.Flags().Changed("speed") || (cfg != nil && cfg.Flash.Speed > 0) || (targetMeta != nil && targetMeta.Flash.DefaultSpeedKHz > 0) {
-			serverArgs = append(serverArgs, "-c", fmt.Sprintf("adapter speed %d", speed))
-		}
-		serverArgs = append(serverArgs, "-c", fmt.Sprintf("gdb_port %d", port))
-	case "probe-rs":
-		chip := gdbOpts.device
-		if chip == "" && targetMeta != nil {
-			chip = targetMeta.Flash.ProbeRsChip
-		}
-		if chip == "" {
-			return errors.New("missing probe-rs chip name (pass --device or set flash.probeRs.chip in target.yaml)")
-		}
-		serverArgs = []string{"gdb", "--chip", chip, "--gdb-connection-string", fmt.Sprintf("127.0.0.1:%d", port)}
-		if iface != "" {
-			serverArgs = append(serverArgs, "--protocol", strings.ToLower(iface))
-		}
-		if cmd.Flags().Changed("speed") || (cfg != nil && cfg.Flash.Speed > 0) || (targetMeta != nil && targetMeta.Flash.DefaultSpeedKHz > 0) {
-			serverArgs = append(serverArgs, "--speed", strconv.Itoa(speed))
-		}
-		if probe != "" {
-			serverArgs = append(serverArgs, "--probe", probe)
-		}
-	case "qemu":
-		machine := gdbOpts.device
-		if machine == "" && targetMeta != nil {
-			machine = targetMeta.Flash.QEMUMachine
-		}
-		if machine == "" {
-			machine = "mps2-an500"
-		}
-		serverArgs = []string{
-			"-machine", machine,
-			"-nographic", "-monitor", "none", "-serial", "none",
-			"-semihosting-config", "enable=on,target=native",
-			"-S", "-gdb", fmt.Sprintf("tcp::%d", port),
-			"-kernel", elfPath,
-		}
-		if targetMeta != nil && (strings.EqualFold(targetMeta.Arch, "riscv32") || strings.EqualFold(targetMeta.Arch, "riscv64")) {
-			serverArgs = append([]string{"-bios", "none"}, serverArgs...)
-		}
-		if targetMeta != nil && targetMeta.Flash.QEMUCPU != "" {
-			serverArgs = append([]string{"-cpu", targetMeta.Flash.QEMUCPU}, serverArgs...)
+			spawner = qemu.New(qemu.Config{
+				Binary:        serverBin,
+				Machine:       machine,
+				CPU:           cpuOverride,
+				ELFPath:       elfPath,
+				SecondaryELFs: secondaryELFs,
+				Target:        targetMeta,
+				ExtraArgs:     extraArgs,
+				Env:           env,
+				LogWriter:     childLogOut,
+			})
 		}
 	}
 
 	var gdbBin string
-	var gdbArgs []string
 	if !gdbOpts.serverOnly {
 		gdbBin, err = findGDBClient(gdbOpts.gdbBin, targetMeta)
 		if err != nil {
@@ -489,86 +758,128 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 				return err
 			}
 		}
+	}
+
+	buildGDBClientArgs := func(connectAddr string) []string {
+		var clientArgs []string
 		sigoRoot := env.Value("SIGOROOT")
 		gdbPy := filepath.Join(sigoRoot, "gdb.py")
 		if _, statErr := os.Stat(gdbPy); statErr == nil {
-			gdbArgs = append(gdbArgs, "-iex", fmt.Sprintf("add-auto-load-safe-path %s", gdbPy))
-			gdbArgs = append(gdbArgs, "-ex", fmt.Sprintf("source %s", gdbPy))
+			clientArgs = append(clientArgs, "-iex", fmt.Sprintf("add-auto-load-safe-path %s", gdbPy))
+			clientArgs = append(clientArgs, "-ex", fmt.Sprintf("source %s", gdbPy))
 		}
-		gdbArgs = append(gdbArgs, "-ex", fmt.Sprintf("target extended-remote 127.0.0.1:%d", port))
+		clientArgs = append(clientArgs, "-ex", fmt.Sprintf("target extended-remote %s", connectAddr))
 		if gdbOpts.halt && backend == "jlink" {
-			gdbArgs = append(gdbArgs, "-ex", "monitor halt")
+			clientArgs = append(clientArgs, "-ex", "monitor halt")
 		}
 		for _, ex := range gdbOpts.extraEx {
-			gdbArgs = append(gdbArgs, "-ex", ex)
+			clientArgs = append(clientArgs, "-ex", ex)
 		}
-		gdbArgs = append(gdbArgs, elfPath)
+		clientArgs = append(clientArgs, elfPath)
+		return clientArgs
 	}
 
 	if gdbOpts.dryRun {
 		fmt.Printf("Backend:    %s\n", backend)
-		fmt.Printf("GDB Server: %s\n", (programmer.CommandStep{Binary: serverBin, Args: serverArgs}).String())
+		if remoteAddr != "" {
+			fmt.Printf("GDB Server: remote (%s)\n", remoteAddr)
+		} else if spawner != nil {
+			step, pErr := spawner.PlanCommand(0)
+			if pErr != nil {
+				return pErr
+			}
+			fmt.Printf("GDB Server: %s\n", step.String())
+		}
+		mwMode := "goroutine middleware"
+		if gdbOpts.noGoroutines {
+			mwMode = "raw passthrough"
+		}
+		fmt.Printf("RSP Listen: %s (%s)\n", listenAddr, mwMode)
 		if !gdbOpts.serverOnly {
+			previewConnect := listenAddr
+			if strings.HasSuffix(previewConnect, ":0") {
+				previewConnect = "127.0.0.1:<ephemeral>"
+			}
+			gdbArgs := buildGDBClientArgs(previewConnect)
 			fmt.Printf("GDB Client: %s\n", (programmer.CommandStep{Binary: gdbBin, Args: gdbArgs}).String())
 		}
 		return nil
 	}
 
-	serverCmd := exec.Command(serverBin, serverArgs...)
-	if gdbOpts.serverOnly {
-		serverCmd.Stdout = os.Stdout
-		serverCmd.Stderr = os.Stderr
-		serverCmd.Stdin = os.Stdin
-		fmt.Printf("Starting %s GDB server on 127.0.0.1:%d...\n", backend, port)
-		return serverCmd.Run()
+	var handlerFactory func() forward.SessionHandler
+	if gdbOpts.noGoroutines {
+		handlerFactory = func() forward.SessionHandler {
+			return forward.PassthroughHandler{}
+		}
+	} else {
+		syms, sErr := middleware.LoadSymbols(elfPath)
+		if sErr != nil {
+			return sErr
+		}
+		handlerFactory = func() forward.SessionHandler {
+			return middleware.NewHandler(syms)
+		}
 	}
 
-	// Keep server output quiet unless startup fails so interactive GDB TUI/CLI isn't garbled.
-	logPath := filepath.Join(workDir, "gdbserver.log")
-	logFile, err := os.Create(logPath)
+	var logf func(string, ...any)
+	if gdbOpts.serverOnly {
+		logf = func(format string, a ...any) {
+			fmt.Fprintf(os.Stderr, "[sigoc gdb] "+format+"\n", a...)
+		}
+	}
+
+	srvCtx, srvCancel := context.WithCancel(ctx)
+	defer srvCancel()
+
+	if gdbOpts.serverOnly {
+		sigCtx, stopSig := signal.NotifyContext(srvCtx, os.Interrupt, syscall.SIGTERM)
+		defer stopSig()
+		srvCtx = sigCtx
+	}
+
+	srv, err := forward.Start(srvCtx, forward.Config{
+		ListenAddr:          listenAddr,
+		RemoteAddr:          remoteAddr,
+		Spawner:             spawner,
+		RespawnOnDisconnect: gdbOpts.serverOnly && remoteAddr == "",
+		StartupTimeout:      10 * time.Second,
+		HandlerFactory:      handlerFactory,
+		Logf:                logf,
+	})
 	if err != nil {
 		return err
 	}
-	defer logFile.Close()
-	serverCmd.Stdout = logFile
-	serverCmd.Stderr = logFile
+	defer srv.Close()
 
-	if err := serverCmd.Start(); err != nil {
-		return fmt.Errorf("starting %s GDB server: %w", backend, err)
-	}
-	defer func() {
-		if serverCmd.Process != nil {
-			if serverCmd.Process.Signal(syscall.SIGTERM) != nil {
-				_ = serverCmd.Process.Kill()
-				_ = serverCmd.Wait()
-				return
-			}
-			done := make(chan struct{})
-			go func() {
-				_ = serverCmd.Wait()
-				close(done)
-			}()
-			select {
-			case <-done:
-			case <-time.After(1 * time.Second):
-				_ = serverCmd.Process.Kill()
-			}
+	if gdbOpts.serverOnly {
+		mwDesc := "goroutines enabled"
+		if gdbOpts.noGoroutines {
+			mwDesc = "no-goroutines"
 		}
+		fmt.Printf("SiGo GDB RSP server listening on %s (%s -> %s, %s)...\n",
+			srv.ListenAddr(), backend, srv.UpstreamAddr(), mwDesc)
+		return srv.Serve(srvCtx)
+	}
+
+	srvErrCh := make(chan error, 1)
+	go func() {
+		srvErrCh <- srv.Serve(srvCtx)
 	}()
 
-	if err := waitForTCPPort(port, 5*time.Second); err != nil {
-		logBytes, _ := os.ReadFile(logPath)
-		return fmt.Errorf("%w\n--- GDB server log ---\n%s", err, strings.TrimSpace(string(logBytes)))
-	}
-
-	// Forward Ctrl+C to GDB rather than killing sigoc & the GDB server mid-debug!
+	// Absorb SIGINT in sigoc so interactive Ctrl-C goes only to the GDB client
+	// process (which translates it into an RSP 0x03 interrupt packet).
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt)
 	defer signal.Stop(sigCh)
 
+	gdbArgs := buildGDBClientArgs(srv.ClientConnectAddr())
 	gdbClient := exec.Command(gdbBin, gdbArgs...)
 	gdbClient.Stdin = os.Stdin
 	gdbClient.Stdout = os.Stdout
 	gdbClient.Stderr = os.Stderr
-	return gdbClient.Run()
+	runErr := gdbClient.Run()
+
+	_ = srv.Close()
+	<-srvErrCh
+	return runErr
 }

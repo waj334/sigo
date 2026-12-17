@@ -276,6 +276,8 @@ endif
 GO_BUILDER_SRCS      		:= $(wildcard $(ROOT_DIR)/builder/*.go)
 GO_PROGRAMMER_SRCS   		:= $(wildcard $(ROOT_DIR)/programmer/*.go) \
 							   $(wildcard $(ROOT_DIR)/programmer/*/*.go)
+GO_DEBUGGER_SRCS     		:= $(wildcard $(ROOT_DIR)/debugger/*.go) \
+							   $(wildcard $(ROOT_DIR)/debugger/*/*.go)
 GO_INTERNAL_SRCS     		:= $(wildcard $(ROOT_DIR)/internal/goroot/*.go) \
 							   $(wildcard $(ROOT_DIR)/internal/tui/*.go) \
 							   $(wildcard $(ROOT_DIR)/internal/version/*.go)
@@ -288,7 +290,7 @@ GO_COMPILER_SSA_SRCS 		:= $(wildcard $(ROOT_DIR)/compiler/ssa/*.go) \
 							   $(GO_INTERNAL_SRCS) \
 							   $(GO_GOIR_BINDING_SRCS)
 GO_CMD_SIGOC_SRCS    		:= $(wildcard $(ROOT_DIR)/cmd/sigoc/*.go)
-GO_SRCS 					:= $(GO_BUILDER_SRCS) $(GO_PROGRAMMER_SRCS) $(GO_COMPILER_SSA_SRCS) $(GO_CMD_SIGOC_SRCS)
+GO_SRCS 					:= $(GO_BUILDER_SRCS) $(GO_PROGRAMMER_SRCS) $(GO_DEBUGGER_SRCS) $(GO_COMPILER_SSA_SRCS) $(GO_CMD_SIGOC_SRCS)
 
 GO_CMD_TBDEF_GEN_SRCS       := $(wildcard $(ROOT_DIR)/cmd/tbdef-gen/*.go) \
 							   $(wildcard $(ROOT_DIR)/cmd/tbdef-gen/*/*.go)
@@ -564,7 +566,7 @@ ifeq ($(DEBUG),1)
 else
 	cd ./compiler/ssa && PATH="$(GOIR_INSTALL_DIR)/bin:$(LLVM_PREFIX)/bin:$(PATH)" $(ABS_SSA_TEST_EXE) -tests=$(TESTS)
 endif
-	go test ./compiler/ssa/langtest ./compiler/diag
+	go test ./compiler/ssa/langtest ./compiler/diag ./debugger/...
 
 # ----------------------------------------------------------------------------
 # Go language parity suite ($GOROOT/test)

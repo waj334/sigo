@@ -14,7 +14,33 @@ import (
 	"strings"
 
 	"pkg.si-go.dev/sigo/programmer/elfimg"
+	"pkg.si-go.dev/sigo/programmer/flm"
 )
+
+// FindJLinkGDBServer locates JLinkGDBServerCLExe (or JLinkGDBServerCL.exe) on
+// PATH or via JLINK_GDB_SERVER in env.
+func FindJLinkGDBServer(env map[string]string) (string, bool) {
+	if env != nil {
+		if v := env["JLINK_GDB_SERVER"]; v != "" {
+			p, err := lookPathWithEnv(v, env)
+			return p, err == nil
+		}
+	}
+	if v := os.Getenv("JLINK_GDB_SERVER"); v != "" {
+		p, err := lookPathWithEnv(v, env)
+		return p, err == nil
+	}
+	candidates := []string{"JLinkGDBServerCLExe", "JLinkGDBServerCL.exe", "JLinkGDBServer"}
+	if runtime.GOOS == "windows" {
+		candidates = []string{"JLinkGDBServerCL.exe", "JLinkGDBServerCLExe", "JLinkGDBServer.exe"}
+	}
+	for _, bin := range candidates {
+		if p, err := lookPathWithEnv(bin, env); err == nil {
+			return p, true
+		}
+	}
+	return "", false
+}
 
 type jlinkDriver struct{}
 
@@ -72,11 +98,17 @@ func (d *jlinkDriver) resolveCore(req *Request) string {
 			return "JLINK_CORE_CORTEX_M7"
 		}
 	}
-	if req.Target != nil && req.Target.Flash.JLinkCore != "" {
-		return req.Target.Flash.JLinkCore
+	return ResolveJLinkCoreForTarget(req.Target)
+}
+
+// ResolveJLinkCoreForTarget maps TargetMetadata to a J-Link core constant for
+// JLinkDevices.xml generation.
+func ResolveJLinkCoreForTarget(target *elfimg.TargetMetadata) string {
+	if target != nil && target.Flash.JLinkCore != "" {
+		return target.Flash.JLinkCore
 	}
-	if req.Target != nil {
-		switch strings.ToLower(req.Target.CPUType) {
+	if target != nil {
+		switch strings.ToLower(target.CPUType) {
 		case "cortex-m7":
 			return "JLINK_CORE_CORTEX_M7"
 		case "cortex-m4":
@@ -92,7 +124,7 @@ func (d *jlinkDriver) resolveCore(req *Request) string {
 		case "rv32", "rv32i", "rv32im", "rv32imc", "rv32imac", "riscv", "riscv32":
 			return "JLINK_CORE_RISCV"
 		}
-		if strings.HasPrefix(strings.ToLower(req.Target.Arch), "riscv") {
+		if strings.HasPrefix(strings.ToLower(target.Arch), "riscv") {
 			return "JLINK_CORE_RISCV"
 		}
 	}
@@ -100,8 +132,17 @@ func (d *jlinkDriver) resolveCore(req *Request) string {
 }
 
 func (d *jlinkDriver) resolveVendor(req *Request, device string) string {
-	if req.Target != nil && req.Target.Flash.JLinkVendor != "" {
-		return req.Target.Flash.JLinkVendor
+	var target *elfimg.TargetMetadata
+	if req != nil {
+		target = req.Target
+	}
+	return ResolveJLinkVendorForTarget(target, device)
+}
+
+// ResolveJLinkVendorForTarget infers the J-Link vendor string for device.
+func ResolveJLinkVendorForTarget(target *elfimg.TargetMetadata, device string) string {
+	if target != nil && target.Flash.JLinkVendor != "" {
+		return target.Flash.JLinkVendor
 	}
 	up := strings.ToUpper(device)
 	switch {
@@ -115,6 +156,8 @@ func (d *jlinkDriver) resolveVendor(req *Request, device string) string {
 		return "Raspberry Pi"
 	case strings.HasPrefix(up, "ESP32"):
 		return "Espressif"
+	case strings.HasPrefix(up, "MIMXRT"):
+		return "NXP"
 	default:
 		return "Generic"
 	}
@@ -167,57 +210,17 @@ func (d *jlinkDriver) Plan(req *Request) (*Plan, error) {
 	// Stage JLinkDevices.xml + .FLM loaders if external CMSIS flash loaders are configured.
 	// Note: JLinkDevicesXMLPath expects JLinkDevices.xml directly inside devRoot.
 	if len(req.Loaders) > 0 {
-		devRoot := filepath.Join(req.WorkDir, "jlink-devices")
-		if err := os.MkdirAll(devRoot, 0o755); err != nil {
-			return nil, err
-		}
-
-		db := jlinkXMLDatabase{
-			Device: jlinkXMLDevice{
-				ChipInfo: jlinkXMLChipInfo{
-					Vendor: d.resolveVendor(req, device),
-					Name:   device,
-					Core:   d.resolveCore(req),
-				},
-			},
-		}
-
-		for _, ldr := range req.Loaders {
-			// Stage under the .FLM extension J-Link expects, whatever the
-			// case of the source file's (sigoc builds loaders to any case).
-			flmBase := strings.TrimSuffix(filepath.Base(ldr.Path), filepath.Ext(ldr.Path)) + ".FLM"
-			dstFLM := filepath.Join(devRoot, flmBase)
-			if err := stageFileOrCopy(ldr.Path, dstFLM); err != nil {
-				return nil, fmt.Errorf("staging .FLM loader %s: %w", ldr.Path, err)
-			}
-			always := "1"
-			if !ldr.AlwaysPresent {
-				always = "0"
-			}
-			db.Device.FlashBanks = append(db.Device.FlashBanks, jlinkXMLFlashBank{
-				Name:          ldr.Name,
-				BaseAddr:      fmt.Sprintf("0x%08X", ldr.BaseAddr),
-				MaxSize:       fmt.Sprintf("0x%08X", ldr.Size),
-				Loader:        flmBase,
-				LoaderType:    "FLASH_ALGO_TYPE_CMSIS",
-				AlwaysPresent: always,
-			})
-		}
-
-		xmlBytes, err := xml.MarshalIndent(db, "", "  ")
+		devRoot, stagedXML, err := StageJLinkDevicesXML(
+			req.WorkDir,
+			device,
+			d.resolveCore(req),
+			d.resolveVendor(req, device),
+			req.Loaders,
+		)
 		if err != nil {
 			return nil, err
 		}
-		xmlContent := xml.Header + string(xmlBytes) + "\n"
-		xmlPath := filepath.Join(devRoot, "JLinkDevices.xml")
-		if err := os.WriteFile(xmlPath, []byte(xmlContent), 0o644); err != nil {
-			return nil, err
-		}
-		plan.StagedFiles = append(plan.StagedFiles, StagedFile{
-			Description: "JLinkDevices.xml",
-			Path:        xmlPath,
-			Content:     xmlContent,
-		})
+		plan.StagedFiles = append(plan.StagedFiles, stagedXML)
 
 		// Set JLinkDevicesXMLPath BEFORE "device <name>" so J-Link merges our custom FlashBankInfo!
 		// Note: J-Link concatenates "JLinkDevices.xml" directly onto the path, so a trailing slash is required.
@@ -359,6 +362,63 @@ func (d *jlinkDriver) Execute(ctx context.Context, req *Request, plan *Plan) err
 		}
 	}
 	return nil
+}
+
+// StageJLinkDevicesXML stages CMSIS .FLM flash loaders and generates a
+// JLinkDevices.xml directory under workDir/jlink-devices for JLinkExe or
+// JLinkGDBServerCLExe (-JLinkDevicesXMLPath <devRoot>/).
+func StageJLinkDevicesXML(workDir, device, core, vendor string, loaders []flm.Loader) (string, StagedFile, error) {
+	devRoot := filepath.Join(workDir, "jlink-devices")
+	if err := os.MkdirAll(devRoot, 0o755); err != nil {
+		return "", StagedFile{}, err
+	}
+
+	db := jlinkXMLDatabase{
+		Device: jlinkXMLDevice{
+			ChipInfo: jlinkXMLChipInfo{
+				Vendor: vendor,
+				Name:   device,
+				Core:   core,
+			},
+		},
+	}
+
+	for _, ldr := range loaders {
+		// Stage under the .FLM extension J-Link expects, whatever the
+		// case of the source file's (sigoc builds loaders to any case).
+		flmBase := strings.TrimSuffix(filepath.Base(ldr.Path), filepath.Ext(ldr.Path)) + ".FLM"
+		dstFLM := filepath.Join(devRoot, flmBase)
+		if err := stageFileOrCopy(ldr.Path, dstFLM); err != nil {
+			return "", StagedFile{}, fmt.Errorf("staging .FLM loader %s: %w", ldr.Path, err)
+		}
+		always := "1"
+		if !ldr.AlwaysPresent {
+			always = "0"
+		}
+		db.Device.FlashBanks = append(db.Device.FlashBanks, jlinkXMLFlashBank{
+			Name:          ldr.Name,
+			BaseAddr:      fmt.Sprintf("0x%08X", ldr.BaseAddr),
+			MaxSize:       fmt.Sprintf("0x%08X", ldr.Size),
+			Loader:        flmBase,
+			LoaderType:    "FLASH_ALGO_TYPE_CMSIS",
+			AlwaysPresent: always,
+		})
+	}
+
+	xmlBytes, err := xml.MarshalIndent(db, "", "  ")
+	if err != nil {
+		return "", StagedFile{}, err
+	}
+	xmlContent := xml.Header + string(xmlBytes) + "\n"
+	xmlPath := filepath.Join(devRoot, "JLinkDevices.xml")
+	if err := os.WriteFile(xmlPath, []byte(xmlContent), 0o644); err != nil {
+		return "", StagedFile{}, err
+	}
+	return devRoot, StagedFile{
+		Description: "JLinkDevices.xml",
+		Path:        xmlPath,
+		Content:     xmlContent,
+	}, nil
 }
 
 func stageFileOrCopy(src, dst string) error {

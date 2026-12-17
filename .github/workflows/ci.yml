@@ -40,7 +40,7 @@ jobs:
           fi
 
       - name: Unit tests (pure Go)
-        run: go test ./compiler/ssa/langtest ./compiler/diag
+        run: go test ./compiler/ssa/langtest ./compiler/diag ./debugger/...
 
   llvm:
     uses: ./.github/workflows/llvm.yml
@@ -75,7 +75,7 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           # SDL2, slirp and pixman are the runtime libraries of Espressif's
           # prebuilt QEMU (see make qemu-esp).
-          extra-packages: qemu-system-arm qemu-system-misc libsdl2-2.0-0 libslirp0 libpixman-1-0
+          extra-packages: qemu-system-arm qemu-system-misc gdb-multiarch libsdl2-2.0-0 libslirp0 libpixman-1-0
 
       - id: llvm-key
         uses: ./.github/actions/llvm-cache-key

@@ -23,15 +23,18 @@ func withMockHardwareEnumeration(
 	origPorts := enumerateSerialPortsFn
 	origMounts := enumerateUF2MountsFn
 	origReadInfo := readUF2InfoFn
+	origJLink := enumerateJLinkProbesFn
 
 	enumerateSerialPortsFn = func() []serialPortInfo { return ports }
 	enumerateUF2MountsFn = func() []string { return mounts }
 	readUF2InfoFn = func(dir string) string { return uf2Info[dir] }
+	enumerateJLinkProbesFn = func(context.Context, map[string]string) []CandidateDevice { return nil }
 
 	t.Cleanup(func() {
 		enumerateSerialPortsFn = origPorts
 		enumerateUF2MountsFn = origMounts
 		readUF2InfoFn = origReadInfo
+		enumerateJLinkProbesFn = origJLink
 	})
 }
 
@@ -220,6 +223,21 @@ Found DFU: [2341:0366] ver=0200, devnum=15, cfg=1, intf=0, path="1-4", alt=0, na
 	}
 	if _, ok := prsCands[0].MatchesSelector("801046519"); !ok {
 		t.Fatalf("expected J-Link candidate %+v to match unpadded serial 801046519", prsCands[0])
+	}
+
+	jlinkXML := `<ProbeList>
+  <ProbeInfo Name="J-Link[0]" SerialNumber="000602001721" Type="USB" ProductName="J-Link PLUS" NickName="" />
+  <ProbeInfo Name="J-Link[1]" SerialNumber="801046519" Type="USB" ProductName="J-Link EDU Mini" NickName="Bench2" />
+</ProbeList>`
+	jlinkCands := parseJLinkProbeListXML(jlinkXML)
+	if len(jlinkCands) != 2 {
+		t.Fatalf("expected 2 J-Link XML candidates, got %d: %+v", len(jlinkCands), jlinkCands)
+	}
+	if jlinkCands[0].Serial != "602001721" || jlinkCands[0].Product != "J-Link PLUS" {
+		t.Fatalf("unexpected first J-Link candidate: %+v", jlinkCands[0])
+	}
+	if jlinkCands[1].Serial != "801046519" || jlinkCands[1].Product != "J-Link EDU Mini [Bench2]" {
+		t.Fatalf("unexpected second J-Link candidate: %+v", jlinkCands[1])
 	}
 }
 

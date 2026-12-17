@@ -99,6 +99,9 @@ var enumerateSerialPortsFn = listSerialPorts
 // enumerateUF2MountsFn allows unit tests to inject deterministic UF2 volumes.
 var enumerateUF2MountsFn = listUF2Mounts
 
+// enumerateJLinkProbesFn allows unit tests to inject deterministic USB J-Link probes.
+var enumerateJLinkProbesFn = listJLinkUSBProbes
+
 // readUF2InfoFn reads INFO_UF2.TXT from a mounted UF2 directory.
 var readUF2InfoFn = func(dir string) string {
 	b, err := os.ReadFile(filepath.Join(dir, "INFO_UF2.TXT"))
@@ -768,6 +771,97 @@ func listProbeRsCandidates(ctx context.Context, probeRsBin string) []CandidateDe
 	return parseProbeRsListCandidates(string(out))
 }
 
+var (
+	jlinkProbeTagRe  = regexp.MustCompile(`<ProbeInfo\b[^>]*>`)
+	jlinkProbeSNRe   = regexp.MustCompile(`\bSerialNumber="([^"]+)"`)
+	jlinkProbeProdRe = regexp.MustCompile(`\bProductName="([^"]*)"`)
+	jlinkProbeNickRe = regexp.MustCompile(`\bNickName="([^"]*)"`)
+)
+
+func parseJLinkProbeListXML(output string) []CandidateDevice {
+	var out []CandidateDevice
+	seen := map[string]bool{}
+	for _, tag := range jlinkProbeTagRe.FindAllString(output, -1) {
+		m := jlinkProbeSNRe.FindStringSubmatch(tag)
+		if m == nil {
+			continue
+		}
+		sn := strings.TrimSpace(m[1])
+		if trimmed := strings.TrimLeft(sn, "0"); trimmed != "" {
+			sn = trimmed
+		}
+		if sn == "" || seen[strings.ToUpper(sn)] {
+			continue
+		}
+		seen[strings.ToUpper(sn)] = true
+
+		prod := ""
+		if pm := jlinkProbeProdRe.FindStringSubmatch(tag); pm != nil {
+			prod = strings.TrimSpace(pm[1])
+		}
+		if prod == "" {
+			prod = "SEGGER J-Link"
+		}
+		if nm := jlinkProbeNickRe.FindStringSubmatch(tag); nm != nil {
+			if nick := strings.TrimSpace(nm[1]); nick != "" {
+				prod += " [" + nick + "]"
+			}
+		}
+		out = append(out, CandidateDevice{
+			ID:      sn,
+			Port:    sn,
+			VID:     "1366",
+			Serial:  sn,
+			Product: prod,
+			Kind:    "probe",
+		})
+	}
+	return out
+}
+
+func listJLinkUSBProbes(ctx context.Context, env map[string]string) []CandidateDevice {
+	bin, ok := FindJLinkGDBServer(env)
+	if !ok || bin == "" {
+		return nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(probeCtx, bin, "-listprobes", "USB").CombinedOutput()
+	if err != nil && len(out) == 0 {
+		return nil
+	}
+	return parseJLinkProbeListXML(string(out))
+}
+
+func mergeJLinkCandidates(vcpCands, usbCands []CandidateDevice) []CandidateDevice {
+	if len(usbCands) == 0 {
+		return vcpCands
+	}
+	out := make([]CandidateDevice, 0, len(vcpCands)+len(usbCands))
+	bySerial := map[string]int{}
+	for _, c := range vcpCands {
+		key := strings.ToUpper(strings.TrimLeft(c.Serial, "0"))
+		if key != "" {
+			bySerial[key] = len(out)
+		}
+		out = append(out, c)
+	}
+	for _, u := range usbCands {
+		key := strings.ToUpper(strings.TrimLeft(u.Serial, "0"))
+		if key != "" {
+			if idx, exists := bySerial[key]; exists {
+				if (out[idx].Product == "" || out[idx].Product == "SEGGER J-Link") && u.Product != "" {
+					out[idx].Product = u.Product
+				}
+				continue
+			}
+			bySerial[key] = len(out)
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
 func listDebugProbeSerialVCPs(ports []serialPortInfo, wantVID string) []CandidateDevice {
 	var out []CandidateDevice
 	seen := map[string]bool{}
@@ -896,7 +990,10 @@ func DiscoverCandidates(ctx context.Context, driver Driver, req *Request) []Cand
 		return listDebugProbeSerialVCPs(ports, "")
 
 	case "jlink":
-		return listDebugProbeSerialVCPs(ports, "1366")
+		return mergeJLinkCandidates(
+			listDebugProbeSerialVCPs(ports, "1366"),
+			enumerateJLinkProbesFn(ctx, req.Env),
+		)
 
 	case "stlink", "cubeprog":
 		return listDebugProbeSerialVCPs(ports, "0483")

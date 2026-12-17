@@ -1,0 +1,494 @@
+package middleware
+
+import (
+	"context"
+	"debug/elf"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"pkg.si-go.dev/sigo/debugger/rsp"
+	"pkg.si-go.dev/sigo/programmer/elfimg"
+)
+
+func putWords(dst []byte, base uint32, words ...uint32) {
+	for i, w := range words {
+		off := int(base) + i*4
+		binary.LittleEndian.PutUint32(dst[off:off+4], w)
+	}
+}
+
+func TestDecodeCortexMSavedFrameBasicAndFPUAndSTKALIGN(t *testing.T) {
+	mem := make([]byte, 0x1000)
+	memRead := func(addr uint64, size int) ([]byte, error) {
+		off := int(addr - 0x20000000)
+		if off < 0 || off+size > len(mem) {
+			return nil, fmt.Errorf("out of range 0x%x", addr)
+		}
+		out := make([]byte, size)
+		copy(out, mem[off:off+size])
+		return out, nil
+	}
+
+	// 1. Basic frame without STKALIGN (xPSR bit 9 == 0): total 68 bytes.
+	const spBasic = uint32(0x20000100)
+	putWords(mem, spBasic-0x20000000,
+		// SW core block: r4..r11 + EXC_RETURN (0xFFFFFFFD -> bit 4 == 1, no FPU)
+		0x44444444, 0x55555555, 0x66666666, 0x77777777,
+		0x88888888, 0x99999999, 0xaaaaaaaa, 0xbbbbbbbb,
+		0xfffffffd,
+		// HW basic exception frame: r0, r1, r2, r3, r12, lr, pc (Thumb bit set), xPSR
+		0x00000001, 0x00000002, 0x00000003, 0x00000004,
+		0xcccccccc, 0x08001235, 0x08004569, 0x01000000,
+	)
+
+	basic, err := DecodeCortexMSavedFrame(spBasic, memRead)
+	if err != nil {
+		t.Fatalf("DecodeCortexMSavedFrame(basic): %v", err)
+	}
+	if basic.FPActive {
+		t.Fatalf("expected FPActive=false for EXC_RETURN=0xFFFFFFFD")
+	}
+	if basic.SP != uint64(spBasic+68) {
+		t.Fatalf("basic SP = 0x%x, want 0x%x", basic.SP, spBasic+68)
+	}
+	if basic.PC != 0x08004568 {
+		t.Fatalf("basic PC = 0x%x, want 0x08004568 (Thumb bit cleared)", basic.PC)
+	}
+	for name, want := range map[string]uint64{
+		"r0": 1, "r3": 4, "r4": 0x44444444, "r11": 0xbbbbbbbb,
+		"r12": 0xcccccccc, "lr": 0x08001235, "xpsr": 0x01000000, "sp": uint64(spBasic + 68),
+	} {
+		got, ok := basic.Lookup(name)
+		if !ok || got.Val != want {
+			t.Fatalf("basic reg %s = 0x%x (ok=%v), want 0x%x", name, got.Val, ok, want)
+		}
+	}
+
+	// 2. Basic frame WITH STKALIGN (xPSR bit 9 == 1): total 72 bytes.
+	const spAligned = uint32(0x20000200)
+	putWords(mem, spAligned-0x20000000,
+		0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b,
+		0xfffffffd,
+		0x10, 0x11, 0x12, 0x13, 0x1c, 0x08000101, 0x08000201, 0x01000200, // bit 9 set!
+	)
+	aligned, err := DecodeCortexMSavedFrame(spAligned, memRead)
+	if err != nil {
+		t.Fatalf("DecodeCortexMSavedFrame(aligned): %v", err)
+	}
+	if aligned.SP != uint64(spAligned+72) {
+		t.Fatalf("aligned SP = 0x%x, want 0x%x", aligned.SP, spAligned+72)
+	}
+
+	// 3. Extended FPU frame WITH STKALIGN (EXC_RETURN = 0xFFFFFFED, xPSR bit 9 == 1):
+	//    36 (SW core) + 64 (SW s16..s31) + 32 (HW basic) + 72 (HW s0..s15+fpscr+res) + 4 (pad) = 208 bytes!
+	const spFPU = uint32(0x20000400)
+	var fpWords []uint32
+	for i := 4; i <= 11; i++ {
+		fpWords = append(fpWords, uint32(0x100+i))
+	}
+	fpWords = append(fpWords, 0xffffffed) // EXC_RETURN bit 4 == 0 -> FPU active
+	for s := 16; s <= 31; s++ {
+		fpWords = append(fpWords, uint32(0x3f800000+s))
+	}
+	// HW basic: r0..r3, r12, lr, pc, xpsr (with bit 9 set)
+	fpWords = append(fpWords, 0xa0, 0xa1, 0xa2, 0xa3, 0xac, 0x08009991, 0x0800aaa1, 0x01000200)
+	// HW FP: s0..s15, fpscr, reserved
+	for s := 0; s <= 15; s++ {
+		fpWords = append(fpWords, uint32(0x40000000+s))
+	}
+	fpWords = append(fpWords, 0x20000010, 0x00000000)
+	putWords(mem, spFPU-0x20000000, fpWords...)
+
+	fpuFrame, err := DecodeCortexMSavedFrame(spFPU, memRead)
+	if err != nil {
+		t.Fatalf("DecodeCortexMSavedFrame(fpu): %v", err)
+	}
+	if !fpuFrame.FPActive {
+		t.Fatalf("expected FPActive=true for EXC_RETURN=0xFFFFFFED")
+	}
+	if fpuFrame.SP != uint64(spFPU+208) {
+		t.Fatalf("FPU SP = 0x%x, want 0x%x", fpuFrame.SP, spFPU+208)
+	}
+	if fpuFrame.PC != 0x0800aaa0 {
+		t.Fatalf("FPU PC = 0x%x, want 0x0800aaa0", fpuFrame.PC)
+	}
+	if s0, ok := fpuFrame.Lookup("s0"); !ok || s0.Val != 0x40000000 {
+		t.Fatalf("s0 = 0x%x (ok=%v), want 0x40000000", s0.Val, ok)
+	}
+	if s31, ok := fpuFrame.Lookup("s31"); !ok || s31.Val != 0x3f80001f {
+		t.Fatalf("s31 = 0x%x (ok=%v), want 0x3f80001f", s31.Val, ok)
+	}
+	if fpscr, ok := fpuFrame.Lookup("fpscr"); !ok || fpscr.Val != 0x20000010 {
+		t.Fatalf("fpscr = 0x%x (ok=%v), want 0x20000010", fpscr.Val, ok)
+	}
+	wantD8 := uint64(0x3f800010) | (uint64(0x3f800011) << 32)
+	if d8, ok := fpuFrame.Lookup("d8"); !ok || d8.Val != wantD8 {
+		t.Fatalf("d8 = 0x%x (ok=%v), want 0x%x", d8.Val, ok, wantD8)
+	}
+}
+
+func TestParseTargetXMLAnnexesAndRegFormatting(t *testing.T) {
+	annexes := map[string]string{
+		"target.xml": `<target version="1.0">
+  <architecture>arm</architecture>
+  <xi:include href="arm-m-profile.xml"/>
+  <xi:include href="arm-vfp.xml"/>
+</target>`,
+		"arm-m-profile.xml": `<feature name="org.gnu.gdb.arm.m-profile">
+  <reg name="r0" bitsize="32"/>
+  <reg name="r1" bitsize="32"/>
+  <reg name="r2" bitsize="32"/>
+  <reg name="r3" bitsize="32"/>
+  <reg name="r4" bitsize="32"/>
+  <reg name="r5" bitsize="32"/>
+  <reg name="r6" bitsize="32"/>
+  <reg name="r7" bitsize="32"/>
+  <reg name="r8" bitsize="32"/>
+  <reg name="r9" bitsize="32"/>
+  <reg name="r10" bitsize="32"/>
+  <reg name="r11" bitsize="32"/>
+  <reg name="r12" bitsize="32"/>
+  <reg name="sp" bitsize="32"/>
+  <reg name="lr" bitsize="32"/>
+  <reg name="pc" bitsize="32"/>
+  <reg name="xpsr" bitsize="32" regnum="25"/>
+</feature>`,
+		"arm-vfp.xml": `<feature name="org.gnu.gdb.arm.vfp">
+  <reg name="d0" bitsize="64" regnum="58"/>
+  <reg name="fpscr" bitsize="32"/>
+</feature>`,
+	}
+
+	rm := ParseTargetXMLAnnexes(annexes)
+	if rm == nil {
+		t.Fatal("ParseTargetXMLAnnexes returned nil")
+	}
+	xpsrDesc, ok := rm.RegByNum(25)
+	if !ok || xpsrDesc.Name != "xpsr" || xpsrDesc.GOffset != 64 {
+		t.Fatalf("unexpected xpsr desc: %+v (ok=%v)", xpsrDesc, ok)
+	}
+	fpscrDesc, ok := rm.RegByNum(59)
+	if !ok || fpscrDesc.Name != "fpscr" || fpscrDesc.GOffset != 76 {
+		t.Fatalf("unexpected fpscr desc: %+v (ok=%v)", fpscrDesc, ok)
+	}
+
+	// Verify overlapping memory regions (e.g. STM32H7 FLASH + FLASH1 + FLASH2) coalesce cleanly.
+	memXML := SynthesizeMemoryMapXML(&elfimg.TargetMetadata{
+		Memories: []elfimg.MemoryRegion{
+			{Name: "FLASH1", Origin: 0x08000000, Size: 0x00100000, NonVolatile: true},
+			{Name: "FLASH2", Origin: 0x08100000, Size: 0x00100000, NonVolatile: true},
+			{Name: "FLASH", Origin: 0x08000000, Size: 0x00200000, NonVolatile: true},
+			{Name: "AXI_SRAM", Origin: 0x24000000, Size: 0x00080000},
+		},
+	})
+	if strings.Count(memXML, `type="flash"`) != 1 || !strings.Contains(memXML, `start="0x8000000" length="0x200000"`) {
+		t.Fatalf("expected single coalesced 2MB flash entry, got:\n%s", memXML)
+	}
+}
+
+func TestMiddlewareGoroutinesAndMonitorCommands(t *testing.T) {
+	// Simulated target RAM [0x20000000 .. 0x20010000)
+	const ramBase = uint64(0x20000000)
+	ram := make([]byte, 0x10000)
+
+	writeU32 := func(addr uint64, val uint32) {
+		off := int(addr - ramBase)
+		binary.LittleEndian.PutUint32(ram[off:off+4], val)
+	}
+
+	// Symbol addresses in simulated RAM:
+	const (
+		addrHeadG      = 0x20000100
+		addrCPUs       = 0x20000140
+		addrNumCores   = 0x20000190
+		addrDefStack   = 0x20000194
+		addrSbrkStart  = 0x200001a0
+		addrSbrkTop    = 0x200001a4
+		addrFreeList   = 0x200001a8
+		addrHeapStart  = 0x20008000
+		addrHeapEnd    = 0x20010000 // 32 KB total heap
+		addrGMain      = 0x20000200
+		addrGWorker    = 0x20000300
+		stackMainBase  = 0x20001000
+		stackMainSize  = 0x00001000 // 4 KB
+		stackWorkBase  = 0x20002000
+		stackWorkSize  = 0x00000800 // 2 KB
+		stackWorkSaved = 0x20002700
+	)
+
+	// Configure 1 core running gMain; gWorker is Parked in the ring.
+	// Ring: headGoroutine -> gWorker (newest) -> gMain (oldest) -> gWorker
+	writeU32(addrNumCores, 1)
+	writeU32(addrDefStack, 2048)
+	writeU32(addrHeadG, addrGWorker)
+	writeU32(addrCPUs+0, addrGMain) // cpus[0].currentGoroutine = gMain
+
+	// Write gMain struct (32 bytes):
+	writeU32(addrGMain+0, stackMainBase+0xc00) // stale stackTop
+	writeU32(addrGMain+4, 0x08001001)          // __func.f = main.main
+	writeU32(addrGMain+12, stackMainSize)
+	writeU32(addrGMain+16, stackMainBase)
+	writeU32(addrGMain+20, addrGWorker) // next
+	writeU32(addrGMain+24, addrGWorker) // prev
+	ram[addrGMain-ramBase+28] = 2       // Running
+	ram[addrGMain-ramBase+30] = 0       // activeCore = 0
+	ram[addrGMain-ramBase+31] = 0xff    // pinnedCore = -1
+
+	// Write gWorker struct (32 bytes) + saved Cortex-M basic frame at stackWorkSaved:
+	writeU32(addrGWorker+0, stackWorkSaved)
+	writeU32(addrGWorker+4, 0x08002001) // __func.f = main.worker
+	writeU32(addrGWorker+12, stackWorkSize)
+	writeU32(addrGWorker+16, stackWorkBase)
+	writeU32(addrGWorker+20, addrGMain)
+	writeU32(addrGWorker+24, addrGMain)
+	ram[addrGWorker-ramBase+28] = 5    // Parked
+	ram[addrGWorker-ramBase+30] = 0xff // activeCore = -1
+	ram[addrGWorker-ramBase+31] = 0xff // pinnedCore = -1
+
+	putWords(ram, uint32(stackWorkSaved-ramBase),
+		0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0,
+		0xfffffffd, // basic EXC_RETURN
+		0x01, 0x02, 0x03, 0x04, 0xc0, 0x08002041, 0x08002089, 0x01000000,
+	)
+
+	// Configure picolibc heap: 8 KB arena (0x20008000..0x2000a000), with 1 free
+	// chunk of 1024 bytes at 0x20009004 (size stored at 0x20009000 = -4, next=0).
+	writeU32(addrSbrkStart, 0x20008000)
+	writeU32(addrSbrkTop, 0x2000a000)
+	writeU32(addrFreeList, 0x20009004)
+	writeU32(0x20009000, 1024)
+	writeU32(0x20009004, 0)
+
+	syms := &Symbols{
+		Machine:   elf.EM_ARM,
+		PtrSize:   4,
+		ByteOrder: binary.LittleEndian,
+		TargetMeta: &elfimg.TargetMetadata{
+			Arch:  "arm",
+			Float: "softfp",
+			Memories: []elfimg.MemoryRegion{
+				{Name: "FLASH", Origin: 0x08000000, Size: 0x00100000, NonVolatile: true},
+				{Name: "RAM", Origin: ramBase, Size: uint64(len(ram))},
+			},
+		},
+		HeadGoroutine:      addrHeadG,
+		CPUs:               addrCPUs,
+		CPUsByteSize:       64,
+		CurrentGoroutine:   addrCPUs,
+		NumCores:           addrNumCores,
+		GoroutineStackSize: addrDefStack,
+		MallocSbrkStart:    addrSbrkStart,
+		MallocSbrkTop:      addrSbrkTop,
+		MallocFreeList:     addrFreeList,
+		HeapStart:          addrHeapStart,
+		HeapEnd:            addrHeapEnd,
+		HasHeapStart:       true,
+		HasHeapEnd:         true,
+		Goroutine:          DefaultGoroutineLayout(4),
+		CPUSlot:            DefaultCPUSlotLayout(4),
+		MallocChunk:        DefaultMallocChunkLayout(4),
+		Funcs: []FuncSym{
+			{Addr: 0x08001000, Size: 0x200, Name: "main.main"},
+			{Addr: 0x08002000, Size: 0x200, Name: "main.worker"},
+		},
+	}
+
+	// Live CPU registers on core 0 (17 x 4 bytes = 68 bytes): SP = stackMainBase + 0xe00, PC = 0x08001050.
+	liveRegs := make([]byte, 17*4)
+	binary.LittleEndian.PutUint32(liveRegs[13*4:], uint32(stackMainBase+0xe00))
+	binary.LittleEndian.PutUint32(liveRegs[15*4:], 0x08001050)
+	binary.LittleEndian.PutUint32(liveRegs[16*4:], 0x01000000)
+
+	clientPipe, proxyClientSide := net.Pipe()
+	proxyUpSide, upPipe := net.Pipe()
+	defer clientPipe.Close()
+	defer upPipe.Close()
+
+	// Mock upstream hardware GDB server.
+	lastVCont := make(chan string, 2)
+	go func() {
+		defer upPipe.Close()
+		up := rsp.NewConn(upPipe)
+		for {
+			ev, err := up.ReadEvent()
+			if err != nil {
+				return
+			}
+			pkt := ev.String()
+			switch {
+			case strings.HasPrefix(pkt, "qSupported"):
+				_ = up.SendPacketString("PacketSize=4000;multiprocess+;QNonStop+;QStartNoAckMode+")
+			case pkt == "QStartNoAckMode":
+				_ = up.SendPacketString("OK")
+				up.SetNoAck(true)
+			case pkt == "?":
+				_ = up.SendPacketString("T05thread:01;")
+			case pkt == "g":
+				_ = up.SendPacketString(hex.EncodeToString(liveRegs))
+			case strings.HasPrefix(pkt, "m"):
+				spec := pkt[1:]
+				aStr, lStr, _ := strings.Cut(spec, ",")
+				addr, _ := strconv.ParseUint(aStr, 16, 64)
+				length, _ := strconv.ParseUint(lStr, 16, 32)
+				off := int(addr - ramBase)
+				if off < 0 || off+int(length) > len(ram) {
+					_ = up.SendPacketString("E14")
+					continue
+				}
+				_ = up.SendPacketString(hex.EncodeToString(ram[off : off+int(length)]))
+			case strings.HasPrefix(pkt, "vCont;"):
+				lastVCont <- pkt
+				_ = up.SendPacketString("T05thread:01;")
+			case strings.HasPrefix(pkt, "qRcmd,"):
+				// Simulate J-Link sending an intermediate O<hex> console line before OK.
+				_ = up.SendPacketString("O" + rsp.EncodeHex([]byte("Halting CPU\n")))
+				_ = up.SendPacketString("OK")
+			default:
+				_ = up.SendPacketString("")
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	handler := NewHandler(syms)
+	go func() {
+		_ = handler.ServeSession(ctx, rsp.NewConn(proxyClientSide), rsp.NewConn(proxyUpSide))
+	}()
+
+	gdb := rsp.NewConn(clientPipe)
+	ask := func(cmd string) string {
+		t.Helper()
+		if err := gdb.SendPacketString(cmd); err != nil {
+			t.Fatalf("send %q: %v", cmd, err)
+		}
+		ev, err := gdb.ReadEvent()
+		if err != nil {
+			t.Fatalf("recv for %q: %v", cmd, err)
+		}
+		return ev.String()
+	}
+
+	// 1. qSupported strips multiprocess+ & QNonStop+ and synthesizes memory-map & features.
+	qSup := ask("qSupported:multiprocess+;swbreak+")
+	if strings.Contains(qSup, "multiprocess") || strings.Contains(qSup, "QNonStop") {
+		t.Fatalf("qSupported did not strip multiprocess/QNonStop: %s", qSup)
+	}
+	if !strings.Contains(qSup, "qXfer:memory-map:read+") || !strings.Contains(qSup, "QStartNoAckMode+") {
+		t.Fatalf("qSupported missing features: %s", qSup)
+	}
+	if ask("QStartNoAckMode") != "OK" {
+		t.Fatal("QStartNoAckMode failed")
+	}
+	gdb.SetNoAck(true)
+
+	// 2. Halt query '?' rewrites thread to active goroutine (TID 1 = main.main).
+	if stop := ask("?"); stop != "T05thread:1;" {
+		t.Fatalf("? = %q, want T05thread:1;", stop)
+	}
+	if threads := ask("qfThreadInfo"); threads != "m1,2" {
+		t.Fatalf("qfThreadInfo = %q, want m1,2", threads)
+	}
+	if ask("qsThreadInfo") != "l" {
+		t.Fatal("expected qsThreadInfo = l")
+	}
+	if qc := ask("qC"); qc != "QC1" {
+		t.Fatalf("qC = %q, want QC1", qc)
+	}
+
+	// 3. Thread extra info for TID 1 (main.main, live SP) and TID 2 (main.worker, parked).
+	extra1, _ := hex.DecodeString(ask("qThreadExtraInfo,1"))
+	if !strings.Contains(string(extra1), "main.main [Running, 0.5KB/4.0KB]") {
+		t.Fatalf("extra1 = %q", string(extra1))
+	}
+	extra2, _ := hex.DecodeString(ask("qThreadExtraInfo,2"))
+	if !strings.Contains(string(extra2), "main.worker [Parked,") {
+		t.Fatalf("extra2 = %q", string(extra2))
+	}
+
+	// 4. Register switching: Hg1 returns live registers; Hg2 reconstructs saved PendSV frame!
+	if ask("Hg1") != "OK" {
+		t.Fatal("Hg1 failed")
+	}
+	g1Bytes, _ := hex.DecodeString(ask("g"))
+	if pc1 := binary.LittleEndian.Uint32(g1Bytes[15*4:]); pc1 != 0x08001050 {
+		t.Fatalf("TID 1 live PC = 0x%x, want 0x08001050", pc1)
+	}
+
+	if ask("Hg2") != "OK" {
+		t.Fatal("Hg2 failed")
+	}
+	g2Bytes, _ := hex.DecodeString(ask("g"))
+	if len(g2Bytes) != len(liveRegs) {
+		t.Fatalf("TID 2 g byte length = %d, want %d", len(g2Bytes), len(liveRegs))
+	}
+	if pc2 := binary.LittleEndian.Uint32(g2Bytes[15*4:]); pc2 != 0x08002088 {
+		t.Fatalf("TID 2 saved PC = 0x%x, want 0x08002088", pc2)
+	}
+	if sp2 := binary.LittleEndian.Uint32(g2Bytes[13*4:]); sp2 != stackWorkSaved+68 {
+		t.Fatalf("TID 2 saved SP = 0x%x, want 0x%x", sp2, stackWorkSaved+68)
+	}
+
+	// 5. vCont translation strips synthetic goroutine TIDs.
+	if stop := ask("vCont;s:1;c"); stop != "T05thread:1;" {
+		t.Fatalf("vCont;s:1;c reply = %q", stop)
+	}
+	if got := <-lastVCont; got != "vCont;s" {
+		t.Fatalf("upstream received %q for active step, want vCont;s", got)
+	}
+
+	if stop := ask("vCont;s:2;c"); stop != "T05thread:1;" {
+		t.Fatalf("vCont;s:2;c reply = %q", stop)
+	}
+	if got := <-lastVCont; got != "vCont;c" {
+		t.Fatalf("upstream received %q for parked step, want vCont;c", got)
+	}
+
+	// 6. Monitor commands: `monitor sigo goroutines`, `monitor sigo heap`, and upstream `monitor halt`.
+	readMonitor := func(cmdText string) string {
+		t.Helper()
+		if err := gdb.SendPacketString("qRcmd," + rsp.EncodeHex([]byte(cmdText))); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		for {
+			ev, err := gdb.ReadEvent()
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := ev.String()
+			if s == "OK" {
+				return out.String()
+			}
+			if strings.HasPrefix(s, "O") {
+				b, _ := hex.DecodeString(s[1:])
+				out.Write(b)
+				continue
+			}
+			t.Fatalf("unexpected monitor packet %q", s)
+		}
+	}
+
+	monG := readMonitor("sigo goroutines")
+	if !strings.Contains(monG, "main.main") || !strings.Contains(monG, "main.worker") {
+		t.Fatalf("unexpected monitor sigo goroutines output:\n%s", monG)
+	}
+
+	monH := readMonitor("sigo heap")
+	// 8192 arena - 1024 free = 7168 B (7.0 KB) in use out of 32.0 KB total
+	if !strings.Contains(monH, "7168 B") || !strings.Contains(monH, "32.0 KB total") {
+		t.Fatalf("unexpected monitor sigo heap output:\n%s", monH)
+	}
+
+	monHalt := readMonitor("halt")
+	if monHalt != "Halting CPU\n" {
+		t.Fatalf("upstream monitor halt console = %q, want %q", monHalt, "Halting CPU\n")
+	}
+}
