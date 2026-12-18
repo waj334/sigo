@@ -1,4 +1,5 @@
 #include <llvm/ADT/TypeSwitch.h>
+#include <llvm/Support/raw_ostream.h>
 
 #include <mlir/Conversion/LLVMCommon/Pattern.h>
 #include <mlir/Dialect/Ptr/IR/PtrOpsDialect.h.inc>
@@ -6,6 +7,7 @@
 
 #include "Go/IR/GoOps.h"
 #include "Go/Transforms/TypeConverter.h"
+#include "Go/Util.h"
 
 namespace mlir::go
 {
@@ -18,8 +20,8 @@ namespace
 struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
 {
   llvm::SmallDenseMap<llvm::hash_code, std::string> m_thunkSymbols;
-  llvm::SmallDenseMap<llvm::hash_code, std::string> m_wrapperSymbols;
-  llvm::SmallDenseMap<llvm::hash_code, std::string> m_deferWrapperSymbols;
+  llvm::SmallDenseMap<uint64_t, std::string> m_wrapperSymbols;
+  llvm::SmallDenseMap<uint64_t, std::string> m_deferWrapperSymbols;
 
   std::pair<mlir::FlatSymbolRefAttr, mlir::Value> createCallWrapper(
     mlir::OpBuilder& builder,
@@ -74,31 +76,34 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
     // Append the incoming call arguments.
     calleeArgs.append(args.begin(), args.end());
 
-    // Collect all the callee arg types.
-    llvm::hash_code argsHash = llvm::hash_combine(
-      isDefer,
-      isInterface,
-      isInterface ? method.getAsOpaquePointer() : nullptr,
-      calleeValue.getType().getAsOpaquePointer(),
-      calleeArgs.size(),
-      resultTypes.size());
+    // The wrapper's key: its kind and the types it passes. Printed, not the
+    // types' storage pointers, so the wrapper's name is the same every build.
+    std::string wrapperKey;
+    llvm::raw_string_ostream keyStream(wrapperKey);
+    keyStream << (isDefer ? "defer" : "call") << ';' << (isInterface ? method.str() : "") << ';';
+    calleeValue.getType().print(keyStream);
+    keyStream << ';' << calleeArgs.size() << ';' << resultTypes.size() << ';';
+
     SmallVector<std::tuple<mlir::StringAttr, mlir::Type, mlir::StringAttr>> ctxStructTypes;
     ctxStructTypes.emplace_back(
       builder.getStringAttr(""), calleeValue.getType(), builder.getStringAttr(""));
 
-    // Hash and add the argument value types.
+    // Add the argument value types.
     for (const auto& arg : calleeArgs)
     {
-      // Hash the type's unique storage pointer value.
-      argsHash = llvm::hash_combine(argsHash, arg.getType().getImpl());
+      arg.getType().print(keyStream);
+      keyStream << ',';
       ctxStructTypes.emplace_back(
         builder.getStringAttr(""), arg.getType(), builder.getStringAttr(""));
     }
 
+    keyStream << ';';
     for (const auto& resType : resultTypes)
     {
-      argsHash = llvm::hash_combine(argsHash, resType.getImpl());
+      resType.print(keyStream);
+      keyStream << ',';
     }
+    const uint64_t argsHash = stableHash(wrapperKey);
 
     // Create a struct type for these call arguments.
     const auto ctxStructType =

@@ -6,6 +6,11 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"hash/fnv"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 
 	"pkg.si-go.dev/go-mlir/mlir"
@@ -464,6 +469,45 @@ func (b *Builder) findFuncInstance(data *funcData, typeMap TypeParamMap) *funcDa
 	return nil
 }
 
+// instanceSuffix names an instance of generic function data by its type
+// arguments. Instances are created in whatever order the parallel workers
+// reach them, so a counter would name them differently from build to build.
+// The caller holds data.mutex.
+func (b *Builder) instanceSuffix(ctx context.Context, data *funcData, typeMap TypeParamMap) string {
+	keys := make([]string, 0, len(typeMap))
+	for k, T := range typeMap {
+		var name string
+		switch k := k.(type) {
+		case int:
+			name = strconv.Itoa(k)
+		case *types.TypeParam:
+			name = fmt.Sprintf("%s#%d", k.Obj().Name(), k.Index())
+		default:
+			name = fmt.Sprint(k)
+		}
+		keys = append(keys, name+"="+b.canonicalTypeKey(ctx, T))
+	}
+	slices.Sort(keys)
+	hasher := fnv.New64a()
+	io.WriteString(hasher, strings.Join(keys, ";"))
+	suffix := fmt.Sprintf("$instance_%x", hasher.Sum64())
+
+	// Distinct instances whose keys collide still need distinct names.
+	for n := 1; ; n++ {
+		taken := false
+		for _, other := range data.instances {
+			if other.symbol == data.symbol+suffix {
+				taken = true
+				break
+			}
+		}
+		if !taken {
+			return suffix
+		}
+		suffix = fmt.Sprintf("$instance_%x_%d", hasher.Sum64(), n)
+	}
+}
+
 func (b *Builder) createFuncInstance(ctx context.Context, signature *types.Signature, data *funcData, typeMap TypeParamMap) *funcData {
 	data.mutex.Lock()
 	defer data.mutex.Unlock()
@@ -488,9 +532,10 @@ func (b *Builder) createFuncInstance(ctx context.Context, signature *types.Signa
 
 	// Create the function data for this instance.
 	instanceNo := len(data.instances)
+	suffix := b.instanceSuffix(ctx, data, typeMap)
 	instanceData := &funcData{
-		symbol:         fmt.Sprintf("%s$instance_%d", data.symbol, instanceNo),
-		linkname:       fmt.Sprintf("%s$instance_%d", data.linkname, instanceNo),
+		symbol:         data.symbol + suffix,
+		linkname:       data.linkname + suffix,
 		methodId:       data.methodId,
 		locals:         map[types.Object]Value{},
 		scope:          data.scope,

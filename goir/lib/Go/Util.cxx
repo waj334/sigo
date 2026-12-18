@@ -4,6 +4,7 @@
 
 #include <llvm/ADT/TypeSwitch.h>
 #include <llvm/Support/raw_ostream.h>
+#include <llvm/Support/xxhash.h>
 
 #include <mlir/Dialect/LLVMIR/LLVMTypes.h>
 
@@ -70,24 +71,37 @@ std::string typeStr(const mlir::Type& T)
   return typeStr;
 }
 
+uint64_t stableHash(llvm::StringRef value)
+{
+  return llvm::xxh3_64bits(value);
+}
+
+uint64_t stableTypeHash(const mlir::Type& T)
+{
+  return stableHash(typeStr(T));
+}
+
 llvm::hash_code
 computeMethodHash(const StringRef name, const mlir::TypeRange inputs, const mlir::TypeRange outputs)
 {
-  llvm::hash_code result = llvm::hash_value(name);
-
-  // Hash the input types.
+  // The method's name and signature, printed: the IDs are constants in the
+  // type information and at call sites, so they must be the same every build.
+  std::string key;
+  llvm::raw_string_ostream os(key);
+  os << name << '(';
   for (const auto& t : inputs)
   {
-    result = llvm::hash_combine(result, t.getImpl());
+    t.print(os);
+    os << ',';
   }
-
-  // Hash the result types
-  for (auto t : outputs)
+  os << ")(";
+  for (const auto& t : outputs)
   {
-    result = llvm::hash_combine(result, t);
+    t.print(os);
+    os << ',';
   }
-
-  return result;
+  os << ')';
+  return llvm::hash_code(static_cast<size_t>(stableHash(key)));
 }
 
 void stringReplaceAll(std::string& input, const std::string& substr, const std::string& str)

@@ -688,12 +688,13 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 
 	// Create the SSA builder.
 	builder := ssa.NewBuilder(ssa.Config{
-		NumWorkers: options.NumJobs,
-		Fset:       program.FileSet,
-		Ctx:        mlirCtx,
-		Sizes:      &sizes,
-		Module:     mlirModule,
-		Program:    program,
+		NumWorkers:   options.NumJobs,
+		Fset:         program.FileSet,
+		Ctx:          mlirCtx,
+		Sizes:        &sizes,
+		Module:       mlirModule,
+		Program:      program,
+		PathMappings: pathMappings,
 	})
 
 	// Generate the SSA.

@@ -358,7 +358,8 @@ func (b *Builder) namedTypeIdentifierImpl(ctx context.Context, T *types.Named, v
 		identifier = qualifiedName(T.Obj().Name(), pkg)
 	}
 	if pkg != nil && T.Obj().Parent() != pkg.Scope() {
-		identifier = fmt.Sprintf("%s$local_%d", identifier, T.Obj().Pos())
+		// Decimal: the runtime strips "$local_<digits>" from type names.
+		identifier = fmt.Sprintf("%s$local_%d", identifier, b.locationHash(T.Obj().Pos()))
 	}
 	if T.TypeArgs().Len() == 0 {
 		return identifier

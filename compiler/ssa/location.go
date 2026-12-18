@@ -37,11 +37,36 @@ func (b *Builder) resolveFilename(raw string) string {
 	if err != nil {
 		resolved = raw
 	}
+	resolved = b.mapPath(resolved)
 
 	b.resolvedPathsMutex.Lock()
 	b.resolvedPaths[raw] = resolved
 	b.resolvedPathsMutex.Unlock()
 	return resolved
+}
+
+// mapPath replaces the longest of the configured temporary directory
+// prefixes in path with the directory it stands for.
+func (b *Builder) mapPath(path string) string {
+	best, target := "", ""
+	for from, to := range b.config.PathMappings {
+		for _, prefix := range []string{from, evalSymlinksOr(from)} {
+			if len(prefix) > len(best) && (path == prefix || strings.HasPrefix(path, prefix+string(filepath.Separator))) {
+				best, target = prefix, to
+			}
+		}
+	}
+	if best == "" {
+		return path
+	}
+	return target + path[len(best):]
+}
+
+func evalSymlinksOr(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
 }
 
 func (b *Builder) unscopedLocation(p token.Pos) mlir.FileLineColLoc {
@@ -84,6 +109,13 @@ func (b *Builder) location(ctx context.Context, p token.Pos) mlir.LocationLike {
 }
 
 func (b *Builder) locationHashString(p token.Pos) string {
+	return fmt.Sprintf("%X", b.locationHash(p))
+}
+
+// locationHash hashes a source position by file, line and column: unlike the
+// token.Pos itself, which depends on the order packages were loaded in, it is
+// the same in every build.
+func (b *Builder) locationHash(p token.Pos) uint32 {
 	pos := b.config.Fset.Position(p)
 	if !pos.IsValid() {
 		panic("attempting to hash invalid position")
@@ -98,7 +130,7 @@ func (b *Builder) locationHashString(p token.Pos) string {
 	binary.LittleEndian.PutUint32(lineCol[0:4], uint32(pos.Line))
 	binary.LittleEndian.PutUint32(lineCol[4:8], uint32(pos.Column))
 	hasher.Write(lineCol[:])
-	return fmt.Sprintf("%X", hasher.Sum32())
+	return hasher.Sum32()
 }
 
 func (b *Builder) locationString(pos token.Pos) string {

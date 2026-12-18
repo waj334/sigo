@@ -514,6 +514,7 @@ func (b *Builder) emitFuncLiteral(ctx context.Context, expr *ast.FuncLit, setup 
 
 		// Collect all used identifiers inside the closure ignoring ones that are declared locally.
 		used := map[types.Object]bool{}
+		var usedOrder []types.Object
 		ast.Inspect(expr.Body, func(n ast.Node) bool {
 			ident, ok := n.(*ast.Ident)
 			if !ok || ident.Obj == nil {
@@ -555,12 +556,14 @@ func (b *Builder) emitFuncLiteral(ctx context.Context, expr *ast.FuncLit, setup 
 				return true
 			}
 
-			// This is a valid capture candidate.
+			// This is a valid capture candidate. Keep the order of first use:
+			// it is the closure context's field order, so it must not vary.
 			used[obj] = true
+			usedOrder = append(usedOrder, obj)
 			return true
 		})
 
-		for obj := range used {
+		for _, obj := range usedOrder {
 			fv := b.addAnonCapture(ctx, anonData, obj)
 			captures[obj] = fv
 		}

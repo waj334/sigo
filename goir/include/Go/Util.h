@@ -49,6 +49,16 @@ GoTypeId GetGoTypeId(const mlir::Type& type);
 
 std::string typeStr(const mlir::Type& T);
 
+/// A hash of a string that is the same in every compiler run (xxh3, unseeded).
+/// Hashes that become symbol names or constants in the output must be stable,
+/// or two builds of the same sources differ.
+uint64_t stableHash(llvm::StringRef value);
+
+/// A stable hash of a type: its printed form. Never hash a type's storage
+/// pointer (getImpl, getAsOpaquePointer, hash_value(Type)) into the output:
+/// the address differs between runs.
+uint64_t stableTypeHash(const mlir::Type& T);
+
 llvm::hash_code computeMethodHash(
   const StringRef name,
   const mlir::TypeRange inputs,

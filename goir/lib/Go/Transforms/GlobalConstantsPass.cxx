@@ -303,7 +303,7 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
       builder.setInsertionPointToStart(&module.getBodyRegion().front());
       for (const auto& [str, section, loc] : globalStrings)
       {
-        const auto strHash = hash_value(llvm::StringRef(str));
+        const auto strHash = stableHash(str);
 
         // Create the global Go-string
         std::string name = "gostr_" + std::to_string(strHash);

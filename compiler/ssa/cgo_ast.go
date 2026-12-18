@@ -3,9 +3,11 @@ package ssa
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -325,7 +327,8 @@ func stripCVR(t string) string {
 func GenerateStaticWrappers(funcs map[string]ASTFuncDecl, referenced map[string]bool) string {
 	var sb strings.Builder
 	sb.WriteString("\n/* sigo: auto-generated wrappers for static functions */\n")
-	for name, fn := range funcs {
+	for _, name := range slices.Sorted(maps.Keys(funcs)) {
+		fn := funcs[name]
 		if !referenced[name] {
 			continue
 		}

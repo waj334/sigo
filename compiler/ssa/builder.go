@@ -28,6 +28,11 @@ type Config struct {
 	DisableUseAnalysis  bool
 	ForceEmitPackages   map[string]bool
 	SkipRuntimeAutoEmit bool
+
+	// PathMappings maps the build's temporary directories (the staged GOROOT,
+	// writable module copies) to the directories they stand for, so source
+	// paths in the output don't change from build to build.
+	PathMappings map[string]string
 }
 
 type thunkType struct {
@@ -661,9 +666,11 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 	slices.Sort(symbolKeys)
 
 	// Add any forward declarations whose functions should be resolved at link time.
-	for linkname, op := range b.forwardDeclarations {
+	forwardKeys := maps.Keys(b.forwardDeclarations)
+	slices.Sort(forwardKeys)
+	for _, linkname := range forwardKeys {
 		if _, found := b.addToModule[linkname]; !found {
-			b.appendToModule(op)
+			b.appendToModule(b.forwardDeclarations[linkname])
 		}
 	}
 

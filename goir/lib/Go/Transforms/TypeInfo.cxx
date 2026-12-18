@@ -106,7 +106,7 @@ Value createGoStringValue(
 
   // Look up the C string value.
   Value cstrValue;
-  const auto strHash = hash_value(llvm::StringRef(value));
+  const auto strHash = stableHash(value);
   std::string cstrName = "cstr_" + std::to_string(strHash);
   if (auto cstrGlobalOp = converter.lookupLLVMGlobal(cstrName))
   {
@@ -154,7 +154,7 @@ Value createSliceValue(
 {
   const auto goSliceType = converter.convertType(converter.lookupRuntimeType("slice"));
   const std::string arrSymbol = "slice_arr_" + name.str() + "_" +
-    std::to_string(reinterpret_cast<intptr_t>(elementType.getImpl()));
+    std::to_string(stableTypeHash(elementType));
 
   // Create the global array value.
   const auto arrayType = mlir::LLVM::LLVMArrayType::get(elementType, length);

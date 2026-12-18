@@ -12,6 +12,7 @@ import (
 	"go/token"
 	"go/types"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -1526,8 +1527,10 @@ func (p *Program) scanCGoFiles() (map[string][]byte, error) {
 	}
 
 	// Phase 1: scan all directories, collect preambles and CGo names.
+	// In a fixed order: the preambles are concatenated into one C file.
 	var scanResults []*cgoScanResult
-	for _, dir := range dirsToScan {
+	for _, label := range slices.Sorted(maps.Keys(dirsToScan)) {
+		dir := dirsToScan[label]
 		result, err := p.scanCGoDir(dir, overlay)
 		if err != nil {
 			return nil, err
