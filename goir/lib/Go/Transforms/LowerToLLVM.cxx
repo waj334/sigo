@@ -1980,7 +1980,7 @@ struct ConstantDeclOpLowering : ConvertOpToLLVMPattern<ConstantDeclOp>
       }
       else if (auto module = op->getParentOfType<mlir::ModuleOp>())
       {
-        const std::string cstrName = "cstr_" + std::to_string(hash_value(str));
+        const std::string cstrName = "cstr_" + std::to_string(stableHash(str));
         if (module.lookupSymbol(cstrName))
         {
           const mlir::Value strPtr =
@@ -2100,7 +2100,7 @@ struct ConstantOpLowering : ConvertOpToLLVMPattern<ConstantOp>
             rewriter.replaceOpWithNewOp<mlir::LLVM::ZeroOp>(op, resultType);
             return success();
           }
-          const auto strHash = hash_value(strAttr.strref());
+          const auto strHash = stableHash(strAttr.strref());
           const std::string name = "cstr_" + std::to_string(strHash);
 
           auto pointerT = this->getPtrType();
