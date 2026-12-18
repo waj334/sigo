@@ -242,7 +242,6 @@ Flags:
   -c, --config string           path to target YAML configuration file
       --coro-stack-size int     default stack size of each coroutine (iter.Pull) (default 512)
       --cpu string              target cpu
-      --ctypenames              use C type names for primitives in debug information
   -g, --debug                   generate debug information
       --debug-lowering          output the IR before and after each lowering pass
       --dump-ir                 dump the IR

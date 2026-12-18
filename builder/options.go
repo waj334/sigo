@@ -37,7 +37,6 @@ type BuildOptions struct {
 	BuildTags         []string
 	Cpu               string
 	Float             string
-	CTypeNames        bool
 	NumJobs           int
 	Optimization      string
 	StackSize         int

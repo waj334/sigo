@@ -26,7 +26,6 @@ type buildFlagValues struct {
 	cpu           string
 	float         string
 	tags          string
-	ctypes        bool
 	jobs          int
 	optimize      string
 	stackSize     int
@@ -191,7 +190,6 @@ func bindBuildFlags(cmd *cobra.Command, opts *buildFlagValues) {
 	cmd.Flags().BoolVarP(&opts.debug, "debug", "g", false, "generate debug information")
 	cmd.Flags().BoolVar(&opts.dumpIR, "dump-ir", false, "dump the IR")
 	cmd.Flags().StringVarP(&opts.tags, "tags", "t", "", "build tags")
-	cmd.Flags().BoolVar(&opts.ctypes, "ctypenames", false, "use C type names for primitives in debug information")
 	cmd.Flags().IntVarP(&opts.jobs, "jobs", "j", runtime.NumCPU(), "number of concurrent builds")
 	cmd.Flags().StringVarP(&opts.optimize, "opt", "O", "0", "optimization level")
 	// fmt formats numbers through picolibc's snprintf, which needs about 3KB of
@@ -380,7 +378,6 @@ func resolveBuildOptions(
 		GenerateDebugInfo: debugInfo,
 		Cpu:               strings.ToLower(cpu),
 		Float:             floatMode,
-		CTypeNames:        opts.ctypes,
 		NumJobs:           opts.jobs,
 		Optimization:      optimizeLevel,
 		StackSize:         stackSize,

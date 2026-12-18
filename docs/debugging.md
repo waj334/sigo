@@ -56,8 +56,6 @@ GDB shows a byte array as text (`print *buf.array@buf.len` gives `"hello"`), as 
 
 Interfaces, maps and channels also keep the runtime's layout, under names such as `error`, `interface {}`, `map[string]int` and `chan int`. GDB debugs SiGo programs in its C mode, where names containing `.` or `/` must be quoted: `ptype 'main.node'`, `print 'pkg.si-go.dev/drivers/foo.Default'`.
 
-Tip: Passing `--ctypenames` to `sigoc build` emits C primitive type names in DWARF if your third-party debugger GUI expects C-style integer names.
-
 ---
 
 ## 2. SEGGER Ozone Goroutine-Aware Debugging (`rtos.js`)

@@ -78,7 +78,6 @@ func init() {
 	testCmd.Flags().BoolVarP(&opts.debug, "debug", "g", false, "generate debug information")
 	testCmd.Flags().BoolVar(&opts.dumpIR, "dump-ir", false, "dump the IR")
 	testCmd.Flags().StringVarP(&opts.tags, "tags", "t", "", "build tags")
-	testCmd.Flags().BoolVar(&opts.ctypes, "ctypenames", false, "use C type names for primitives in debug information")
 	testCmd.Flags().IntVarP(&opts.jobs, "jobs", "j", runtime.NumCPU(), "number of concurrent builds")
 	testCmd.Flags().StringVarP(&opts.optimize, "opt", "O", "0", "optimization level")
 	testCmd.Flags().IntVarP(&opts.stackSize, "stack-size", "s", 16384, "stack size of each goroutine")
@@ -911,7 +910,6 @@ func runTestCommand(cmd *cobra.Command, args []string) error {
 			BuildTags:         userTags,
 			Cpu:               cpu,
 			Float:             floatMode,
-			CTypeNames:        testOpts.ctypes,
 			NumJobs:           testOpts.jobs,
 			Optimization:      testOpts.optimize,
 			StackSize:         testOpts.stackSize,
