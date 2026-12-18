@@ -1002,6 +1002,7 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 	if buildOptions.GenerateDebugInfo {
 		args = append(args, "-g")
 	}
+	args = append(args, deadDebugRelocArgs...)
 
 	// Add all linker files
 	for _, ld := range append(options.prog.Files[".ld"], options.prog.Files[".linker"]...) {
@@ -1423,3 +1424,17 @@ func goarch(arch string) string {
 // extractCGoPreambles collects the C preamble text from all import "C"
 // declarations across the ordered package list. Multiple preambles are
 // concatenated so they can be compiled together in a single CIR pass.
+
+// deadDebugRelocArgs mark the debug info of functions --gc-sections removed
+// with the tombstone address 0xffffffff. lld writes 0 by default, which on a
+// chip whose code starts at address 0 (QEMU's mps2, nRF52, SAMD) puts the
+// removed functions' DWARF on top of live code: a debugger then names frames,
+// lines and unwinds after functions that aren't in the image. .debug_ranges
+// and .debug_loc keep lld's own tombstones: 0xffffffff selects a base address
+// there.
+var deadDebugRelocArgs = []string{
+	"-z", "dead-reloc-in-nonalloc=.debug_info=0xffffffff",
+	"-z", "dead-reloc-in-nonalloc=.debug_line=0xffffffff",
+	"-z", "dead-reloc-in-nonalloc=.debug_frame=0xffffffff",
+	"-z", "dead-reloc-in-nonalloc=.debug_aranges=0xffffffff",
+}
