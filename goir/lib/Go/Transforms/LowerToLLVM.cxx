@@ -2689,6 +2689,12 @@ struct GlobalOpLowering : ConvertOpToLLVMPattern<GlobalOp>
       global->setAttr(kNeedsInitAttr, rewriter.getUnitAttr());
     }
 
+    // A constant whose address nothing can observe: LLVM may merge it.
+    if (op->hasAttr("go.unnamed_addr"))
+    {
+      global.setUnnamedAddr(mlir::LLVM::UnnamedAddr::Global);
+    }
+
     // Copy the initializer regions.
     rewriter.inlineRegionBefore(op.getRegion(), global.getRegion(), global.getRegion().end());
 

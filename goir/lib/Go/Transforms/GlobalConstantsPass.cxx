@@ -1,3 +1,4 @@
+#include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/StringMap.h>
 #include <llvm/ADT/StringSet.h>
 
@@ -81,7 +82,15 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
     // Promote stack allocas that solely back compile-time constant non-pointer
     // interface values (e.g. `err = ErrConst` inside an ISR) into immutable
     // module globals in .rodata so they neither heap-allocate nor dangle.
+    //
+    // Every box of the same constant shares one global: an interface's data
+    // pointer can't be observed, and the data is never written. Each global
+    // has its type's own alignment, and is unnamed_addr so LLVM may also
+    // merge it with equal constants elsewhere.
     {
+      const auto& mlirDataLayout = converter.getMLIRDataLayout();
+      llvm::DenseMap<std::pair<mlir::Type, mlir::Attribute>, mlir::StringAttr> ifaceConsts;
+
       SmallVector<AllocaOp> candidateAllocas;
       module.walk(
         [&](AllocaOp allocaOp)
@@ -173,15 +182,46 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
           continue;
         }
 
+        const auto loc = allocaOp.getLoc();
+        const auto elemType = allocaOp.getElement();
+
+        // The constant's identity: its type and what produces its value (an
+        // operation with no operands and an empty body, if any).
+        const bool keyable = valDefOp->getNumOperands() == 0 &&
+          llvm::all_of(valDefOp->getRegions(), [](mlir::Region& r) { return r.empty(); });
+        const auto key = std::make_pair(
+          elemType,
+          mlir::Attribute(builder.getArrayAttr({
+            builder.getStringAttr(valDefOp->getName().getStringRef()),
+            mlir::TypeAttr::get(valDefOp->getResult(0).getType()),
+            valDefOp->getAttrDictionary(),
+          })));
+
+        if (auto existing = keyable ? ifaceConsts.lookup(key) : mlir::StringAttr())
+        {
+          mlir::OpBuilder::InsertionGuard fnGuard(builder);
+          builder.setInsertionPoint(allocaOp);
+          auto addrOf = AddressOfOp::create(builder, loc, allocaOp.getType(), existing);
+          allocaOp.replaceAllUsesWith(addrOf.getResult());
+          singleStore.erase();
+          for (NilPointerCheckOp nilChk : nilChecks)
+          {
+            nilChk.erase();
+          }
+          allocaOp.erase();
+          continue;
+        }
+
         std::string symName;
         do
         {
           symName = "__go_iface_const_" + std::to_string(ifaceConstCounter++);
         } while (existingSymbols.contains(symName));
         existingSymbols.insert(symName);
-
-        const auto loc = allocaOp.getLoc();
-        const auto elemType = allocaOp.getElement();
+        if (keyable)
+        {
+          ifaceConsts[key] = builder.getStringAttr(symName);
+        }
 
         {
           mlir::OpBuilder::InsertionGuard modGuard(builder);
@@ -193,11 +233,13 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
             mlir::TypeAttr::get(elemType),
             builder.getStringAttr(symName),
             mlir::StringAttr(),
-            mlir::IntegerAttr());
+            builder.getI64IntegerAttr(static_cast<int64_t>(
+              mlirDataLayout.getTypeABIAlignment(converter.convertType(elemType)))));
           globalOp->setAttr(
             "llvm.linkage",
             mlir::LLVM::LinkageAttr::get(&getContext(), mlir::LLVM::Linkage::Internal));
           globalOp->setAttr("go.immutable", mlir::UnitAttr::get(&getContext()));
+          globalOp->setAttr("go.unnamed_addr", mlir::UnitAttr::get(&getContext()));
 
           auto* initBlock = builder.createBlock(&globalOp.getInitializerRegion());
           builder.setInsertionPointToStart(initBlock);
