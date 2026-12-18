@@ -3,6 +3,7 @@ package forward
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -197,5 +198,43 @@ func TestForwardRemoteAndServerOnlyReconnect(t *testing.T) {
 			t.Fatalf("managed session %d qSpawnNum = %q, want %d (err=%v)", wantSpawn, ev.String(), wantSpawn, err)
 		}
 		_ = rawConn.Close()
+	}
+}
+
+// TestCloseLetsChildSeeDisconnect checks Close waits after a session ends
+// before stopping the child: J-Link, stopped as GDB goes away, leaves the
+// target halted.
+func TestCloseLetsChildSeeDisconnect(t *testing.T) {
+	saved := childDisconnectGrace
+	childDisconnectGrace = 200 * time.Millisecond
+	t.Cleanup(func() { childDisconnectGrace = saved })
+
+	for _, tc := range []struct {
+		name     string
+		ended    time.Duration // how long ago the last session ended; 0 for never
+		minDelay time.Duration
+		maxDelay time.Duration
+	}{
+		{"just ended", time.Millisecond, 150 * time.Millisecond, time.Second},
+		{"long ended", time.Hour, 0, 100 * time.Millisecond},
+		{"no session", 0, 0, 100 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stoppedAt time.Time
+			child := &mockChild{doneCh: make(chan error), stopFn: func() { stoppedAt = time.Now() }}
+			s := &Server{listener: ln, child: child, active: map[io.Closer]struct{}{}}
+			if tc.ended > 0 {
+				s.sessionEnded = time.Now().Add(-tc.ended)
+			}
+			start := time.Now()
+			_ = s.Close()
+			if d := stoppedAt.Sub(start); d < tc.minDelay || d > tc.maxDelay {
+				t.Errorf("child stopped after %v, want %v to %v", d, tc.minDelay, tc.maxDelay)
+			}
+		})
 	}
 }

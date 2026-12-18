@@ -55,6 +55,8 @@ func TestJLinkPlanCommandStagesFLMAndTrimsSerial(t *testing.T) {
 		"-port 45678",
 		"-noir",
 		"-nogui",
+		// Without it, J-Link leaves the target halted when GDB detaches.
+		"-nohalt",
 	} {
 		if !strings.Contains(cmdStr, want) {
 			t.Fatalf("PlanCommand missing %q:\n%s", want, cmdStr)

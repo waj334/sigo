@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -85,6 +86,9 @@ type Handler struct {
 	upSupportsNoAck     bool
 	upSupportsFeatures  bool
 	upSupportsMemoryMap bool
+	// The upstream's memory map with the regions it lacks added, fetched
+	// once (see mergedUpstreamMemoryMap).
+	memMapXML string
 
 	// Reassembled qXfer:features:read XML documents keyed by annex name.
 	annexPartial map[string][]byte
@@ -275,7 +279,9 @@ func isCleanClose(err error) bool {
 }
 
 func isConsoleOutputPacket(pkt string) bool {
-	if len(pkt) < 3 || pkt[0] != 'O' || (len(pkt)-1)%2 != 0 {
+	// A bare "O" is output with no text; OpenOCD sends one while running.
+	// Taking it for a stop reply would drop the real stop that follows.
+	if len(pkt) < 1 || pkt[0] != 'O' || (len(pkt)-1)%2 != 0 {
 		return false
 	}
 	for i := 1; i < len(pkt); i++ {
@@ -531,6 +537,11 @@ func (h *Handler) handleQSupported(ctx context.Context, pkt string) error {
 		switch {
 		case strings.HasPrefix(p, "multiprocess"), strings.HasPrefix(p, "QNonStop"):
 			continue
+		case strings.HasPrefix(p, "qXfer:threads:read"):
+			// The thread list is the goroutines, served from qfThreadInfo.
+			// GDB prefers qXfer:threads:read, which would list the upstream's
+			// cores (OpenOCD's hwthread or FreeRTOS view) instead.
+			continue
 		case p == "QStartNoAckMode+":
 			h.upSupportsNoAck = true
 			hasNoAck = true
@@ -662,15 +673,25 @@ func (h *Handler) handleQXferFeatures(ctx context.Context, pkt string) error {
 }
 
 func (h *Handler) handleQXferMemoryMap(ctx context.Context, pkt string) error {
+	rest := strings.TrimPrefix(pkt, "qXfer:memory-map:read::")
+	off, length, err := parseQXferRange(rest)
 	if h.upSupportsMemoryMap {
-		rep, err := h.callUpstream(ctx, []byte(pkt), false)
+		if err != nil {
+			rep, err := h.callUpstream(ctx, []byte(pkt), false)
+			if err != nil {
+				return err
+			}
+			return h.client.SendPacket(rep)
+		}
+		xmlStr, err := h.mergedUpstreamMemoryMap(ctx)
 		if err != nil {
 			return err
 		}
-		return h.client.SendPacket(rep)
+		if xmlStr == "" {
+			return h.client.SendPacketString("E01")
+		}
+		return h.client.SendPacket(formatQXferSlice([]byte(xmlStr), off, length))
 	}
-	rest := strings.TrimPrefix(pkt, "qXfer:memory-map:read::")
-	off, length, err := parseQXferRange(rest)
 	if err != nil || h.syms == nil {
 		return h.client.SendPacketString("")
 	}
@@ -1110,7 +1131,7 @@ func (h *Handler) readGoroutineStruct(ctx context.Context, addr uint64, defaultS
 		Addr:       addr,
 		StackTop:   stackTop,
 		FuncAddr:   funcPtr,
-		FuncName:   fnName,
+		FuncName:   displayFuncName(fnName),
 		StackBase:  stackBase,
 		StackSize:  stackSize,
 		StackUsed:  used,
@@ -1542,6 +1563,15 @@ func (h *Handler) formatMonitorHeap(ctx context.Context) (string, error) {
 	fmt.Fprintf(&b, "  Sbrk arena: %d B (%.1f KB)\n", arena, float64(arena)/1024.0)
 	fmt.Fprintf(&b, "  Free list:  %d B (%.1f KB across %d block(s))\n", freeBytes, float64(freeBytes)/1024.0, freeBlocks)
 	return b.String(), nil
+}
+
+// instanceSuffix is the compiler's suffix on a generic function's instance.
+var instanceSuffix = regexp.MustCompile(`\$instance_[0-9a-f]+(?:_[0-9]+)?`)
+
+// displayFuncName shows a generic instance as Go's tracebacks do,
+// pkg.F[...], in place of its symbol's hash of the type arguments.
+func displayFuncName(name string) string {
+	return instanceSuffix.ReplaceAllString(name, "[...]")
 }
 
 func formatGoroutineExtraInfo(g *GoroutineInfo) string {

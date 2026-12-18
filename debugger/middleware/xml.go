@@ -1,8 +1,11 @@
 package middleware
 
 import (
+	"context"
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"pkg.si-go.dev/sigo/programmer/elfimg"
@@ -157,4 +160,82 @@ func SynthesizeTargetXML(meta *elfimg.TargetMetadata) string {
 	}
 	b.WriteString("</target>\n")
 	return b.String()
+}
+
+// mergedUpstreamMemoryMap reads the upstream's whole memory map and adds the
+// regions of this session's own view (the chip's memories and the image's
+// linked segments, such as a heap in external SDRAM) that no upstream region
+// overlaps. A server that builds its map from the chip and its flash loaders
+// leaves those out, and GDB refuses to read outside the map. The upstream's
+// own entries, with their flash block sizes, are kept as they are.
+func (h *Handler) mergedUpstreamMemoryMap(ctx context.Context) (string, error) {
+	if h.memMapXML != "" {
+		return h.memMapXML, nil
+	}
+	var doc strings.Builder
+	for {
+		rep, err := h.callUpstreamString(ctx, fmt.Sprintf("qXfer:memory-map:read::%x,%x", doc.Len(), 0x400))
+		if err != nil {
+			return "", err
+		}
+		if rep == "" || (rep[0] != 'm' && rep[0] != 'l') {
+			return "", nil
+		}
+		doc.WriteString(rep[1:])
+		if rep[0] == 'l' {
+			break
+		}
+	}
+	var meta *elfimg.TargetMetadata
+	if h.syms != nil {
+		meta = h.syms.TargetMeta
+	}
+	h.memMapXML = mergeMemoryMapXML(doc.String(), meta)
+	return h.memMapXML, nil
+}
+
+var memoryEntryRE = regexp.MustCompile(`<memory\s[^>]*?start="(0x[0-9a-fA-F]+|\d+)"[^>]*?length="(0x[0-9a-fA-F]+|\d+)"`)
+
+// mergeMemoryMapXML adds meta's memories that overlap no region of the
+// memory-map document upstream to it, before its closing tag.
+func mergeMemoryMapXML(upstream string, meta *elfimg.TargetMetadata) string {
+	end := strings.LastIndex(upstream, "</memory-map>")
+	if meta == nil || end < 0 {
+		return upstream
+	}
+	var have []memInterval
+	for _, m := range memoryEntryRE.FindAllStringSubmatch(upstream, -1) {
+		start, err1 := strconv.ParseUint(m[1], 0, 64)
+		length, err2 := strconv.ParseUint(m[2], 0, 64)
+		if err1 == nil && err2 == nil && length > 0 {
+			have = append(have, memInterval{start: start, end: start + length})
+		}
+	}
+	var extra strings.Builder
+	for _, r := range meta.Memories {
+		start, stop := r.Origin, r.Origin+r.Size
+		if r.Size == 0 || stop < start {
+			continue
+		}
+		overlaps := false
+		for _, iv := range have {
+			if start < iv.end && iv.start < stop {
+				overlaps = true
+				break
+			}
+		}
+		if overlaps {
+			continue
+		}
+		kind := "ram"
+		if r.NonVolatile {
+			kind = "rom"
+		}
+		fmt.Fprintf(&extra, "<memory type=\"%s\" start=\"0x%x\" length=\"0x%x\"/>\n", kind, start, r.Size)
+		have = append(have, memInterval{start: start, end: stop})
+	}
+	if extra.Len() == 0 {
+		return upstream
+	}
+	return upstream[:end] + extra.String() + upstream[end:]
 }

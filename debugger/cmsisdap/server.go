@@ -299,6 +299,16 @@ func (s *dapServer) serveSession(ctx context.Context, netConn net.Conn) {
 			pollTicker.Stop()
 		}
 	}()
+	// A client that goes away without detaching (an IDE that crashed or was
+	// killed) would leave its breakpoints armed and the core possibly halted,
+	// and an armed comparator halts the core at the next hit. Detach for it,
+	// as OpenOCD and J-Link do.
+	defer func() {
+		if haltedOnAttach {
+			s.target.ClearAllBreakpoints()
+			_ = s.target.Resume()
+		}
+	}()
 
 	for {
 		select {

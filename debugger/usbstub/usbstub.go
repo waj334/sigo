@@ -492,6 +492,7 @@ func (p *bridgeProcess) serveClient(ctx context.Context, tcpConn net.Conn) {
 			}
 
 			if err := targetConn.SendPacket(outPayload); err != nil {
+				p.logf("Sending to the stub failed (%v); reconnecting\n", err)
 				if rErr := connectTarget(true); rErr != nil {
 					return
 				}
@@ -506,6 +507,7 @@ func (p *bridgeProcess) serveClient(ctx context.Context, tcpConn net.Conn) {
 					return
 				}
 				// Target reset or re-enumerated on USB: attempt transparent reconnect.
+				p.logf("Lost the stub (%v); reconnecting\n", tev.err)
 				if rErr := connectTarget(true); rErr != nil {
 					return
 				}
@@ -729,8 +731,10 @@ type discoveredCandidate struct {
 	label      string
 	isSerial   bool
 	serialPath string
-	usbDev     usbtransport.DeviceInfo
-	usbIface   uint8
+	// usbSerial is a serial candidate's USB serial number, if it has one.
+	usbSerial string
+	usbDev    usbtransport.DeviceInfo
+	usbIface  uint8
 }
 
 func isExplicitSerialDevicePath(sel string) bool {
@@ -793,6 +797,7 @@ func discoverCandidates() ([]discoveredCandidate, error) {
 			label:      fmt.Sprintf("SiGo GDB CDC (%s)", portPath),
 			isSerial:   true,
 			serialPath: portPath,
+			usbSerial:  usbSerialOfPort(portPath),
 		})
 	}
 
@@ -837,6 +842,31 @@ func findSiGoGDBSerialPorts() []string {
 	return ports
 }
 
+// isSiGoGDBSerialPort reports whether port is a stub's own CDC port.
+func isSiGoGDBSerialPort(port string) bool {
+	for _, p := range findSiGoGDBSerialPorts() {
+		if strings.EqualFold(p, port) {
+			return true
+		}
+	}
+	return false
+}
+
+// usbSerialOfPort returns the USB serial number of the device a serial port
+// belongs to, or "" if the port isn't there or has none.
+func usbSerialOfPort(port string) string {
+	ports, err := listDetailedSerialPorts()
+	if err != nil {
+		return ""
+	}
+	for _, p := range ports {
+		if p != nil && p.IsUSB && strings.EqualFold(p.Name, port) {
+			return strings.TrimSpace(p.SerialNumber)
+		}
+	}
+	return ""
+}
+
 func matchesSelector(c discoveredCandidate, sel string) bool {
 	sel = strings.TrimSpace(sel)
 	if sel == "" {
@@ -846,7 +876,7 @@ func matchesSelector(c discoveredCandidate, sel string) bool {
 		return true
 	}
 	if c.isSerial {
-		return strings.EqualFold(c.serialPath, sel)
+		return strings.EqualFold(c.serialPath, sel) || (c.usbSerial != "" && strings.EqualFold(c.usbSerial, sel))
 	}
 	if strings.EqualFold(c.usbDev.Serial, sel) ||
 		strings.EqualFold(c.usbDev.VIDPID(), sel) ||
@@ -865,13 +895,35 @@ func discoverAndOpen(
 	deadline := time.Now().Add(timeout)
 
 	if isExplicitSerialDevicePath(selector) {
+		// The stub's own CDC port ("SiGo GDB") opens directly. Any other port
+		// names the board, as 'sigoc devices' lists it (its stdio port): its
+		// stub is the GDB interface of the same USB device, found by serial
+		// number. The port may be gone for a while as the board re-enumerates.
+		port := selector
 		for {
-			st, err := openCDCSerialStream(selector)
-			if err == nil {
-				return st, selector, nil
+			if isSiGoGDBSerialPort(port) {
+				break
+			}
+			if sn := usbSerialOfPort(port); sn != "" {
+				selector = sn
+				break
 			}
 			if time.Now().After(deadline) {
-				return nil, "", fmt.Errorf("opening SiGo GDB serial port %s: %w", selector, err)
+				break // no USB serial number to go by: try the port itself
+			}
+			select {
+			case <-ctx.Done():
+				return nil, "", ctx.Err()
+			case <-time.After(150 * time.Millisecond):
+			}
+		}
+		for selector == port {
+			st, err := openCDCSerialStream(port)
+			if err == nil {
+				return st, port, nil
+			}
+			if time.Now().After(deadline) {
+				return nil, "", fmt.Errorf("opening SiGo GDB serial port %s: %w", port, err)
 			}
 			select {
 			case <-ctx.Done():

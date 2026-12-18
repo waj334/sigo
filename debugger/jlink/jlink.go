@@ -42,7 +42,11 @@ type Config struct {
 	SWOPort   int
 	SWOWriter io.Writer
 
-	NoHalt bool
+	// HaltOnStart halts the target when the server starts. J-Link then
+	// leaves it halted when GDB disconnects, even after a detach, with the
+	// breakpoints it removes lazily still armed. GDB's connection halts the
+	// target either way.
+	HaltOnStart bool
 }
 
 // Spawner implements forward.Spawner for JLinkGDBServerCLExe.
@@ -206,7 +210,7 @@ func (s *Spawner) planWithPorts(gdbPort, swoPort, telnetPort, rttPort int, dryRu
 		args = append(args, "-RTTTelnetPort", strconv.Itoa(rttPort))
 	}
 	args = append(args, "-noir", "-nogui", "-LocalhostOnly")
-	if s.cfg.NoHalt {
+	if !s.cfg.HaltOnStart {
 		args = append(args, "-nohalt")
 	}
 	if s.cfg.JLinkScript != "" {

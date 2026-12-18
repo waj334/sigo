@@ -146,6 +146,12 @@ func (s *Spawner) plan(port int, dryRun bool) (programmer.CommandStep, error) {
 	if serial := programmer.OpenOCDAdapterSerial(probe); serial != "" {
 		args = append(args, "-c", fmt.Sprintf("adapter serial %s", serial))
 	}
+	if isEspressifTargetCfg(ocdTarget) {
+		// Espressif's target configs default to FreeRTOS awareness, which
+		// finds no FreeRTOS in a SiGo image: it logs an error on every stop
+		// and reports thread 0. The goroutine middleware lists the threads.
+		args = append(args, "-c", "set ESP_RTOS none")
+	}
 	args = append(args, "-f", ocdTarget)
 
 	speed := s.cfg.SpeedKHz
@@ -197,4 +203,10 @@ func (s *Spawner) Start(ctx context.Context) (forward.ChildProcess, error) {
 		return nil, fmt.Errorf("starting OpenOCD GDB server: %w", err)
 	}
 	return proc, nil
+}
+
+// isEspressifTargetCfg reports whether an OpenOCD target config is one of
+// Espressif's (target/esp32s3.cfg, board/esp32c3-builtin.cfg, ...).
+func isEspressifTargetCfg(cfg string) bool {
+	return strings.HasPrefix(strings.ToLower(filepath.Base(cfg)), "esp32")
 }

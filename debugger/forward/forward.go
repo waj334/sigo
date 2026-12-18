@@ -158,6 +158,8 @@ type Server struct {
 	warmConn net.Conn
 	active   map[io.Closer]struct{}
 	closed   bool
+	// When the last client session ended.
+	sessionEnded time.Time
 }
 
 // Start launches the managed child server (unless Config.RemoteAddr is set),
@@ -198,6 +200,11 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 			return nil, err
 		}
 	}
+
+	// GDB opens a connection with a '+' ack. OpenOCD waits a second for it and
+	// then rejects the connection, while this one may sit idle until a client
+	// arrives, so send it now; servers skip acks outside a packet.
+	_, _ = warmConn.Write([]byte{'+'})
 
 	ln, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
@@ -318,6 +325,9 @@ func (s *Server) Serve(ctx context.Context) error {
 		s.trackConn(upNetConn, false)
 		_ = clientNetConn.Close()
 		_ = upNetConn.Close()
+		s.mu.Lock()
+		s.sessionEnded = time.Now()
+		s.mu.Unlock()
 
 		if s.cfg.Logf != nil {
 			if sessErr != nil && ctx.Err() == nil {
@@ -442,6 +452,7 @@ func (s *Server) Close() error {
 		conns = append(conns, c)
 	}
 	s.active = map[io.Closer]struct{}{}
+	sessionEnded := s.sessionEnded
 	s.mu.Unlock()
 
 	_ = s.listener.Close()
@@ -452,10 +463,29 @@ func (s *Server) Close() error {
 		_ = c.Close()
 	}
 	if child != nil {
+		// Let the server act on GDB going away before stopping it: J-Link
+		// resumes the target then, and stopped first, it leaves the target
+		// halted.
+		grace := time.Duration(0)
+		if len(conns) > 0 || warm != nil {
+			grace = childDisconnectGrace
+		} else if !sessionEnded.IsZero() {
+			grace = childDisconnectGrace - time.Since(sessionEnded)
+		}
+		if grace > 0 {
+			select {
+			case <-child.Done():
+			case <-time.After(grace):
+			}
+		}
 		return child.Stop()
 	}
 	return nil
 }
+
+// childDisconnectGrace is how long Close waits after closing the sockets
+// before stopping a local server.
+var childDisconnectGrace = 500 * time.Millisecond
 
 func minDuration(a, b time.Duration) time.Duration {
 	if a < b {

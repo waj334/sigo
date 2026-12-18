@@ -330,7 +330,7 @@ func TestMiddlewareGoroutinesAndMonitorCommands(t *testing.T) {
 			pkt := ev.String()
 			switch {
 			case strings.HasPrefix(pkt, "qSupported"):
-				_ = up.SendPacketString("PacketSize=4000;multiprocess+;QNonStop+;QStartNoAckMode+")
+				_ = up.SendPacketString("PacketSize=4000;multiprocess+;QNonStop+;QStartNoAckMode+;qXfer:threads:read+")
 			case pkt == "QStartNoAckMode":
 				_ = up.SendPacketString("OK")
 				up.SetNoAck(true)
@@ -409,10 +409,10 @@ func TestMiddlewareGoroutinesAndMonitorCommands(t *testing.T) {
 		return ev.String()
 	}
 
-	// 1. qSupported strips multiprocess+ & QNonStop+ and synthesizes memory-map & features.
+	// 1. qSupported strips multiprocess+, QNonStop+ and qXfer:threads:read+, and synthesizes memory-map & features.
 	qSup := ask("qSupported:multiprocess+;swbreak+")
-	if strings.Contains(qSup, "multiprocess") || strings.Contains(qSup, "QNonStop") {
-		t.Fatalf("qSupported did not strip multiprocess/QNonStop: %s", qSup)
+	if strings.Contains(qSup, "multiprocess") || strings.Contains(qSup, "QNonStop") || strings.Contains(qSup, "qXfer:threads") {
+		t.Fatalf("qSupported did not strip multiprocess/QNonStop/qXfer:threads: %s", qSup)
 	}
 	if !strings.Contains(qSup, "qXfer:memory-map:read+") || !strings.Contains(qSup, "QStartNoAckMode+") {
 		t.Fatalf("qSupported missing features: %s", qSup)
@@ -601,6 +601,69 @@ func TestLinkedSegmentsExtendMemoryMap(t *testing.T) {
 	} {
 		if !strings.Contains(xml, want) {
 			t.Errorf("memory map lacks %s:\n%s", want, xml)
+		}
+	}
+}
+
+func TestIsConsoleOutputPacket(t *testing.T) {
+	for pkt, want := range map[string]bool{
+		"O":            true,
+		"O48690a":      true,
+		"OK":           false,
+		"O4":           false,
+		"T05thread:1;": false,
+		"S05":          false,
+		"":             false,
+	} {
+		if got := isConsoleOutputPacket(pkt); got != want {
+			t.Errorf("isConsoleOutputPacket(%q) = %v, want %v", pkt, got, want)
+		}
+	}
+}
+
+func TestMergeMemoryMapXML(t *testing.T) {
+	upstream := `<?xml version="1.0"?>
+<memory-map>
+<memory type="flash" start="0x08000000" length="0x200000"><property name="blocksize">0x20000</property></memory>
+<memory type="ram" start="0x24000000" length="0x80000"/>
+</memory-map>`
+	meta := &elfimg.TargetMetadata{Memories: []elfimg.MemoryRegion{
+		{Name: "FLASH", Origin: 0x08000000, Size: 0x200000, NonVolatile: true},
+		{Name: "AXI", Origin: 0x24000000, Size: 0x80000},
+		{Name: "LINKED_C0000000", Origin: 0xC0000000, Size: 0x800000},
+		{Name: "LINKED_90000000", Origin: 0x90000000, Size: 0x1000, NonVolatile: true},
+	}}
+	got := mergeMemoryMapXML(upstream, meta)
+	for _, want := range []string{
+		`<memory type="ram" start="0xc0000000" length="0x800000"/>`,
+		`<memory type="rom" start="0x90000000" length="0x1000"/>`,
+		`<property name="blocksize">0x20000</property>`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("merged map lacks %s:\n%s", want, got)
+		}
+	}
+	if strings.Count(got, `start="0x24000000"`) != 1 || strings.Count(got, "0x08000000") != 1 {
+		t.Errorf("merged map repeats an upstream region:\n%s", got)
+	}
+	if !strings.HasSuffix(got, "</memory-map>") {
+		t.Errorf("merged map lost its closing tag:\n%s", got)
+	}
+	if mergeMemoryMapXML(upstream, nil) != upstream {
+		t.Error("nil metadata changed the map")
+	}
+}
+
+func TestDisplayFuncName(t *testing.T) {
+	for in, want := range map[string]string{
+		"wlanipc.Server.worker$instance_1b6cf3e6b6561a8c": "wlanipc.Server.worker[...]",
+		"pkg.F$instance_166e10daec00241a_1":               "pkg.F[...]",
+		"net/backend/lwip.pollLoop$shim":                  "net/backend/lwip.pollLoop$shim",
+		"main.main":                                       "main.main",
+		"pkg.Map$instance_0a.Range$instance_ff":           "pkg.Map[...].Range[...]",
+	} {
+		if got := displayFuncName(in); got != want {
+			t.Errorf("displayFuncName(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
