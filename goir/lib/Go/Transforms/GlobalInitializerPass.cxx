@@ -3,13 +3,16 @@
 #include <mlir/Dialect/Func/IR/FuncOps.h>
 #include <mlir/Dialect/LLVMIR/LLVMDialect.h>
 #include <mlir/IR/IRMapping.h>
+#include <mlir/IR/SymbolTable.h>
 #include <mlir/Pass/Pass.h>
 #include <llvm/ADT/DenseSet.h>
+#include <llvm/ADT/SetVector.h>
 #include <llvm/ADT/StringMap.h>
 #include <llvm/ADT/StringSwitch.h>
 
 #include "Go/IR/GoOps.h"
 #include "Go/Transforms/Passes.h"
+#include "Go/Transforms/TypeConverter.h"
 #include "Go/Transforms/Util.h"
 
 namespace mlir::go
@@ -151,6 +154,353 @@ bool isRootGlobal(GlobalOp globalOp)
     || name.starts_with("runtime.");       // lowering may refer to runtime state
 }
 
+// ---------------------------------------------------------------------------
+// Static slice and pointer literals
+//
+// An initializer builds a slice literal on the heap, element by element
+// (go.make.slice, then go.slice.addr, go.check.nilPtr and go.store for each
+// element), and &T{...} with go.alloca heap and one go.store. As a
+// constructor that is about 20 bytes of code per element, besides the heap
+// copy: strconv's isPrint tables took 25 KB of code for 3.6 KB of data.
+//
+// When every element is a static value, the backing array (or the T) becomes
+// a private global of its own with a static initializer, and the literal its
+// address: go.slice.ofArray of it, or go.addressOf. That global stays
+// writable, as Go code may write through the slice or pointer (the GC scans
+// .data for roots). A load of an unwritten global whose initializer is
+// static is replaced by that initializer's value, so tables of tables
+// (unicode's) become static too. An initializer left side-effect free gets
+// no constructor, and if nothing writes its global, the global is constant.
+// ---------------------------------------------------------------------------
+
+// Reports whether value can be part of a global's static initializer.
+bool isStaticValue(Value value, Block* block)
+{
+  Operation* def = value.getDefiningOp();
+  if (!def || def->getBlock() != block)
+    return false;
+  if (isa<LiteralOp, ZeroOp, AddressOfOp>(def))
+    return true;
+  if (auto constant = dyn_cast<ConstantOp>(def))
+    return go::isa<StringType>(constant.getType());
+  if (isa<BitcastOp, IntToPtrOp, SliceOfArrayOp>(def))
+    return isStaticValue(def->getOperand(0), block);
+  if (auto insert = dyn_cast<InsertOp>(def))
+    return isStaticValue(insert.getAggregate(), block) && isStaticValue(insert.getValue(), block);
+  return false;
+}
+
+// Clones the operations computing static value into the builder's block.
+Value cloneStaticValue(Value value, OpBuilder& builder, IRMapping& mapping)
+{
+  if (Value mapped = mapping.lookupOrNull(value))
+    return mapped;
+  Operation* def = value.getDefiningOp();
+  for (Value operand : def->getOperands())
+    cloneStaticValue(operand, builder, mapping);
+  builder.clone(*def, mapping);
+  return mapping.lookup(value);
+}
+
+std::optional<int64_t> literalInt(Value value)
+{
+  auto literal = value.getDefiningOp<LiteralOp>();
+  if (!literal)
+    return std::nullopt;
+  auto attr = dyn_cast<IntegerAttr>(literal.getValue());
+  if (!attr)
+    return std::nullopt;
+  return attr.getValue().getSExtValue();
+}
+
+// Reports whether every use of value in its block, other than the ops in
+// building (which fill it in), comes after all of them.
+bool usedOnlyAfter(Value value, ArrayRef<Operation*> building)
+{
+  Block* block = value.getParentBlock();
+  for (Operation* user : value.getUsers())
+  {
+    if (llvm::is_contained(building, user))
+      continue;
+    if (user->getBlock() != block)
+      return false;
+    for (Operation* op : building)
+      if (!op->isBeforeInBlock(user))
+        return false;
+  }
+  return true;
+}
+
+class StaticLiterals
+{
+public:
+  StaticLiterals(ModuleOp module, const mlir::go::LLVMTypeConverter& converter)
+    : module(module), converter(converter), symbols(module)
+  {
+  }
+
+  void run()
+  {
+    bool changed = true;
+    while (changed)
+    {
+      changed = false;
+      for (GlobalOp globalOp : llvm::to_vector(module.getOps<GlobalOp>()))
+      {
+        if (!canRewrite(globalOp))
+          continue;
+        // The rewrites erase the ops that fill a literal in, never another
+        // candidate: collect those first.
+        SmallVector<Operation*> candidates;
+        for (Operation& op : *globalOp.getInitializerBlock())
+          if (isa<LoadOp, MakeSliceOp, AllocaOp>(op))
+            candidates.push_back(&op);
+        for (Operation* op : candidates)
+        {
+          bool rewritten = false;
+          if (auto load = dyn_cast<LoadOp>(op))
+            rewritten = foldLoad(load);
+          else if (auto makeSlice = dyn_cast<MakeSliceOp>(op))
+            rewritten = staticizeSlice(globalOp, makeSlice);
+          else if (auto alloca = dyn_cast<AllocaOp>(op))
+            rewritten = staticizeAlloca(globalOp, alloca);
+          if (rewritten)
+          {
+            changed = true;
+            rewrittenGlobals.insert(globalOp);
+          }
+        }
+      }
+    }
+
+    // A global nothing writes, with a static initializer now, is constant;
+    // not a root global, which lowering, assembly or C may still write.
+    for (GlobalOp globalOp : rewrittenGlobals)
+    {
+      if (globalOp->hasAttr("go.unwritten") && !isRootGlobal(globalOp) &&
+          succeeded(globalOp.hasValidInitializer()))
+        globalOp->setAttr("go.immutable", UnitAttr::get(module.getContext()));
+    }
+  }
+
+private:
+  static bool canRewrite(GlobalOp globalOp)
+  {
+    // A global in a section of its own (//sigo:section) keeps its constructor.
+    return globalOp.getInitializerBlock() && globalOp.getInitializerRegion().hasOneBlock() &&
+      !globalOp.getSection().has_value();
+  }
+
+  // load(addressOf @g) of an unwritten global with a static initializer:
+  // that initializer's value.
+  bool foldLoad(LoadOp load)
+  {
+    Block* block = load->getBlock();
+    auto addressOf = load.getOperand().getDefiningOp<AddressOfOp>();
+    if (!addressOf)
+      return false;
+    auto referenced = symbols.lookup<GlobalOp>(addressOf.getSymbol());
+    if (!referenced || !referenced->hasAttr("go.unwritten") ||
+        referenced->hasAttr("go.exported") || isRootGlobal(referenced) || !canRewrite(referenced) ||
+        referenced.getInitializerBlock() == block)
+      return false;
+    Block* referencedBlock = referenced.getInitializerBlock();
+    auto yield = dyn_cast<YieldOp>(referencedBlock->getTerminator());
+    if (!yield || !isStaticValue(yield.getInitializerValue(), referencedBlock))
+      return false;
+
+    OpBuilder builder(load);
+    IRMapping mapping;
+    load.getResult().replaceAllUsesWith(
+      cloneStaticValue(yield.getInitializerValue(), builder, mapping));
+    load.erase();
+    if (addressOf->use_empty())
+      addressOf.erase();
+    return true;
+  }
+
+  // A slice literal whose elements are all static: a global array.
+  bool staticizeSlice(GlobalOp globalOp, MakeSliceOp makeSlice)
+  {
+    Block* block = makeSlice->getBlock();
+    std::optional<int64_t> length;
+    for (Value operand : makeSlice->getOperands())
+    {
+      std::optional<int64_t> n = literalInt(operand);
+      if (!n || *n < 0 || (length && *n != *length))
+        return false;
+      length = n;
+    }
+    if (!length)
+      return false;
+
+    auto sliceType = go::dyn_cast<SliceType>(makeSlice.getType());
+    if (!sliceType)
+      return false;
+    Type elementType = sliceType.getElementType();
+
+    // Each element is stored once, at a constant index, through an address
+    // that nothing else uses.
+    SmallVector<Value> elements(*length);
+    SmallVector<Operation*> building;
+    for (Operation* user : makeSlice->getUsers())
+    {
+      auto addr = dyn_cast<SliceAddrOp>(user);
+      if (!addr || addr.getSlice() != makeSlice.getResult())
+        continue;
+      std::optional<int64_t> index = literalInt(addr.getIndex());
+      if (!index || *index < 0 || *index >= *length || addr->getBlock() != block)
+        return false;
+      for (Operation* addrUser : addr->getUsers())
+      {
+        if (isa<NilPointerCheckOp>(addrUser))
+        {
+          building.push_back(addrUser);
+          continue;
+        }
+        auto store = dyn_cast<StoreOp>(addrUser);
+        if (!store || store.getAddr() != addr.getResult() || store.getValue() == addr.getResult() ||
+            elements[*index] || !isStaticValue(store.getValue(), block))
+          return false;
+        elements[*index] = store.getValue();
+        building.push_back(store);
+      }
+      building.push_back(addr);
+    }
+    if (!usedOnlyAfter(makeSlice.getResult(), building))
+      return false;
+
+    auto arrayType = ArrayType::get(module.getContext(), elementType, *length);
+    std::string name = createGlobal(globalOp, makeSlice.getLoc(), arrayType, elementType, elements);
+
+    OpBuilder builder(makeSlice);
+    Value addr = AddressOfOp::create(
+      builder, makeSlice.getLoc(), PointerType::get(module.getContext(), arrayType), name);
+    Value slice = SliceOfArrayOp::create(builder, makeSlice.getLoc(), makeSlice.getType(), addr);
+    eraseBuilding(building);
+    makeSlice.getResult().replaceAllUsesWith(slice);
+    makeSlice.erase();
+    return true;
+  }
+
+  // &T{...} with a static value: a global T.
+  bool staticizeAlloca(GlobalOp globalOp, AllocaOp alloca)
+  {
+    if (!alloca.getHeap() || alloca.getNumElements() != 1)
+      return false;
+    Block* block = alloca->getBlock();
+    Value value;
+    SmallVector<Operation*> building;
+    for (Operation* user : alloca->getUsers())
+    {
+      if (isa<NilPointerCheckOp>(user))
+      {
+        building.push_back(user);
+        continue;
+      }
+      auto store = dyn_cast<StoreOp>(user);
+      if (!store || store.getAddr() != alloca.getResult())
+        continue; // the pointer itself, used after the store (checked below)
+      if (value || store.getValue() == alloca.getResult() || !isStaticValue(store.getValue(), block))
+        return false;
+      value = store.getValue();
+      building.push_back(store);
+    }
+    if (!value || !usedOnlyAfter(alloca.getResult(), building))
+      return false;
+    // Any other use reads or writes the T in place (a field's address, a
+    // load): keep the heap object.
+    for (Operation* user : alloca->getUsers())
+    {
+      if (llvm::is_contained(building, user))
+        continue;
+      if (isa<LoadOp, GetElementPointerOp, NilPointerCheckOp>(user))
+        return false;
+      if (auto store = dyn_cast<StoreOp>(user); store && store.getAddr() == alloca.getResult())
+        return false;
+    }
+
+    Type type = alloca.getElement();
+    std::string name = createGlobal(globalOp, alloca.getLoc(), type, Type(), { value });
+
+    OpBuilder builder(alloca);
+    Value addr = AddressOfOp::create(builder, alloca.getLoc(), alloca.getType(), name);
+    eraseBuilding(building);
+    alloca.getResult().replaceAllUsesWith(addr);
+    alloca.erase();
+    return true;
+  }
+
+  // Creates a private global of type, before owner, initialized with values:
+  // the elements of an array when elementType is set, else the whole value.
+  // Returns its name.
+  std::string createGlobal(
+    GlobalOp owner,
+    Location loc,
+    Type type,
+    Type elementType,
+    ArrayRef<Value> values)
+  {
+    MLIRContext* context = module.getContext();
+    std::string base = owner.getSymName().str() + "$lit";
+    std::string name = base;
+    for (unsigned n = 1; symbols.lookup(name); ++n)
+      name = base + std::to_string(n);
+
+    OpBuilder builder(owner);
+    const auto& dataLayout = converter.getMLIRDataLayout();
+    auto globalOp = GlobalOp::create(
+      builder,
+      loc,
+      TypeAttr::get(type),
+      builder.getStringAttr(name),
+      StringAttr(),
+      builder.getI64IntegerAttr(static_cast<int64_t>(
+        dataLayout.getTypeABIAlignment(converter.convertType(elementType ? elementType : type)))));
+    // Internal, not private: the ELF keeps a symbol for the debugger.
+    globalOp->setAttr("llvm.linkage", LLVM::LinkageAttr::get(context, LLVM::Linkage::Internal));
+    symbols.insert(globalOp);
+
+    Block* init = builder.createBlock(&globalOp.getInitializerRegion());
+    builder.setInsertionPointToStart(init);
+    IRMapping mapping;
+    Value result;
+    if (elementType)
+    {
+      result = ZeroOp::create(builder, loc, type);
+      for (auto [index, value] : llvm::enumerate(values))
+      {
+        if (!value)
+          continue; // not given in the literal: zero
+        Value element = cloneStaticValue(value, builder, mapping);
+        result = InsertOp::create(builder, loc, type, element, index, result);
+      }
+    }
+    else
+    {
+      result = cloneStaticValue(values.front(), builder, mapping);
+    }
+    YieldOp::create(builder, loc, result);
+    return name;
+  }
+
+  static void eraseBuilding(ArrayRef<Operation*> building)
+  {
+    // Stores and nil checks first: they use the addresses.
+    for (Operation* op : building)
+      if (!isa<SliceAddrOp>(op))
+        op->erase();
+    for (Operation* op : building)
+      if (isa<SliceAddrOp>(op))
+        op->erase();
+  }
+
+  ModuleOp module;
+  const mlir::go::LLVMTypeConverter& converter;
+  SymbolTable symbols;
+  llvm::SetVector<GlobalOp> rewrittenGlobals;
+};
+
 } // namespace
 
 // Erases unused globals with side-effect-free initializers. Returns how many.
@@ -224,6 +574,19 @@ struct GlobalInitializerPass : impl::GlobalInitializerPassBase<GlobalInitializer
     // Drop unused globals before they get constructors (see above).
     eraseUnusedGlobals(module);
 
+    const bool freestanding = isFreestanding(module);
+
+    // Move static slice and pointer literals into globals of their own.
+    if (!freestanding)
+    {
+      mlir::DataLayout dataLayout(module);
+      mlir::LowerToLLVMOptions options(context, dataLayout);
+      if (auto dataLayoutStr = dyn_cast_or_null<StringAttr>(module->getAttr("llvm.data_layout")))
+        options.dataLayout = llvm::DataLayout(dataLayoutStr);
+      mlir::go::LLVMTypeConverter converter(module, options);
+      StaticLiterals(module, converter).run();
+    }
+
     OpBuilder builder(context);
     builder.setInsertionPointToStart(module.getBody());
 
@@ -234,8 +597,6 @@ struct GlobalInitializerPass : impl::GlobalInitializerPassBase<GlobalInitializer
       std::string symbol;
     };
     SmallVector<InitEntry> entries;
-
-    const bool freestanding = isFreestanding(module);
 
     // Walk all global operations in the module.
     module->walk(

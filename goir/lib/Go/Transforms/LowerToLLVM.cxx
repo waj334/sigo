@@ -3782,6 +3782,39 @@ struct SliceOpLowering : ConvertOpToLLVMPattern<SliceOp>
   }
 };
 
+// A slice of a whole array at a known, non-nil address: {ptr, len, len},
+// built from constants so it may be a global's static initializer.
+struct SliceOfArrayOpLowering : ConvertOpToLLVMPattern<SliceOfArrayOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    SliceOfArrayOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    const auto loc = op.getLoc();
+    const auto pointerT = go::cast<PointerType>(op.getArray().getType());
+    const auto arrayT = go::cast<ArrayType>(mlir::go::baseType(*pointerT.getElementType()));
+    const auto resultT =
+      mlir::dyn_cast<mlir::LLVM::LLVMStructType>(this->getTypeConverter()->convertType(op.getType()));
+    if (!resultT || resultT.getBody().size() != 3)
+    {
+      return op->emitOpError("expected a {ptr, len, cap} slice struct");
+    }
+    const auto intT = resultT.getBody()[1];
+    const Value length = mlir::LLVM::ConstantOp::create(
+      rewriter, loc, intT, rewriter.getIntegerAttr(intT, arrayT.getLength()));
+    Value result = mlir::LLVM::UndefOp::create(rewriter, loc, resultT);
+    result =
+      mlir::LLVM::InsertValueOp::create(rewriter, loc, result, adaptor.getArray(), ArrayRef<int64_t>{ 0 });
+    result = mlir::LLVM::InsertValueOp::create(rewriter, loc, result, length, ArrayRef<int64_t>{ 1 });
+    result = mlir::LLVM::InsertValueOp::create(rewriter, loc, result, length, ArrayRef<int64_t>{ 2 });
+    rewriter.replaceOp(op, result);
+    return success();
+  }
+};
+
 struct SliceAddrOpLowering : ConvertOpToLLVMPattern<SliceAddrOp>
 {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -4656,6 +4689,7 @@ void populateGoToLLVMConversionPatterns(
       transforms::LLVM::ShrSIOpLowering,
       transforms::LLVM::ShrUIOpLowering,
       transforms::LLVM::SliceOpLowering,
+      transforms::LLVM::SliceOfArrayOpLowering,
       transforms::LLVM::SliceAddrOpLowering,
       transforms::LLVM::SliceToArrayOpLowering,
       transforms::LLVM::SliceToStringOpLowering,

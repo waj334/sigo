@@ -258,6 +258,7 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<ShrUIOp>();
     target.addLegalOp<SliceAddrOp>();
     target.addLegalOp<SliceOp>();
+    target.addLegalOp<SliceOfArrayOp>();
     target.addLegalOp<SliceToArrayCheckOp>();
     target.addLegalOp<SliceToArrayOp>();
     target.addLegalOp<SliceToStringOp>();

@@ -49,6 +49,10 @@ struct ImmutableGlobalsPass : impl::ImmutableGlobalsPassBase<ImmutableGlobalsPas
         if (const StringRef sym = globalOp.getSymName(); mutableGlobals.contains(sym))
           return; // already known mutable from address analysis
 
+        // Nothing stores to it after its initializer: GlobalInitializerPass
+        // may make it immutable once that initializer is static.
+        globalOp->setAttr("go.unwritten", UnitAttr::get(&getContext()));
+
         if (initializerRequiresRuntimeEval(globalOp))
           return; // ctor will mutate this; not immutable
 

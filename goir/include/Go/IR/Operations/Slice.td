@@ -26,6 +26,32 @@ def SliceAddrOp : Go_Op<"slice.addr", [AlwaysSpeculatable]> {
 }
 
 //===----------------------------------------------------------------------===//
+// SliceOfArrayOp
+//===----------------------------------------------------------------------===//
+
+def SliceOfArrayOp : Go_Op<"slice.ofArray", [Pure]> {
+    let summary = "Slice of a whole array at a known address";
+    let description = [{
+        The `go.slice.ofArray` operation makes a slice of every element of the
+        array at a non-nil address: `p[:]` without the nil check or a runtime
+        call, so it may be part of a global's static initializer.
+        GlobalInitializerPass uses it for the backing array of a slice
+        literal that it moves into a global of its own.
+
+        Example:
+        ```mlir
+        %0 = go.addressOf @tbl$lit : !go.ptr<!go.array<!go.ui16[4]>>
+        %1 = go.slice.ofArray(%0 : !go.ptr<!go.array<!go.ui16[4]>>) : !go.slice<!go.ui16>
+        ```
+    }];
+    let arguments = (ins Go_Pointer:$array);
+    let results = (outs Go_Slice:$result);
+    let assemblyFormat = [{
+        `(` $array `:` type($array) `)` attr-dict `:` type($result)
+    }];
+}
+
+//===----------------------------------------------------------------------===//
 // SliceOp
 //===----------------------------------------------------------------------===//
 
