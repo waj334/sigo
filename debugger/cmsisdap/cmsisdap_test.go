@@ -61,11 +61,11 @@ type mockCMSISDAPWire struct {
 
 func newMockCortexM7Wire(pktSize int) *mockCMSISDAPWire {
 	m := &mockCMSISDAPWire{
-		pktSize:  pktSize,
-		fpbCtrl:  (1 << 28) | (8 << 4), // FPB v2, 8 code comparators
-		dwtCtrl:  4 << 28,              // 4 DWT comparators
-		coreRegs: make(map[uint16]uint32),
-		sram:     make(map[uint32]byte),
+		pktSize:   pktSize,
+		fpbCtrl:   (1 << 28) | (8 << 4), // FPB v2, 8 code comparators
+		dwtCtrl:   4 << 28,              // 4 DWT comparators
+		coreRegs:  make(map[uint16]uint32),
+		sram:      make(map[uint32]byte),
 		qspiFlash: make(map[uint32]byte),
 	}
 	m.coreRegs[13] = 0x20020000 // sp

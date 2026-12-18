@@ -16,13 +16,13 @@ import (
 )
 
 const (
-	EspressifVID       uint16 = 0x303A
-	USBJTAGPID         uint16 = 0x1001
-	USBJTAGSubClass    uint8  = 0xFF
-	USBJTAGProtocol    uint8  = 0x01
-	vendJTAGSetDiv     uint8  = 0x00
-	vendJTAGSetIO      uint8  = 0x01
-	vendDescrJTAGCap   uint16 = 0x2000
+	EspressifVID     uint16 = 0x303A
+	USBJTAGPID       uint16 = 0x1001
+	USBJTAGSubClass  uint8  = 0xFF
+	USBJTAGProtocol  uint8  = 0x01
+	vendJTAGSetDiv   uint8  = 0x00
+	vendJTAGSetIO    uint8  = 0x01
+	vendDescrJTAGCap uint16 = 0x2000
 
 	// 4-bit stream commands (packed high-nibble-first, low-nibble-second):
 	// CMD_CLK: bit 3 = 0, bit 2 = cap, bit 1 = tms, bit 0 = tdi

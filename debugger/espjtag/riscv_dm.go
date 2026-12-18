@@ -12,10 +12,10 @@ var ErrMemoryFault = errors.New("riscv memory access fault")
 
 const (
 	// RISC-V JTAG DTM 5-bit IR instructions:
-	irLenRISCV    = 5
-	irIDCODE      = 0x01
-	irDTMCS       = 0x10
-	irDMI         = 0x11
+	irLenRISCV = 5
+	irIDCODE   = 0x01
+	irDTMCS    = 0x10
+	irDMI      = 0x11
 
 	// DTMCS bitfields:
 	dtmcsVersionMask  uint32 = 0x0F
@@ -27,12 +27,12 @@ const (
 	dtmcsDMIHardReset uint32 = 1 << 17
 
 	// DMI op codes (bits [1:0]):
-	dmiOpNOP     uint64 = 0
-	dmiOpRead    uint64 = 1
-	dmiOpWrite   uint64 = 2
-	dmiStatOK    uint64 = 0
-	dmiStatFail  uint64 = 2
-	dmiStatBusy  uint64 = 3
+	dmiOpNOP    uint64 = 0
+	dmiOpRead   uint64 = 1
+	dmiOpWrite  uint64 = 2
+	dmiStatOK   uint64 = 0
+	dmiStatFail uint64 = 2
+	dmiStatBusy uint64 = 3
 
 	// RISC-V Debug Module 0.13 DMI register addresses:
 	dmData0      uint32 = 0x04
@@ -118,10 +118,10 @@ const (
 )
 
 type swBP struct {
-	addr       uint32
-	is16Bit    bool
-	orig16     uint16
-	orig32     uint32
+	addr    uint32
+	is16Bit bool
+	orig16  uint16
+	orig32  uint32
 }
 
 type hwTrigger struct {
@@ -583,7 +583,7 @@ func (dm *DebugModule) readSysBusWords(addr uint32, dst []byte) error {
 	for i := 0; i < words; i++ {
 		if i == words-1 && words > 1 {
 			// Clear sbreadondata before reading the final word so it doesn't prefetch past end.
-			_ = dm.WriteDMI(dmSBCS, (uint32(2)<<17))
+			_ = dm.WriteDMI(dmSBCS, (uint32(2) << 17))
 		}
 		if err := dm.waitSysBusIdle(); err != nil {
 			return err

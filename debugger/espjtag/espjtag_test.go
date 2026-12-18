@@ -24,20 +24,20 @@ type mockRISCVDM013TAP struct {
 	curIR   uint32
 	dmiResp uint64
 
-	dmcontrol  uint32
-	halted     bool
-	haveReset  bool
-	data0      uint32
-	cmdErr     uint32
-	progbuf    [8]uint32
-	gprs       [32]uint32
-	dcsr       uint32
-	dpc        uint32
-	tselect    uint32
-	tdata1     [4]uint32
-	tdata2     [4]uint32
-	ram        map[uint32]byte
-	rom        map[uint32]byte
+	dmcontrol uint32
+	halted    bool
+	haveReset bool
+	data0     uint32
+	cmdErr    uint32
+	progbuf   [8]uint32
+	gprs      [32]uint32
+	dcsr      uint32
+	dpc       uint32
+	tselect   uint32
+	tdata1    [4]uint32
+	tdata2    [4]uint32
+	ram       map[uint32]byte
+	rom       map[uint32]byte
 }
 
 func newMockESP32C3TAP() *mockRISCVDM013TAP {
@@ -61,11 +61,16 @@ func newMockESP32C3TAP() *mockRISCVDM013TAP {
 	return m
 }
 
-func (m *mockRISCVDM013TAP) Label() string             { return "mock-esp32c3-usb-jtag" }
-func (m *mockRISCVDM013TAP) Close() error              { return nil }
-func (m *mockRISCVDM013TAP) ResetTAP() error           { m.mu.Lock(); m.curIR = irIDCODE; m.mu.Unlock(); return nil }
-func (m *mockRISCVDM013TAP) SetSRST(_ bool) error      { return nil }
-func (m *mockRISCVDM013TAP) IdleClocks(_ int) error    { return nil }
+func (m *mockRISCVDM013TAP) Label() string { return "mock-esp32c3-usb-jtag" }
+func (m *mockRISCVDM013TAP) Close() error  { return nil }
+func (m *mockRISCVDM013TAP) ResetTAP() error {
+	m.mu.Lock()
+	m.curIR = irIDCODE
+	m.mu.Unlock()
+	return nil
+}
+func (m *mockRISCVDM013TAP) SetSRST(_ bool) error   { return nil }
+func (m *mockRISCVDM013TAP) IdleClocks(_ int) error { return nil }
 func (m *mockRISCVDM013TAP) ReadIDCODE() (uint32, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

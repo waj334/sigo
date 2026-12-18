@@ -315,11 +315,11 @@ func (f *FlashSession) executeLoaderBatch(
 		_ = t.WriteCoreReg(1, r1)
 		_ = t.WriteCoreReg(2, r2)
 		_ = t.WriteCoreReg(3, r3)
-		_ = t.WriteCoreReg(9, staticBase)          // RWPI static base (r9 / sb)
-		_ = t.WriteCoreReg(13, stackTop)           // sp
-		_ = t.WriteCoreReg(14, trampAddr|1)        // lr -> BKPT #0 trampoline (Thumb)
+		_ = t.WriteCoreReg(9, staticBase)                       // RWPI static base (r9 / sb)
+		_ = t.WriteCoreReg(13, stackTop)                        // sp
+		_ = t.WriteCoreReg(14, trampAddr|1)                     // lr -> BKPT #0 trampoline (Thumb)
 		_ = t.WriteCoreReg(15, (ramBase+uint32(entryRel&^1))|1) // pc (Thumb)
-		_ = t.WriteCoreReg(16, 0x01000000)         // xPSR.T = 1
+		_ = t.WriteCoreReg(16, 0x01000000)                      // xPSR.T = 1
 
 		if err := t.Resume(); err != nil {
 			return 0, err

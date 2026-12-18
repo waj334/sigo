@@ -60,18 +60,18 @@ const (
 	regFPBLAR   uint32 = 0xE0002FB0
 	regFPBLSR   uint32 = 0xE0002FB4
 
-	regCPUID   uint32 = 0xE000ED00
-	regAIRCR   uint32 = 0xE000ED0C
-	regCCR     uint32 = 0xE000ED14
-	regDFSR    uint32 = 0xE000ED30
-	regCLIDR   uint32 = 0xE000ED78
-	regDHCSR   uint32 = 0xE000EDF0
-	regDCRSR   uint32 = 0xE000EDF4
-	regDCRDR   uint32 = 0xE000EDF8
-	regDEMCR   uint32 = 0xE000EDFC
-	regICIALLU uint32 = 0xE000EF50
-	regICIMVAU uint32 = 0xE000EF58
-	regDCCMVAU uint32 = 0xE000EF64
+	regCPUID    uint32 = 0xE000ED00
+	regAIRCR    uint32 = 0xE000ED0C
+	regCCR      uint32 = 0xE000ED14
+	regDFSR     uint32 = 0xE000ED30
+	regCLIDR    uint32 = 0xE000ED78
+	regDHCSR    uint32 = 0xE000EDF0
+	regDCRSR    uint32 = 0xE000EDF4
+	regDCRDR    uint32 = 0xE000EDF8
+	regDEMCR    uint32 = 0xE000EDFC
+	regICIALLU  uint32 = 0xE000EF50
+	regICIMVAU  uint32 = 0xE000EF58
+	regDCCMVAU  uint32 = 0xE000EF64
 	regDCCIMVAC uint32 = 0xE000EF70
 
 	ccrDC uint32 = 1 << 16
@@ -90,10 +90,10 @@ const (
 	dhcsrSResetSt uint32 = 1 << 25
 
 	// DCRSR bits:
-	dcrsrWrite        uint32 = 1 << 16
-	dcrsrRegSpecial   uint16 = 20 // [CONTROL, FAULTMASK, BASEPRI, PRIMASK]
-	dcrsrRegFPSCR     uint16 = 33
-	dcrsrRegFPBaseS0  uint16 = 64
+	dcrsrWrite       uint32 = 1 << 16
+	dcrsrRegSpecial  uint16 = 20 // [CONTROL, FAULTMASK, BASEPRI, PRIMASK]
+	dcrsrRegFPSCR    uint16 = 33
+	dcrsrRegFPBaseS0 uint16 = 64
 
 	// DEMCR bits:
 	demcrVCCoreReset uint32 = 1 << 0
@@ -104,10 +104,10 @@ const (
 	aircrSysResetReq uint32 = 1 << 2
 
 	// DFSR bits:
-	dfsrDwtTrap     uint32 = 1 << 2
-	dfsrAllMask     uint32 = 0x1F
-	dwtFuncMatched  uint32 = 1 << 24
-	thumbBKPT0Insn  uint16 = 0xBE00
+	dfsrDwtTrap    uint32 = 1 << 2
+	dfsrAllMask    uint32 = 0x1F
+	dwtFuncMatched uint32 = 1 << 24
+	thumbBKPT0Insn uint16 = 0xBE00
 )
 
 type WatchKind uint8
