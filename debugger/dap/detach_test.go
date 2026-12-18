@@ -2,11 +2,14 @@ package dap
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -47,10 +50,22 @@ func fakeGDB(logPath string) {
 			return
 		}
 		entry := m.Command
-		if m.Command == "evaluate" {
+		var mem struct {
+			MemoryReference string
+			Count           int
+			Data            string
+		}
+		_ = json.Unmarshal(m.Arguments, &mem)
+		switch m.Command {
+		case "evaluate":
 			var args struct{ Expression string }
 			_ = json.Unmarshal(m.Arguments, &args)
 			entry += ":" + strings.ReplaceAll(args.Expression, " ", "_")
+		case "readMemory":
+			entry += fmt.Sprintf(":%s:%d", mem.MemoryReference, mem.Count)
+		case "writeMemory":
+			data, _ := base64.StdEncoding.DecodeString(mem.Data)
+			entry += fmt.Sprintf(":%s:%x", mem.MemoryReference, data)
 		}
 		_, _ = io.WriteString(logFile, entry+"\n")
 		_ = logFile.Sync()
@@ -63,6 +78,25 @@ func fakeGDB(logPath string) {
 			send(&Message{Type: "response", RequestSeq: m.Seq, Command: m.Command, Success: &ok})
 			send(&Message{Type: "response", RequestSeq: attachSeq, Command: "attach", Success: &ok})
 			send(&Message{Type: "event", Event: "stopped", Body: json.RawMessage(`{"reason":"attach","threadId":1}`)})
+			continue
+		case "readMemory", "writeMemory":
+			// Memory reads as its own address's low bytes, except at
+			// 0xdead0000, which can't be read.
+			addr, _ := strconv.ParseUint(strings.TrimPrefix(mem.MemoryReference, "0x"), 16, 64)
+			if addr == 0xdead0000 {
+				failed := false
+				send(&Message{Type: "response", RequestSeq: m.Seq, Command: m.Command, Success: &failed, Message: "Cannot access memory at address 0xdead0000"})
+				continue
+			}
+			resp := &Message{Type: "response", RequestSeq: m.Seq, Command: m.Command, Success: &ok}
+			if m.Command == "readMemory" {
+				data := make([]byte, mem.Count)
+				for i := range data {
+					data[i] = byte(addr + uint64(i))
+				}
+				resp.Body, _ = json.Marshal(map[string]any{"address": mem.MemoryReference, "data": base64.StdEncoding.EncodeToString(data)})
+			}
+			send(resp)
 			continue
 		}
 		send(&Message{Type: "response", RequestSeq: m.Seq, Command: m.Command, Success: &ok})
@@ -77,12 +111,42 @@ func fakeGDB(logPath string) {
 	}
 }
 
-// detachSession attaches through a fake GDB, lets the target run, pauses it
-// first if pause is set, and disconnects, terminating the debuggee if
-// terminate is set. It returns the commands GDB got, evaluations as
-// evaluate:<expression>, and the events the IDE got after asking to
-// disconnect.
-func detachSession(t *testing.T, pause, terminate bool) (gdbCommands, lateEvents []string) {
+// fakeSession is an IDE's session with the proxy, over a fake GDB.
+type fakeSession struct {
+	t       *testing.T
+	logPath string
+	msgs    chan *Message
+	send    func(command string, args any) int
+	await   func(what string, match func(*Message) bool) *Message
+}
+
+func response(s int) func(*Message) bool {
+	return func(m *Message) bool { return m.Type == "response" && m.RequestSeq == s }
+}
+
+// commands returns the commands GDB got so far, evaluations as
+// evaluate:<expression>.
+func (s *fakeSession) commands() []string {
+	b, _ := os.ReadFile(s.logPath)
+	return strings.Fields(string(b))
+}
+
+// waitFor waits until GDB has got command.
+func (s *fakeSession) waitFor(command string) {
+	s.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if slices.Contains(s.commands(), command) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.t.Fatalf("GDB never got %s", command)
+}
+
+// startFakeSession attaches through a fake GDB, with backend changing the
+// Backend the launcher returns, and lets the target run.
+func startFakeSession(t *testing.T, backend func(*Backend)) *fakeSession {
 	t.Helper()
 	logPath := filepath.Join(t.TempDir(), "gdb.log")
 	t.Setenv(fakeGDBEnv, logPath)
@@ -91,7 +155,11 @@ func detachSession(t *testing.T, pause, terminate bool) (gdbCommands, lateEvents
 		t.Fatal(err)
 	}
 	launcher := func(context.Context, string, LaunchArguments, func(string)) (*Backend, error) {
-		return &Backend{GDB: exe, ELF: "firmware.elf", Target: "127.0.0.1:1"}, nil
+		b := &Backend{GDB: exe, ELF: "firmware.elf", Target: "127.0.0.1:1"}
+		if backend != nil {
+			backend(b)
+		}
+		return b, nil
 	}
 
 	ideIn, toProxy := io.Pipe()
@@ -126,7 +194,7 @@ func detachSession(t *testing.T, pause, terminate bool) (gdbCommands, lateEvents
 		}
 		return seq
 	}
-	await := func(what string, match func(*Message) bool) {
+	await := func(what string, match func(*Message) bool) *Message {
 		t.Helper()
 		timeout := time.After(10 * time.Second)
 		for {
@@ -136,15 +204,12 @@ func detachSession(t *testing.T, pause, terminate bool) (gdbCommands, lateEvents
 					t.Fatalf("adapter closed waiting for %s", what)
 				}
 				if match(m) {
-					return
+					return m
 				}
 			case <-timeout:
 				t.Fatalf("timed out waiting for %s", what)
 			}
 		}
-	}
-	response := func(s int) func(*Message) bool {
-		return func(m *Message) bool { return m.Type == "response" && m.RequestSeq == s }
 	}
 
 	await("initialize", response(send("initialize", map[string]any{"adapterID": "sigo"})))
@@ -153,20 +218,20 @@ func detachSession(t *testing.T, pause, terminate bool) (gdbCommands, lateEvents
 	await("configurationDone", response(send("configurationDone", nil)))
 	await("attach", response(attach))
 
+	s := &fakeSession{t: t, logPath: logPath, msgs: msgs, send: send, await: await}
 	// Not stopping on entry, the proxy continues from the attach stop.
-	waitFor := func(command string) {
-		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			if b, _ := os.ReadFile(logPath); slices.Contains(strings.Fields(string(b)), command) {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		t.Fatalf("GDB never got %s", command)
-	}
-	waitFor("continue")
+	s.waitFor("continue")
+	return s
+}
 
+// detachSession attaches through a fake GDB, lets the target run, pauses it
+// first if pause is set, and disconnects, terminating the debuggee if
+// terminate is set. It returns the commands GDB got and the events the IDE
+// got after asking to disconnect.
+func detachSession(t *testing.T, pause, terminate bool) (gdbCommands, lateEvents []string) {
+	t.Helper()
+	s := startFakeSession(t, nil)
+	send, await, msgs := s.send, s.await, s.msgs
 	if pause {
 		send("pause", map[string]any{"threadId": 1})
 		await("stopped", func(m *Message) bool { return m.Type == "event" && m.Event == "stopped" })
@@ -188,8 +253,7 @@ func detachSession(t *testing.T, pause, terminate bool) (gdbCommands, lateEvents
 			t.Fatal("timed out waiting for the disconnect response")
 		}
 	}
-	b, _ := os.ReadFile(logPath)
-	return strings.Fields(string(b)), lateEvents
+	return s.commands(), lateEvents
 }
 
 // TestDisconnectStopsRunningTarget checks that disconnecting from a running
@@ -227,5 +291,139 @@ func TestDisconnectTerminating(t *testing.T) {
 	commands, _ := detachSession(t, false, true)
 	if slices.Contains(commands, "pause") || slices.Contains(commands, "evaluate:detach") {
 		t.Fatalf("GDB got %v: want no pause or detach", commands)
+	}
+}
+
+// TestRegisterRequests checks the sigo/ peripheral register requests: the
+// map comes from the backend, each register is read on its own at its
+// width, and a register that can't be read fails alone.
+func TestRegisterRequests(t *testing.T) {
+	s := startFakeSession(t, func(b *Backend) {
+		b.Peripherals = func() (any, error) {
+			return map[string]any{"cpu": "chip1", "peripherals": []any{}}, nil
+		}
+	})
+
+	m := s.await("sigo/peripherals", response(s.send("sigo/peripherals", nil)))
+	if m.Success == nil || !*m.Success || !strings.Contains(string(m.Body), `"cpu":"chip1"`) {
+		t.Fatalf("sigo/peripherals: %+v %s", m, m.Body)
+	}
+
+	m = s.await("sigo/readRegisters", response(s.send("sigo/readRegisters", map[string]any{
+		"registers": []map[string]any{
+			{"address": 0x40000010, "size": 32},
+			{"address": 0x40000014, "size": 16},
+			{"address": 0xdead0000, "size": 32},
+			{"address": 0x40000018, "size": 12},
+		},
+	})))
+	var body struct {
+		Values []struct {
+			Address uint64
+			Value   *uint64
+			Error   string
+		}
+	}
+	if err := json.Unmarshal(m.Body, &body); err != nil || m.Success == nil || !*m.Success || len(body.Values) != 4 {
+		t.Fatalf("sigo/readRegisters: %+v %s", m, m.Body)
+	}
+	if v := body.Values[0]; v.Address != 0x40000010 || v.Value == nil || *v.Value != 0x13121110 {
+		t.Errorf("32-bit register: %+v", v)
+	}
+	if v := body.Values[1]; v.Value == nil || *v.Value != 0x1514 {
+		t.Errorf("16-bit register: %+v", v)
+	}
+	if v := body.Values[2]; v.Value != nil || !strings.Contains(v.Error, "Cannot access memory") {
+		t.Errorf("unreadable register: %+v", v)
+	}
+	if v := body.Values[3]; v.Value != nil || !strings.Contains(v.Error, "unsupported size") {
+		t.Errorf("12-bit register: %+v", v)
+	}
+
+	m = s.await("sigo/writeRegister", response(s.send("sigo/writeRegister", map[string]any{
+		"address": 0x40000020, "size": 16, "value": 0xbeef,
+	})))
+	if m.Success == nil || !*m.Success {
+		t.Fatalf("sigo/writeRegister: %+v", m)
+	}
+	m = s.await("sigo/writeRegister", response(s.send("sigo/writeRegister", map[string]any{
+		"address": 0xdead0000, "size": 32, "value": 1,
+	})))
+	if m.Success == nil || *m.Success || !strings.Contains(m.Message, "Cannot access memory") {
+		t.Errorf("failed write: %+v", m)
+	}
+
+	want := []string{"readMemory:0x40000010:4", "readMemory:0x40000014:2", "readMemory:0xdead0000:4", "writeMemory:0x40000020:efbe"}
+	commands := s.commands()
+	for _, w := range want {
+		if !slices.Contains(commands, w) {
+			t.Errorf("GDB got %v: missing %s", commands, w)
+		}
+	}
+}
+
+// TestPeripheralsWithoutDefinitions checks sigo/peripherals fails cleanly
+// when the backend has no register map.
+func TestPeripheralsWithoutDefinitions(t *testing.T) {
+	s := startFakeSession(t, nil)
+	m := s.await("sigo/peripherals", response(s.send("sigo/peripherals", nil)))
+	if m.Success == nil || *m.Success {
+		t.Fatalf("sigo/peripherals succeeded without definitions: %+v", m)
+	}
+}
+
+// TestResetRunning checks sigo/reset on a running target: the proxy stops it
+// without telling the IDE, resets it with the backend's command, and lets it
+// run again.
+func TestResetRunning(t *testing.T) {
+	s := startFakeSession(t, func(b *Backend) { b.ResetCommand = "monitor reset halt" })
+	reset := s.send("sigo/reset", map[string]any{"halt": false})
+	var events []string
+	m := s.await("sigo/reset", func(m *Message) bool {
+		if m.Type == "event" {
+			events = append(events, m.Event)
+		}
+		return response(reset)(m)
+	})
+	if m.Success == nil || !*m.Success {
+		t.Fatalf("sigo/reset: %+v", m)
+	}
+	if slices.Contains(events, "stopped") {
+		t.Errorf("the IDE was told of the stop for resetting: %v", events)
+	}
+	commands := s.commands()
+	at := func(c string) int { return slices.Index(commands, c) }
+	pause, cmd, flush := at("pause"), at("evaluate:monitor_reset_halt"), at("evaluate:maintenance_flush_register-cache")
+	if at("evaluate:info_threads") < flush {
+		t.Errorf("GDB got %v: want the threads listed again after the reset", commands)
+	}
+	cont := slices.Index(commands[max(flush, 0):], "continue")
+	if pause < 0 || cmd < pause || flush < cmd || cont < 0 {
+		t.Fatalf("GDB got %v: want pause, the reset command, a register flush, then continue", commands)
+	}
+}
+
+// TestResetHalt checks sigo/reset with halt leaves the target stopped and
+// reports an entry stop.
+func TestResetHalt(t *testing.T) {
+	s := startFakeSession(t, func(b *Backend) { b.ResetCommand = "monitor reset" })
+	reset := s.send("sigo/reset", map[string]any{"halt": true})
+	s.await("sigo/reset", response(reset))
+	stop := s.await("stopped", func(m *Message) bool { return m.Type == "event" && m.Event == "stopped" })
+	if !strings.Contains(string(stop.Body), `"reason":"entry"`) {
+		t.Errorf("stop: %s", stop.Body)
+	}
+	commands := s.commands()
+	if n := strings.Count(strings.Join(commands, " "), "continue"); n != 1 {
+		t.Errorf("GDB got %v: want only the continue after attaching", commands)
+	}
+}
+
+// TestResetUnsupported checks a backend without a reset command refuses.
+func TestResetUnsupported(t *testing.T) {
+	s := startFakeSession(t, nil)
+	m := s.await("sigo/reset", response(s.send("sigo/reset", nil)))
+	if m.Success == nil || *m.Success {
+		t.Fatalf("sigo/reset succeeded without a reset command: %+v", m)
 	}
 }

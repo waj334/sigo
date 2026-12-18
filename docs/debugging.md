@@ -97,6 +97,10 @@ SiGo additions on top of GDB's DAP support:
 | Exception breakpoints | `panic` (stop in `runtime._panic`) and `hardfault` (stop in the fault handler). Stops are reported with reason `exception`. |
 | Pause | An interrupted target stops with reason `pause`. |
 | Hit conditions | A breakpoint's `hitCondition` is `N` (stop from the Nth hit on, the same as `>= N`) or an operator and N: `==`, `!=`, `>`, `>=`, `<`, `<=`, or `%` (every Nth hit). Hits count only when the breakpoint's condition holds, and a changed hit condition counts from zero again. The adapter counts them, because GDB only has ignore counts, so the target still halts briefly at each hit it passes over. |
+| Memory | `readMemory`, `writeMemory` and expressions reach any address, peripherals included. GDB normally refuses addresses outside the server's memory map, which lists only flash and RAM. The adapter turns that off (`set mem inaccessible-by-default off`), so the probe reports a bad address instead. |
+| Peripheral registers | The custom requests in [Peripheral registers](#peripheral-registers) below. |
+| Reset | `sigo/reset`, in [Reset, symbols and disassembly](#reset-symbols-and-disassembly) below. |
+| Disassembly | `sigo/symbols` and `sigo/disassemble`, also below. Instruction breakpoints and `granularity: "instruction"` steps are GDB's own. |
 
 Expressions are GDB expressions: GDB's Go support covers variables, fields, indexing and pointers, but not method calls or conversions.
 
@@ -118,5 +122,31 @@ The goroutine middleware of `sigoc gdb` takes `monitor sigo focus <thread-id>`. 
 ```
 
 The thread id is GDB's `Target Id` number (`Thread 3`), not the `info threads` index.
+
+### Peripheral registers
+
+`sigoc ide peripherals [target.yaml] [package]` (or `--cpu C`) prints the chip's peripherals as JSON, from its `.td` definitions. Each peripheral has its registers at their absolute addresses, with their width in bits, their access (`R`, `W` or `RW`) and their bit fields. A field has its offset, its width, its access mode (`R`, `W`, `RW`, `RW1C`, `W1C`, `RW1S`, `W1S`, `RW1T`, `W1T`, `RW0C` or `RC`) and its named values. Arrays of registers, of register groups and of whole peripheral blocks are expanded, each element named with its index, such as `Bank[1].ACR`. The processor's own peripherals (SCB, NVIC, SysTick, MPU, ...) are marked `"core": true`. Only the ones the core's architecture has are listed.
+
+`sigoc dap` serves the same map, and register access, to an IDE:
+
+| Request | Arguments | Response body |
+| :--- | :--- | :--- |
+| `sigo/peripherals` | none | the map, as `sigoc ide peripherals` prints it |
+| `sigo/readRegisters` | `{"registers": [{"address": A, "size": bits}]}` | `{"values": [{"address": A, "value": V}` or `{"address": A, "error": "..."}]}`, in order |
+| `sigo/writeRegister` | `{"address": A, "size": bits, "value": V}` | none |
+
+Each register is read alone at its own width (8, 16, 32 or 64 bits), so a read never touches a neighbor such as a FIFO. Reading a register can still have side effects, such as popping a data register or clearing read-to-clear (`RC`) flags. A writer composing a field write from a read value should write zeros to `W1C`/`RW1C` fields it doesn't mean to clear.
+
+### Reset, symbols and disassembly
+
+| Request | Arguments | Response body |
+| :--- | :--- | :--- |
+| `sigo/reset` | `{"halt": bool}` | none |
+| `sigo/symbols` | none | `{"symbols": [{"name", "address", "size", "kind"}]}`: the ELF's functions (`func`) and data objects (`object`) |
+| `sigo/disassemble` | `{"address": A}` (a number or a `0x` string) | `{"name", "start", "end", "instructions": [{"address", "instruction", "bytes", "path", "line"}]}` |
+
+`sigo/reset` resets the target without rebuilding or flashing, with the backend's own command: `monitor reset` (J-Link, probe-rs), `monitor reset halt` (OpenOCD, CMSIS-DAP, ESP USB-JTAG) or `monitor system_reset` (QEMU). The USB stub can't reset, so the request fails there. With `halt` the target stops at its reset vector, reported as a `stopped` event with reason `entry` and description `Reset`. Until it runs again only the CPU's own thread (`boot`) is listed, because RAM still holds the previous run's goroutines. Without `halt` it runs from reset.
+
+`sigo/disassemble` covers the whole function containing the address, from the ELF's symbol table, or 64 instructions where no function contains it. Every instruction has its source file's full path and line, from the DWARF line table. Data in code, such as literal pools, is shown as `.word`, `.short` and `.byte` directives instead of as instructions.
 
 Set `SIGO_DAP_LOG=/path/to/file` to write GDB's DAP log, for debugging the adapter.

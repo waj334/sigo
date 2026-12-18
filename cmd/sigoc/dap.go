@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"pkg.si-go.dev/sigo/builder"
 	"pkg.si-go.dev/sigo/debugger/dap"
 	"pkg.si-go.dev/sigo/debugger/forward"
 	"pkg.si-go.dev/sigo/debugger/middleware"
@@ -157,15 +159,44 @@ func dapLaunch(ctx context.Context, command string, args dap.LaunchArguments, ou
 
 	ok = true
 	return &dap.Backend{
-		GDB:        gdbBin,
-		GDBArgs:    gdbArgs,
-		ELF:        sess.elfPath,
-		Target:     srv.ClientConnectAddr(),
-		MainPrefix: dap.MainPrefix(sess.elfPath),
+		GDB:          gdbBin,
+		GDBArgs:      gdbArgs,
+		ELF:          sess.elfPath,
+		Target:       srv.ClientConnectAddr(),
+		MainPrefix:   dap.MainPrefix(sess.elfPath),
+		ResetCommand: gdbResetCommand(sess.backend),
+		Peripherals: sync.OnceValues(func() (any, error) {
+			if sess.cpu == "" {
+				return nil, errors.New("the target CPU is unknown")
+			}
+			moduleDir, _ := findModuleRoot(sess.packageDir)
+			tdPath, includes, err := builder.FindPlatformTD(context.Background(), moduleDir, sess.packageDir, sess.cpu, sess.tags, sess.env)
+			if err != nil {
+				return nil, err
+			}
+			return builder.LoadPeripherals(tdPath, includes, sess.cpu)
+		}),
 		Close: func() {
 			srvCancel()
 			_ = srv.Close()
 			sess.cleanup()
 		},
 	}, nil
+}
+
+// gdbResetCommand is the GDB command that resets the target through the
+// backend's server and leaves it halted, or "" if there's none: a
+// usb-stub target reboots out of the stub.
+func gdbResetCommand(backend string) string {
+	switch normalizeGDBBackendName(backend) {
+	case "jlink", "probe-rs":
+		// Both reset and halt.
+		return "monitor reset"
+	case "openocd", "cmsis-dap", "esp-usb-jtag":
+		return "monitor reset halt"
+	case "qemu":
+		// QEMU's monitor; the machine stays stopped under GDB.
+		return "monitor system_reset"
+	}
+	return ""
 }

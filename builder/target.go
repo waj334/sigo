@@ -188,9 +188,44 @@ func parsePlatformTDForCPU(tdPath string, includeDirs []string, cpu string, floa
 // package imports if moduleDir has a go.mod, and falling back to scanning
 // $SIGO_CHIP_DIR (or ../chip next to $SIGOROOT) when flashing standalone images.
 func ResolveTargetMetadata(ctx context.Context, moduleDir, packageDir, cpuName, floatMode string, buildTags []string, env Env) (*elfimg.TargetMetadata, error) {
+	var meta *elfimg.TargetMetadata
+	_, _, err := findPlatformTD(ctx, moduleDir, packageDir, cpuName, buildTags, env,
+		func(tdPath string, includes []string, cpu string, pkgs []*packages.Package) bool {
+			m, ok := parsePlatformTDForCPU(tdPath, includes, cpu, floatMode)
+			if !ok {
+				return false
+			}
+			if m.Flash.USBVidPid == "" && pkgs != nil {
+				m.Flash.USBVidPid = extractBoardUSBVidPid(pkgs)
+			}
+			meta = m
+			return true
+		})
+	if err != nil {
+		return nil, err
+	}
+	return meta, nil
+}
+
+// FindPlatformTD returns the platform.td that defines cpuName and the
+// include directories to parse it with, found as ResolveTargetMetadata finds
+// it.
+func FindPlatformTD(ctx context.Context, moduleDir, packageDir, cpuName string, buildTags []string, env Env) (string, []string, error) {
+	return findPlatformTD(ctx, moduleDir, packageDir, cpuName, buildTags, env,
+		func(tdPath string, includes []string, cpu string, _ []*packages.Package) bool {
+			_, ok := parsePlatformTDForCPU(tdPath, includes, cpu, "")
+			return ok
+		})
+}
+
+// findPlatformTD offers accept each platform.td that may define cpuName, first
+// via Go package imports if moduleDir has a go.mod, then scanning
+// $SIGO_CHIP_DIR, ../chip or the module cache; it returns the first accepted.
+func findPlatformTD(ctx context.Context, moduleDir, packageDir, cpuName string, buildTags []string, env Env,
+	accept func(tdPath string, includes []string, cpu string, pkgs []*packages.Package) bool) (string, []string, error) {
 	cpu := strings.ToLower(strings.TrimSpace(cpuName))
 	if cpu == "" {
-		return nil, errors.New("empty CPU name")
+		return "", nil, errors.New("empty CPU name")
 	}
 
 	// 1. Try package import graph if moduleDir contains go.mod.
@@ -221,7 +256,8 @@ func ResolveTargetMetadata(ctx context.Context, moduleDir, packageDir, cpuName, 
 					cfg.BuildFlags = []string{ssa.GoListTagsFlag(listTags)}
 					cfg.Env = listEnv
 					if pkgs, loadErr := packages.Load(cfg, pkgPattern); loadErr == nil {
-						for _, pkg := range collectAllPackages(pkgs) {
+						all := collectAllPackages(pkgs)
+						for _, pkg := range all {
 							fname := filepath.Join(pkg.Dir, "platform.td")
 							if _, statErr := os.Stat(fname); statErr == nil {
 								var inc []string
@@ -229,11 +265,8 @@ func ResolveTargetMetadata(ctx context.Context, moduleDir, packageDir, cpuName, 
 									inc = append(inc, pkg.Module.Dir)
 								}
 								inc = append(inc, filepath.Dir(fname))
-								if meta, ok := parsePlatformTDForCPU(fname, inc, cpu, floatMode); ok {
-									if meta.Flash.USBVidPid == "" {
-										meta.Flash.USBVidPid = extractBoardUSBVidPid(collectAllPackages(pkgs))
-									}
-									return meta, nil
+								if accept(fname, inc, cpu, all) {
+									return fname, inc, nil
 								}
 							}
 						}
@@ -245,25 +278,27 @@ func ResolveTargetMetadata(ctx context.Context, moduleDir, packageDir, cpuName, 
 
 	// 2. Fallback: scan $SIGO_CHIP_DIR, ../chip, or $GOMODCACHE/pkg.si-go.dev/chip@* for standalone prebuilt images.
 	for _, chipDir := range locateChipRoots(moduleDir, env) {
-		var found *elfimg.TargetMetadata
+		var found string
+		var foundInc []string
 		_ = filepath.WalkDir(chipDir, func(path string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil || found != nil {
+			if walkErr != nil || found != "" {
 				return walkErr
 			}
 			if !d.IsDir() && d.Name() == "platform.td" {
-				if meta, ok := parsePlatformTDForCPU(path, []string{chipDir, filepath.Dir(path)}, cpu, floatMode); ok {
-					found = meta
+				inc := []string{chipDir, filepath.Dir(path)}
+				if accept(path, inc, cpu, nil) {
+					found, foundInc = path, inc
 					return fs.SkipAll
 				}
 			}
 			return nil
 		})
-		if found != nil {
-			return found, nil
+		if found != "" {
+			return found, foundInc, nil
 		}
 	}
 
-	return nil, fmt.Errorf("could not find platform definition for CPU %q", cpuName)
+	return "", nil, fmt.Errorf("could not find platform definition for CPU %q", cpuName)
 }
 
 // extractBoardUSBVidPid inspects imported board/application packages for

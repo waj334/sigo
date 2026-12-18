@@ -61,6 +61,7 @@ func (h *Handler) noteResume(upstreamPkt string) {
 	h.resumeIsStep = upstreamPkt == "s" || strings.HasPrefix(upstreamPkt, "s") && isHexAddrSuffix(upstreamPkt[1:]) ||
 		strings.HasPrefix(upstreamPkt, "vCont;s") || strings.HasPrefix(upstreamPkt, "vCont;S")
 	h.interruptRequested = false
+	h.afterReset = false
 }
 
 // monitorFocus handles 'monitor sigo focus <tid>|off'.

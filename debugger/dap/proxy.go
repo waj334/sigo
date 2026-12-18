@@ -38,6 +38,12 @@ type Backend struct {
 	// MainPrefix is the symbol prefix of the main package's functions (its
 	// import path); main.<name> in breakpoints and expressions maps to it.
 	MainPrefix string
+	// ResetCommand is the GDB command that resets the target and leaves it
+	// halted, such as "monitor reset halt", or "" if it can't.
+	ResetCommand string
+	// Peripherals returns the target chip's register map for
+	// sigo/peripherals, or nil if there is none.
+	Peripherals func() (any, error)
 	// Close stops the server and removes temporary files.
 	Close func()
 }
@@ -97,9 +103,9 @@ type Proxy struct {
 	pausing bool
 	// Whether the target was last resumed and hasn't stopped since.
 	running bool
-	// While disconnecting, the stop that interrupting the target causes
-	// goes here, not to the IDE.
-	detachStop chan struct{}
+	// While the proxy interrupts the target for itself (to detach or
+	// reset it), the stop that causes goes here, not to the IDE.
+	quietStop chan struct{}
 	// The thread a confined step runs on, or 0.
 	stepThread int
 	// Hit conditions by GDB breakpoint number, and the hits counted so far.
@@ -175,6 +181,13 @@ func (p *Proxy) handleIDERequest(ctx context.Context, m *Message) (stop bool) {
 
 	if p.gdbWriter() == nil {
 		p.respond(m, false, "not attached yet: send launch or attach first", nil)
+		return false
+	}
+	if p.handleRegisterRequest(m) || p.handleELFRequest(m) {
+		return false
+	}
+	if m.Command == "sigo/reset" {
+		p.reset(m)
 		return false
 	}
 
@@ -290,6 +303,10 @@ func (p *Proxy) launch(ctx context.Context, m *Message) {
 	p.stopOnEntry = args.StopOnEntry
 
 	gdbArgs := append([]string{"-q", "-nx", "-i=dap"}, backend.GDBArgs...)
+	// A server's memory map lists flash and RAM, not peripherals, and GDB
+	// refuses to touch memory outside it: let the probe decide instead, so
+	// registers can be read and written and memory viewed anywhere.
+	gdbArgs = append(gdbArgs, "-iex", "set mem inaccessible-by-default off")
 	// Loading the ELF first lets breakpoints set before attaching verify.
 	gdbArgs = append(gdbArgs, "-iex", "file "+backend.ELF)
 	cmd := exec.Command(backend.GDB, gdbArgs...)
@@ -355,7 +372,7 @@ func (p *Proxy) disconnect(m *Message) {
 			// GDB's own disconnect only drops the connection, leaving the
 			// target as it was: halted, or running with breakpoints armed.
 			// Detaching takes the breakpoints out and lets the target run.
-			p.stopForDetach()
+			p.stopQuietly()
 			p.repl("detach")
 		}
 		p.call("disconnect", m.Arguments, 5*time.Second)
@@ -365,33 +382,37 @@ func (p *Proxy) disconnect(m *Message) {
 	p.sendEvent("terminated", nil)
 }
 
-// stopForDetach interrupts a running target: GDB detaches only from a
-// stopped one. Left armed, a breakpoint halts the core at its next hit with
-// no debugger attached.
-func (p *Proxy) stopForDetach() {
+// stopQuietly interrupts a running target without telling the IDE, for
+// commands that need it stopped: GDB detaches only from a stopped target
+// (left armed, a breakpoint would halt the core at its next hit with no
+// debugger attached), and resets one. It reports whether the target is
+// stopped.
+func (p *Proxy) stopQuietly() bool {
 	p.mu.Lock()
 	if !p.running {
 		p.mu.Unlock()
-		return
+		return true
 	}
 	stopped := make(chan struct{})
-	p.detachStop = stopped
+	p.quietStop = stopped
 	p.mu.Unlock()
 	defer func() {
 		p.mu.Lock()
-		p.detachStop = nil
+		p.quietStop = nil
 		p.mu.Unlock()
 	}()
 
 	args, _ := json.Marshal(map[string]any{"threadId": 1})
 	if r := p.call("pause", args, 5*time.Second); r == nil || r.Success == nil || !*r.Success {
-		return
+		return false
 	}
 	select {
 	case <-stopped:
+		return true
 	case <-time.After(5 * time.Second):
 	case <-p.done:
 	}
+	return false
 }
 
 func (p *Proxy) setRunning(running bool) {
@@ -512,12 +533,12 @@ func (p *Proxy) gdbEvent(m *Message) {
 	if m.Event == "stopped" {
 		p.mu.Lock()
 		p.running = false
-		detachStop := p.detachStop
-		p.detachStop = nil
+		quietStop := p.quietStop
+		p.quietStop = nil
 		p.mu.Unlock()
-		if detachStop != nil {
-			// The stop that disconnecting asked for: the IDE is going away.
-			close(detachStop)
+		if quietStop != nil {
+			// The stop the proxy asked for itself.
+			close(quietStop)
 			return
 		}
 		var stop struct {

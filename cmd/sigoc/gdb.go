@@ -557,6 +557,11 @@ type gdbSession struct {
 	spawner    forward.Spawner
 	remoteAddr string
 	listenAddr string
+	// cpu is the target CPU, and packageDir and tags what to find its chip
+	// definition with (FindPlatformTD).
+	cpu        string
+	packageDir string
+	tags       []string
 	// cleanup removes the session's work directory.
 	cleanup func()
 }
@@ -1029,8 +1034,39 @@ func prepareGDBSession(ctx context.Context, cmd *cobra.Command, args []string, o
 		spawner:    spawner,
 		remoteAddr: remoteAddr,
 		listenAddr: listenAddr,
+		cpu:        sessionCPU(targetMeta, effectiveCPU),
+		packageDir: sessionPackageDir(cfg, remainingArgs),
+		tags:       sessionTags(cmd, o, cfg),
 		cleanup:    cleanup,
 	}, nil
+}
+
+// sessionCPU is the CPU the image was built for, else the one asked for.
+func sessionCPU(meta *elfimg.TargetMetadata, requested string) string {
+	if meta != nil && meta.CPU != "" {
+		return meta.CPU
+	}
+	return requested
+}
+
+// sessionPackageDir is the directory of the package being debugged: what
+// 'sigoc build' would build, or with an image argument, the target.yaml's.
+func sessionPackageDir(cfg *programmer.TargetConfigFile, args []string) string {
+	var pkgArgs []string
+	if len(args) == 1 && !isELFFileArg(args[0]) {
+		pkgArgs = args
+	}
+	return peripheralsPackageDir(cfg, pkgArgs)
+}
+
+func sessionTags(cmd *cobra.Command, o *gdbFlagValues, cfg *programmer.TargetConfigFile) []string {
+	if cmd.Flags().Changed("tags") {
+		return strings.Split(o.tags, ",")
+	}
+	if cfg != nil {
+		return cfg.Tags
+	}
+	return nil
 }
 
 func runGDBCommand(cmd *cobra.Command, args []string) error {

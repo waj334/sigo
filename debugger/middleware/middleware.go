@@ -106,7 +106,10 @@ type Handler struct {
 	nextTID    int
 
 	// Current stop snapshot (invalidated on every resume/stop/reset).
-	snapshotValid    bool
+	snapshotValid bool
+	// afterReset is set from a monitor reset until the target resumes: RAM
+	// still holds the old run's scheduler, so the only thread is the CPU.
+	afterReset       bool
 	goroutines       []*GoroutineInfo
 	byTID            map[int]*GoroutineInfo
 	activeTID        int
@@ -498,6 +501,9 @@ func (h *Handler) handleHaltedPacket(ctx context.Context, raw []byte) (resumed b
 			strings.HasPrefix(pkt, "vFlashDone") || strings.HasPrefix(pkt, "R") {
 			h.invalidateSnapshot()
 		}
+		if strings.HasPrefix(pkt, "R") {
+			h.afterReset = true
+		}
 		streamConsole := strings.HasPrefix(pkt, "vFlash")
 		rep, err := h.callUpstream(ctx, raw, streamConsole)
 		if err != nil {
@@ -863,7 +869,7 @@ func (h *Handler) refreshSnapshot(ctx context.Context, stoppedCore int) error {
 	h.goroutines = nil
 	h.byTID = make(map[int]*GoroutineInfo)
 
-	if h.syms == nil || !h.syms.HasGoroutineSymbols() {
+	if h.syms == nil || !h.syms.HasGoroutineSymbols() || h.afterReset {
 		h.setFallbackBootSnapshot()
 		return nil
 	}
@@ -1393,6 +1399,9 @@ func (h *Handler) handleQRcmd(ctx context.Context, pkt string) error {
 	if len(fields) == 0 || !strings.EqualFold(fields[0], "sigo") {
 		// Upstream monitor command (e.g. `monitor halt`, `monitor reset`).
 		h.invalidateSnapshot()
+		if isResetCommand(fields) {
+			h.afterReset = true
+		}
 		rep, err := h.callUpstream(ctx, []byte(pkt), true)
 		if err != nil {
 			return err
@@ -1658,3 +1667,17 @@ func (h *Handler) writeMemoryContext(ctx context.Context, addr uint64, data []by
 
 // Unused import guard check: bytes is used if needed.
 var _ = bytes.IndexByte
+
+// isResetCommand reports whether a monitor command resets the target:
+// "reset", "reset halt" (J-Link, OpenOCD, probe-rs, SiGo's servers) or
+// QEMU's "system_reset".
+func isResetCommand(fields []string) bool {
+	if len(fields) == 0 {
+		return false
+	}
+	switch strings.ToLower(fields[0]) {
+	case "reset", "system_reset":
+		return true
+	}
+	return false
+}
