@@ -138,3 +138,60 @@ func TestDataDirective(t *testing.T) {
 		}
 	}
 }
+
+// TestSizesRequest: sigo/sizes gives each of the firmware's images its
+// report and its sized symbols, by size, with where each is declared.
+func TestSizesRequest(t *testing.T) {
+	elfPath, source := buildFixture(t)
+	s := startFakeSession(t, func(b *Backend) {
+		b.ELF = elfPath
+		b.Sizes = func() Sizes {
+			return Sizes{Combined: map[string]any{"total": 3}, Images: []SizeImage{
+				{Name: "cm7", Path: elfPath, Primary: true, Built: true, Report: map[string]any{"total": 1}},
+				{Name: "cm4", Path: elfPath, Report: map[string]any{"total": 2}},
+				{Name: "gone", Path: filepath.Join(t.TempDir(), "missing.elf")},
+			}}
+		}
+	})
+	m := s.await("sigo/sizes", response(s.send("sigo/sizes", nil)))
+	if m.Success == nil || !*m.Success {
+		t.Fatalf("sigo/sizes: %+v %s", m.Message, m.Body)
+	}
+	var body struct {
+		Combined struct{ Total int }
+		Images   []struct {
+			Name    string
+			Primary bool
+			Error   string
+			Report  struct{ Total int }
+			Symbols []sizedSymbol
+		}
+	}
+	if err := json.Unmarshal(m.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Combined.Total != 3 || len(body.Images) != 3 {
+		t.Fatalf("got %s", m.Body)
+	}
+	if body.Images[0].Name != "cm7" || !body.Images[0].Primary || body.Images[1].Report.Total != 2 || body.Images[2].Error == "" {
+		t.Errorf("images: %s", m.Body)
+	}
+	symbols := body.Images[0].Symbols
+	if len(symbols) == 0 || len(body.Images[1].Symbols) != len(symbols) {
+		t.Fatalf("symbols: %d, %d", len(symbols), len(body.Images[1].Symbols))
+	}
+	for i := 1; i < len(symbols); i++ {
+		if symbols[i].Size > symbols[i-1].Size {
+			t.Fatalf("not by size at %d: %+v after %+v", i, symbols[i], symbols[i-1])
+		}
+	}
+	var target *sizedSymbol
+	for i := range symbols {
+		if symbols[i].Name == "main.target" {
+			target = &symbols[i]
+		}
+	}
+	if target == nil || target.Section != ".text" || target.Path != source || target.Line == 0 {
+		t.Errorf("main.target: %+v (want %s)", target, source)
+	}
+}

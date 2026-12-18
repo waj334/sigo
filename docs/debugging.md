@@ -100,6 +100,8 @@ SiGo additions on top of GDB's DAP support:
 | Memory | `readMemory`, `writeMemory` and expressions reach any address, peripherals included. GDB normally refuses addresses outside the server's memory map, which lists only flash and RAM. The adapter turns that off (`set mem inaccessible-by-default off`), so the probe reports a bad address instead. |
 | Peripheral registers | The custom requests in [Peripheral registers](#peripheral-registers) below. |
 | Reset | `sigo/reset`, in [Reset, symbols and disassembly](#reset-symbols-and-disassembly) below. |
+| Goroutines and heap | `sigo/goroutines`, `sigo/heap` and `sigo/resetStackPeaks`, in [Goroutines, stack peaks and the heap](#goroutines-stack-peaks-and-the-heap) below. |
+| Image sizes | `sigo/sizes`, in [Image sizes](#image-sizes) below. |
 | Disassembly | `sigo/symbols` and `sigo/disassemble`, also below. Instruction breakpoints and `granularity: "instruction"` steps are GDB's own. |
 
 Expressions are GDB expressions: GDB's Go support covers variables, fields, indexing and pointers, but not method calls or conversions.
@@ -122,6 +124,20 @@ The goroutine middleware of `sigoc gdb` takes `monitor sigo focus <thread-id>`. 
 ```
 
 The thread id is GDB's `Target Id` number (`Thread 3`), not the `info threads` index.
+
+### Goroutines, stack peaks and the heap
+
+`monitor sigo goroutines` lists the goroutines and `monitor sigo heap` shows the heap's use. Add `json` to either for the same report as one line of JSON, which is what `sigoc dap` serves to an IDE:
+
+| Request | Response body |
+| :--- | :--- |
+| `sigo/goroutines` | `{"goroutines": [{"id", "threadId", "address", "function", "state", "idle", "current", "core", "pinned", "stackBase", "stackSize", "stackUsed", "stackPeak", "pc", "location"}], "peaks", "message"}` |
+| `sigo/heap` | `{"regionStart", "regionEnd", "total", "used", "arena", "free", "freeBlocks", "message"}` |
+| `sigo/resetStackPeaks` | none |
+
+`id` is the middleware's thread id (`Thread N`) and `threadId` the goroutine's DAP thread. A running goroutine has `core`, and a suspended one has the `pc` and `location` (`function+0xoffset`) it will resume at. `stackUsed` is absent while a goroutine's stack pointer isn't known: its core is in an interrupt handler on another stack. The target must be stopped.
+
+Stack peaks are high-water marks. `malloc` zeroes every goroutine stack when it is allocated, and the stack grows down from its top, above the 16 canary words (`0xA55AA55A`) the chip runtime puts at its base to catch overflows. The middleware scans each stack up from its base, past the canaries, to the first non-zero word: that is the deepest the stack has been written. Data in or right after the canaries means the stack overflowed, and the peak is the whole stack. A word written with zero looks unused, so a peak can be a few words short. The reports show the larger of the scan and the stack in use at the stop. `monitor sigo stacks reset` (`sigo/resetStackPeaks`) zeroes each stack between its canaries and 64 bytes below its stack pointer (on Xtensa, registers are spilled just below it), so peaks count from then on. `peaks` is false when no goroutine's peak could be read.
 
 ### Peripheral registers
 
@@ -148,5 +164,20 @@ Each register is read alone at its own width (8, 16, 32 or 64 bits), so a read n
 `sigo/reset` resets the target without rebuilding or flashing, with the backend's own command: `monitor reset` (J-Link, probe-rs), `monitor reset halt` (OpenOCD, CMSIS-DAP, ESP USB-JTAG) or `monitor system_reset` (QEMU). The USB stub can't reset, so the request fails there. With `halt` the target stops at its reset vector, reported as a `stopped` event with reason `entry` and description `Reset`. Until it runs again only the CPU's own thread (`boot`) is listed, because RAM still holds the previous run's goroutines. Without `halt` it runs from reset.
 
 `sigo/disassemble` covers the whole function containing the address, from the ELF's symbol table, or 64 instructions where no function contains it. Every instruction has its source file's full path and line, from the DWARF line table. Data in code, such as literal pools, is shown as `.word`, `.short` and `.byte` directives instead of as instructions.
+
+### Image sizes
+
+`sigo/sizes` (no arguments) reports what the firmware takes, read from its ELF images without the target, so it also works while the target runs:
+
+```json
+{"combined": {"regions": [{"name", "origin", "used", "size", "images": [{"name", "used"}]}], ...},
+ "images": [{"name", "path", "cpu", "primary", "built", "error",
+             "report": {"text", "data", "bss", "total", "regions": [...], "sections": [{"name", "vma", "lma", "size", "noBits", "write", "exec"}]},
+             "symbols": [{"name", "address", "size", "kind", "section", "path", "line"}]}]}
+```
+
+Each image's `report` is what `sigoc size --sections --json` prints for it, with the regions and flash loaders of its core's `target.yaml`. `symbols` are its functions and data objects that have a size, largest first, each with its section and the file and line DWARF declares it at. A function without a declaration in DWARF gets the line of its first instruction. Symbols from libraries built without debug information, such as the C library and compiler-rt, have no `path`.
+
+A multi-core target has an image per core. The debugged core's is first (`primary`). Without `--core` the session builds every core, so all of them are `built`. With `--core`, the other cores' images are their `output:` (or `flash.image:`) files from an earlier build, if they exist, and are not `built`: they may not be what the target runs. `combined` adds every image's use of each memory region, with each image's share, so a region shared between cores (such as an IPC buffer) shows its total use.
 
 Set `SIGO_DAP_LOG=/path/to/file` to write GDB's DAP log, for debugging the adapter.

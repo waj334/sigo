@@ -233,16 +233,21 @@ func (p *Proxy) elfInfo() (*elfInfo, error) {
 	if p.backend == nil || p.backend.ELF == "" {
 		return nil, errors.New("no program")
 	}
+	return elfInfoFor(p.backend.ELF)
+}
+
+// elfInfoFor reads an ELF's symbols and line table, once.
+func elfInfoFor(path string) (*elfInfo, error) {
 	elfInfoCache.Lock()
 	defer elfInfoCache.Unlock()
-	if info, ok := elfInfoCache.m[p.backend.ELF]; ok {
+	if info, ok := elfInfoCache.m[path]; ok {
 		return info, nil
 	}
-	info, err := loadELFInfo(p.backend.ELF)
+	info, err := loadELFInfo(path)
 	if err != nil {
 		return nil, err
 	}
-	elfInfoCache.m[p.backend.ELF] = info
+	elfInfoCache.m[path] = info
 	return info, nil
 }
 

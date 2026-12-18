@@ -562,6 +562,11 @@ type gdbSession struct {
 	cpu        string
 	packageDir string
 	tags       []string
+	// cfg is the debugged core's target configuration, if there is one.
+	cfg *programmer.TargetConfigFile
+	// images are the firmware's images: the debugged one first, then the
+	// other cores' of a multi-core target.
+	images []sessionImage
 	// cleanup removes the session's work directory.
 	cleanup func()
 }
@@ -1037,6 +1042,8 @@ func prepareGDBSession(ctx context.Context, cmd *cobra.Command, args []string, o
 		cpu:        sessionCPU(targetMeta, effectiveCPU),
 		packageDir: sessionPackageDir(cfg, remainingArgs),
 		tags:       sessionTags(cmd, o, cfg),
+		cfg:        cfg,
+		images:     sessionImages(rawCfg, cfg, elfPath, extraCores, secondaryELFs),
 		cleanup:    cleanup,
 	}, nil
 }
@@ -1218,4 +1225,57 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 	_ = srv.Close()
 	<-srvErrCh
 	return runErr
+}
+
+// sessionImage is one image of the debugged firmware.
+type sessionImage struct {
+	name string
+	path string
+	cfg  *programmer.TargetConfigFile
+	// built is set for the images this session built or was given; the
+	// others are the other cores' outputs from an earlier build.
+	built bool
+}
+
+// sessionImages lists the firmware's images: the debugged core's, then the
+// other cores' of a multi-core target. Those are the ones this session
+// built to program them all, or, debugging one core (--core), the other
+// cores' outputs on disk, if there are.
+func sessionImages(rawCfg, cfg *programmer.TargetConfigFile, elfPath string, extraCores []*programmer.TargetConfigFile, secondaryELFs []string) []sessionImage {
+	name := ""
+	if cfg != nil && rawCfg != nil && rawCfg.IsMultiCore() {
+		name = cfg.Name
+	}
+	images := []sessionImage{{name: name, path: elfPath, cfg: cfg, built: true}}
+	if len(secondaryELFs) > 0 {
+		for i, sec := range secondaryELFs {
+			if i < len(extraCores) && isELFFileArg(sec) {
+				images = append(images, sessionImage{name: extraCores[i].Name, path: sec, cfg: extraCores[i], built: true})
+			}
+		}
+		return images
+	}
+	if rawCfg == nil || !rawCfg.IsMultiCore() {
+		return images
+	}
+	cores, err := rawCfg.ExpandCores("")
+	if err != nil {
+		return images
+	}
+	for _, core := range cores {
+		if cfg != nil && strings.EqualFold(core.Name, cfg.Name) {
+			continue
+		}
+		path := ""
+		switch {
+		case core.Flash.Image != "" && isELFFileArg(core.ResolvePath(core.Flash.Image)):
+			path = core.ResolvePath(core.Flash.Image)
+		case core.Output != "" && isELFFileArg(core.ResolveOutputPath(core.Output)):
+			path = core.ResolveOutputPath(core.Output)
+		}
+		if path != "" && fileExists(path) {
+			images = append(images, sessionImage{name: core.Name, path: path, cfg: core})
+		}
+	}
+	return images
 }

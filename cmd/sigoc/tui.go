@@ -314,45 +314,7 @@ func forEachDashboardCore(ctx context.Context, params tui.BuildRequestParams, si
 // combineDashboardSizeReports retains the per-image memory contributions while
 // presenting one region row for each physical memory range.
 func combineDashboardSizeReports(reports []*elfimg.SizeReport) *elfimg.SizeReport {
-	if len(reports) == 0 {
-		return nil
-	}
-	if len(reports) == 1 {
-		return reports[0]
-	}
-	out := &elfimg.SizeReport{Path: "all firmware images"}
-	regions := make(map[string]int)
-	for imageIndex, rep := range reports {
-		if rep == nil {
-			continue
-		}
-		out.Text += rep.Text
-		out.Data += rep.Data
-		out.BSS += rep.BSS
-		out.Total += rep.Total
-		for _, sec := range rep.Sections {
-			sec.Image = rep.Path
-			out.Sections = append(out.Sections, sec)
-		}
-		for _, reg := range rep.Regions {
-			key := fmt.Sprintf("%s:%x:%x:%t", reg.Name, reg.Origin, reg.Size, reg.NonVolatile)
-			i, ok := regions[key]
-			if !ok {
-				i = len(out.Regions)
-				regions[key] = i
-				out.Regions = append(out.Regions, elfimg.RegionUsage{Name: reg.Name, Origin: reg.Origin, Size: reg.Size, NonVolatile: reg.NonVolatile})
-			}
-			out.Regions[i].Used += reg.Used
-			out.Regions[i].Images = append(out.Regions[i].Images, elfimg.ImageRegionUsage{Name: rep.Path, CPU: rep.CPU, Used: reg.Used, Index: imageIndex})
-		}
-	}
-	for i := range out.Regions {
-		reg := &out.Regions[i]
-		if reg.Size > 0 {
-			reg.Percent = float64(reg.Used) * 100 / float64(reg.Size)
-		}
-	}
-	return out
+	return elfimg.MergeSizeReports(reports)
 }
 
 // combinedDashboardOutput returns where a build of all cores writes the

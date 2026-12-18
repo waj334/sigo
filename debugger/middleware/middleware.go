@@ -49,14 +49,20 @@ func GoroutineStateName(state uint8) string {
 // GoroutineInfo holds one goroutine (or pre-scheduler boot thread) exposed as a
 // GDB thread.
 type GoroutineInfo struct {
-	TID        int
-	Addr       uint64 // 0 for pre-scheduler fallback thread
-	StackTop   uint64
-	FuncAddr   uint64
-	FuncName   string
-	StackBase  uint64
-	StackSize  uint64
-	StackUsed  uint64
+	TID       int
+	Addr      uint64 // 0 for pre-scheduler fallback thread
+	StackTop  uint64
+	FuncAddr  uint64
+	FuncName  string
+	StackBase uint64
+	StackSize uint64
+	StackUsed uint64
+	// SPValid is set when StackUsed comes from a stack pointer known to be
+	// the goroutine's own: its saved one when it isn't running, or its
+	// core's live one when that lies inside its stack. Not set for a
+	// running goroutine whose core is on another stack (an interrupt, a
+	// context switch), where the saved one may be stale.
+	SPValid    bool
 	State      uint8
 	ActiveCore int8
 	PinnedCore int8
@@ -1019,9 +1025,11 @@ func (h *Handler) refreshSnapshot(ctx context.Context, stoppedCore int) error {
 			if coreCurrent[c] != 0 && g.Addr == coreCurrent[c] {
 				g.IsLive = true
 				g.LiveCore = c
+				g.SPValid = false
 				if liveSP, ok := h.readLiveCoreSP(ctx, c); ok &&
 					liveSP >= g.StackBase && liveSP <= g.StackBase+g.StackSize {
 					g.StackUsed = (g.StackBase + g.StackSize) - liveSP
+					g.SPValid = true
 				}
 				break
 			}
@@ -1141,6 +1149,7 @@ func (h *Handler) readGoroutineStruct(ctx context.Context, addr uint64, defaultS
 		StackBase:  stackBase,
 		StackSize:  stackSize,
 		StackUsed:  used,
+		SPValid:    true,
 		State:      state,
 		ActiveCore: activeCore,
 		PinnedCore: pinnedCore,
@@ -1417,15 +1426,28 @@ func (h *Handler) handleQRcmd(ctx context.Context, pkt string) error {
 	var out string
 	switch sub {
 	case "goroutines", "goroutine", "g":
-		out, err = h.formatMonitorGoroutines(ctx)
+		if len(fields) >= 3 && strings.EqualFold(fields[2], "json") {
+			out, err = h.goroutinesJSON(ctx)
+		} else {
+			out, err = h.formatMonitorGoroutines(ctx)
+		}
 	case "heap", "mem", "memory":
-		out, err = h.formatMonitorHeap(ctx)
+		if len(fields) >= 3 && strings.EqualFold(fields[2], "json") {
+			out, err = h.heapJSON(ctx)
+		} else {
+			out, err = h.formatMonitorHeap(ctx)
+		}
+	case "stacks":
+		out, err = h.monitorStacks(ctx, fields[2:])
 	case "focus":
 		out, err = h.monitorFocus(ctx, fields[2:])
 	case "help", "?":
 		out = "SiGo monitor commands:\n" +
 			"  monitor sigo goroutines   List active and suspended SiGo goroutines\n" +
 			"  monitor sigo heap         Display heap arena and free-list usage\n" +
+			"  monitor sigo goroutines json, monitor sigo heap json\n" +
+			"                            The same as JSON, for IDEs\n" +
+			"  monitor sigo stacks reset Restart the goroutines' stack peaks from now\n" +
 			"  monitor sigo focus <tid>  Report only this goroutine's stops (off to clear)\n"
 	default:
 		out = fmt.Sprintf("Unknown 'monitor sigo' subcommand %q (try: goroutines, heap)\n", sub)
@@ -1489,6 +1511,9 @@ func (h *Handler) formatMonitorGoroutines(ctx context.Context) (string, error) {
 		} else {
 			pcStr = fmt.Sprintf(" core=%d (live)", g.LiveCore)
 		}
+		if peak, ok := h.readStackPeak(ctx, g); ok {
+			pcStr = fmt.Sprintf(" peak=%.1fKB", float64(peak)/1024.0) + pcStr
+		}
 		pinStr := ""
 		if g.PinnedCore >= 0 {
 			pinStr = fmt.Sprintf(" [pinned=%d]", g.PinnedCore)
@@ -1512,29 +1537,47 @@ func (h *Handler) formatMonitorHeap(ctx context.Context) (string, error) {
 	if h.syms == nil || !h.syms.HasHeapSymbols() {
 		return "Heap symbols (__malloc_sbrk_start / __malloc_sbrk_top) not found in ELF image.\n", nil
 	}
+	st, err := h.readHeapStats(ctx)
+	if err != nil {
+		return "", err
+	}
 
+	var b strings.Builder
+	b.WriteString("SiGo Heap Usage:\n")
+	if st.Total > 0 {
+		pct := (float64(st.Used) / float64(st.Total)) * 100.0
+		fmt.Fprintf(&b, "  Region:     0x%08x - 0x%08x (%.1f KB total)\n", st.RegionStart, st.RegionEnd, float64(st.Total)/1024.0)
+		fmt.Fprintf(&b, "  In use:     %d B (%.1f KB / %.1f KB, %.1f%%)\n", st.Used, float64(st.Used)/1024.0, float64(st.Total)/1024.0, pct)
+	} else {
+		fmt.Fprintf(&b, "  In use:     %d B (%.1f KB)\n", st.Used, float64(st.Used)/1024.0)
+	}
+	fmt.Fprintf(&b, "  Sbrk arena: %d B (%.1f KB)\n", st.Arena, float64(st.Arena)/1024.0)
+	fmt.Fprintf(&b, "  Free list:  %d B (%.1f KB across %d block(s))\n", st.Free, float64(st.Free)/1024.0, st.FreeBlocks)
+	return b.String(), nil
+}
+
+// readHeapStats reads the heap's usage: the sbrk arena newlib's malloc has
+// taken, less what is on its free list.
+func (h *Handler) readHeapStats(ctx context.Context) (heapStats, error) {
+	var st heapStats
 	sbrkStart, err := h.readUintPtr(ctx, h.syms.MallocSbrkStart)
 	if err != nil {
-		return "", fmt.Errorf("reading __malloc_sbrk_start: %w", err)
+		return st, fmt.Errorf("reading __malloc_sbrk_start: %w", err)
 	}
 	sbrkTop, err := h.readUintPtr(ctx, h.syms.MallocSbrkTop)
 	if err != nil {
-		return "", fmt.Errorf("reading __malloc_sbrk_top: %w", err)
+		return st, fmt.Errorf("reading __malloc_sbrk_top: %w", err)
 	}
-
-	var arena uint64
 	if sbrkStart != 0 && sbrkTop >= sbrkStart {
-		arena = sbrkTop - sbrkStart
+		st.Arena = sbrkTop - sbrkStart
 	}
 
-	var freeBytes uint64
-	var freeBlocks int
-	if h.syms.MallocFreeList != 0 && arena > 0 {
+	if h.syms.MallocFreeList != 0 && st.Arena > 0 {
 		freePtr, fErr := h.readUintPtr(ctx, h.syms.MallocFreeList)
 		if fErr == nil {
 			seen := make(map[uint64]bool)
 			lay := h.syms.MallocChunk
-			for freePtr != 0 && freeBlocks < maxHeapFreeWalk && !seen[freePtr] {
+			for freePtr != 0 && st.FreeBlocks < maxHeapFreeWalk && !seen[freePtr] {
 				seen[freePtr] = true
 				sizeAddr := uint64(int64(freePtr) + int64(lay.SizeOffset))
 				nextAddr := uint64(int64(freePtr) + int64(lay.NextOffset))
@@ -1543,35 +1586,20 @@ func (h *Handler) formatMonitorHeap(ctx context.Context) (string, error) {
 				if err1 != nil || err2 != nil {
 					break
 				}
-				freeBlocks++
-				freeBytes += chunkSz
+				st.FreeBlocks++
+				st.Free += chunkSz
 				freePtr = nextPtr
 			}
 		}
 	}
-
-	var used uint64
-	if arena >= freeBytes {
-		used = arena - freeBytes
+	if st.Arena >= st.Free {
+		st.Used = st.Arena - st.Free
 	}
-
-	var total uint64
 	if h.syms.HasHeapStart && h.syms.HasHeapEnd && h.syms.HeapEnd >= h.syms.HeapStart {
-		total = h.syms.HeapEnd - h.syms.HeapStart
+		st.RegionStart, st.RegionEnd = h.syms.HeapStart, h.syms.HeapEnd
+		st.Total = h.syms.HeapEnd - h.syms.HeapStart
 	}
-
-	var b strings.Builder
-	b.WriteString("SiGo Heap Usage:\n")
-	if total > 0 {
-		pct := (float64(used) / float64(total)) * 100.0
-		fmt.Fprintf(&b, "  Region:     0x%08x - 0x%08x (%.1f KB total)\n", h.syms.HeapStart, h.syms.HeapEnd, float64(total)/1024.0)
-		fmt.Fprintf(&b, "  In use:     %d B (%.1f KB / %.1f KB, %.1f%%)\n", used, float64(used)/1024.0, float64(total)/1024.0, pct)
-	} else {
-		fmt.Fprintf(&b, "  In use:     %d B (%.1f KB)\n", used, float64(used)/1024.0)
-	}
-	fmt.Fprintf(&b, "  Sbrk arena: %d B (%.1f KB)\n", arena, float64(arena)/1024.0)
-	fmt.Fprintf(&b, "  Free list:  %d B (%.1f KB across %d block(s))\n", freeBytes, float64(freeBytes)/1024.0, freeBlocks)
-	return b.String(), nil
+	return st, nil
 }
 
 // instanceSuffix is the compiler's suffix on a generic function's instance.

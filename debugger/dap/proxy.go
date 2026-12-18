@@ -44,6 +44,9 @@ type Backend struct {
 	// Peripherals returns the target chip's register map for
 	// sigo/peripherals, or nil if there is none.
 	Peripherals func() (any, error)
+	// Sizes returns the firmware's images' memory region and section use,
+	// for sigo/sizes; nil if unknown.
+	Sizes func() Sizes
 	// Close stops the server and removes temporary files.
 	Close func()
 }
@@ -183,7 +186,7 @@ func (p *Proxy) handleIDERequest(ctx context.Context, m *Message) (stop bool) {
 		p.respond(m, false, "not attached yet: send launch or attach first", nil)
 		return false
 	}
-	if p.handleRegisterRequest(m) || p.handleELFRequest(m) {
+	if p.handleRegisterRequest(m) || p.handleELFRequest(m) || p.handleRuntimeRequest(m) || p.handleSizesRequest(m) {
 		return false
 	}
 	if m.Command == "sigo/reset" {

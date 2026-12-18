@@ -5,6 +5,7 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"slices"
@@ -378,6 +379,18 @@ func TestMiddlewareGoroutinesAndMonitorCommands(t *testing.T) {
 			case strings.HasPrefix(pkt, "vCont;"):
 				lastVCont <- pkt
 				_ = up.SendPacketString("T05thread:01;")
+			case strings.HasPrefix(pkt, "M"):
+				spec, data, _ := strings.Cut(pkt[1:], ":")
+				aStr, _, _ := strings.Cut(spec, ",")
+				addr, _ := strconv.ParseUint(aStr, 16, 64)
+				b, _ := hex.DecodeString(data)
+				off := int(addr - ramBase)
+				if off < 0 || off+len(b) > len(ram) {
+					_ = up.SendPacketString("E14")
+					continue
+				}
+				copy(ram[off:], b)
+				_ = up.SendPacketString("OK")
 			case strings.HasPrefix(pkt, "qRcmd,"):
 				// Simulate J-Link sending an intermediate O<hex> console line before OK.
 				_ = up.SendPacketString("O" + rsp.EncodeHex([]byte("Halting CPU\n")))
@@ -518,6 +531,104 @@ func TestMiddlewareGoroutinesAndMonitorCommands(t *testing.T) {
 	// 8192 arena - 1024 free = 7168 B (7.0 KB) in use out of 32.0 KB total
 	if !strings.Contains(monH, "7168 B") || !strings.Contains(monH, "32.0 KB total") {
 		t.Fatalf("unexpected monitor sigo heap output:\n%s", monH)
+	}
+
+	// Stack peaks: the larger of the stack's high-water mark (its lowest
+	// non-zero word above the canaries, as malloc zeroes stacks) and the
+	// stack in use now.
+	type gJSON struct {
+		ID        int     `json:"id"`
+		Function  string  `json:"function"`
+		Current   bool    `json:"current"`
+		Core      *int    `json:"core"`
+		StackUsed *uint64 `json:"stackUsed"`
+		StackPeak *uint64 `json:"stackPeak"`
+		Location  string  `json:"location"`
+	}
+	report := func() (map[string]gJSON, bool) {
+		t.Helper()
+		var r struct {
+			Goroutines []gJSON `json:"goroutines"`
+			Peaks      bool    `json:"peaks"`
+		}
+		out := readMonitor("sigo goroutines json")
+		if err := json.Unmarshal([]byte(out), &r); err != nil {
+			t.Fatalf("goroutines json %q: %v", out, err)
+		}
+		byName := map[string]gJSON{}
+		for _, g := range r.Goroutines {
+			byName[g.Function] = g
+		}
+		return byName, r.Peaks
+	}
+	peakOf := func(g gJSON) int64 {
+		if g.StackPeak == nil {
+			return -1
+		}
+		return int64(*g.StackPeak)
+	}
+	// main's deepest write was 0xc00 below its top, above its canary
+	// words; the worker's is its saved frame.
+	for i := uint64(0); i < 16; i++ {
+		writeU32(stackMainBase+4*i, stackCanary)
+		writeU32(stackWorkBase+4*i, stackCanary)
+	}
+	writeU32(stackMainBase+0x400, 0xdeadbeef)
+	gs, peaks := report()
+	if !peaks || peakOf(gs["main.main"]) != 0xc00 || peakOf(gs["main.worker"]) != 0x100 {
+		t.Fatalf("first report: peaks %v, %+v", peaks, gs)
+	}
+	if !gs["main.main"].Current || gs["main.main"].Core == nil || gs["main.worker"].Location != "main.worker+0x88" {
+		t.Fatalf("first report: %+v", gs)
+	}
+	if monG := readMonitor("sigo goroutines"); !strings.Contains(monG, "peak=3.0KB") {
+		t.Fatalf("text report without the peak:\n%s", monG)
+	}
+	// Nothing written below what is in use: the peak is the use.
+	writeU32(stackMainBase+0x400, 0)
+	if gs, _ = report(); peakOf(gs["main.main"]) != 0x200 {
+		t.Fatalf("report with main's stack unwritten: %+v", gs)
+	}
+	// An overwritten canary: the stack overflowed, all of it was used.
+	writeU32(stackWorkBase+4, 0x12345678)
+	if gs, _ = report(); peakOf(gs["main.worker"]) != 0x800 {
+		t.Fatalf("report with the worker's canary overwritten: %+v", gs)
+	}
+	writeU32(stackWorkBase+4, stackCanary)
+	// Reset zeroes each stack between its canaries and its stack pointer,
+	// less a margin, leaving what is in use.
+	writeU32(stackMainBase+0x400, 0xdeadbeef)
+	writeU32(stackMainBase+0xe00-stackResetMargin, 0xfeedface) // within the margin
+	writeU32(stackWorkBase+0x50, 0xdeadbeef)
+	readMonitor("sigo stacks reset")
+	if binary.LittleEndian.Uint32(ram[stackMainBase+0x400-ramBase:]) != 0 || binary.LittleEndian.Uint32(ram[stackWorkBase+0x50-ramBase:]) != 0 {
+		t.Fatal("stacks reset didn't zero the stacks below their pointers")
+	}
+	for i := uint64(0); i < 16; i++ {
+		if binary.LittleEndian.Uint32(ram[stackMainBase+4*i-ramBase:]) != stackCanary || binary.LittleEndian.Uint32(ram[stackWorkBase+4*i-ramBase:]) != stackCanary {
+			t.Fatalf("stacks reset zeroed canary word %d", i)
+		}
+	}
+	if binary.LittleEndian.Uint32(ram[stackMainBase+0xe00-stackResetMargin-ramBase:]) != 0xfeedface ||
+		binary.LittleEndian.Uint32(ram[stackWorkSaved-ramBase:]) == 0 {
+		t.Fatal("stacks reset zeroed what is in use")
+	}
+	writeU32(stackMainBase+0xe00-stackResetMargin, 0)
+	// main's core on another stack (an interrupt handler's): its use isn't
+	// known, so its peak is the high-water mark alone.
+	binary.LittleEndian.PutUint32(liveRegs[13*4:], 0x2000f000)
+	if gs, _ = report(); gs["main.main"].StackUsed != nil || peakOf(gs["main.main"]) != 0 || peakOf(gs["main.worker"]) != 0x100 {
+		t.Fatalf("report with main's SP unknown: %+v", gs)
+	}
+	binary.LittleEndian.PutUint32(liveRegs[13*4:], uint32(stackMainBase+0xe00))
+
+	var heap struct {
+		Used, Arena, Free, Total uint64
+		FreeBlocks               int
+	}
+	if err := json.Unmarshal([]byte(readMonitor("sigo heap json")), &heap); err != nil ||
+		heap.Used != 7168 || heap.Arena != 8192 || heap.Free != 1024 || heap.FreeBlocks != 1 || heap.Total != 0x8000 {
+		t.Fatalf("heap json: %+v %v", heap, err)
 	}
 
 	monHalt := readMonitor("halt")

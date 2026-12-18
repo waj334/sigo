@@ -369,3 +369,49 @@ func (r *SizeReport) PrintTable(w io.Writer, includeSections bool) {
 		}
 	}
 }
+
+// MergeSizeReports combines several images' reports (a multi-core target's,
+// each Path naming its image) into one: totals summed, sections tagged with
+// their image, and one region row per physical memory range holding each
+// image's contribution. One report is returned as is.
+func MergeSizeReports(reports []*SizeReport) *SizeReport {
+	if len(reports) == 0 {
+		return nil
+	}
+	if len(reports) == 1 {
+		return reports[0]
+	}
+	out := &SizeReport{Path: "all firmware images"}
+	regions := make(map[string]int)
+	for imageIndex, rep := range reports {
+		if rep == nil {
+			continue
+		}
+		out.Text += rep.Text
+		out.Data += rep.Data
+		out.BSS += rep.BSS
+		out.Total += rep.Total
+		for _, sec := range rep.Sections {
+			sec.Image = rep.Path
+			out.Sections = append(out.Sections, sec)
+		}
+		for _, reg := range rep.Regions {
+			key := fmt.Sprintf("%s:%x:%x:%t", reg.Name, reg.Origin, reg.Size, reg.NonVolatile)
+			i, ok := regions[key]
+			if !ok {
+				i = len(out.Regions)
+				regions[key] = i
+				out.Regions = append(out.Regions, RegionUsage{Name: reg.Name, Origin: reg.Origin, Size: reg.Size, NonVolatile: reg.NonVolatile})
+			}
+			out.Regions[i].Used += reg.Used
+			out.Regions[i].Images = append(out.Regions[i].Images, ImageRegionUsage{Name: rep.Path, CPU: rep.CPU, Used: reg.Used, Index: imageIndex})
+		}
+	}
+	for i := range out.Regions {
+		reg := &out.Regions[i]
+		if reg.Size > 0 {
+			reg.Percent = float64(reg.Used) * 100 / float64(reg.Size)
+		}
+	}
+	return out
+}

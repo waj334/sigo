@@ -16,6 +16,7 @@ import (
 	"pkg.si-go.dev/sigo/debugger/dap"
 	"pkg.si-go.dev/sigo/debugger/forward"
 	"pkg.si-go.dev/sigo/debugger/middleware"
+	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
 
 var dapCmd = &cobra.Command{
@@ -176,6 +177,7 @@ func dapLaunch(ctx context.Context, command string, args dap.LaunchArguments, ou
 			}
 			return builder.LoadPeripherals(tdPath, includes, sess.cpu)
 		}),
+		Sizes: func() dap.Sizes { return sessionSizes(sess.images) },
 		Close: func() {
 			srvCancel()
 			_ = srv.Close()
@@ -199,4 +201,37 @@ func gdbResetCommand(backend string) string {
 		return "monitor system_reset"
 	}
 	return ""
+}
+
+// sessionSizes is each of the firmware's images' region and section use,
+// as 'sigoc size' reports it, and with several images, their combined use
+// of each memory region.
+func sessionSizes(images []sessionImage) dap.Sizes {
+	var out dap.Sizes
+	var reports []*elfimg.SizeReport
+	for i, img := range images {
+		si := dap.SizeImage{Name: img.name, Path: img.path, Primary: i == 0, Built: img.built}
+		meta, err := elfimg.ReadTargetMetadata(img.path)
+		var rep *elfimg.SizeReport
+		if err == nil {
+			rep, err = elfimg.AnalyzeSize(img.path, meta, extraRegionsFromConfig(img.cfg, nil))
+		}
+		if err != nil {
+			si.Error = err.Error()
+		} else {
+			si.CPU = rep.CPU
+			si.Report = rep
+			named := *rep
+			named.Path = img.name
+			if named.Path == "" {
+				named.Path = filepath.Base(img.path)
+			}
+			reports = append(reports, &named)
+		}
+		out.Images = append(out.Images, si)
+	}
+	if len(reports) > 0 {
+		out.Combined = elfimg.MergeSizeReports(reports)
+	}
+	return out
 }
