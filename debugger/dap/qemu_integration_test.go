@@ -230,12 +230,17 @@ func (c *dapClient) topFrame(thread int) (id int, name string, line int) {
 	return f.ID, f.Name, f.Line
 }
 
-func TestQEMUDAPSession(t *testing.T) {
+// qemuFirmware writes a firmware project with main.go mainSrc to a
+// temporary directory; it returns sigoc, the directory and the environment
+// to run 'sigoc dap' in. It skips t when sigoc, QEMU, GDB or the chip repo
+// is missing.
+func qemuFirmware(t *testing.T, mainSrc string) (sigoc, dir string, env []string) {
+	t.Helper()
 	sigoRoot, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	sigoc := os.Getenv("SIGOC")
+	sigoc = os.Getenv("SIGOC")
 	if sigoc == "" {
 		sigoc = filepath.Join(sigoRoot, "bin", "sigoc")
 	}
@@ -258,10 +263,10 @@ func TestQEMUDAPSession(t *testing.T) {
 		t.Skipf("chip repo not found at %s", chipDir)
 	}
 
-	dir := t.TempDir()
+	dir = t.TempDir()
 	files := map[string]string{
 		"go.mod":      dapFirmwareGoMod + fmt.Sprintf("\nreplace pkg.si-go.dev/chip => %s\n", filepath.ToSlash(chipDir)),
-		"main.go":     dapFirmwareMain,
+		"main.go":     mainSrc,
 		"target.yaml": dapFirmwareTarget,
 	}
 	for name, text := range files {
@@ -269,10 +274,15 @@ func TestQEMUDAPSession(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+	env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		return strings.HasPrefix(kv, "CC=") || strings.HasPrefix(kv, "LD=") || strings.HasPrefix(kv, "GOWORK=")
 	})
 	env = append(env, "GOWORK=off", "SIGOROOT="+sigoRoot)
+	return sigoc, dir, env
+}
+
+func TestQEMUDAPSession(t *testing.T) {
+	sigoc, dir, env := qemuFirmware(t, dapFirmwareMain)
 
 	c := startDAP(t, sigoc, dir, env)
 	var caps struct {
@@ -400,6 +410,160 @@ func TestQEMUDAPSession(t *testing.T) {
 	st = c.stopped(time.Minute)
 	if st.Reason != "exception" {
 		t.Errorf("stop at panic = %+v, want an exception", st)
+	}
+
+	c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
+}
+
+const dapValuesMain = `package main
+
+import (
+	"errors"
+
+	_ "pkg.si-go.dev/chip/arm/cortexm/platform/qemu/mps2an500"
+)
+
+type node struct {
+	name string
+	kids []*node
+	tags map[string]int
+	next *node
+}
+
+type Bytes []byte
+
+type point struct{ x, y int }
+
+//go:noinline
+func inspect(s string, b Bytes, nums []int, n *node, err error, m map[string]int, ch chan int,
+	a any, pt any, i8 int8, u8 uint8, empty []int, nilErr error, pm map[point]string) {
+	println(len(s), len(b), len(nums), n != nil, err != nil, len(m), cap(ch), a != nil, pt != nil, i8, u8, len(empty), nilErr == nil, len(pm))
+}
+
+func main() {
+	n := &node{name: "root", tags: map[string]int{"a": 1}}
+	n.kids = append(n.kids, &node{name: "kid", next: n})
+	ch := make(chan int, 4)
+	ch <- 7
+	inspect("hello, world", Bytes("bytes\x00\xff"), []int{1, 2, 3}, n, errors.New("boom"),
+		map[string]int{"one": 1, "two": 2}, ch, 42, point{1, 2}, -3, 200, nil, nil,
+		map[point]string{{1, 2}: "p12"})
+	panic("done")
+}
+`
+
+type dapVar struct {
+	Name    string `json:"name"`
+	Value   string `json:"value"`
+	Type    string `json:"type"`
+	Ref     int    `json:"variablesReference"`
+	Indexed int    `json:"indexedVariables"`
+}
+
+func (c *dapClient) variables(ref int) map[string]dapVar {
+	c.t.Helper()
+	var body struct {
+		Variables []dapVar `json:"variables"`
+	}
+	c.request("variables", map[string]any{"variablesReference": ref}, &body)
+	out := map[string]dapVar{}
+	for _, v := range body.Variables {
+		out[v.Name] = v
+	}
+	return out
+}
+
+// TestQEMUDAPGoValues checks that variables read as Go values: strings as
+// text, slices, maps and channels by length with their elements as
+// children, interfaces by dynamic type and value.
+func TestQEMUDAPGoValues(t *testing.T) {
+	sigoc, dir, env := qemuFirmware(t, dapValuesMain)
+	c := startDAP(t, sigoc, dir, env)
+	c.request("initialize", map[string]any{"adapterID": "sigo", "linesStartAt1": true, "columnsStartAt1": true, "supportsVariableType": true}, nil)
+	launch := c.send("launch", map[string]any{"args": []string{"target.yaml"}})
+	c.await("initialized", 3*time.Minute, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "initialized" })
+	c.request("setFunctionBreakpoints", map[string]any{"breakpoints": []map[string]any{{"name": "main.inspect"}}}, nil)
+	c.request("configurationDone", nil, nil)
+	if r := c.response(launch, time.Minute); r.Success == nil || !*r.Success {
+		t.Fatalf("launch failed: %s\n%s", r.Message, c.output.String())
+	}
+	st := c.stopped(time.Minute)
+	frame, _, _ := c.topFrame(st.ThreadID)
+	var scopes struct {
+		Scopes []struct {
+			Name string `json:"name"`
+			Ref  int    `json:"variablesReference"`
+		} `json:"scopes"`
+	}
+	c.request("scopes", map[string]any{"frameId": frame}, &scopes)
+	if len(scopes.Scopes) == 0 {
+		t.Fatal("no scopes")
+	}
+	vars := c.variables(scopes.Scopes[0].Ref)
+
+	for name, want := range map[string][2]string{
+		"s":      {"string", `"hello, world"`},
+		"b":      {"main.Bytes", `len: 7, cap: 7, "bytes\x00\xff"`},
+		"nums":   {"[]int", "len: 3, cap: 3"},
+		"n":      {"*main.node", ""},
+		"err":    {"error", ""},
+		"m":      {"map[string]int", "len: 2"},
+		"ch":     {"chan int", "len: 1, cap: 4"},
+		"a":      {"interface {}", "int(42)"},
+		"pt":     {"interface {}", "main.point"},
+		"i8":     {"int8", "-3"},
+		"u8":     {"uint8", "200"},
+		"empty":  {"[]int", "nil"},
+		"nilErr": {"error", "nil"},
+		"pm":     {"map[main.point]string", "len: 1"},
+	} {
+		v, ok := vars[name]
+		if !ok {
+			t.Errorf("no variable %s", name)
+			continue
+		}
+		if v.Type != want[0] || (want[1] != "" && v.Value != want[1]) {
+			t.Errorf("%s = %q (%s), want %q (%s)", name, v.Value, v.Type, want[1], want[0])
+		}
+	}
+	if v := vars["err"]; !strings.HasPrefix(v.Value, "*errors.errorString(0x") {
+		t.Errorf("err = %q, want *errors.errorString(0x...)", v.Value)
+	}
+
+	// A slice's children are its elements.
+	if v := vars["nums"]; v.Indexed != 3 {
+		t.Errorf("nums has %d indexed children, want 3", v.Indexed)
+	} else if elems := c.variables(v.Ref); elems["[0]"].Value != "1" || elems["[2]"].Value != "3" {
+		t.Errorf("nums' elements = %+v", elems)
+	}
+	// A map's are its entries, named by key.
+	if entries := c.variables(vars["m"].Ref); entries[`"one"`].Value != "1" || entries[`"two"`].Value != "2" {
+		t.Errorf("m's entries = %+v", entries)
+	}
+	// An interface's child is its dynamic value: errors.New's
+	// *errors.errorString, and through it the error's text.
+	dyn := c.variables(vars["err"].Ref)["*errors.errorString"]
+	if dyn.Ref == 0 {
+		t.Fatalf("err has no dynamic value: %+v", c.variables(vars["err"].Ref))
+	}
+	pointee := c.variables(dyn.Ref)
+	var text string
+	for _, p := range pointee {
+		text = c.variables(p.Ref)["s"].Value
+	}
+	if text != `"boom"` {
+		t.Errorf("err's text = %q, want \"boom\"", text)
+	}
+	// Strings nested in structs, through a pointer.
+	for _, p := range c.variables(vars["n"].Ref) {
+		fields := c.variables(p.Ref)
+		if fields["name"].Value != `"root"` || fields["kids"].Value != "len: 1, cap: 1" || fields["next"].Value != "nil" {
+			t.Errorf("*n = %+v", fields)
+		}
+	}
+	// A watch expression renders the same way.
+	if got := c.evaluate("s", frame); got != `"hello, world"` {
+		t.Errorf("evaluate s = %q", got)
 	}
 
 	c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)

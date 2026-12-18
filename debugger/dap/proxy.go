@@ -115,6 +115,9 @@ type Proxy struct {
 	hitConds map[int]hitCondition
 	hits     map[int]int
 
+	// values renders GDB's variables as Go values.
+	values *values
+
 	// eventMu keeps GDB's events in order while handling one waits on GDB.
 	eventMu  sync.Mutex
 	done     chan struct{}
@@ -131,7 +134,7 @@ type pendingRequest struct {
 
 // NewProxy returns a proxy speaking DAP on ide/ideOut.
 func NewProxy(ide io.Reader, ideOut io.Writer, launcher Launcher) *Proxy {
-	return &Proxy{
+	p := &Proxy{
 		launcher:     launcher,
 		ide:          NewReader(ide),
 		ideOut:       NewWriter(ideOut),
@@ -141,6 +144,8 @@ func NewProxy(ide io.Reader, ideOut io.Writer, launcher Launcher) *Proxy {
 		hits:         map[int]int{},
 		done:         make(chan struct{}),
 	}
+	p.values = newValues(p)
+	return p
 }
 
 // Run serves the IDE until it disconnects or its input ends.
@@ -191,6 +196,9 @@ func (p *Proxy) handleIDERequest(ctx context.Context, m *Message) (stop bool) {
 	}
 	if m.Command == "sigo/reset" {
 		p.reset(m)
+		return false
+	}
+	if p.handleValueRequest(m) {
 		return false
 	}
 
@@ -335,10 +343,7 @@ func (p *Proxy) launch(ctx context.Context, m *Message) {
 		return
 	}
 
-	init := p.initArgs
-	if len(init) == 0 {
-		init = json.RawMessage(`{"adapterID":"sigo","linesStartAt1":true,"columnsStartAt1":true}`)
-	}
+	init := gdbInitArgs(p.initArgs)
 	if r := p.call("initialize", init, 30*time.Second); r == nil || r.Success == nil || !*r.Success {
 		p.respond(m, false, "GDB did not initialize: "+messageOf(r), nil)
 		return
@@ -356,6 +361,21 @@ func (p *Proxy) launch(ctx context.Context, m *Message) {
 	go func() {
 		p.toIDE(<-reply, m.Seq, m.Command)
 	}()
+}
+
+// gdbInitArgs are the IDE's initialize arguments for GDB, with what the
+// proxy needs to render Go values (values.go): variables' types, and
+// pointers' addresses, which GDB sends only as memory references (it
+// prints a uint8 pointer as the text it points at).
+func gdbInitArgs(ide json.RawMessage) json.RawMessage {
+	args := map[string]any{"adapterID": "sigo", "linesStartAt1": true, "columnsStartAt1": true}
+	if len(ide) > 0 {
+		_ = json.Unmarshal(ide, &args)
+	}
+	args["supportsVariableType"] = true
+	args["supportsMemoryReferences"] = true
+	out, _ := json.Marshal(args)
+	return out
 }
 
 func messageOf(r *Message) string {
@@ -422,6 +442,11 @@ func (p *Proxy) setRunning(running bool) {
 	p.mu.Lock()
 	p.running = running
 	p.mu.Unlock()
+	if running {
+		// GDB's variable references end when the target runs; so do the
+		// proxy's.
+		p.values.reset()
+	}
 }
 
 func (p *Proxy) shutdown() {

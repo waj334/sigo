@@ -86,7 +86,16 @@ A `launch` or `attach` request takes `sigoc gdb` arguments, so an IDE configurat
 
 - **`launch`** builds with debug information, programs the target, and starts its GDB server with the goroutine middleware. **`attach`** skips programming, so the image must match what runs on the target. `--remote host:port` uses a GDB server that's already running.
 - Build and flash output arrives as `output` events, so it appears in the IDE's debug console.
-- The adapter relays the session to `gdb -i=dap` with `gdb.py` loaded, and the ELF loaded first so that breakpoints set before the target connects verify.
+- The adapter relays the session to `gdb -i=dap`, with the ELF loaded first so that breakpoints set before the target connects verify.
+- Variables and watch expressions read as Go values, rendered by the adapter itself (it doesn't load `gdb.py`):
+  - A `string` is its text, and a `[]byte` previews its text after its length and capacity.
+  - A slice shows `len: N, cap: M` and expands to its elements `[0]`, `[1]`, ...
+  - A map shows `len: N` and expands to its entries, named by key; an entry with a struct or other composite key expands to its `key` and `value`.
+  - A channel shows `len: N, cap: M`, with `closed` once it's closed.
+  - An interface shows `nil`, its dynamic type and value for numbers and strings (`int(42)`, `string("hi")`), or its dynamic type, expanding to its value (`*errors.errorString(0x...)`).
+  - An `int8` or `uint8` is a number, and a nil pointer is `nil`.
+  - Types are spelled in Go: `*main.node` and `[3]uint16`.
+  - The REPL (`print x` in the debug console) is still GDB's C view of the value.
 
 SiGo additions on top of GDB's DAP support:
 

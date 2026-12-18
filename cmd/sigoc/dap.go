@@ -26,8 +26,8 @@ var dapCmd = &cobra.Command{
 adapter. A launch or attach request's "args" are 'sigoc gdb' arguments
 ([flags] [target.yaml] [package | image.elf]); sigoc builds with debug
 information, flashes (launch only, unless --flash=false), starts the GDB
-server with the goroutine middleware, and relays DAP to 'gdb -i=dap' with
-gdb.py loaded.
+server with the goroutine middleware, and relays DAP to 'gdb -i=dap',
+rendering variables as Go values.
 
 Launch and attach arguments:
   args         'sigoc gdb' arguments
@@ -148,10 +148,9 @@ func dapLaunch(ctx context.Context, command string, args dap.LaunchArguments, ou
 	go func() { _ = srv.Serve(srvCtx) }()
 	output(fmt.Sprintf("Debugging %s with %s on %s\n", filepath.Base(sess.elfPath), sess.backend, srv.ClientConnectAddr()))
 
+	// The proxy renders Go values itself (debugger/dap/values.go): GDB
+	// loads no pretty-printers (gdb.py), which would render them first.
 	var gdbArgs []string
-	if gdbPy := filepath.Join(sess.env.Value("SIGOROOT"), "gdb.py"); fileExists(gdbPy) {
-		gdbArgs = append(gdbArgs, "-iex", "add-auto-load-safe-path "+gdbPy, "-iex", "source "+gdbPy)
-	}
 
 	// SIGO_DAP_LOG names a file for GDB's DAP log, for debugging the adapter.
 	if logFile := os.Getenv("SIGO_DAP_LOG"); logFile != "" {
