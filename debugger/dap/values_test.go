@@ -2,6 +2,8 @@ package dap
 
 import (
 	"encoding/binary"
+	"errors"
+	"strings"
 	"testing"
 )
 
@@ -88,6 +90,101 @@ func TestFormatBasic(t *testing.T) {
 	} {
 		if got := formatBasic(tc.kind, tc.b, le); got != tc.want {
 			t.Errorf("formatBasic(%d, % x) = %s, want %s", tc.kind, tc.b, got, tc.want)
+		}
+	}
+}
+
+func TestTranslateBuiltins(t *testing.T) {
+	types := map[string]string{
+		"s":      "string",
+		"b":      "main.Bytes",
+		"nums":   "[]int",
+		"arr":    "[3]uint16",
+		"pa":     "uint16 (*)[4]",
+		"m":      "map[string]int",
+		"ch":     "chan int",
+		"c":      "complex128",
+		"x":      "int",
+		"n":      "*main.node",
+		"n.kids": "[]*main.node",
+	}
+	typeOf := func(e string) (string, error) {
+		if t, ok := types[e]; ok {
+			return t, nil
+		}
+		return "", errors.New("No symbol \"" + e + "\" in current context.")
+	}
+	underlying := func(t string) string {
+		if t == "main.Bytes" {
+			return "[]uint8"
+		}
+		return t
+	}
+	for expr, want := range map[string]string{
+		"len(s)":             "(s).len",
+		"len(b)":             "(b).len",
+		"cap(nums)":          "(nums).cap",
+		"len(arr)":           "3",
+		"cap(arr)":           "3",
+		"len(pa)":            "4",
+		"len(m)":             "((m).state == 0 ? 0 : (m).state->size)",
+		"len(ch)":            "((ch).state == 0 ? 0 : (ch).state->count)",
+		"cap(ch)":            "(ch).capacity",
+		`len("héllo")`:       "6",
+		"real(c) + imag(c)":  "$_creal(c) + $_cimag(c)",
+		"max(x, len(s))":     "((x) > ((s).len) ? (x) : ((s).len))",
+		"nums[len(nums)-1]":  "(nums).array[(nums).len-1]",
+		"s[0]":               "(s).array[0]",
+		"arr[1]":             "arr[1]",
+		"n.kids[0]":          "(n.kids).array[0]",
+		"len(n.kids) * 2":    "(n.kids).len * 2",
+		"x + 1":              "x + 1",
+		"*(int *)0x20000000": "*(int *)0x20000000",
+		"$pc":                "$pc",
+	} {
+		got, err := translateBuiltins(expr, typeOf, underlying)
+		if err != nil || got != want {
+			t.Errorf("translateBuiltins(%q) = %q, %v; want %q", expr, got, err, want)
+		}
+	}
+	for expr, want := range map[string]string{
+		"len(x)":          "invalid argument",
+		"cap(s)":          "invalid argument",
+		"len(m)(1)":       "",
+		"append(nums, 1)": "doesn't run code",
+		"len(nope)":       "No symbol",
+		"len(s, s)":       "one argument",
+	} {
+		_, err := translateBuiltins(expr, typeOf, underlying)
+		if want == "" {
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("translateBuiltins(%q) error = %v, want one containing %q", expr, err, want)
+		}
+	}
+	if needsTranslation("print x") || needsTranslation("info registers") || needsTranslation("x + 1") ||
+		!needsTranslation("len(s)") || !needsTranslation("s[1]") {
+		t.Error("needsTranslation misjudges console commands")
+	}
+	for cmd, want := range map[string][2]string{
+		"len(s)":         {"print ", "len(s)"},
+		"p/x len(s)":     {"p/x ", "len(s)"},
+		"print s[1]":     {"print ", "s[1]"},
+		"print x":        {"", ""},
+		"info registers": {"", ""},
+		"next":           {"", ""},
+	} {
+		prefix, expr, _ := replExpression(cmd)
+		if prefix != want[0] || expr != want[1] {
+			t.Errorf("replExpression(%q) = %q, %q; want %q, %q", cmd, prefix, expr, want[0], want[1])
+		}
+	}
+	for expr, want := range map[string]bool{
+		"a == b": true, "(len(s) > 3)": true, "!ok": true, "a && b": true, "a + b": false, "s": false,
+	} {
+		if got := isBoolExpr(expr); got != want {
+			t.Errorf("isBoolExpr(%q) = %v", expr, got)
 		}
 	}
 }

@@ -124,17 +124,49 @@ func (p *Proxy) handleValueRequest(m *Message) bool {
 		return true
 	case "evaluate":
 		var args struct {
-			Context string `json:"context"`
+			Context    string `json:"context"`
+			Expression string `json:"expression"`
 		}
 		_ = json.Unmarshal(m.Arguments, &args)
 		if args.Context == "repl" {
-			return false
+			// The console's GDB commands go to GDB as they are; a Go
+			// expression with builtins or indexing is translated first.
+			if _, _, ok := replExpression(args.Expression); !ok {
+				return false
+			}
+			go p.values.evaluateREPL(m)
+			return true
 		}
-		m.Arguments = p.rewriteExpression(m.Arguments)
 		go p.values.evaluate(m)
 		return true
 	}
 	return false
+}
+
+// evaluateREPL runs a console command printing a Go expression that calls
+// builtins or indexes.
+func (v *values) evaluateREPL(m *Message) {
+	var args map[string]any
+	_ = json.Unmarshal(m.Arguments, &args)
+	cmd, _ := args["expression"].(string)
+	prefix, expr, _ := replExpression(cmd)
+	out, err := v.translate(expr, args["frameId"])
+	if err != nil {
+		v.p.respond(m, false, err.Error(), nil)
+		return
+	}
+	args["expression"] = prefix + out
+	raw, _ := json.Marshal(args)
+	r := v.p.call("evaluate", v.p.rewriteExpression(raw), 30*time.Second)
+	if r == nil {
+		v.p.respond(m, false, "GDB didn't answer", nil)
+		return
+	}
+	if r.Success == nil || !*r.Success {
+		v.p.respond(m, false, r.Message, nil)
+		return
+	}
+	v.p.respond(m, true, "", r.Body)
 }
 
 func (v *values) variables(m *Message) {
@@ -168,7 +200,17 @@ func (v *values) variables(m *Message) {
 }
 
 func (v *values) evaluate(m *Message) {
-	r := v.p.call("evaluate", m.Arguments, 30*time.Second)
+	var args map[string]any
+	_ = json.Unmarshal(m.Arguments, &args)
+	expr, _ := args["expression"].(string)
+	out, err := v.translate(expr, args["frameId"])
+	if err != nil {
+		v.p.respond(m, false, err.Error(), nil)
+		return
+	}
+	args["expression"] = out
+	raw, _ := json.Marshal(args)
+	r := v.p.call("evaluate", v.p.rewriteExpression(raw), 30*time.Second)
 	if r == nil {
 		v.p.respond(m, false, "GDB didn't answer", nil)
 		return
@@ -181,6 +223,15 @@ func (v *values) evaluate(m *Message) {
 	if json.Unmarshal(r.Body, &body) != nil {
 		v.p.respond(m, false, "GDB's answer didn't parse", nil)
 		return
+	}
+	if isBoolExpr(expr) {
+		// C's 0 or 1.
+		switch body["result"] {
+		case "0":
+			body["result"], body["type"] = "false", "bool"
+		case "1":
+			body["result"], body["type"] = "true", "bool"
+		}
 	}
 	v.render(body, "result")
 	v.p.respond(m, true, "", body)

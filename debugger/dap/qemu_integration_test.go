@@ -565,6 +565,26 @@ func TestQEMUDAPGoValues(t *testing.T) {
 	if got := c.evaluate("s", frame); got != `"hello, world"` {
 		t.Errorf("evaluate s = %q", got)
 	}
+	// Go's builtins read lengths and capacities.
+	for expr, want := range map[string]string{
+		"len(s)": "12", "len(b)": "7", "cap(nums)": "3", "len(m)": "2", "len(ch)": "1",
+		"cap(ch)": "4", "len(empty)": "0", "max(len(s), len(nums)) * 2": "24",
+		"nums[len(nums)-1]": "3", "len(n.kids)": "1", "len(pm)": "1", "s[1]": "101",
+		"n.kids[0].next == n": "true",
+	} {
+		if got := c.evaluate(expr, frame); got != want {
+			t.Errorf("evaluate %s = %q, want %s", expr, got, want)
+		}
+	}
+	var repl struct{ Result string }
+	c.request("evaluate", map[string]any{"expression": "len(s)", "frameId": frame, "context": "repl"}, &repl)
+	if !strings.HasSuffix(strings.TrimSpace(repl.Result), "= 12") {
+		t.Errorf("console len(s) = %q, want $N = 12", repl.Result)
+	}
+	c.request("evaluate", map[string]any{"expression": "p/x len(nums)", "frameId": frame, "context": "repl"}, &repl)
+	if !strings.HasSuffix(strings.TrimSpace(repl.Result), "= 0x3") {
+		t.Errorf("console p/x len(nums) = %q, want $N = 0x3", repl.Result)
+	}
 
 	c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
 }

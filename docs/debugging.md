@@ -96,6 +96,13 @@ A `launch` or `attach` request takes `sigoc gdb` arguments, so an IDE configurat
   - An `int8` or `uint8` is a number, and a nil pointer is `nil`.
   - Types are spelled in Go: `*main.node` and `[3]uint16`.
   - The REPL (`print x` in the debug console) is still GDB's C view of the value.
+- Expressions (watches, hovers, the evaluate field, and `print` in the debug console) can use Go's builtins that only read, rewritten as C for GDB from the argument's type:
+  - `len` of a string, slice, array, pointer to array, map or channel.
+  - `cap` of a slice, array or channel.
+  - `real`, `imag`, `min` and `max`.
+  - Indexing works on slices and strings too (`nums[len(nums)-1]`, `s[0]`).
+  - A comparison reads `true` or `false`.
+  - Builtins that allocate or change state (`append`, `make`, `new`, `delete`, `close`, ...) are refused, since the debugger doesn't run code on the target.
 
 SiGo additions on top of GDB's DAP support:
 
