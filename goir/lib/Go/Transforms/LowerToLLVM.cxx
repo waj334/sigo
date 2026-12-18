@@ -554,8 +554,44 @@ class AllocaOpLowering : public ConvertOpToLLVMPattern<AllocaOp>
       const auto fusedLoc =
         loc->findInstanceOf<mlir::FusedLocWith<mlir::LLVM::DILocalVariableAttr>>())
     {
-      mlir::LLVM::DbgDeclareOp::create(
-        rewriter, fusedLoc, allocValue, fusedLoc.getMetadata(), mlir::LLVM::DIExpressionAttr());
+      if (adaptor.getHeap().has_value() && *adaptor.getHeap())
+      {
+        // A heap variable is declared through a stack slot holding its
+        // address (DW_OP_fbreg N, DW_OP_deref), as clang does for variables
+        // behind a pointer. Declaring the runtime.alloc result itself gives an
+        // indirect DBG_VALUE in a register, which at -O0 (no LiveDebugValues)
+        // ends at the first block boundary: the variable reads as optimized
+        // out in loops and after branches. Optimized builds promote the slot
+        // to a dbg.value of the address, which LiveDebugValues carries.
+        auto ptrType = mlir::LLVM::LLVMPointerType::get(rewriter.getContext());
+        Value slot;
+        {
+          mlir::OpBuilder::InsertionGuard guard(rewriter);
+          rewriter.setInsertionPointToStart(&parentFunc.getBody().front());
+          const auto funcLoc = parentFunc.getLoc();
+          Value one = mlir::LLVM::ConstantOp::create(
+            rewriter, funcLoc, rewriter.getI64Type(), rewriter.getI64IntegerAttr(1));
+          slot = mlir::LLVM::AllocaOp::create(rewriter, funcLoc, ptrType, ptrType, one);
+          // Null until the allocation runs, so a debugger reads nothing
+          // rather than a stale address. The store has no line, so it is
+          // never where LLVM places prologue_end.
+          Value null = mlir::LLVM::ZeroOp::create(rewriter, funcLoc, ptrType);
+          mlir::LLVM::StoreOp::create(
+            rewriter, mlir::UnknownLoc::get(rewriter.getContext()), null, slot);
+        }
+        mlir::LLVM::StoreOp::create(rewriter, loc, allocValue, slot);
+        const auto deref = mlir::LLVM::DIExpressionAttr::get(
+          rewriter.getContext(),
+          ArrayRef<mlir::LLVM::DIExpressionElemAttr>{ mlir::LLVM::DIExpressionElemAttr::get(
+            rewriter.getContext(), llvm::dwarf::DW_OP_deref, ArrayRef<uint64_t>{}) });
+        mlir::LLVM::DbgDeclareOp::create(
+          rewriter, fusedLoc, slot, fusedLoc.getMetadata(), deref);
+      }
+      else
+      {
+        mlir::LLVM::DbgDeclareOp::create(
+          rewriter, fusedLoc, allocValue, fusedLoc.getMetadata(), mlir::LLVM::DIExpressionAttr());
+      }
     }
 
     // return success.
