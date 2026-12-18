@@ -91,7 +91,7 @@ cpu: stm32h747xi
 float: hardfp
 debug: true
 opt: "0"
-stackSize: 32768
+stackSize: 32K               # bytes; K, M and G units (1K = 1024) are accepted
 coroStackSize: 512
 tags:
   - enable_tls

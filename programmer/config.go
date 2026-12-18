@@ -21,8 +21,8 @@ type TargetConfigFile struct {
 	Float         string   `yaml:"float,omitempty" desc:"Floating-point mode: hardfp uses the FPU, softfp doesn't. A part without an FPU always builds softfp."`
 	Optimization  string   `yaml:"opt,omitempty" desc:"Optimization level: 0, 1, 2, 3, s or z."`
 	Debug         *bool    `yaml:"debug,omitempty" desc:"Generate DWARF debug information (-g)."`
-	StackSize     int      `yaml:"stackSize,omitempty" desc:"Default goroutine stack size in bytes."`
-	CoroStackSize int      `yaml:"coroStackSize,omitempty" desc:"Default coroutine (iter.Pull) stack size in bytes."`
+	StackSize     ByteSize `yaml:"stackSize,omitempty" desc:"Default goroutine stack size: bytes, or with a unit such as 16K."`
+	CoroStackSize ByteSize `yaml:"coroStackSize,omitempty" desc:"Default coroutine (iter.Pull) stack size: bytes, or with a unit such as 512 or 2K."`
 	TextOffset    *uint64  `yaml:"textOffset,omitempty" desc:"Byte offset of the image from the start of the text region, for example to leave room for a bootloader."`
 	Bootloader    *bool    `yaml:"bootloader,omitempty" desc:"false builds for the bare flash origin, ignoring a board's bootloader offset (adds the no_bootloader tag)."`
 	Tags          []string `yaml:"tags,omitempty" desc:"Extra build tags."`
@@ -59,8 +59,8 @@ type CoreTargetYAMLConfig struct {
 	Float         string            `yaml:"float,omitempty" desc:"Floating-point mode: hardfp uses the FPU, softfp doesn't. A part without an FPU always builds softfp."`
 	Optimization  string            `yaml:"opt,omitempty" desc:"Optimization level: 0, 1, 2, 3, s or z."`
 	Debug         *bool             `yaml:"debug,omitempty" desc:"Generate DWARF debug information (-g)."`
-	StackSize     int               `yaml:"stackSize,omitempty" desc:"Default goroutine stack size in bytes."`
-	CoroStackSize int               `yaml:"coroStackSize,omitempty" desc:"Default coroutine (iter.Pull) stack size in bytes."`
+	StackSize     ByteSize          `yaml:"stackSize,omitempty" desc:"Default goroutine stack size: bytes, or with a unit such as 16K."`
+	CoroStackSize ByteSize          `yaml:"coroStackSize,omitempty" desc:"Default coroutine (iter.Pull) stack size: bytes, or with a unit such as 512 or 2K."`
 	TextOffset    *uint64           `yaml:"textOffset,omitempty" desc:"Byte offset of the image from the start of the text region, for example to leave room for a bootloader."`
 	Bootloader    *bool             `yaml:"bootloader,omitempty" desc:"false builds for the bare flash origin, ignoring a board's bootloader offset (adds the no_bootloader tag)."`
 	Tags          []string          `yaml:"tags,omitempty" desc:"Extra build tags."`

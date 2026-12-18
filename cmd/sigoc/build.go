@@ -374,12 +374,12 @@ func resolveBuildOptions(
 
 	stackSize := opts.stackSize
 	if !cmd.Flags().Changed("stack-size") && cfg != nil && cfg.StackSize > 0 {
-		stackSize = cfg.StackSize
+		stackSize = int(cfg.StackSize)
 	}
 
 	coroStackSize := opts.coroStackSize
 	if !cmd.Flags().Changed("coro-stack-size") && cfg != nil && cfg.CoroStackSize > 0 {
-		coroStackSize = cfg.CoroStackSize
+		coroStackSize = int(cfg.CoroStackSize)
 	}
 
 	noBootloader := false

@@ -625,10 +625,10 @@ func buildOptionsFromDashboardParams(params tui.BuildRequestParams, env builder.
 	coroStack := 512
 	if cfg != nil {
 		if cfg.StackSize > 0 {
-			stackSize = cfg.StackSize
+			stackSize = int(cfg.StackSize)
 		}
 		if cfg.CoroStackSize > 0 {
-			coroStack = cfg.CoroStackSize
+			coroStack = int(cfg.CoroStackSize)
 		}
 	}
 

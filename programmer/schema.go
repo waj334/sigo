@@ -37,6 +37,12 @@ var fieldExamples = map[string][]string{
 	"flash.interface": {"swd", "jtag"},
 }
 
+// sizeExamples are the usual values of ByteSize fields.
+var sizeExamples = map[string][]string{
+	"stackSize":     {"4K", "8K", "16K", "32K"},
+	"coroStackSize": {"512", "1K", "2K"},
+}
+
 // programmerExamples are the flash drivers plus the debug backends 'sigoc
 // gdb' also accepts in flash.programmer.
 func programmerExamples() []string {
@@ -83,6 +89,17 @@ func (g schemaGen) object(t reflect.Type, path string) map[string]any {
 func (g schemaGen) value(t reflect.Type, key string) map[string]any {
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
+	}
+	if t == reflect.TypeFor[ByteSize]() {
+		s := map[string]any{
+			"type":    []string{"integer", "string"},
+			"minimum": 0,
+			"pattern": byteSizePattern,
+		}
+		if examples, ok := sizeExamples[key]; ok {
+			s["examples"] = examples
+		}
+		return s
 	}
 	switch t.Kind() {
 	case reflect.Struct:
