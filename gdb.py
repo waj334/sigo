@@ -13,7 +13,7 @@ import gdb.printing
 
 
 class StringPrinter:
-    """Pretty-printer for runtime._string."""
+    """Pretty-printer for Go strings (DWARF type "string")."""
 
     def __init__(self, val):
         self.val = val
@@ -61,15 +61,10 @@ class StringPrinter:
             .replace('\t', '\\t')
         )
 
-    def display_hint(self):
-        return 'string'
-
 
 def build_pretty_printer():
     pp = gdb.printing.RegexpCollectionPrettyPrinter('sigo_runtime')
-    # Match both the qualified and unqualified forms that GDB may present,
-    # depending on how the compiler emits the DWARF type name.
-    pp.add_printer('_string', r'^runtime__string$', StringPrinter)
+    pp.add_printer('string', r'^string$', StringPrinter)
     return pp
 
 

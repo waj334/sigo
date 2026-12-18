@@ -63,6 +63,216 @@ GoTypeId GetGoTypeId(const mlir::Type& type)
     .Default([](Type T) { return GoTypeId::Invalid; });
 }
 
+static void writeGoTypeName(llvm::raw_ostream& os, Type T, unsigned depth);
+
+static void writeGoTuple(llvm::raw_ostream& os, ArrayRef<Type> types, unsigned depth)
+{
+  os << '(';
+  llvm::interleave(
+    types, os, [&](Type t) { writeGoTypeName(os, t, depth); }, ", ");
+  os << ')';
+}
+
+// writeGoSignature writes a function type without "func": "(int) (bool, error)".
+static void writeGoSignature(llvm::raw_ostream& os, FunctionType T, unsigned depth)
+{
+  writeGoTuple(os, T.getInputs(), depth);
+  const auto results = T.getResults();
+  if (results.size() == 1)
+  {
+    os << ' ';
+    writeGoTypeName(os, results.front(), depth);
+  }
+  else if (!results.empty())
+  {
+    os << ' ';
+    writeGoTuple(os, results, depth);
+  }
+}
+
+static void writeGoTypeName(llvm::raw_ostream& os, Type T, unsigned depth)
+{
+  // Only an unnamed type can contain itself, through an identified struct or
+  // interface; cut such a cycle off instead of recursing forever.
+  if (++depth > 16)
+  {
+    os << "...";
+    return;
+  }
+  if (const auto named = mlir::dyn_cast<NamedType>(T))
+  {
+    os << named.getName().getValue();
+    return;
+  }
+  switch (GetGoTypeId(T))
+  {
+    case GoTypeId::Bool:
+      os << "bool";
+      return;
+    case GoTypeId::Int:
+      os << "int";
+      return;
+    case GoTypeId::Int8:
+      os << "int8";
+      return;
+    case GoTypeId::Int16:
+      os << "int16";
+      return;
+    case GoTypeId::Int32:
+      os << "int32";
+      return;
+    case GoTypeId::Int64:
+      os << "int64";
+      return;
+    case GoTypeId::Uint:
+      os << "uint";
+      return;
+    case GoTypeId::Uint8:
+      os << "uint8";
+      return;
+    case GoTypeId::Uint16:
+      os << "uint16";
+      return;
+    case GoTypeId::Uint32:
+      os << "uint32";
+      return;
+    case GoTypeId::Uint64:
+      os << "uint64";
+      return;
+    case GoTypeId::Uintptr:
+      os << "uintptr";
+      return;
+    case GoTypeId::Float32:
+      os << "float32";
+      return;
+    case GoTypeId::Float64:
+      os << "float64";
+      return;
+    case GoTypeId::Complex64:
+      os << "complex64";
+      return;
+    case GoTypeId::Complex128:
+      os << "complex128";
+      return;
+    case GoTypeId::String:
+      os << "string";
+      return;
+    case GoTypeId::UnsafePointer:
+      os << "unsafe.Pointer";
+      return;
+    case GoTypeId::Pointer:
+      os << '*';
+      writeGoTypeName(os, *mlir::cast<PointerType>(T).getElementType(), depth);
+      return;
+    case GoTypeId::Slice:
+      os << "[]";
+      writeGoTypeName(os, mlir::cast<SliceType>(T).getElementType(), depth);
+      return;
+    case GoTypeId::Array:
+    {
+      const auto array = mlir::cast<ArrayType>(T);
+      os << '[' << array.getLength() << ']';
+      writeGoTypeName(os, array.getElementType(), depth);
+      return;
+    }
+    case GoTypeId::Map:
+    {
+      const auto map = mlir::cast<MapType>(T);
+      os << "map[";
+      writeGoTypeName(os, map.getKeyType(), depth);
+      os << ']';
+      writeGoTypeName(os, map.getValueType(), depth);
+      return;
+    }
+    case GoTypeId::Chan:
+    {
+      const auto chan = mlir::cast<ChanType>(T);
+      switch (chan.getDirection())
+      {
+        case ChanDirection::SendOnly:
+          os << "chan<- ";
+          break;
+        case ChanDirection::RecvOnly:
+          os << "<-chan ";
+          break;
+        default:
+          os << "chan ";
+          break;
+      }
+      writeGoTypeName(os, chan.getElementType(), depth);
+      return;
+    }
+    case GoTypeId::Func:
+      os << "func";
+      writeGoSignature(os, mlir::cast<FunctionType>(T), depth);
+      return;
+    case GoTypeId::Interface:
+    {
+      const auto methods = mlir::cast<InterfaceType>(T).getMethods();
+      if (methods.empty())
+      {
+        os << "interface {}";
+        return;
+      }
+      os << "interface { ";
+      llvm::interleave(
+        methods,
+        os,
+        [&](const auto& method)
+        {
+          os << method.first;
+          if (const auto fn = mlir::dyn_cast<FunctionType>(method.second))
+          {
+            writeGoSignature(os, fn, depth);
+          }
+          else
+          {
+            os << "()";
+          }
+        },
+        "; ");
+      os << " }";
+      return;
+    }
+    case GoTypeId::Struct:
+    {
+      const auto fields = mlir::cast<GoStructType>(T).getFields();
+      if (fields.empty())
+      {
+        os << "struct {}";
+        return;
+      }
+      os << "struct { ";
+      llvm::interleave(
+        fields,
+        os,
+        [&](const auto& field)
+        {
+          const auto& [name, type, tags] = field;
+          if (name)
+          {
+            os << name.getValue() << ' ';
+          }
+          writeGoTypeName(os, type, depth);
+        },
+        "; ");
+      os << " }";
+      return;
+    }
+    default:
+      T.print(os);
+      return;
+  }
+}
+
+std::string goTypeName(const mlir::Type& T)
+{
+  std::string name;
+  llvm::raw_string_ostream os(name);
+  writeGoTypeName(os, T, 0);
+  return name;
+}
+
 std::string typeStr(const mlir::Type& T)
 {
   std::string typeStr;

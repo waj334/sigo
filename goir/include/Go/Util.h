@@ -49,6 +49,11 @@ GoTypeId GetGoTypeId(const mlir::Type& type);
 
 std::string typeStr(const mlir::Type& T);
 
+/// T spelled as Go source spells it, with packages as full import paths
+/// ("time.Duration", "[]uint8", "map[string]*net/http.Request"): the type
+/// names Go's own toolchain writes into DWARF.
+std::string goTypeName(const mlir::Type& T);
+
 /// A hash of a string that is the same in every compiler run (xxh3, unseeded).
 /// Hashes that become symbol names or constants in the output must be stable,
 /// or two builds of the same sources differ.

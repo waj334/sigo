@@ -67,11 +67,9 @@ struct BaseAttachDebugInfoPass
       return m_typeMap[type];
     }
 
-    // Clean up name.
-    std::string _name = name.str();
-    stringReplaceAll(_name, ".", "_");
-    stringReplaceAll(_name, "/", "_");
-    stringReplaceAll(_name, "-", "_");
+    // Types are named as Go spells them ("time.Duration", "[]uint8"), as
+    // Go's own toolchain names them in DWARF.
+    const std::string _name = name.str();
 
     LLVM::DITypeAttr result;
 
@@ -81,10 +79,7 @@ struct BaseAttachDebugInfoPass
 
     if (const auto namedType = mlir::dyn_cast<NamedType>(type); namedType)
     {
-      std::string alias = namedType.getName().str();
-      stringReplaceAll(alias, ".", "_");
-      stringReplaceAll(alias, "/", "_");
-      stringReplaceAll(alias, "-", "_");
+      const std::string alias = namedType.getName().str();
 
       // If the underlying type already has a cached or provisional rec-self DI
       // entry (for example an enclosing GoStructType under construction), bind
@@ -127,18 +122,30 @@ struct BaseAttachDebugInfoPass
       return result;
     }
 
-    if (!m_activeTypes.insert(type).second)
+    // Cut off a type that contains itself. A pointer needs no guard: a cycle
+    // through one also passes through a named type or a struct, which ends it
+    // with a recursive self reference, so guarding the pointer too would only
+    // turn the pointee of a *T inside T into void.
+    const bool guarded = kind != GoTypeId::Pointer;
+    if (guarded && !m_activeTypes.insert(type).second)
     {
       return LLVM::DINullTypeAttr::get(context);
     }
-    llvm::scope_exit activeGuard([&] { m_activeTypes.erase(type); });
+    llvm::scope_exit activeGuard(
+      [&]
+      {
+        if (guarded)
+        {
+          m_activeTypes.erase(type);
+        }
+      });
 
     // Create the type information based kind
     switch (kind)
     {
       case GoTypeId::Bool:
         result = LLVM::DIBasicTypeAttr::get(
-          context, llvm::dwarf::DW_TAG_base_type, "bool", 1, llvm::dwarf::DW_ATE_boolean);
+          context, llvm::dwarf::DW_TAG_base_type, "bool", size, llvm::dwarf::DW_ATE_boolean);
         break;
       case GoTypeId::Int:
         result = LLVM::DIBasicTypeAttr::get(
@@ -146,21 +153,21 @@ struct BaseAttachDebugInfoPass
         break;
       case GoTypeId::Int8:
         result = LLVM::DIBasicTypeAttr::get(
-          context, llvm::dwarf::DW_TAG_base_type, "char", size, llvm::dwarf::DW_ATE_signed);
+          context, llvm::dwarf::DW_TAG_base_type, "int8", size, llvm::dwarf::DW_ATE_signed);
         break;
       case GoTypeId::Int16:
         result = LLVM::DIBasicTypeAttr::get(
-          context, llvm::dwarf::DW_TAG_base_type, "short", size, llvm::dwarf::DW_ATE_signed);
+          context, llvm::dwarf::DW_TAG_base_type, "int16", size, llvm::dwarf::DW_ATE_signed);
         break;
       case GoTypeId::Int32:
         result = LLVM::DIBasicTypeAttr::get(
-          context, llvm::dwarf::DW_TAG_base_type, "int", size, llvm::dwarf::DW_ATE_signed);
+          context, llvm::dwarf::DW_TAG_base_type, "int32", size, llvm::dwarf::DW_ATE_signed);
         break;
       case GoTypeId::Int64:
         result = LLVM::DIBasicTypeAttr::get(
           context,
           llvm::dwarf::DW_TAG_base_type,
-          "long long int",
+          "int64",
           size,
           llvm::dwarf::DW_ATE_signed);
         break;
@@ -168,7 +175,7 @@ struct BaseAttachDebugInfoPass
         result = LLVM::DIBasicTypeAttr::get(
           context,
           llvm::dwarf::DW_TAG_base_type,
-          "unsigned int",
+          "uint",
           size,
           llvm::dwarf::DW_ATE_unsigned);
         break;
@@ -176,7 +183,7 @@ struct BaseAttachDebugInfoPass
         result = LLVM::DIBasicTypeAttr::get(
           context,
           llvm::dwarf::DW_TAG_base_type,
-          "unsigned char",
+          "uint8",
           size,
           llvm::dwarf::DW_ATE_unsigned);
         break;
@@ -184,7 +191,7 @@ struct BaseAttachDebugInfoPass
         result = LLVM::DIBasicTypeAttr::get(
           context,
           llvm::dwarf::DW_TAG_base_type,
-          "unsigned short",
+          "uint16",
           size,
           llvm::dwarf::DW_ATE_unsigned);
         break;
@@ -192,7 +199,7 @@ struct BaseAttachDebugInfoPass
         result = LLVM::DIBasicTypeAttr::get(
           context,
           llvm::dwarf::DW_TAG_base_type,
-          "unsigned int",
+          "uint32",
           size,
           llvm::dwarf::DW_ATE_unsigned);
         break;
@@ -200,7 +207,7 @@ struct BaseAttachDebugInfoPass
         result = LLVM::DIBasicTypeAttr::get(
           context,
           llvm::dwarf::DW_TAG_base_type,
-          "unsigned long long int",
+          "uint64",
           size,
           llvm::dwarf::DW_ATE_unsigned);
         break;
@@ -208,17 +215,17 @@ struct BaseAttachDebugInfoPass
         result = LLVM::DIBasicTypeAttr::get(
           context,
           llvm::dwarf::DW_TAG_base_type,
-          "unsigned long",
+          "uintptr",
           size,
           llvm::dwarf::DW_ATE_unsigned);
         break;
       case GoTypeId::Float32:
         result = LLVM::DIBasicTypeAttr::get(
-          context, llvm::dwarf::DW_TAG_base_type, "float", size, llvm::dwarf::DW_ATE_float);
+          context, llvm::dwarf::DW_TAG_base_type, "float32", size, llvm::dwarf::DW_ATE_float);
         break;
       case GoTypeId::Float64:
         result = LLVM::DIBasicTypeAttr::get(
-          context, llvm::dwarf::DW_TAG_base_type, "double", size, llvm::dwarf::DW_ATE_float);
+          context, llvm::dwarf::DW_TAG_base_type, "float64", size, llvm::dwarf::DW_ATE_float);
         break;
       case GoTypeId::Complex64:
         result = LLVM::DIBasicTypeAttr::get(
@@ -326,14 +333,8 @@ struct BaseAttachDebugInfoPass
         break;
       }
       case GoTypeId::Chan:
-        result = getDITypeAttr(
-          context,
-          runtimeTypes.lookupRuntimeType("chan"),
-          fileAttr,
-          line,
-          scopeAttr,
-          dataLayout,
-          runtimeTypes);
+        result = getRuntimeLayoutDITypeAttr(
+          context, type, "chan", fileAttr, line, scopeAttr, dataLayout, runtimeTypes);
         break;
       case GoTypeId::Func:
       {
@@ -362,24 +363,12 @@ struct BaseAttachDebugInfoPass
         break;
       }
       case GoTypeId::Interface:
-        result = getDITypeAttr(
-          context,
-          runtimeTypes.lookupRuntimeType("interface"),
-          fileAttr,
-          line,
-          scopeAttr,
-          dataLayout,
-          runtimeTypes);
+        result = getRuntimeLayoutDITypeAttr(
+          context, type, "interface", fileAttr, line, scopeAttr, dataLayout, runtimeTypes);
         break;
       case GoTypeId::Map:
-        result = getDITypeAttr(
-          context,
-          runtimeTypes.lookupRuntimeType("map"),
-          fileAttr,
-          line,
-          scopeAttr,
-          dataLayout,
-          runtimeTypes);
+        result = getRuntimeLayoutDITypeAttr(
+          context, type, "map", fileAttr, line, scopeAttr, dataLayout, runtimeTypes);
         break;
       case GoTypeId::Pointer:
       {
@@ -413,118 +402,58 @@ struct BaseAttachDebugInfoPass
         break;
       }
       case GoTypeId::Slice:
-        result = getDITypeAttr(
+        // array is a pointer to the elements, so a debugger knows their type.
+        result = getRuntimeLayoutDITypeAttr(
           context,
-          runtimeTypes.lookupRuntimeType("slice"),
+          type,
+          "slice",
           fileAttr,
           line,
           scopeAttr,
           dataLayout,
-          runtimeTypes);
+          runtimeTypes,
+          { "array", go::cast<SliceType>(type).getElementType() });
         break;
       case GoTypeId::String:
-        result = getDITypeAttr(
+        result = getRuntimeLayoutDITypeAttr(
           context,
-          runtimeTypes.lookupRuntimeType("string"),
+          type,
+          "string",
           fileAttr,
           line,
           scopeAttr,
           dataLayout,
-          runtimeTypes);
+          runtimeTypes,
+          { "array", mlir::go::IntegerType::get(context, mlir::go::IntegerType::Unsigned, 8) });
         break;
       case GoTypeId::Struct:
-      {
-        const auto structT = mlir::cast<GoStructType>(type);
-        const auto fields = structT.getFields();
-        const auto numFields = fields.size();
-
-        // Create the element types.
-        SmallVector<LLVM::DINodeAttr> elementAttrs;
-        const auto recId = this->getOrCreateId(type);
-
-        // Short-circuit the type map so that the recursive self is returned for recursive types.
-        // Checkpoint m_provisionalTypes per struct frame so nested rec-self references never
-        // outlive the struct definition that binds their recId.
-        const size_t provisionalCheckpoint = m_provisionalTypes.size();
-        ++m_structDepth;
-        this->cacheType(
-          type,
-          mlir::cast<LLVM::DICompositeTypeAttr>(LLVM::DICompositeTypeAttr::getRecSelf(recId)));
-
-        for (size_t i = 0; i < numFields; i++)
+        if (!_name.empty())
         {
-          const auto [fieldName, fieldType, fieldTags] = fields[i];
-          const uint64_t fieldsSizeInBits = dataLayout.getTypeSizeInBits(fieldType);
-          const uint64_t alignmentInBits = dataLayout.getTypeABIAlignment(fieldType) * 8;
-          const auto offsetInBits = structT.getFieldOffset(dataLayout, i) * 8;
-
-          auto fieldNameAttr = fieldName;
-          if (!fieldNameAttr)
-          {
-            fieldNameAttr = StringAttr::get(context, "?");
-          }
-
-          // Skip fields named "_".
-          if (fieldNameAttr.str() != "_")
-          {
-            const auto elementTypeAttr = getDITypeAttr(
-              context, fieldType, fileAttr, line, scopeAttr, dataLayout, runtimeTypes);
-            const auto derivedTypeAttr = LLVM::DIDerivedTypeAttr::get(
-              context,
-              llvm::dwarf::DW_TAG_member,
-              fieldNameAttr,
-              fileAttr,
-              line,
-              /*scope=*/LLVM::DIScopeAttr{},
-              elementTypeAttr,
-              fieldsSizeInBits,
-              alignmentInBits,
-              offsetInBits,
-              std::nullopt,
-              LLVM::DIFlags::Zero,
-              LLVM::DINodeAttr());
-            elementAttrs.push_back(derivedTypeAttr);
-          }
+          // A named type's struct: its typedef carries the name.
+          result = getStructDITypeAttr(
+            context,
+            mlir::cast<GoStructType>(type),
+            type,
+            _name,
+            fileAttr,
+            line,
+            scopeAttr,
+            dataLayout,
+            runtimeTypes);
         }
-
-        // Align the total struct size to the maximum of the struct alignment and the largest field
-        // alignment
-        const uint64_t structAlignmentInBits = dataLayout.getTypeABIAlignment(structT);
-        const uint64_t structSizeInBits = dataLayout.getTypeSizeInBits(structT);
-
-        // Create the composite type.
-        const auto nameAttr = StringAttr::get(context, _name);
-        result = mlir::LLVM::DICompositeTypeAttr::get(
-          /*context=*/context,
-          /*recId=*/recId,
-          /*isRecSelf=*/false,
-          llvm::dwarf::DW_TAG_structure_type,
-          /*name=*/nameAttr,
-          /*file=*/nullptr,
-          /*line=*/0,
-          /*scope=*/nullptr,
-          /*baseType=*/LLVM::DINullTypeAttr::get(context),
-          /*flags=*/mlir::LLVM::DIFlags::Zero,
-          /*sizeInBits=*/structSizeInBits,
-          /*alignInBits=*/structAlignmentInBits,
-          /*dataLocation=*/nullptr,
-          /*rank=*/nullptr,
-          /*allocated=*/nullptr,
-          /*associated=*/nullptr,
-          /*identifier=*/nullptr,
-          /*discriminator=*/nullptr,
-          /*elements=*/elementAttrs);
-
-        // Once this struct is complete, forget everything cached while it was being built.
-        // Those entries may hold rec-self references that are unbound outside of this struct.
-        --m_structDepth;
-        for (size_t i = provisionalCheckpoint; i < m_provisionalTypes.size(); ++i)
+        else
         {
-          m_typeMap.erase(m_provisionalTypes[i]);
+          result = getNamedStructDITypeAttr(
+            context,
+            mlir::cast<GoStructType>(type),
+            type,
+            fileAttr,
+            line,
+            scopeAttr,
+            dataLayout,
+            runtimeTypes);
         }
-        m_provisionalTypes.truncate(provisionalCheckpoint);
-      }
-      break;
+        break;
       case GoTypeId::UnsafePointer:
       {
         const auto base = LLVM::DIBasicTypeAttr::get(
@@ -550,6 +479,211 @@ struct BaseAttachDebugInfoPass
     }
 
     this->cacheType(type, result);
+    return result;
+  }
+
+  // A field of a runtime struct whose debug type is a pointer to elemType
+  // instead of the field's own (unsafe.Pointer): a slice's or string's array.
+  struct PointerFieldOverride
+  {
+    StringRef field;
+    Type elemType;
+  };
+
+  // getRuntimeLayoutDITypeAttr describes type, which the runtime represents as
+  // runtime._<kind>, as a struct with that layout named after type
+  // ("[]uint8", "map[string]int", "error"'s "interface { Error() string }").
+  LLVM::DITypeAttr getRuntimeLayoutDITypeAttr(
+    MLIRContext* context,
+    Type type,
+    StringRef kind,
+    const LLVM::DIFileAttr fileAttr,
+    const uint32_t line,
+    const LLVM::DIScopeAttr scopeAttr,
+    const DataLayout& dataLayout,
+    const RuntimeTypeLookUp& runtimeTypes,
+    PointerFieldOverride pointerField = {})
+  {
+    const auto layout = mlir::dyn_cast<GoStructType>(baseType(runtimeTypes.lookupRuntimeType(kind)));
+    if (!layout)
+    {
+      return {};
+    }
+    return getNamedStructDITypeAttr(
+      context, layout, type, fileAttr, line, scopeAttr, dataLayout, runtimeTypes, pointerField);
+  }
+
+  // getNamedStructDITypeAttr is getStructDITypeAttr behind a typedef with the
+  // same name, key's Go spelling: debuggers in C mode show a struct's type as
+  // "struct []uint8" but a typedef's as "[]uint8", as Go's named types show.
+  LLVM::DITypeAttr getNamedStructDITypeAttr(
+    MLIRContext* context,
+    GoStructType structT,
+    Type key,
+    const LLVM::DIFileAttr fileAttr,
+    const uint32_t line,
+    const LLVM::DIScopeAttr scopeAttr,
+    const DataLayout& dataLayout,
+    const RuntimeTypeLookUp& runtimeTypes,
+    PointerFieldOverride pointerField = {})
+  {
+    const std::string name = goTypeName(key);
+    const auto structAttr = getStructDITypeAttr(
+      context,
+      structT,
+      key,
+      name,
+      fileAttr,
+      line,
+      scopeAttr,
+      dataLayout,
+      runtimeTypes,
+      pointerField);
+    return LLVM::DIDerivedTypeAttr::get(
+      context,
+      llvm::dwarf::DW_TAG_typedef,
+      StringAttr::get(context, name),
+      fileAttr,
+      line,
+      /*scope=*/LLVM::DIScopeAttr{},
+      structAttr,
+      dataLayout.getTypeSizeInBits(structT),
+      dataLayout.getTypeABIAlignment(structT) * 8,
+      0,
+      std::nullopt,
+      LLVM::DIFlags::Zero,
+      LLVM::DINodeAttr());
+  }
+
+  // getStructDITypeAttr describes structT's fields as a struct named name.
+  // key is the type the description is cached under: structT itself, or the
+  // Go type a runtime struct represents.
+  LLVM::DITypeAttr getStructDITypeAttr(
+    MLIRContext* context,
+    GoStructType structT,
+    Type key,
+    const std::string& name,
+    const LLVM::DIFileAttr fileAttr,
+    const uint32_t line,
+    const LLVM::DIScopeAttr scopeAttr,
+    const DataLayout& dataLayout,
+    const RuntimeTypeLookUp& runtimeTypes,
+    PointerFieldOverride pointerField = {})
+  {
+    const auto fields = structT.getFields();
+    const auto numFields = fields.size();
+
+    // Create the element types.
+    SmallVector<LLVM::DINodeAttr> elementAttrs;
+    const auto recId = this->getOrCreateId(key);
+
+    // Short-circuit the type map so that the recursive self is returned for recursive types.
+    // Checkpoint m_provisionalTypes per struct frame so nested rec-self references never
+    // outlive the struct definition that binds their recId.
+    const size_t provisionalCheckpoint = m_provisionalTypes.size();
+    ++m_structDepth;
+    this->cacheType(
+      key, mlir::cast<LLVM::DICompositeTypeAttr>(LLVM::DICompositeTypeAttr::getRecSelf(recId)));
+
+    for (size_t i = 0; i < numFields; i++)
+    {
+      const auto [fieldName, fieldType, fieldTags] = fields[i];
+      const uint64_t fieldsSizeInBits = dataLayout.getTypeSizeInBits(fieldType);
+      const uint64_t alignmentInBits = dataLayout.getTypeABIAlignment(fieldType) * 8;
+      const auto offsetInBits = structT.getFieldOffset(dataLayout, i) * 8;
+
+      auto fieldNameAttr = fieldName;
+      if (!fieldNameAttr)
+      {
+        fieldNameAttr = StringAttr::get(context, "?");
+      }
+
+      // Skip fields named "_".
+      if (fieldNameAttr.str() == "_")
+      {
+        continue;
+      }
+
+      LLVM::DITypeAttr elementTypeAttr;
+      if (pointerField.elemType && fieldNameAttr.getValue() == pointerField.field)
+      {
+        auto elemDIAttr = getDITypeAttr(
+          context, pointerField.elemType, fileAttr, line, scopeAttr, dataLayout, runtimeTypes);
+        if (!elemDIAttr)
+        {
+          elemDIAttr = LLVM::DINullTypeAttr::get(context);
+        }
+        elementTypeAttr = LLVM::DIDerivedTypeAttr::get(
+          context,
+          llvm::dwarf::DW_TAG_pointer_type,
+          StringAttr::get(context, ""),
+          fileAttr,
+          line,
+          /*scope=*/LLVM::DIScopeAttr{},
+          elemDIAttr,
+          fieldsSizeInBits,
+          alignmentInBits,
+          0,
+          std::nullopt,
+          LLVM::DIFlags::Zero,
+          LLVM::DINodeAttr());
+      }
+      else
+      {
+        elementTypeAttr =
+          getDITypeAttr(context, fieldType, fileAttr, line, scopeAttr, dataLayout, runtimeTypes);
+      }
+      elementAttrs.push_back(LLVM::DIDerivedTypeAttr::get(
+        context,
+        llvm::dwarf::DW_TAG_member,
+        fieldNameAttr,
+        fileAttr,
+        line,
+        /*scope=*/LLVM::DIScopeAttr{},
+        elementTypeAttr,
+        fieldsSizeInBits,
+        alignmentInBits,
+        offsetInBits,
+        std::nullopt,
+        LLVM::DIFlags::Zero,
+        LLVM::DINodeAttr()));
+    }
+
+    // Align the total struct size to the maximum of the struct alignment and the largest field
+    // alignment
+    const uint64_t structAlignmentInBits = dataLayout.getTypeABIAlignment(structT);
+    const uint64_t structSizeInBits = dataLayout.getTypeSizeInBits(structT);
+
+    // Create the composite type.
+    const auto result = mlir::LLVM::DICompositeTypeAttr::get(
+      /*context=*/context,
+      /*recId=*/recId,
+      /*isRecSelf=*/false,
+      llvm::dwarf::DW_TAG_structure_type,
+      /*name=*/StringAttr::get(context, name),
+      /*file=*/nullptr,
+      /*line=*/0,
+      /*scope=*/nullptr,
+      /*baseType=*/LLVM::DINullTypeAttr::get(context),
+      /*flags=*/mlir::LLVM::DIFlags::Zero,
+      /*sizeInBits=*/structSizeInBits,
+      /*alignInBits=*/structAlignmentInBits,
+      /*dataLocation=*/nullptr,
+      /*rank=*/nullptr,
+      /*allocated=*/nullptr,
+      /*associated=*/nullptr,
+      /*identifier=*/nullptr,
+      /*discriminator=*/nullptr,
+      /*elements=*/elementAttrs);
+
+    // Once this struct is complete, forget everything cached while it was being built.
+    // Those entries may hold rec-self references that are unbound outside of this struct.
+    --m_structDepth;
+    for (size_t i = provisionalCheckpoint; i < m_provisionalTypes.size(); ++i)
+    {
+      m_typeMap.erase(m_provisionalTypes[i]);
+    }
+    m_provisionalTypes.truncate(provisionalCheckpoint);
     return result;
   }
 
