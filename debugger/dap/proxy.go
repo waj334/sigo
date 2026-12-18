@@ -70,6 +70,9 @@ var ExceptionFilters = []struct {
 //   - A step stays on its goroutine: while it runs, the middleware is
 //     focused on that goroutine ('monitor sigo focus'), so other goroutines'
 //     breakpoint hits are passed over instead of derailing GDB's step.
+//   - Hit conditions are the proxy's: GDB's are ignore counts, so the proxy
+//     counts a breakpoint's hits itself and continues the target when its
+//     hit condition doesn't hold.
 type Proxy struct {
 	launcher Launcher
 	ide      *Reader
@@ -92,8 +95,16 @@ type Proxy struct {
 	stopOnEntry bool
 	// Whether the IDE asked for a pause that hasn't stopped yet.
 	pausing bool
+	// Whether the target was last resumed and hasn't stopped since.
+	running bool
+	// While disconnecting, the stop that interrupting the target causes
+	// goes here, not to the IDE.
+	detachStop chan struct{}
 	// The thread a confined step runs on, or 0.
 	stepThread int
+	// Hit conditions by GDB breakpoint number, and the hits counted so far.
+	hitConds map[int]hitCondition
+	hits     map[int]int
 
 	// eventMu keeps GDB's events in order while handling one waits on GDB.
 	eventMu  sync.Mutex
@@ -105,6 +116,8 @@ type pendingRequest struct {
 	ideSeq  int    // the IDE request this answers, or 0 for the proxy's own
 	command string // the command to report, when it differs from GDB's
 	reply   chan *Message
+	// edit, if set, changes GDB's response before it goes to the IDE.
+	edit func(*Message)
 }
 
 // NewProxy returns a proxy speaking DAP on ide/ideOut.
@@ -115,6 +128,8 @@ func NewProxy(ide io.Reader, ideOut io.Writer, launcher Launcher) *Proxy {
 		ideOut:       NewWriter(ideOut),
 		pending:      map[int]*pendingRequest{},
 		exceptionBPs: map[int]string{},
+		hitConds:     map[int]hitCondition{},
+		hits:         map[int]int{},
 		done:         make(chan struct{}),
 	}
 }
@@ -164,8 +179,13 @@ func (p *Proxy) handleIDERequest(ctx context.Context, m *Message) (stop bool) {
 	}
 
 	switch m.Command {
+	case "setBreakpoints", "setInstructionBreakpoints":
+		p.forwardBreakpoints(m)
+		return false
 	case "setFunctionBreakpoints":
 		m.Arguments = p.rewriteFunctionBreakpoints(m.Arguments)
+		p.forwardBreakpoints(m)
+		return false
 	case "evaluate", "setExpression":
 		m.Arguments = p.rewriteExpression(m.Arguments)
 	case "setExceptionBreakpoints":
@@ -173,15 +193,51 @@ func (p *Proxy) handleIDERequest(ctx context.Context, m *Message) (stop bool) {
 		return false
 	case "next", "stepIn", "stepOut":
 		p.confineStep(m.Arguments)
+		p.setRunning(true)
 	case "continue", "reverseContinue":
 		p.releaseStep()
+		p.setRunning(true)
 	case "pause":
 		p.mu.Lock()
 		p.pausing = true
 		p.mu.Unlock()
+	case "stackTrace":
+		p.forwardEdited(m, trimOutermostFrame)
+		return false
 	}
 	p.forward(m)
 	return false
+}
+
+// trimOutermostFrame drops a stack's last frame when its pc is 0. A
+// goroutine starts with a zero return address to mark its first frame as the
+// outermost, but GDB reports the frame at address 0 before stopping there
+// (as "???"), so the IDE would show it below every goroutine.
+func trimOutermostFrame(m *Message) {
+	if m.Success == nil || !*m.Success || len(m.Body) == 0 {
+		return
+	}
+	var body map[string]json.RawMessage
+	if json.Unmarshal(m.Body, &body) != nil {
+		return
+	}
+	var frames []map[string]any
+	if json.Unmarshal(body["stackFrames"], &frames) != nil || len(frames) == 0 {
+		return
+	}
+	last := frames[len(frames)-1]
+	ip, _ := last["instructionPointerReference"].(string)
+	if pc, err := strconv.ParseUint(strings.TrimPrefix(ip, "0x"), 16, 64); err != nil || pc != 0 {
+		return
+	}
+	body["stackFrames"], _ = json.Marshal(frames[:len(frames)-1])
+	if raw, ok := body["totalFrames"]; ok {
+		var total int
+		if json.Unmarshal(raw, &total) == nil && total > 0 {
+			body["totalFrames"], _ = json.Marshal(total - 1)
+		}
+	}
+	m.Body, _ = json.Marshal(body)
 }
 
 // capabilities are what GDB's DAP server offers (GDB 14+), plus the
@@ -291,11 +347,57 @@ func messageOf(r *Message) string {
 
 func (p *Proxy) disconnect(m *Message) {
 	if p.gdbWriter() != nil {
+		var args struct {
+			TerminateDebuggee bool `json:"terminateDebuggee"`
+		}
+		_ = json.Unmarshal(m.Arguments, &args)
+		if !args.TerminateDebuggee {
+			// GDB's own disconnect only drops the connection, leaving the
+			// target as it was: halted, or running with breakpoints armed.
+			// Detaching takes the breakpoints out and lets the target run.
+			p.stopForDetach()
+			p.repl("detach")
+		}
 		p.call("disconnect", m.Arguments, 5*time.Second)
 	}
 	p.shutdown()
 	p.respond(m, true, "", nil)
 	p.sendEvent("terminated", nil)
+}
+
+// stopForDetach interrupts a running target: GDB detaches only from a
+// stopped one. Left armed, a breakpoint halts the core at its next hit with
+// no debugger attached.
+func (p *Proxy) stopForDetach() {
+	p.mu.Lock()
+	if !p.running {
+		p.mu.Unlock()
+		return
+	}
+	stopped := make(chan struct{})
+	p.detachStop = stopped
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.detachStop = nil
+		p.mu.Unlock()
+	}()
+
+	args, _ := json.Marshal(map[string]any{"threadId": 1})
+	if r := p.call("pause", args, 5*time.Second); r == nil || r.Success == nil || !*r.Success {
+		return
+	}
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+	case <-p.done:
+	}
+}
+
+func (p *Proxy) setRunning(running bool) {
+	p.mu.Lock()
+	p.running = running
+	p.mu.Unlock()
 }
 
 func (p *Proxy) shutdown() {
@@ -321,16 +423,7 @@ func (p *Proxy) gdbWriter() *Writer {
 
 // forward sends an IDE request to GDB; GDB's response goes back to the IDE.
 func (p *Proxy) forward(m *Message) {
-	seq := int(p.gdbSeq.Add(1))
-	p.mu.Lock()
-	p.pending[seq] = &pendingRequest{ideSeq: m.Seq}
-	w := p.gdb
-	p.mu.Unlock()
-	out := *m
-	out.Seq = seq
-	if err := w.Write(&out); err != nil {
-		p.respond(m, false, "GDB is gone: "+err.Error(), nil)
-	}
+	p.forwardEdited(m, nil)
 }
 
 // call sends the proxy's own request to GDB and waits for its response.
@@ -394,6 +487,9 @@ func (p *Proxy) readGDB(r io.Reader) {
 			case req.reply != nil:
 				req.reply <- m
 			default:
+				if req.edit != nil {
+					req.edit(m)
+				}
 				p.toIDE(m, req.ideSeq, req.command)
 			}
 		case "event":
@@ -407,7 +503,23 @@ func (p *Proxy) readGDB(r io.Reader) {
 func (p *Proxy) gdbEvent(m *Message) {
 	p.eventMu.Lock()
 	defer p.eventMu.Unlock()
+	switch m.Event {
+	case "continued":
+		p.setRunning(true)
+	case "exited", "terminated":
+		p.setRunning(false)
+	}
 	if m.Event == "stopped" {
+		p.mu.Lock()
+		p.running = false
+		detachStop := p.detachStop
+		p.detachStop = nil
+		p.mu.Unlock()
+		if detachStop != nil {
+			// The stop that disconnecting asked for: the IDE is going away.
+			close(detachStop)
+			return
+		}
 		var stop struct {
 			Reason   string `json:"reason"`
 			ThreadID int    `json:"threadId"`
@@ -416,6 +528,7 @@ func (p *Proxy) gdbEvent(m *Message) {
 		if stop.Reason == "attach" {
 			if !p.stopOnEntry {
 				args, _ := json.Marshal(map[string]any{"threadId": stop.ThreadID})
+				p.setRunning(true)
 				p.call("continue", args, 30*time.Second)
 				return
 			}
@@ -427,7 +540,15 @@ func (p *Proxy) gdbEvent(m *Message) {
 		p.mu.Lock()
 		pausing := p.pausing
 		p.pausing = false
+		stepping := p.stepThread != 0
 		p.mu.Unlock()
+		if !pausing && !stepping && !p.countHits(m.Body) {
+			// No hit condition holds: nothing the IDE asked for stopped it.
+			args, _ := json.Marshal(map[string]any{"threadId": stop.ThreadID})
+			p.setRunning(true)
+			p.call("continue", args, 30*time.Second)
+			return
+		}
 		if pausing && stop.Reason == "stopped" {
 			// GDB doesn't know why an interrupted remote target stopped.
 			var body map[string]any
@@ -640,4 +761,169 @@ func (p *Proxy) describeStop(raw json.RawMessage) json.RawMessage {
 	}
 	out, _ := json.Marshal(body)
 	return out
+}
+
+// --- hit conditions ---
+
+// hitCondition is a breakpoint's DAP hitCondition: "N" (stop from the Nth
+// hit on, as ">= N"), or an operator (==, !=, >, >=, <, <=, %) and N.
+type hitCondition struct {
+	op string
+	n  int
+}
+
+var hitConditionSyntax = regexp.MustCompile(`^\s*(==|=|!=|>=|>|<=|<|%)?\s*(\d+)\s*$`)
+
+func parseHitCondition(text string) (hitCondition, error) {
+	m := hitConditionSyntax.FindStringSubmatch(text)
+	if m == nil {
+		return hitCondition{}, fmt.Errorf("hit condition %q is not N, or an operator (==, !=, >, >=, <, <=, %%) and N", text)
+	}
+	n, err := strconv.Atoi(m[2])
+	if err != nil {
+		return hitCondition{}, fmt.Errorf("hit condition %q: %v", text, err)
+	}
+	op := m[1]
+	switch op {
+	case "":
+		op = ">="
+	case "=":
+		op = "=="
+	case "%":
+		if n == 0 {
+			return hitCondition{}, fmt.Errorf("hit condition %q divides by zero", text)
+		}
+	}
+	return hitCondition{op: op, n: n}, nil
+}
+
+// holds reports whether the breakpoint stops on its hits-th hit.
+func (h hitCondition) holds(hits int) bool {
+	switch h.op {
+	case "==":
+		return hits == h.n
+	case "!=":
+		return hits != h.n
+	case ">":
+		return hits > h.n
+	case ">=":
+		return hits >= h.n
+	case "<":
+		return hits < h.n
+	case "<=":
+		return hits <= h.n
+	case "%":
+		return hits%h.n == 0
+	}
+	return false // a hit condition that didn't parse never stops
+}
+
+// forwardBreakpoints sends a set*Breakpoints request to GDB without its hit
+// conditions, and records them under the breakpoint numbers GDB answers
+// with. A changed hit condition counts from zero again; one that doesn't
+// parse leaves its breakpoint unverified, and never stops.
+func (p *Proxy) forwardBreakpoints(m *Message) {
+	var args map[string]any
+	if json.Unmarshal(m.Arguments, &args) != nil {
+		p.forward(m)
+		return
+	}
+	bps, _ := args["breakpoints"].([]any)
+	type spec struct {
+		set  bool
+		cond hitCondition
+		err  error
+	}
+	specs := make([]spec, len(bps))
+	for i, bp := range bps {
+		b, ok := bp.(map[string]any)
+		if !ok {
+			continue
+		}
+		text, _ := b["hitCondition"].(string)
+		delete(b, "hitCondition")
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		specs[i].set = true
+		specs[i].cond, specs[i].err = parseHitCondition(text)
+	}
+	m.Arguments, _ = json.Marshal(args)
+
+	p.forwardEdited(m, func(r *Message) {
+		var body map[string]any
+		if r.Success == nil || !*r.Success || json.Unmarshal(r.Body, &body) != nil {
+			return
+		}
+		results, _ := body["breakpoints"].([]any)
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		for i, res := range results {
+			b, ok := res.(map[string]any)
+			if !ok || i >= len(specs) {
+				continue
+			}
+			n, _ := b["id"].(float64)
+			id := int(n)
+			if id == 0 {
+				continue
+			}
+			s := specs[i]
+			if !s.set {
+				delete(p.hitConds, id)
+				delete(p.hits, id)
+				continue
+			}
+			if old, ok := p.hitConds[id]; !ok || old != s.cond {
+				p.hits[id] = 0
+			}
+			p.hitConds[id] = s.cond
+			if s.err != nil {
+				b["verified"] = false
+				b["message"] = s.err.Error()
+			}
+		}
+		r.Body, _ = json.Marshal(body)
+	})
+}
+
+// forwardEdited is forward, with edit applied to GDB's response.
+func (p *Proxy) forwardEdited(m *Message, edit func(*Message)) {
+	seq := int(p.gdbSeq.Add(1))
+	p.mu.Lock()
+	p.pending[seq] = &pendingRequest{ideSeq: m.Seq, edit: edit}
+	w := p.gdb
+	p.mu.Unlock()
+	out := *m
+	out.Seq = seq
+	if err := w.Write(&out); err != nil {
+		p.respond(m, false, "GDB is gone: "+err.Error(), nil)
+	}
+}
+
+// countHits counts a stop's breakpoint hits. It reports whether the stop is
+// for the IDE: one at no breakpoint, at a breakpoint without a hit
+// condition, or at one whose hit condition holds.
+func (p *Proxy) countHits(raw json.RawMessage) bool {
+	var body struct {
+		HitBreakpointIDs []int `json:"hitBreakpointIds"`
+	}
+	if json.Unmarshal(raw, &body) != nil || len(body.HitBreakpointIDs) == 0 {
+		return true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	report := false
+	for _, id := range body.HitBreakpointIDs {
+		cond, ok := p.hitConds[id]
+		if !ok {
+			report = true
+			continue
+		}
+		p.hits[id]++
+		if cond.holds(p.hits[id]) {
+			report = true
+		}
+	}
+	return report
 }

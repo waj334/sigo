@@ -807,10 +807,24 @@ func prepareGDBSession(ctx context.Context, cmd *cobra.Command, args []string, o
 		if chipDesc == "" && cfg != nil && cfg.Flash.ProbeRs.ChipDescription != "" {
 			chipDesc = cfg.ResolvePath(cfg.Flash.ProbeRs.ChipDescription)
 		}
+		// Without --core, a multi-core target gets every core's image, merged
+		// as 'sigoc flash' does: programming only the debugged core's would
+		// leave the others running stale code.
+		flashImage := elfPath
+		if len(secondaryELFs) > 0 && allELF(append([]string{elfPath}, secondaryELFs...)) {
+			inputs := []elfimg.CombineInput{{Name: cfg.Name, Path: elfPath}}
+			for i, sec := range secondaryELFs {
+				inputs = append(inputs, elfimg.CombineInput{Name: extraCores[i].Name, Path: sec})
+			}
+			flashImage = filepath.Join(workDir, "combined.elf")
+			if err := elfimg.CombineELF(flashImage, inputs); err != nil {
+				return nil, err
+			}
+		}
 		flashReq := &programmer.Request{
 			Programmer: flashProg,
 			Image: programmer.Image{
-				Path:   elfPath,
+				Path:   flashImage,
 				Format: elfimg.FormatELF,
 			},
 			Target:          targetMeta,
@@ -837,7 +851,11 @@ func prepareGDBSession(ctx context.Context, cmd *cobra.Command, args []string, o
 		}
 		_ = os.MkdirAll(flashReq.WorkDir, 0o755)
 		if !o.dryRun {
-			fmt.Printf("Programming device (%s)...\n", filepath.Base(elfPath))
+			if flashImage != elfPath {
+				fmt.Printf("Programming device (%s, every core)...\n", filepath.Base(flashImage))
+			} else {
+				fmt.Printf("Programming device (%s)...\n", filepath.Base(elfPath))
+			}
 		}
 		if _, fErr := programmer.PrepareAndProgram(ctx, flashReq); fErr != nil {
 			return nil, fErr
@@ -889,7 +907,6 @@ func prepareGDBSession(ctx context.Context, cmd *cobra.Command, args []string, o
 				Env:          env,
 				LogWriter:    childLogOut,
 				RTTWriter:    rttWriter,
-				NoHalt:       !o.halt,
 			})
 
 		case "openocd":

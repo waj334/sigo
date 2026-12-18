@@ -96,10 +96,16 @@ SiGo additions on top of GDB's DAP support:
 | `main.<name>` | Function breakpoints and expressions may name the main package's functions and variables as `main.<name>`. SiGo names their symbols after the package's import path, and the adapter rewrites them. `main.main` keeps its name. |
 | Exception breakpoints | `panic` (stop in `runtime._panic`) and `hardfault` (stop in the fault handler). Stops are reported with reason `exception`. |
 | Pause | An interrupted target stops with reason `pause`. |
+| Hit conditions | A breakpoint's `hitCondition` is `N` (stop from the Nth hit on, the same as `>= N`) or an operator and N: `==`, `!=`, `>`, `>=`, `<`, `<=`, or `%` (every Nth hit). Hits count only when the breakpoint's condition holds, and a changed hit condition counts from zero again. The adapter counts them, because GDB only has ignore counts, so the target still halts briefly at each hit it passes over. |
 
 Expressions are GDB expressions: GDB's Go support covers variables, fields, indexing and pointers, but not method calls or conversions.
 
 Breakpoints in flash use hardware comparators: 6 to 8 on most Cortex-M cores, minus one that a step uses. When more are set, resuming fails with GDB's "Cannot insert hardware breakpoint" error, which the IDE reports. J-Link can patch flash for more breakpoints.
+
+Backend notes:
+
+- **Teensy 4.x (usb-stub):** attach, pause and inspection work; breakpoints, steps and watchpoints don't. The board's bootloader chip holds the core's halting debug enable (`DHCSR.C_DEBUGEN`), so these debug events halt the core instead of entering the stub, and the bootloader chip takes a halt as a request to reboot into HalfKay. The stub refuses them with an error rather than letting the board reboot.
+- **ESP32-S2/S3 (Xtensa):** use `-p openocd` with Espressif's OpenOCD ([openocd-esp32](https://github.com/espressif/openocd-esp32); set `OPENOCD` to its binary if it's not the `openocd` on `PATH`) and Espressif's GDB (`xtensa-esp32s3-elf-gdb` from [binutils-gdb](https://github.com/espressif/binutils-gdb)): `gdb-multiarch` can't read Xtensa registers from a target description. OpenOCD reports every stop on core 0, so on an SMP image a breakpoint hit on core 1 shows the wrong goroutine and registers; build with `--tags nosmp` to debug on one core. (OpenOCD's `hwthread` mode reports the right core, but then loses track of core 0 and reads memory as zeros.)
 
 ### `monitor sigo focus`
 

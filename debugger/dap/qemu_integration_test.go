@@ -40,6 +40,11 @@ func worker(ready chan<- int, hold <-chan struct{}, done chan<- bool, id int) {
 	done <- true
 }
 
+//go:noinline
+func tally(n int) int {
+	return n * 2
+}
+
 func main() {
 	ready := make(chan int, 3)
 	hold := make(chan struct{})
@@ -56,6 +61,9 @@ func main() {
 	close(hold)
 	for i := 0; i < 3; i++ {
 		<-done
+	}
+	for i := 1; i <= 5; i++ {
+		got += tally(i) - 2*i
 	}
 
 	workersDone(got)
@@ -280,25 +288,35 @@ func TestQEMUDAPSession(t *testing.T) {
 
 	type bpBody struct {
 		Breakpoints []struct {
-			ID       int  `json:"id"`
-			Verified bool `json:"verified"`
-			Line     int  `json:"line"`
+			ID       int    `json:"id"`
+			Verified bool   `json:"verified"`
+			Line     int    `json:"line"`
+			Message  string `json:"message"`
 		} `json:"breakpoints"`
 	}
 	// main.workersDone is example.com/daptest.workersDone.
+	// A hit condition that doesn't parse leaves its breakpoint unverified,
+	// and it never stops.
 	var fbp bpBody
-	c.request("setFunctionBreakpoints", map[string]any{"breakpoints": []map[string]any{{"name": "main.workersDone"}}}, &fbp)
-	if len(fbp.Breakpoints) != 1 || !fbp.Breakpoints[0].Verified {
-		t.Fatalf("function breakpoint not verified: %+v", fbp)
+	c.request("setFunctionBreakpoints", map[string]any{"breakpoints": []map[string]any{
+		{"name": "main.workersDone"},
+		{"name": "main.tally", "hitCondition": "often"},
+	}}, &fbp)
+	if len(fbp.Breakpoints) != 2 || !fbp.Breakpoints[0].Verified || fbp.Breakpoints[1].Verified {
+		t.Fatalf("function breakpoints = %+v, want workersDone verified and tally not", fbp)
 	}
-	// A conditional line breakpoint in worker: only worker 2.
+	// A conditional line breakpoint in worker: only worker 2. One in tally
+	// with a hit condition: only its third call.
 	var lbp bpBody
 	c.request("setBreakpoints", map[string]any{
-		"source":      map[string]any{"path": filepath.Join(dir, "main.go")},
-		"breakpoints": []map[string]any{{"line": 14, "condition": "id == 2"}},
+		"source": map[string]any{"path": filepath.Join(dir, "main.go")},
+		"breakpoints": []map[string]any{
+			{"line": 14, "condition": "id == 2"},
+			{"line": 21, "hitCondition": "== 3"},
+		},
 	}, &lbp)
-	if len(lbp.Breakpoints) != 1 || !lbp.Breakpoints[0].Verified {
-		t.Fatalf("line breakpoint not verified: %+v", lbp)
+	if len(lbp.Breakpoints) != 2 || !lbp.Breakpoints[0].Verified || !lbp.Breakpoints[1].Verified {
+		t.Fatalf("line breakpoints not verified: %+v", lbp)
 	}
 	c.request("setExceptionBreakpoints", map[string]any{"filters": []string{"panic"}}, nil)
 	c.request("configurationDone", nil, nil)
@@ -314,6 +332,22 @@ func TestQEMUDAPSession(t *testing.T) {
 	frame, name, _ := c.topFrame(st.ThreadID)
 	if got := c.evaluate("id", frame); got != "2" {
 		t.Errorf("id = %s at the conditional breakpoint in %s, want 2", got, name)
+	}
+	// The whole stack ends at startGoroutine, without GDB's frame at pc 0.
+	var stack struct {
+		StackFrames []struct {
+			Name string `json:"name"`
+			IP   string `json:"instructionPointerReference"`
+		} `json:"stackFrames"`
+	}
+	c.request("stackTrace", map[string]any{"threadId": st.ThreadID, "levels": 40}, &stack)
+	if n := len(stack.StackFrames); n == 0 || stack.StackFrames[n-1].Name != "startGoroutine" {
+		t.Errorf("worker's stack = %+v, want it to end at startGoroutine", stack.StackFrames)
+	}
+	// Every frame is named after the function at its pc: the debug info of
+	// functions the linker removed doesn't overlap live code at address 0.
+	if f := stack.StackFrames; len(f) != 4 || !strings.HasPrefix(f[1].Name, "_call_wrapper") || f[2].Name != "runtime[exec]" {
+		t.Errorf("worker's stack = %+v, want worker, the go statement's wrapper, runtime[exec], startGoroutine", f)
 	}
 	var threads struct {
 		Threads []struct {
@@ -335,8 +369,19 @@ func TestQEMUDAPSession(t *testing.T) {
 		t.Errorf("step stopped on thread %d in %s:%d, want thread %d at line 15", st.ThreadID, name, line, worker)
 	}
 
-	// main.workersDone, with main.<name> in an expression.
+	// tally's third call: its hit condition passes over the others.
 	c.request("continue", map[string]any{"threadId": worker}, nil)
+	st = c.stopped(time.Minute)
+	frame, name, line := c.topFrame(st.ThreadID)
+	if line != 21 || !slices.Contains(st.HitBreakpointIDs, lbp.Breakpoints[1].ID) {
+		t.Fatalf("stopped in %s:%d (%+v), want tally's breakpoint", name, line, st)
+	}
+	if got := c.evaluate("n", frame); got != "3" {
+		t.Errorf("n = %s at the hit-conditioned breakpoint, want 3", got)
+	}
+
+	// main.workersDone, with main.<name> in an expression.
+	c.request("continue", map[string]any{"threadId": st.ThreadID}, nil)
 	st = c.stopped(time.Minute)
 	// Parameters are stored by then: prologue_end follows their spills.
 	frame, name, _ = c.topFrame(st.ThreadID)
