@@ -14,7 +14,7 @@ A Go compiler and language implementation for embedded systems.
 - **RISC-V RV32IMC** (`rv32imc_zicsr_zifencei`)
 - **RISC-V RV32IMAC** (`rv32imac_zicsr_zifencei`)
 - **RISC-V Hazard3** (`rp2350-hazard3`)
-- **Xtensa LX7** (`esp32s3`)
+- **Xtensa LX7** (`esp32s2`, `esp32s3`)
 
 ## Prerequisites
 
