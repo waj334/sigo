@@ -318,6 +318,9 @@ func (b *Builder) emitEmbedSlice(ctx context.Context, data []byte, T mlir.TypeLi
 	return b.bitcastTo(ctx, rawSlice, T, location)
 }
 
+// assetDataAlignment is the alignment of asset.header.
+const assetDataAlignment = 4
+
 func (b *Builder) emitAsset(
 	ctx context.Context,
 	data []byte,
@@ -327,6 +330,10 @@ func (b *Builder) emitAsset(
 	location mlir.LocationLike,
 ) mlir.Value {
 	// Materialize the encoded SGFX bytes using the same path as embedded data.
+	// The bytes are read as the asset header, whose 32-bit fields need 4-byte
+	// alignment; the pixel data that follows the 20-byte header then is word
+	// aligned too, as DMA2D needs for 32-bit formats.
+	alignment = max(alignment, assetDataAlignment)
 	strVal := b.emitConstStringInSection(ctx, string(data), b.str, section, alignment, location)
 	rawStrVal := b.bitcastTo(ctx, strVal, b._string, location)
 
