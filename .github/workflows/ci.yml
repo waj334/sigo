@@ -39,7 +39,11 @@ jobs:
             echo "::error::These files need gofmt:"; echo "$files"; exit 1
           fi
 
-      - name: Unit tests (pure Go)
+      # The USB probes' HID support (go-hid) builds against libudev.
+      - name: Install libudev
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libudev-dev
+
+      - name: Unit tests
         run: go test ./compiler/ssa/langtest ./compiler/diag ./debugger/...
 
   llvm:

@@ -56,9 +56,11 @@ func main() {
 
 	ir := lowerProgramForTest(t, src)
 
+	// The used tables are built as static data, so they have no
+	// constructors: the variables themselves are kept.
 	for _, want := range []string{
-		"main._usedTable_ctor",
-		"main.UsedTable_ctor",
+		"@main._usedTable(",
+		"@main.UsedTable(",
 		"main.UnusedDynamic_ctor",
 		"main.UnusedIfaceMap_ctor",
 		"main.UnusedCall_ctor",
