@@ -123,6 +123,12 @@ type Proxy struct {
 	// Whether GDB's stop on attaching is shown, as an entry stop, or
 	// passed over.
 	stopOnEntry bool
+	// configured: configurationDone has been answered. GDB 15 reports its
+	// stop on attaching before configurationDone (GDB 17 after), and
+	// refuses configurationDone once the target runs: the attach stop's
+	// resume waits for it (attachThread, when one is waiting).
+	configured   bool
+	attachThread *int
 	// exited: GDB reported that the program exited, which can end the GDB
 	// server too (QEMU with semihosting).
 	exited bool
@@ -229,6 +235,9 @@ func (p *Proxy) handleIDERequest(ctx context.Context, m *Message) (stop bool) {
 	}
 
 	switch m.Command {
+	case "configurationDone":
+		p.configurationDone(m)
+		return false
 	case "setBreakpoints", "setInstructionBreakpoints":
 		p.whileStopped(func() { p.forwardBreakpoints(m) })
 		return false
@@ -683,10 +692,16 @@ func (p *Proxy) gdbEvent(m *Message) {
 		_ = json.Unmarshal(m.Body, &stop)
 		if stop.Reason == "attach" {
 			if !p.stopOnEntry {
-				p.Output("console", "Debugger attached: the program is running.\n")
-				args, _ := json.Marshal(map[string]any{"threadId": stop.ThreadID})
-				p.setRunning(true)
-				p.call("continue", args, 30*time.Second)
+				p.mu.Lock()
+				configured := p.configured
+				if !configured {
+					tid := stop.ThreadID
+					p.attachThread = &tid
+				}
+				p.mu.Unlock()
+				if configured {
+					p.resumeAttached(stop.ThreadID)
+				}
 				return
 			}
 			p.Output("console", "Debugger attached: the program is halted.\n")
@@ -721,6 +736,33 @@ func (p *Proxy) gdbEvent(m *Message) {
 }
 
 // toIDE sends a GDB message on to the IDE, renumbered.
+// configurationDone passes the IDE's configurationDone to GDB, then lets
+// the target run if its stop on attaching came first and is to be passed
+// over. GDB's answer goes to the IDE in order with its others: the IDE may
+// wait for it before the launch response that follows it.
+func (p *Proxy) configurationDone(m *Message) {
+	p.forwardEdited(m, func(*Message) {
+		p.mu.Lock()
+		p.configured = true
+		tid := p.attachThread
+		p.attachThread = nil
+		p.mu.Unlock()
+		if tid != nil {
+			// Not on the reader: resuming calls GDB, whose answers the
+			// reader has to keep reading.
+			go p.resumeAttached(*tid)
+		}
+	})
+}
+
+// resumeAttached lets the target run after GDB's stop on attaching.
+func (p *Proxy) resumeAttached(threadID int) {
+	p.Output("console", "Debugger attached: the program is running.\n")
+	args, _ := json.Marshal(map[string]any{"threadId": threadID})
+	p.setRunning(true)
+	p.call("continue", args, 30*time.Second)
+}
+
 func (p *Proxy) toIDE(m *Message, requestSeq int, command string) {
 	out := *m
 	out.Seq = int(p.ideSeq.Add(1))

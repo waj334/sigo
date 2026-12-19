@@ -91,6 +91,10 @@ type dapClient struct {
 	msgs   chan *dap.Message
 	seq    int
 	output strings.Builder
+	// held are responses that came while waiting for something else: a
+	// launch's can come before or after configurationDone's (GDB 15
+	// answers attach first, GDB 17 last).
+	held []*dap.Message
 }
 
 func startDAP(t *testing.T, sigoc, dir string, env []string) *dapClient {
@@ -151,6 +155,12 @@ func (c *dapClient) send(command string, args any) int {
 // await returns the first message match accepts, within timeout.
 func (c *dapClient) await(what string, timeout time.Duration, match func(*dap.Message) bool) *dap.Message {
 	c.t.Helper()
+	for i, m := range c.held {
+		if match(m) {
+			c.held = append(c.held[:i], c.held[i+1:]...)
+			return m
+		}
+	}
 	deadline := time.After(timeout)
 	for {
 		select {
@@ -166,6 +176,9 @@ func (c *dapClient) await(what string, timeout time.Duration, match func(*dap.Me
 			}
 			if match(m) {
 				return m
+			}
+			if m.Type == "response" {
+				c.held = append(c.held, m)
 			}
 		case <-deadline:
 			c.t.Fatalf("timed out waiting for %s; output:\n%s", what, c.output.String())
@@ -639,7 +652,12 @@ func TestQEMUDAPGoValues(t *testing.T) {
 		t.Errorf("console p/x len(nums) = %q, want $N = 0x3", repl.Result)
 	}
 
-	// An internal error in GDB fails its request, not the session.
+	// An internal error in GDB fails its request, not the session (GDB 17
+	// on; GDB 15 hangs on one, "Recursive internal problem").
+	if gdbMajor(t) < 17 {
+		c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
+		return
+	}
 	if r := c.response(c.send("evaluate", map[string]any{"expression": "maint internal-error probe", "frameId": frame, "context": "repl"}), 30*time.Second); r.Success != nil && *r.Success {
 		t.Errorf("maint internal-error succeeded")
 	}
@@ -721,5 +739,26 @@ func childProcess(t *testing.T, parent int, name string) int {
 		}
 	}
 	t.Fatalf("no %s child of %d", name, parent)
+	return 0
+}
+
+// gdbMajor is the major version of the GDB the tests run, or 0.
+func gdbMajor(t *testing.T) int {
+	t.Helper()
+	for _, name := range []string{"gdb-multiarch", "arm-none-eabi-gdb"} {
+		out, err := exec.Command(name, "--version").Output()
+		if err != nil {
+			continue
+		}
+		first, _, _ := strings.Cut(string(out), "\n")
+		// "GNU gdb (Ubuntu 15.1-1ubuntu1~24.04.1) 15.1": the last field.
+		fields := strings.Fields(first)
+		if len(fields) == 0 {
+			continue
+		}
+		major, _, _ := strings.Cut(fields[len(fields)-1], ".")
+		n, _ := strconv.Atoi(major)
+		return n
+	}
 	return 0
 }
