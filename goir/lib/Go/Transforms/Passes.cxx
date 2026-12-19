@@ -951,6 +951,62 @@ static void lowerIndirectAggregates(ModuleOp module, const DataLayout& dataLayou
   }
 }
 
+/// inferNoReturn marks the functions that never return, such as
+/// runtime.panicmem, whose every path panics: none has an llvm.return. Each
+/// call to one is marked noreturn too, and ends its block with unreachable,
+/// so the code after it goes even at -O0, where nothing else would remove it.
+/// A function whose every path ends in such a call never returns either, so
+/// it repeats until nothing changes.
+static void inferNoReturn(ModuleOp module)
+{
+  llvm::DenseSet<mlir::StringAttr> noReturn;
+  auto returns = [](mlir::LLVM::LLVMFuncOp funcOp)
+  {
+    return funcOp
+      .walk([](mlir::LLVM::ReturnOp) { return WalkResult::interrupt(); })
+      .wasInterrupted();
+  };
+
+  for (bool changed = true; changed;)
+  {
+    changed = false;
+    module.walk(
+      [&](mlir::LLVM::LLVMFuncOp funcOp)
+      {
+        if (funcOp.isExternal() || funcOp.getBody().empty() ||
+            noReturn.contains(funcOp.getSymNameAttr()) || returns(funcOp))
+          return;
+        funcOp.setNoreturn(true);
+        noReturn.insert(funcOp.getSymNameAttr());
+        changed = true;
+      });
+    if (!changed)
+      break;
+
+    SmallVector<mlir::LLVM::CallOp> calls;
+    module.walk(
+      [&](mlir::LLVM::CallOp callOp)
+      {
+        const auto callee = callOp.getCalleeAttr();
+        if (callee && noReturn.contains(callee.getAttr()) &&
+            !isa<mlir::LLVM::UnreachableOp>(callOp->getNextNode()))
+          calls.push_back(callOp);
+        else if (callee && noReturn.contains(callee.getAttr()))
+          callOp.setNoreturn(true);
+      });
+    for (mlir::LLVM::CallOp callOp : calls)
+    {
+      callOp.setNoreturn(true);
+      // What followed the call becomes a block without predecessors, which
+      // the canonicalizer that runs next erases.
+      Block* block = callOp->getBlock();
+      block->splitBlock(callOp->getNextNode());
+      OpBuilder builder(block, block->end());
+      mlir::LLVM::UnreachableOp::create(builder, callOp.getLoc());
+    }
+  }
+}
+
 struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
 {
   using LowerToLLVMPassBase<LowerToLLVMPass>::LowerToLLVMPassBase;
@@ -1018,6 +1074,20 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
     splitLargeAggregateStores(module, dataLayout);
     eraseDeadAggregateValues(module);
     lowerLargeAggregateCopies(module, dataLayout);
+
+    // Runtime helpers marked //sigo:alwaysinline are inlined at every
+    // optimization level, -O0 included.
+    module.walk(
+      [](mlir::LLVM::LLVMFuncOp funcOp)
+      {
+        if (funcOp->hasAttr("alwaysinline"))
+        {
+          funcOp->removeAttr("alwaysinline");
+          if (!funcOp.getNoInline())
+            funcOp.setAlwaysInline(true);
+        }
+      });
+    inferNoReturn(module);
 
     // Lower runtime.callerPC() to return ptrtoint(llvm.returnaddress(0)) so
     // defer wrappers can record the exact return-address region for recover().

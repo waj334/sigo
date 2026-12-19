@@ -76,6 +76,11 @@ var Directives = []DirectiveInfo{
 		Doc:       "Marks the function nosplit.",
 	},
 	{
+		Name: "alwaysinline", Prefixes: sigoOnly, Syntax: "", MinArgs: 0, MaxArgs: 0,
+		AppliesTo: []string{"func"},
+		Doc:       "Inlines the function at every call, at every optimization level, for small runtime helpers. Parameters the body only reads get no stack slot, so they can't be inspected in a debugger.",
+	},
+	{
 		Name: "nowritebarrier", Prefixes: sigoAndGo, Syntax: "", MinArgs: 0, MaxArgs: 0,
 		AppliesTo: []string{"func"},
 		Doc:       "Compiles the function without garbage-collector write barriers. Interrupt handlers get this automatically.",

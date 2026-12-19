@@ -372,40 +372,31 @@ struct NilPointerCheckOpLowering : ConvertOpToLLVMPattern<NilPointerCheckOp>
     ConversionPatternRewriter& rewriter) const override
   {
     const auto loc = op.getLoc();
-    const auto ptrType = this->getPtrType();
-    const mlir::Value nilPtrValue = mlir::LLVM::ZeroOp::create(rewriter, loc, ptrType);
-
-    const auto compareBlock = rewriter.getBlock();
-    const auto continueBlock = rewriter.splitBlock(op->getBlock(), op->getIterator());
-    const auto panicBlock = rewriter.createBlock(continueBlock);
-
-    // Emit the compare block.
+    mlir::Value checkPtr = adaptor.getAddr();
+    if (!mlir::isa<mlir::LLVM::LLVMPointerType>(checkPtr.getType()))
     {
-      OpBuilder::InsertionGuard guard(rewriter);
-      rewriter.setInsertionPointToEnd(compareBlock);
-      mlir::Value checkPtr = adaptor.getAddr();
-      if (!mlir::isa<mlir::LLVM::LLVMPointerType>(checkPtr.getType()))
-      {
-        // Lowered interface struct { ptr value, ptr valueT }: nil iff valueT == null.
-        checkPtr =
-          mlir::LLVM::ExtractValueOp::create(rewriter, loc, checkPtr, ArrayRef<int64_t>{ 1 });
-      }
-      const mlir::Value cmpResult = mlir::LLVM::ICmpOp::create(
-        rewriter, loc, mlir::LLVM::ICmpPredicate::eq, checkPtr, nilPtrValue);
-      mlir::LLVM::CondBrOp::create(rewriter, loc, cmpResult, panicBlock, continueBlock);
+      // Lowered interface struct { ptr value, ptr valueT }: nil iff valueT == null.
+      checkPtr = mlir::LLVM::ExtractValueOp::create(rewriter, loc, checkPtr, ArrayRef<int64_t>{ 1 });
     }
 
-    // Emit the panic block.
-    {
-      OpBuilder::InsertionGuard guard(rewriter);
-      rewriter.setInsertionPointToStart(panicBlock);
-      createRuntimeCall(rewriter, loc, "panicmem", this->getTypeConverter(), {});
-      mlir::LLVM::UnreachableOp::create(rewriter, loc);
-    }
+    // The offset of the guarded access, or all ones when it isn't known.
+    const auto intPtrType =
+      mlir::IntegerType::get(rewriter.getContext(), this->getTypeConverter()->getPointerBitwidth());
+    const mlir::APInt offset = op.getOffset()
+      ? mlir::APInt(intPtrType.getWidth(), *op.getOffset())
+      : mlir::APInt::getAllOnes(intPtrType.getWidth());
+    const mlir::Value offsetValue = mlir::LLVM::ConstantOp::create(
+      rewriter, loc, intPtrType, rewriter.getIntegerAttr(intPtrType, offset));
 
-    // Remove the original operation.
+    // runtime.nilcheck decides how to check, and is always inlined: at -O0 the
+    // call costs nothing over checking here, and a runtime whose nilcheck is
+    // empty leaves no code behind.
+    mlir::NamedAttrList attrs;
+    attrs.set("always_inline", rewriter.getUnitAttr());
+    createRuntimeCall(
+      rewriter, loc, "nilcheck", this->getTypeConverter(), { checkPtr, offsetValue }, attrs);
+
     rewriter.eraseOp(op);
-
     return success();
   }
 };

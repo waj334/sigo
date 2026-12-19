@@ -234,6 +234,9 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 				for _, name := range field.Names {
 					recvVar := b.objectOf(ctx, name)
 					recvVal := entryBlock.Argument(0)
+					if b.bindReadOnlyParam(ctx, data, recvVar, recvVal.AsValue()) {
+						continue
+					}
 
 					// Emit a local variable allocation to hold the argument value.
 					addr := b.emitLocalVar(ctx, recvVar, recvVal.Type(), true)
@@ -252,6 +255,9 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 					argVar := b.objectOf(ctx, name)
 					argVal := entryBlock.Argument(arg)
 					arg++
+					if b.bindReadOnlyParam(ctx, data, argVar, argVal.AsValue()) {
+						continue
+					}
 
 					// Emit a local variable allocation to hold the argument value.
 					addr := b.emitLocalVar(ctx, argVar, b.GetStoredType(ctx, argVar.Type()), true)
@@ -1156,4 +1162,76 @@ func (b *Builder) createPromotedMethodTrampoline(
 	// can't deadlock against ours. Idempotent if already queued.
 	b.queueJob(ctx, targetSymbol)
 	return symbol
+}
+
+// bindReadOnlyParam binds a parameter or receiver of an alwaysinline function
+// that the body only reads to its argument value, with no stack slot. Once
+// such a helper is inlined, at -O0 too, the stores and loads of a slot would
+// stay behind at every call. It reports whether it bound obj.
+func (b *Builder) bindReadOnlyParam(ctx context.Context, data *funcData, obj types.Object, arg mlir.Value) bool {
+	if !slices.Contains(data.attributes, "alwaysinline") || data.body == nil {
+		return false
+	}
+	if !paramIsReadOnly(currentInfo(ctx), data.body, obj) {
+		return false
+	}
+	data.mutex.Lock()
+	data.locals[obj] = ConstantValue{
+		Emitter: func(context.Context, mlir.LocationLike) (mlir.Value, types.Type) { return arg, obj.Type() },
+		T:       arg.Type(),
+		b:       b,
+	}
+	data.mutex.Unlock()
+	return true
+}
+
+// paramIsReadOnly reports whether body only reads obj: it never assigns it,
+// takes or implies its address (&, a method call, slicing), or captures it in
+// a closure.
+func paramIsReadOnly(info *types.Info, body *ast.BlockStmt, obj types.Object) bool {
+	mentions := func(n ast.Node) bool {
+		found := false
+		ast.Inspect(n, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && info.Uses[id] == obj {
+				found = true
+			}
+			return !found
+		})
+		return found
+	}
+	isObj := func(e ast.Expr) bool {
+		id, ok := ast.Unparen(e).(*ast.Ident)
+		return ok && info.Uses[id] == obj
+	}
+	readOnly := true
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range n.Lhs {
+				if mentions(lhs) {
+					readOnly = false
+				}
+			}
+		case *ast.IncDecStmt:
+			readOnly = readOnly && !mentions(n.X)
+		case *ast.RangeStmt:
+			if (n.Key != nil && mentions(n.Key)) || (n.Value != nil && mentions(n.Value)) {
+				readOnly = false
+			}
+		case *ast.UnaryExpr:
+			if n.Op == token.AND && mentions(n.X) {
+				readOnly = false
+			}
+		case *ast.FuncLit:
+			readOnly = readOnly && !mentions(n.Body)
+		case *ast.SliceExpr:
+			readOnly = readOnly && !isObj(n.X)
+		case *ast.SelectorExpr:
+			if sel, ok := info.Selections[n]; ok && sel.Kind() != types.FieldVal && isObj(n.X) {
+				readOnly = false
+			}
+		}
+		return readOnly
+	})
+	return readOnly
 }

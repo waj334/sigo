@@ -127,6 +127,18 @@ func panicmem() {
 	panic(memoryError)
 }
 
+// nilcheck is the compiler's nil check: every go.check.nilPtr becomes a call
+// to it, always inlined, before an access at byte offset off from p (all ones
+// when the offset isn't known). A platform that traps accesses near address
+// 0 in hardware could check only past its guard region instead.
+//
+//sigo:alwaysinline
+func nilcheck(p unsafe.Pointer, off uintptr) {
+	if p == nil {
+		panicmem()
+	}
+}
+
 //sigo:export panicdivide runtime.panicdivide
 func panicdivide() {
 	panic(divideError)

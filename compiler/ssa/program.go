@@ -1452,7 +1452,7 @@ func (p *Program) parsePragmas(file *ast.File, pkg *types.Package) error {
 					info := p.Symbols.GetSymbolInfo(funcName)
 					info.IsRequired = true
 				}
-			case "nosplit", "nowritebarrier":
+			case "nosplit", "nowritebarrier", "alwaysinline":
 				if targetSymbol != "" {
 					// New style: //go:nosplit or //go:nowritebarrier
 					info := p.Symbols.GetSymbolInfo(targetSymbol)

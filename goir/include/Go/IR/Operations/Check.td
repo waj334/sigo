@@ -15,7 +15,19 @@ include "Go/IR/GoTypes.td"
 
 def NilPointerCheckOp : Go_Op<"check.nilPtr"> {
     let summary = "Panics if a pointer or interface is nil";
-    let arguments = (ins AnyTypeOrNamedOf<[PointerType, InterfaceType]>:$addr);
+    let description = [{
+        The `go.check.nilPtr` operation panics if `addr` is nil. The optional
+        `offset` is the byte offset from `addr` of the access it guards; without
+        it the offset is unknown. It lowers to an always-inlined call to
+        `runtime.nilcheck(addr, offset)`, so the runtime decides how to check.
+    }];
+    let arguments = (ins AnyTypeOrNamedOf<[PointerType, InterfaceType]>:$addr,
+                         OptionalAttr<I64Attr>:$offset);
+    let builders = [
+        OpBuilder<(ins "::mlir::Value":$addr), [{
+            build($_builder, $_state, addr, ::mlir::IntegerAttr());
+        }]>
+    ];
     let assemblyFormat = "$addr attr-dict `:` functional-type(operands, results)";
 }
 
