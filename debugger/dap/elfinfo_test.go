@@ -103,6 +103,17 @@ func TestDisassembleRequest(t *testing.T) {
 	}
 	s.waitFor("disassemble")
 
+	// The code before the function's end is the function.
+	m = s.await("sigo/disassemble", response(s.send("sigo/disassemble", map[string]any{"address": target.Address + target.Size, "before": true})))
+	body.Name, body.Start, body.End = "", 0, 0
+	if err := json.Unmarshal(m.Body, &body); err != nil || m.Success == nil || !*m.Success {
+		t.Fatalf("sigo/disassemble before: %+v %s", m, m.Body)
+	}
+	if body.Name != "main.target" || body.Start != target.Address || body.End != target.Address+target.Size {
+		t.Errorf("before: got %+v, want main.target %+v", body, target)
+	}
+	s.waitFor("disassemble")
+
 	m = s.await("sigo/symbols", response(s.send("sigo/symbols", nil)))
 	if m.Success == nil || !*m.Success || !strings.Contains(string(m.Body), `"main.target"`) {
 		t.Errorf("sigo/symbols: %+v", m.Message)

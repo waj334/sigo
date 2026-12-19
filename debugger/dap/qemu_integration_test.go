@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -298,6 +299,16 @@ func TestQEMUDAPSession(t *testing.T) {
 	launch := c.send("launch", map[string]any{"args": []string{"target.yaml"}})
 	c.await("initialized", 3*time.Minute, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "initialized" })
 
+	// A string's bytes have no declaration: they are placed where they are
+	// used ("workers done:", main.go:9).
+	if locations, err := dap.SymbolLocations(filepath.Join(dir, "firmware.elf")); err != nil {
+		t.Error(err)
+	} else if !slices.ContainsFunc(slices.Collect(maps.Keys(locations)), func(name string) bool {
+		return strings.HasPrefix(name, "cstr_") && locations[name] == filepath.Join(dir, "main.go")+":9"
+	}) {
+		t.Error("no string placed at main.go:9")
+	}
+
 	type bpBody struct {
 		Breakpoints []struct {
 			ID       int    `json:"id"`
@@ -438,8 +449,8 @@ type point struct{ x, y int }
 
 //go:noinline
 func inspect(s string, b Bytes, nums []int, n *node, err error, m map[string]int, ch chan int,
-	a any, pt any, i8 int8, u8 uint8, empty []int, nilErr error, pm map[point]string) {
-	println(len(s), len(b), len(nums), n != nil, err != nil, len(m), cap(ch), a != nil, pt != nil, i8, u8, len(empty), nilErr == nil, len(pm))
+	a any, pt any, i8 int8, u8 uint8, empty []int, nilErr error, pm map[point]string, arr *[4]uint8) {
+	println(len(s), len(b), len(nums), n != nil, err != nil, len(m), cap(ch), a != nil, pt != nil, i8, u8, len(empty), nilErr == nil, len(pm), arr[3])
 }
 
 func main() {
@@ -449,7 +460,7 @@ func main() {
 	ch <- 7
 	inspect("hello, world", Bytes("bytes\x00\xff"), []int{1, 2, 3}, n, errors.New("boom"),
 		map[string]int{"one": 1, "two": 2}, ch, 42, point{1, 2}, -3, 200, nil, nil,
-		map[point]string{{1, 2}: "p12"})
+		map[point]string{{1, 2}: "p12"}, &[4]uint8{1, 2, 3, 250})
 	panic("done")
 }
 `
@@ -460,6 +471,7 @@ type dapVar struct {
 	Type    string `json:"type"`
 	Ref     int    `json:"variablesReference"`
 	Indexed int    `json:"indexedVariables"`
+	Eval    string `json:"evaluateName"`
 }
 
 func (c *dapClient) variables(ref int) map[string]dapVar {
@@ -518,6 +530,7 @@ func TestQEMUDAPGoValues(t *testing.T) {
 		"empty":  {"[]int", "nil"},
 		"nilErr": {"error", "nil"},
 		"pm":     {"map[main.point]string", "len: 1"},
+		"arr":    {"*[4]uint8", ""},
 	} {
 		v, ok := vars[name]
 		if !ok {
@@ -532,11 +545,49 @@ func TestQEMUDAPGoValues(t *testing.T) {
 		t.Errorf("err = %q, want *errors.errorString(0x...)", v.Value)
 	}
 
-	// A slice's children are its elements.
-	if v := vars["nums"]; v.Indexed != 3 {
-		t.Errorf("nums has %d indexed children, want 3", v.Indexed)
-	} else if elems := c.variables(v.Ref); elems["[0]"].Value != "1" || elems["[2]"].Value != "3" {
+	// A local is named by its name.
+	if v := vars["s"]; v.Eval != "s" {
+		t.Errorf("s's evaluateName = %q, want s", v.Eval)
+	}
+	// A slice's children are its length, capacity and array, the array's
+	// its elements; a string's its length and bytes.
+	members := func(name string, want map[string]string) map[string]dapVar {
+		t.Helper()
+		got := c.variables(vars[name].Ref)
+		for k, w := range want {
+			if got[k].Value != w {
+				t.Errorf("%s.%s = %q, want %q (%+v)", name, k, got[k].Value, w, got)
+			}
+		}
+		if got["data"].Ref == 0 || got["data"].Eval == "" {
+			t.Errorf("%s.data = %+v, want an array with an evaluateName", name, got["data"])
+		}
+		return got
+	}
+	nums := members("nums", map[string]string{"len": "3", "cap": "3"})
+	if data := nums["data"]; data.Indexed != 3 {
+		t.Errorf("nums.data has %d indexed children, want 3", data.Indexed)
+	} else if elems := c.variables(data.Ref); elems["[0]"].Value != "1" || elems["[2]"].Value != "3" || elems["[0]"].Eval == "" {
 		t.Errorf("nums' elements = %+v", elems)
+	}
+	b := members("b", map[string]string{"len": "7", "cap": "7"})
+	if elems := c.variables(b["data"].Ref); elems["[5]"].Value != "0" || elems["[6]"].Value != "255" {
+		t.Errorf("b's elements = %+v", elems)
+	}
+	str := members("s", map[string]string{"len": "12"})
+	if elems := c.variables(str["data"].Ref); elems["[0]"].Value != "104" {
+		t.Errorf("s's bytes = %+v", elems)
+	}
+	// GDB lists no elements of an array of bytes: the proxy reads them, at
+	// the address of the array's name (here *(arr)).
+	var array dapVar
+	for _, p := range c.variables(vars["arr"].Ref) {
+		array = p
+	}
+	if array.Value != `"\x01\x02\x03\xfa"` || array.Indexed != 4 || array.Eval != "*(arr)" {
+		t.Errorf("*arr = %+v, want the 4 bytes as text with 4 elements, named *(arr)", array)
+	} else if elems := c.variables(array.Ref); elems["[0]"].Value != "1" || elems["[3]"].Value != "250" {
+		t.Errorf("*arr's elements = %+v", elems)
 	}
 	// A map's are its entries, named by key.
 	if entries := c.variables(vars["m"].Ref); entries[`"one"`].Value != "1" || entries[`"two"`].Value != "2" {

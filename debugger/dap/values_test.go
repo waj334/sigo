@@ -18,6 +18,8 @@ func TestCTypeToGo(t *testing.T) {
 		"map[string][]int": "map[string][]int",
 		"[]*main.node *":   "*[]*main.node",
 		"void (*)()":       "void (*)()",
+		"uint8 (*)[4]":     "*[4]uint8",
+		"int32 (*)[2][3]":  "*[2][3]int32",
 		"time.Duration":    "time.Duration",
 	} {
 		if got := cTypeToGo(c); got != want {

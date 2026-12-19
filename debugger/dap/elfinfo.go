@@ -22,8 +22,10 @@ import (
 //   - sigo/symbols: the image's functions and data objects,
 //     {symbols: [{name, address, size, kind}]} by address, kind "func" or
 //     "object". Thumb functions are at their even address.
-//   - sigo/disassemble {address}: the function containing address (or 64
-//     instructions from it, outside any function), as
+//   - sigo/disassemble {address, before}: the function containing address
+//     (or 64 instructions from it, outside any function), or with before
+//     the code that ends at address (the function that ends there, or what
+//     follows the previous function, at most 256 bytes), as
 //     {name, start, end, instructions: [{address, instruction, bytes,
 //     path, line}]}, with each instruction's source file and line from the
 //     image's line table. GDB's own disassemble can't start before an
@@ -224,6 +226,25 @@ func (info *elfInfo) function(addr uint64) (elfSymbol, bool) {
 	return best, found
 }
 
+// previousEnd is where the last function that ends at or before addr ends,
+// or 0.
+func (info *elfInfo) previousEnd(addr uint64) uint64 {
+	var end uint64
+	for _, s := range info.symbols {
+		if s.Address >= addr {
+			break
+		}
+		if s.Kind == "func" && s.Size > 0 && s.Address+s.Size <= addr {
+			end = max(end, s.Address+s.Size)
+		}
+	}
+	return end
+}
+
+// beforeWindow is the most code sigo/disassemble with before returns
+// outside any function.
+const beforeWindow = 256
+
 var elfInfoCache = struct {
 	sync.Mutex
 	m map[string]*elfInfo
@@ -279,6 +300,7 @@ func (p *Proxy) handleELFRequest(m *Message) bool {
 	case "sigo/disassemble":
 		var args struct {
 			Address json.RawMessage `json:"address"`
+			Before  bool            `json:"before"`
 		}
 		_ = json.Unmarshal(m.Arguments, &args)
 		addr, err := parseAddress(args.Address)
@@ -286,23 +308,43 @@ func (p *Proxy) handleELFRequest(m *Message) bool {
 			p.respond(m, false, "bad sigo/disassemble address: "+err.Error(), nil)
 			return true
 		}
-		go p.disassemble(m, addr)
+		go p.disassemble(m, addr, args.Before)
 		return true
 	}
 	return false
 }
 
-func (p *Proxy) disassemble(m *Message, addr uint64) {
+func (p *Proxy) disassemble(m *Message, addr uint64, before bool) {
 	info, err := p.elfInfo()
 	if err != nil {
 		p.respond(m, false, err.Error(), nil)
 		return
 	}
 	name, start, end, count := "", addr, uint64(0), 64
-	if fn, ok := info.function(addr); ok && fn.Size > 0 {
-		name, start, end = fn.Name, fn.Address, fn.Address+fn.Size
+	switch fn, ok := info.function(addr - 1); {
+	case before && addr == 0:
+		p.respond(m, true, "", map[string]any{"name": "", "start": 0, "end": 0, "instructions": []disassembledInstruction{}})
+		return
+	case before && ok && fn.Size > 0:
+		// The function that ends at addr (or holds it: up to addr).
+		name, start, end = fn.Name, fn.Address, min(fn.Address+fn.Size, addr)
+	case before:
+		// What follows the previous function, aligned so an instruction
+		// starts there.
+		start = max(info.previousEnd(addr), addr-min(addr, beforeWindow)) &^ 3
+		end = addr
+	default:
+		if fn, ok := info.function(addr); ok && fn.Size > 0 {
+			name, start, end = fn.Name, fn.Address, fn.Address+fn.Size
+		}
+	}
+	if end != 0 {
 		// At least 2 bytes an instruction.
-		count = min(int(fn.Size/2)+1, maxFunctionInstructions)
+		count = min(int((end-start)/2)+1, maxFunctionInstructions)
+	}
+	if end != 0 && start >= end {
+		p.respond(m, true, "", map[string]any{"name": name, "start": start, "end": start, "instructions": []disassembledInstruction{}})
+		return
 	}
 	args, _ := json.Marshal(map[string]any{
 		"memoryReference": fmt.Sprintf("%#x", start), "instructionCount": count, "resolveSymbols": false,

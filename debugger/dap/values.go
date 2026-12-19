@@ -71,10 +71,24 @@ type values struct {
 	next  int
 	// descs caches type descriptors read from the target, by address.
 	descs map[uint64]*typeDesc
+	// exprs holds, by GDB variables reference, how to name the value whose
+	// members the reference lists.
+	exprs map[int]exprInfo
+}
+
+// exprInfo is how to name the value a GDB variables reference lists the
+// members of: a scope, or a C expression evaluated in frame. With it each
+// member gets an evaluateName, and the client and the proxy can find any
+// variable's address.
+type exprInfo struct {
+	scope bool
+	expr  string
+	ctype string
+	frame any
 }
 
 func newValues(p *Proxy) *values {
-	return &values{p: p, nodes: map[int]*virtualNode{}, descs: map[uint64]*typeDesc{}}
+	return &values{p: p, nodes: map[int]*virtualNode{}, descs: map[uint64]*typeDesc{}, exprs: map[int]exprInfo{}}
 }
 
 // reset forgets the proxy's references: the target is about to run.
@@ -83,6 +97,7 @@ func (v *values) reset() {
 	v.nodes = map[int]*virtualNode{}
 	v.next = 0
 	v.descs = map[uint64]*typeDesc{}
+	v.exprs = map[int]exprInfo{}
 	v.mu.Unlock()
 }
 
@@ -99,6 +114,134 @@ func (v *values) node(ref int) *virtualNode {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.nodes[ref]
+}
+
+func (v *values) setExpr(ref int, info exprInfo) {
+	if ref <= 0 || ref >= virtualRefBase {
+		return
+	}
+	v.mu.Lock()
+	v.exprs[ref] = info
+	v.mu.Unlock()
+}
+
+func (v *values) exprOf(ref int) (exprInfo, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	info, ok := v.exprs[ref]
+	return info, ok
+}
+
+// annotate names GDB's variables, listed under parent, with evaluateName
+// and remembers how to name their members in turn. It returns the frame
+// they are evaluated in. Call it before render, which rewrites types as Go.
+func (v *values) annotate(parent int, vars []variable) any {
+	info, ok := v.exprOf(parent)
+	if !ok {
+		return nil
+	}
+	for _, m := range vars {
+		name, _ := m["name"].(string)
+		expr := childExpr(info, name)
+		if expr == "" {
+			continue
+		}
+		m["evaluateName"] = expr
+		ctype, _ := m["type"].(string)
+		v.setExpr(intValue(m["variablesReference"]), exprInfo{expr: expr, ctype: ctype, frame: info.frame})
+	}
+	return info.frame
+}
+
+// childExpr is a C expression for the member called name of the value
+// info names, or "" when there is none (a shadowed local, say).
+func childExpr(info exprInfo, name string) string {
+	switch {
+	case name == "":
+		return ""
+	case info.scope:
+		if cIdent.MatchString(name) {
+			return name
+		}
+		if strings.ContainsAny(name, " '#") {
+			return ""
+		}
+		// A global: pkg.name.
+		return "'" + name + "'"
+	case info.expr == "":
+		return ""
+	case strings.HasPrefix(cTypeToGo(info.ctype), "*") && name == "value":
+		// GDB lists what a pointer points at as its one member, value.
+		return "*(" + info.expr + ")"
+	case isIndex(name):
+		return "(" + info.expr + ")[" + strings.Trim(name, "[]") + "]"
+	case cIdent.MatchString(name):
+		return "(" + info.expr + ")." + name
+	}
+	return ""
+}
+
+func isIndex(name string) bool {
+	name = strings.TrimSuffix(strings.TrimPrefix(name, "["), "]")
+	_, err := strconv.Atoi(name)
+	return err == nil
+}
+
+// scopes passes a scopes request to GDB, noting each scope but the
+// registers so its variables get evaluateNames.
+func (v *values) scopes(m *Message) {
+	var args struct {
+		Frame any `json:"frameId"`
+	}
+	_ = json.Unmarshal(m.Arguments, &args)
+	r := v.p.call("scopes", m.Arguments, 30*time.Second)
+	if r == nil {
+		v.p.respond(m, false, "GDB didn't answer", nil)
+		return
+	}
+	if r.Success == nil || !*r.Success {
+		v.p.respond(m, false, r.Message, nil)
+		return
+	}
+	var body struct {
+		Scopes []variable `json:"scopes"`
+	}
+	if json.Unmarshal(r.Body, &body) == nil {
+		for _, sc := range body.Scopes {
+			name, _ := sc["name"].(string)
+			hint, _ := sc["presentationHint"].(string)
+			if hint == "registers" || name == "Registers" {
+				continue
+			}
+			v.setExpr(intValue(sc["variablesReference"]), exprInfo{scope: true, frame: args.Frame})
+		}
+	}
+	v.p.respond(m, true, "", r.Body)
+}
+
+// addressOf has GDB evaluate the address of a C expression in frame.
+func (v *values) addressOf(expr string, frame any) (uint64, error) {
+	args := map[string]any{"expression": "(void *)&(" + expr + ")", "context": "watch"}
+	if frame != nil {
+		args["frameId"] = frame
+	}
+	raw, _ := json.Marshal(args)
+	r := v.p.call("evaluate", raw, 30*time.Second)
+	if r == nil {
+		return 0, errors.New("GDB didn't answer")
+	}
+	if r.Success == nil || !*r.Success {
+		return 0, errors.New(r.Message)
+	}
+	var body struct {
+		Result string `json:"result"`
+	}
+	_ = json.Unmarshal(r.Body, &body)
+	addr := parseAddr(body.Result)
+	if addr == 0 {
+		return 0, fmt.Errorf("no address: %s", body.Result)
+	}
+	return addr, nil
 }
 
 func (v *values) goTypes() (*goTypes, error) {
@@ -119,6 +262,9 @@ func (v *values) goTypes() (*goTypes, error) {
 // rendering GDB's results as Go; it reports whether m was one of them.
 func (p *Proxy) handleValueRequest(m *Message) bool {
 	switch m.Command {
+	case "scopes":
+		go p.values.scopes(m)
+		return true
 	case "variables":
 		go p.values.variables(m)
 		return true
@@ -195,7 +341,7 @@ func (v *values) variables(m *Message) {
 		v.p.respond(m, false, err.Error(), nil)
 		return
 	}
-	v.renderAll(vars)
+	v.renderAll(vars, v.annotate(args.Ref, vars))
 	v.p.respond(m, true, "", map[string]any{"variables": vars})
 }
 
@@ -233,7 +379,10 @@ func (v *values) evaluate(m *Message) {
 			body["result"], body["type"] = "true", "bool"
 		}
 	}
-	v.render(body, "result")
+	body["evaluateName"] = out
+	ctype, _ := body["type"].(string)
+	v.setExpr(intValue(body["variablesReference"]), exprInfo{expr: out, ctype: ctype, frame: args["frameId"]})
+	v.render(body, "result", args["frameId"])
 	v.p.respond(m, true, "", body)
 }
 
@@ -280,7 +429,7 @@ func (v *values) gdbEvaluate(name, expr string) (variable, error) {
 			out[k] = x
 		}
 	}
-	v.render(out, "value")
+	v.render(out, "value", nil)
 	return out, nil
 }
 
@@ -333,7 +482,7 @@ func (v *values) readMemory(addr uint64, n int) ([]byte, error) {
 }
 
 // renderAll renders variables in place, several at once.
-func (v *values) renderAll(vars []variable) {
+func (v *values) renderAll(vars []variable, frame any) {
 	sem := make(chan struct{}, maxConcurrentRenders)
 	var wg sync.WaitGroup
 	for _, m := range vars {
@@ -341,15 +490,15 @@ func (v *values) renderAll(vars []variable) {
 		sem <- struct{}{}
 		go func() {
 			defer func() { <-sem; wg.Done() }()
-			v.render(m, "value")
+			v.render(m, "value", frame)
 		}()
 	}
 	wg.Wait()
 }
 
 // render rewrites a GDB variable (valueKey "value") or evaluate result
-// ("result") as Go.
-func (v *values) render(m variable, valueKey string) {
+// ("result") as Go; its evaluateName, if any, is evaluated in frame.
+func (v *values) render(m variable, valueKey string, frame any) {
 	ctype, _ := m["type"].(string)
 	if ctype == "" {
 		return
@@ -391,16 +540,51 @@ func (v *values) render(m variable, valueKey string) {
 		if err != nil {
 			return
 		}
-		text, err := v.readString(parseAddr(f["array"]), parseInt(f["len"]))
+		addr, n := parseAddr(f["array"]), parseInt(f["len"])
+		text, err := v.readString(addr, n)
 		if err != nil {
 			text = "<" + err.Error() + ">"
 		}
-		setValue(text, 0, 0)
+		// Expanded: its length and its bytes.
+		setValue(text, v.addNode(&virtualNode{children: func(int, int) ([]variable, error) {
+			return []variable{
+				intMember("len", n),
+				v.dataMember(addr, n, "uint8", types),
+			}, nil
+		}}), 0)
 	case strings.HasPrefix(under, "[]"):
 		if ref == 0 {
 			return
 		}
 		v.renderSlice(setValue, ref, under[2:], types)
+	case strings.HasPrefix(under, "[") && ref == 0:
+		// GDB takes an array of bytes for a string and lists no elements:
+		// the proxy reads them, at the address of the variable's name.
+		end := strings.IndexByte(under, ']')
+		n, err := strconv.Atoi(under[1:max(end, 1)])
+		elem := under[end+1:]
+		if eu := types.underlying(elem); err != nil || n <= 0 || (eu != "uint8" && eu != "int8") {
+			return
+		}
+		expr, _ := m["evaluateName"].(string)
+		if expr == "" {
+			return
+		}
+		addr, err := v.addressOf(expr, frame)
+		if err != nil {
+			return
+		}
+		count := min(n, maxElements)
+		text := value
+		if b, err := v.readMemory(addr, min(n, maxBytePreview)); err == nil {
+			text = strconv.Quote(string(b))
+			if n > maxBytePreview {
+				text += "..."
+			}
+		}
+		setValue(text, v.addNode(&virtualNode{children: func(start, want int) ([]variable, error) {
+			return v.byteElements(addr, count, start, want, elem, types.underlying(elem) == "int8")
+		}}), count)
 	case strings.HasPrefix(under, "map["):
 		if ref == 0 {
 			return
@@ -456,19 +640,59 @@ func (v *values) renderSlice(setValue func(string, int, int), ref int, elem stri
 			text += ", " + preview
 		}
 	}
-	if n <= 0 || addr == 0 {
+	if addr == 0 && n == 0 {
 		setValue(text, 0, 0)
 		return
 	}
+	// Expanded: its length, capacity and array, which expands into the
+	// elements.
+	setValue(text, v.addNode(&virtualNode{children: func(int, int) ([]variable, error) {
+		return []variable{
+			intMember("len", n),
+			intMember("cap", c),
+			v.dataMember(addr, n, elem, types),
+		}, nil
+	}}), 0)
+}
+
+func intMember(name string, n int64) variable {
+	return variable{"name": name, "value": strconv.FormatInt(n, 10), "type": "int", "variablesReference": 0}
+}
+
+// dataMember is a slice's or string's array: n elements of type elem at
+// addr. Its evaluateName names the array itself, so its address is addr.
+func (v *values) dataMember(addr uint64, n int64, elem string, types *goTypes) variable {
+	m := variable{
+		"name":               "data",
+		"value":              fmt.Sprintf("0x%x", addr),
+		"type":               "*" + elem,
+		"variablesReference": 0,
+	}
+	if addr == 0 {
+		m["value"] = "nil"
+		return m
+	}
 	count := int(min(n, maxElements))
+	array := fmt.Sprintf("*(%s)0x%x", cDecl(elem, fmt.Sprintf("(*)[%d]", max(count, 1))), addr)
+	m["evaluateName"] = array
+	m["memoryReference"] = fmt.Sprintf("0x%x", addr)
+	if count <= 0 {
+		return m
+	}
+	if under := types.underlying(elem); under == "uint8" || under == "int8" {
+		m["variablesReference"] = v.addNode(&virtualNode{children: func(start, want int) ([]variable, error) {
+			return v.byteElements(addr, count, start, want, elem, under == "int8")
+		}})
+		m["indexedVariables"] = count
+		return m
+	}
 	var arrayRef int
 	var once sync.Once
 	var onceErr error
-	children := v.addNode(&virtualNode{children: func(start, want int) ([]variable, error) {
+	m["variablesReference"] = v.addNode(&virtualNode{children: func(start, want int) ([]variable, error) {
 		// GDB lists the elements of the slice's array, cast to their type.
 		once.Do(func() {
-			expr := fmt.Sprintf("*(%s)0x%x", cDecl(elem, fmt.Sprintf("(*)[%d]", count)), addr)
-			args, _ := json.Marshal(map[string]any{"expression": expr, "context": "watch"})
+			args, _ := json.Marshal(map[string]any{"expression": array, "context": "watch"})
 			r := v.p.call("evaluate", args, 30*time.Second)
 			switch {
 			case r == nil:
@@ -481,6 +705,7 @@ func (v *values) renderSlice(setValue func(string, int, int), ref int, elem stri
 				}
 				_ = json.Unmarshal(r.Body, &body)
 				arrayRef = body.Ref
+				v.setExpr(arrayRef, exprInfo{expr: array})
 			}
 		})
 		if onceErr != nil {
@@ -499,10 +724,41 @@ func (v *values) renderSlice(setValue func(string, int, int), ref int, elem stri
 				e["name"] = "[" + name + "]"
 			}
 		}
-		v.renderAll(vars)
+		v.renderAll(vars, v.annotate(arrayRef, vars))
 		return vars, nil
 	}})
-	setValue(text, children, count)
+	m["indexedVariables"] = count
+	return m
+}
+
+// byteElements lists elements start to start+want of a byte array of
+// count elements at addr, read from the target. GDB's DAP can't: it takes
+// an array of bytes for a string and gives it no children.
+func (v *values) byteElements(addr uint64, count, start, want int, elem string, signed bool) ([]variable, error) {
+	start = max(0, min(start, count))
+	if want <= 0 || start+want > count {
+		want = count - start
+	}
+	b, err := v.readMemory(addr+uint64(start), want)
+	if err != nil {
+		return nil, err
+	}
+	vars := make([]variable, len(b))
+	for i, x := range b {
+		value := strconv.Itoa(int(x))
+		if signed {
+			value = strconv.Itoa(int(int8(x)))
+		}
+		vars[i] = variable{
+			"name":               fmt.Sprintf("[%d]", start+i),
+			"value":              value,
+			"type":               elem,
+			"variablesReference": 0,
+			"memoryReference":    fmt.Sprintf("0x%x", addr+uint64(start+i)),
+			"evaluateName":       fmt.Sprintf("*(%s)0x%x", cDecl(elem, "*"), addr+uint64(start+i)),
+		}
+	}
+	return vars, nil
 }
 
 func (v *values) renderChan(setValue func(string, int, int), ref int, types *goTypes) {
@@ -547,6 +803,10 @@ func (v *values) renderInterface(setValue func(string, int, int), ref int, types
 		return
 	}
 	name := v.typeName(d, types, 0)
+	if strings.Contains(name, "?") {
+		setValue(fmt.Sprintf("<invalid type 0x%x>", typ), 0, 0)
+		return
+	}
 	if summary, ok := v.basicValue(d, data, types); ok {
 		setValue(fmt.Sprintf("%s(%s)", name, summary), 0, 0)
 		return
@@ -744,6 +1004,11 @@ func (v *values) typeDesc(addr uint64, types *goTypes) (*typeDesc, error) {
 	if !ok {
 		return nil, errors.New("no runtime._type in the debug info")
 	}
+	// A descriptor is aligned and in the image: anything else is the
+	// garbage of a variable not yet set.
+	if addr%uint64(types.ptrSize) != 0 || !types.inImage(addr, uint64(layout.size)) {
+		return nil, fmt.Errorf("invalid type 0x%x", addr)
+	}
 	b, err := v.readMemory(addr, int(layout.size))
 	if err != nil {
 		return nil, err
@@ -753,6 +1018,9 @@ func (v *values) typeDesc(addr uint64, types *goTypes) (*typeDesc, error) {
 		size: types.uint(b, layout.offset("size"), ps),
 		data: types.uint(b, layout.offset("data"), ps),
 		kind: b[layout.offset("kind")],
+	}
+	if d.kind < kindBool || d.kind > kindUnsafePointer {
+		return nil, fmt.Errorf("invalid type 0x%x", addr)
 	}
 	// The name is a pointer and a 16-bit length (nameData, nameLen), or in
 	// older runtimes a string (name).
@@ -914,6 +1182,10 @@ func cTypeToGo(c string) string {
 		}
 		return "*" + cTypeToGo(inner)
 	}
+	if m := cArrayPointer.FindStringSubmatch(c); m != nil {
+		// A pointer to an array: uint8 (*)[4].
+		return "*" + cTypeToGo(m[1]+" "+m[2])
+	}
 	if m := cArraySuffix.FindStringSubmatch(c); m != nil {
 		var dims strings.Builder
 		for _, d := range cArrayDim.FindAllString(m[2], -1) {
@@ -923,6 +1195,8 @@ func cTypeToGo(c string) string {
 	}
 	return c
 }
+
+var cArrayPointer = regexp.MustCompile(`^(.*\S)\s*\(\*\)((?:\[\d+\])+)$`)
 
 var cIdent = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 

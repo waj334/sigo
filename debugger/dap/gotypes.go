@@ -18,6 +18,10 @@ type goTypes struct {
 	// byName is the first typedef, struct or base type of each name.
 	byName map[string]dwarf.Offset
 
+	// image holds the address ranges of the image's loaded sections, where
+	// type descriptors are.
+	image [][2]uint64
+
 	mu      sync.Mutex
 	under   map[string]string
 	layouts map[string]*structLayout
@@ -57,6 +61,11 @@ func loadGoTypes(path string) (*goTypes, error) {
 	}
 	if f.Class == elf.ELFCLASS64 {
 		g.ptrSize = 8
+	}
+	for _, sec := range f.Sections {
+		if sec.Flags&elf.SHF_ALLOC != 0 && sec.Type != elf.SHT_NOBITS && sec.Size > 0 {
+			g.image = append(g.image, [2]uint64{sec.Addr, sec.Addr + sec.Size})
+		}
 	}
 	r := data.Reader()
 	for {
@@ -179,4 +188,18 @@ func (g *goTypes) int(b []byte, off int64, n int) int64 {
 	x := g.uint(b, off, n)
 	shift := 64 - 8*uint(n)
 	return int64(x<<shift) >> shift
+}
+
+// inImage reports whether n bytes at addr are all in one of the image's
+// loaded sections. Without section headers, anything is.
+func (g *goTypes) inImage(addr, n uint64) bool {
+	if len(g.image) == 0 {
+		return true
+	}
+	for _, r := range g.image {
+		if addr >= r[0] && addr+n <= r[1] {
+			return true
+		}
+	}
+	return false
 }
