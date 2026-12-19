@@ -52,13 +52,13 @@ func typeImplements(t *_type, u *_type) bool {
 	interfaceInfo := interfaceTypeData(u)
 
 	// Empty interface -- everything implements it.
-	if len(interfaceInfo.methods) == 0 {
+	if len(interfaceInfo.methods()) == 0 {
 		return true
 	}
 
 	if Kind(t.kind) == Interface {
-		methods := interfaceTypeData(t).methods
-		for _, um := range interfaceInfo.methods {
+		methods := interfaceTypeData(t).methods()
+		for _, um := range interfaceInfo.methods() {
 			found := false
 			for _, tm := range methods {
 				if um.id == tm.id {
@@ -84,14 +84,14 @@ func typeImplements(t *_type, u *_type) bool {
 
 	if len(src.name) > 0 {
 		namedType := (*_namedTypeData)(src.data)
-		tmethods = namedType.methods
+		tmethods = namedType.methods()
 	} else {
 		// Unnamed non-interface types have no methods.
 		return false
 	}
 
 	// Every method in the interface must exist in t's methods (by id).
-	for _, um := range interfaceInfo.methods {
+	for _, um := range interfaceInfo.methods() {
 		found := false
 		for _, tm := range tmethods {
 			if um.id == tm.id {
@@ -156,16 +156,16 @@ func typesEqual(a, b *_type) bool {
 		if as == nil || bs == nil {
 			return as == bs
 		}
-		if len(as.parameterTypes) != len(bs.parameterTypes) || len(as.returnTypes) != len(bs.returnTypes) {
+		if len(as.parameterTypes()) != len(bs.parameterTypes()) || len(as.returnTypes()) != len(bs.returnTypes()) {
 			return false
 		}
-		for i := range as.parameterTypes {
-			if !typesEqual(as.parameterTypes[i], bs.parameterTypes[i]) {
+		for i := range as.parameterTypes() {
+			if !typesEqual(as.parameterTypes()[i], bs.parameterTypes()[i]) {
 				return false
 			}
 		}
-		for i := range as.returnTypes {
-			if !typesEqual(as.returnTypes[i], bs.returnTypes[i]) {
+		for i := range as.returnTypes() {
+			if !typesEqual(as.returnTypes()[i], bs.returnTypes()[i]) {
 				return false
 			}
 		}
@@ -173,11 +173,11 @@ func typesEqual(a, b *_type) bool {
 	case Interface:
 		ai := interfaceTypeData(a)
 		bi := interfaceTypeData(b)
-		if len(ai.methods) != len(bi.methods) {
+		if len(ai.methods()) != len(bi.methods()) {
 			return false
 		}
-		for i := range ai.methods {
-			if ai.methods[i].id != bi.methods[i].id {
+		for i := range ai.methods() {
+			if ai.methods()[i].id != bi.methods()[i].id {
 				return false
 			}
 		}
@@ -185,12 +185,12 @@ func typesEqual(a, b *_type) bool {
 	case Struct:
 		as := (*_structTypeData)(a.data)
 		bs := (*_structTypeData)(b.data)
-		if len(as.fields) != len(bs.fields) || as.pkgPath != bs.pkgPath {
+		if len(as.fields()) != len(bs.fields()) || as.pkgPath != bs.pkgPath {
 			return false
 		}
-		for i := range as.fields {
-			af := &as.fields[i]
-			bf := &bs.fields[i]
+		for i := range as.fields() {
+			af := &as.fields()[i]
+			bf := &bs.fields()[i]
 			if af.name != bf.name || af.offset != bf.offset || !typesEqual(af.dataType, bf.dataType) {
 				return false
 			}
@@ -229,7 +229,7 @@ func (t *_type) Comparable() bool {
 		return tt.elementType.Comparable()
 	case Struct:
 		tt := (*_structTypeData)(t.data)
-		for _, f := range tt.fields {
+		for _, f := range tt.fields() {
 			if !f.dataType.Comparable() {
 				return false
 			}

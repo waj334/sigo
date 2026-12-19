@@ -152,7 +152,9 @@ Value createSliceValue(
   const std::function<SmallVector<Value>(OpBuilder&)>& valueGeneratorFn,
   const mlir::Location& loc)
 {
-  const auto goSliceType = converter.convertType(converter.lookupRuntimeType("slice"));
+  // Type data never grows its lists, so they are runtime._list values: a
+  // pointer and a length, without a slice's capacity.
+  const auto goSliceType = converter.convertType(converter.lookupRuntimeType("list"));
   const std::string arrSymbol = "slice_arr_" + name.str() + "_" +
     std::to_string(stableTypeHash(elementType));
 
@@ -185,12 +187,10 @@ Value createSliceValue(
   goSliceValue =
     mlir::LLVM::InsertValueOp::create(builder, loc, goSliceValue, arrValue, ArrayRef<int64_t>{ 0 });
 
-  // Insert the length and capacity values.
+  // Insert the length.
   Value lengthValue = mlir::LLVM::ConstantOp::create(builder, loc, builder.getI32Type(), length);
   goSliceValue = mlir::LLVM::InsertValueOp::create(
     builder, loc, goSliceValue, lengthValue, ArrayRef<int64_t>{ 1 });
-  goSliceValue = mlir::LLVM::InsertValueOp::create(
-    builder, loc, goSliceValue, lengthValue, ArrayRef<int64_t>{ 2 });
   return goSliceValue;
 }
 
@@ -452,9 +452,10 @@ mlir::LLVM::GlobalOp createTypeInfo(
                     dataValue = mlir::LLVM::InsertValueOp::create(
                       builder, loc, dataValue, methodIdValue, ArrayRef<int64_t>{ 0 });
 
-                    // Insert the method signature data.
+                    // Insert the method signature data. The runtime reads
+                    // it as _signatureTypeData, as it does a method's.
                     auto methodSignatureDataGlobalOp =
-                      createTypeInfo(builder, module, loc, func, converter);
+                      createSignatureDataGlobal(builder, module, loc, func, converter);
                     Value methodSignatureDataValue =
                       mlir::LLVM::AddressOfOp::create(builder, loc, methodSignatureDataGlobalOp);
                     dataValue = mlir::LLVM::InsertValueOp::create(

@@ -81,7 +81,7 @@ func (t *rtType) hasInterfaceMethods() bool {
 	if u == nil || u.data == nil {
 		return false
 	}
-	return len((*rtInterfaceData)(u.data).methods) > 0
+	return (*rtInterfaceData)(u.data).methodList.len > 0
 }
 
 func rtTypeOf(v any) *rtType {
@@ -96,11 +96,18 @@ type rtIface struct {
 
 type rtNamedTypeData struct {
 	underlyingType *rtType
-	methods        []unsafe.Pointer
+	methodList     rtList
+}
+
+// rtList mirrors runtime._list: a list in type data, its first element and
+// its length.
+type rtList struct {
+	data unsafe.Pointer
+	len  int
 }
 
 type rtInterfaceData struct {
-	methods []unsafe.Pointer
+	methodList rtList
 }
 
 type rtChanTypeData struct {
@@ -132,8 +139,12 @@ type rtStructFieldData struct {
 }
 
 type rtStructTypeData struct {
-	fields  []rtStructFieldData
-	pkgPath string
+	fieldList rtList // []rtStructFieldData
+	pkgPath   string
+}
+
+func (d *rtStructTypeData) fields() []rtStructFieldData {
+	return unsafe.Slice((*rtStructFieldData)(d.fieldList.data), d.fieldList.len)
 }
 
 type rtArrayTypeData struct {
@@ -628,8 +639,8 @@ func buildStructCodecLocked(root *rtType) *structCodec {
 				continue
 			}
 			sd := (*rtStructTypeData)(nu.data)
-			for i := 0; i < len(sd.fields); i++ {
-				rf := sd.fields[i]
+			for i := 0; i < len(sd.fields()); i++ {
+				rf := sd.fields()[i]
 				fieldName, rawTag := splitFieldName(rf.name)
 				tagStr, isEmbedded := decodeRawFieldTag(rawTag)
 				exported := isExportedIdent(fieldName)

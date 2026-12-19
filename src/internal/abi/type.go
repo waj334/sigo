@@ -54,7 +54,14 @@ func (t *Type) Name() string  { return t.Name_ }
 // _namedTypeData mirrors runtime._namedTypeData.
 type _namedTypeData struct {
 	underlyingType *Type
-	methods        []unsafe.Pointer
+	methodList     _list
+}
+
+// _list mirrors runtime._list: a list in type data, its first element and
+// its length.
+type _list struct {
+	data unsafe.Pointer
+	len  int
 }
 
 // Underlying returns the underlying unnamed *Type if t is a named type,
@@ -162,8 +169,12 @@ type _structFieldData struct {
 
 // _structTypeData mirrors runtime._structTypeData.
 type _structTypeData struct {
-	fields  []_structFieldData
-	pkgPath string
+	fieldList _list // []_structFieldData
+	pkgPath   string
+}
+
+func (d *_structTypeData) fields() []_structFieldData {
+	return unsafe.Slice((*_structFieldData)(d.fieldList.data), d.fieldList.len)
 }
 
 // SplitFieldName splits a struct field record's name string into the
@@ -198,9 +209,9 @@ func (t *Type) StructType() *StructType {
 		return &StructType{}
 	}
 	d := (*_structTypeData)(u.Data)
-	fields := make([]StructField, len(d.fields))
-	for i := range d.fields {
-		name, tag := SplitFieldName(d.fields[i].name)
+	fields := make([]StructField, len(d.fields()))
+	for i := range d.fields() {
+		name, tag := SplitFieldName(d.fields()[i].name)
 		embedded := false
 		if len(tag) > 0 && (tag[0] == 0 || tag[0] == 1) {
 			embedded = true
@@ -218,8 +229,8 @@ func (t *Type) StructType() *StructType {
 		fields[i] = StructField{
 			Name:     name,
 			Tag:      tag,
-			Typ:      d.fields[i].dataType,
-			Offset:   d.fields[i].offset,
+			Typ:      d.fields()[i].dataType,
+			Offset:   d.fields()[i].offset,
 			Embedded: embedded,
 		}
 	}
@@ -250,9 +261,17 @@ func (t *Type) ChanType() *ChanType {
 // ---------- Func & Interface ----------
 
 type _signatureTypeData struct {
-	receiverType   *Type
-	parameterTypes []*Type
-	returnTypes    []*Type
+	receiverType  *Type
+	parameterList _list // []*Type
+	returnList    _list // []*Type
+}
+
+func (d *_signatureTypeData) parameterTypes() []*Type {
+	return unsafe.Slice((**Type)(d.parameterList.data), d.parameterList.len)
+}
+
+func (d *_signatureTypeData) returnTypes() []*Type {
+	return unsafe.Slice((**Type)(d.returnList.data), d.returnList.len)
 }
 
 // FuncType holds function signature metadata.
@@ -271,8 +290,8 @@ func (t *Type) FuncType() *FuncType {
 	d := (*_signatureTypeData)(u.Data)
 	return &FuncType{
 		Recv: d.receiverType,
-		In:   d.parameterTypes,
-		Out:  d.returnTypes,
+		In:   d.parameterTypes(),
+		Out:  d.returnTypes(),
 	}
 }
 
@@ -287,7 +306,11 @@ type _funcData struct {
 
 type _namedTypeDataFull struct {
 	underlyingType *Type
-	methods        []*_funcData
+	methodList     _list // []*_funcData
+}
+
+func (d *_namedTypeDataFull) methods() []*_funcData {
+	return unsafe.Slice((**_funcData)(d.methodList.data), d.methodList.len)
 }
 
 // Method describes a concrete method on a named type. Sig has no Recv.
@@ -323,13 +346,13 @@ func (t *Type) Methods() []Method {
 		return nil
 	}
 	nd := (*_namedTypeDataFull)(base.Data)
-	out := make([]Method, len(nd.methods))
-	for i, m := range nd.methods {
+	out := make([]Method, len(nd.methods()))
+	for i, m := range nd.methods() {
 		var sig FuncType
 		if s := (*_signatureTypeData)(unsafe.Pointer(uintptr(m.sig) &^ 1)); s != nil {
 			sig = FuncType{
-				In:  s.parameterTypes,
-				Out: s.returnTypes,
+				In:  s.parameterTypes(),
+				Out: s.returnTypes(),
 			}
 		}
 		name, pkgPath, exported := splitMethodId(m.name)
@@ -353,7 +376,11 @@ type _interfaceMethodData struct {
 }
 
 type _interfaceData struct {
-	methods []*_interfaceMethodData
+	methodList _list // []*_interfaceMethodData
+}
+
+func (d *_interfaceData) methods() []*_interfaceMethodData {
+	return unsafe.Slice((**_interfaceMethodData)(d.methodList.data), d.methodList.len)
 }
 
 // InterfaceMethod describes a method in an interface type.
@@ -372,14 +399,14 @@ func (t *Type) InterfaceMethods() []InterfaceMethod {
 		return nil
 	}
 	d := (*_interfaceData)(u.Data)
-	out := make([]InterfaceMethod, len(d.methods))
-	for i, m := range d.methods {
+	out := make([]InterfaceMethod, len(d.methods()))
+	for i, m := range d.methods() {
 		var sig FuncType
 		if m.signature != nil {
 			sig = FuncType{
 				Recv: m.signature.receiverType,
-				In:   m.signature.parameterTypes,
-				Out:  m.signature.returnTypes,
+				In:   m.signature.parameterTypes(),
+				Out:  m.signature.returnTypes(),
 			}
 		}
 		name, pkgPath, exported := splitMethodId(m.name)

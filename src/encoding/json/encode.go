@@ -1043,8 +1043,8 @@ func isZeroValue(ptr unsafe.Pointer, tc *typeCodec, canAddr bool) bool {
 			return true
 		}
 		sd := (*rtStructTypeData)(u.data)
-		for i := 0; i < len(sd.fields); i++ {
-			rf := sd.fields[i]
+		for i := 0; i < len(sd.fields()); i++ {
+			rf := sd.fields()[i]
 			fc := getCodec(rf.dataType)
 			if !isZeroValue(unsafe.Add(ptr, rf.offset), fc, canAddr) {
 				return false

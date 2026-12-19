@@ -265,6 +265,7 @@ func NewBuilder(config Config) *Builder {
 		"interface":           "runtime._interface",
 		"map":                 "runtime._map",
 		"slice":               "runtime._slice",
+		"list":                "runtime._list",
 		"string":              "runtime._string",
 		"type":                "runtime._type",
 		"func":                "runtime._func",

@@ -121,8 +121,8 @@ func interfaceCompareTo(X _interface, otherType *_type, otherValue unsafe.Pointe
 			return true
 		case Struct:
 			sd := structTypeData(X.valueT)
-			for i := range sd.fields {
-				f := &sd.fields[i]
+			for i := range sd.fields() {
+				f := &sd.fields()[i]
 				if f.fieldName() == "_" {
 					continue
 				}
@@ -205,8 +205,8 @@ func fieldEqualRoot(T *_type, a, b unsafe.Pointer, rootT *_type) bool {
 		return true
 	case Struct:
 		sd := structTypeData(T)
-		for i := range sd.fields {
-			f := &sd.fields[i]
+		for i := range sd.fields() {
+			f := &sd.fields()[i]
 			if f.fieldName() == "_" {
 				continue
 			}
@@ -249,7 +249,7 @@ func interfaceLookUp(i _interface, id uint32) (receiver, result unsafe.Pointer) 
 
 	elementType := (*_namedTypeData)(T.data)
 
-	for _, method := range elementType.methods {
+	for _, method := range elementType.methods() {
 		if method.id == id {
 			if isPtr && i.value == nil && !method.pointerReceiver() {
 				panicmem()
@@ -291,9 +291,9 @@ func interfaceMethods(T *_type) []*_interfaceMethodData {
 		if named.underlyingType == nil {
 			return nil
 		}
-		return *(*[]*_interfaceMethodData)(named.underlyingType.data)
+		return (*_interfaceData)(named.underlyingType.data).methods()
 	}
-	return *(*[]*_interfaceMethodData)(T.data)
+	return (*_interfaceData)(T.data).methods()
 }
 
 func shortMethodName(s string) string {
@@ -356,7 +356,7 @@ func interfaceIsAssignable(src *_type, dest *_type) error {
 		// Concrete source (named or unnamed) against a non-empty interface destination.
 		var srcMethods []*_funcData
 		if !(src.kind == Pointer && srcForName.kind == Interface) && len(srcForName.name) > 0 && srcForName.kind != Interface && srcForName.data != nil {
-			srcMethods = ((*_namedTypeData)(srcForName.data)).methods
+			srcMethods = ((*_namedTypeData)(srcForName.data)).methods()
 		}
 		destMethods := interfaceMethods(dest)
 		for i := range destMethods {
@@ -432,16 +432,16 @@ func runtimeTypesEqual(a, b *_type) bool {
 		if as == nil || bs == nil {
 			return as == bs
 		}
-		if len(as.parameterTypes) != len(bs.parameterTypes) || len(as.returnTypes) != len(bs.returnTypes) {
+		if len(as.parameterTypes()) != len(bs.parameterTypes()) || len(as.returnTypes()) != len(bs.returnTypes()) {
 			return false
 		}
-		for i := range as.parameterTypes {
-			if !runtimeTypesEqual(as.parameterTypes[i], bs.parameterTypes[i]) {
+		for i := range as.parameterTypes() {
+			if !runtimeTypesEqual(as.parameterTypes()[i], bs.parameterTypes()[i]) {
 				return false
 			}
 		}
-		for i := range as.returnTypes {
-			if !runtimeTypesEqual(as.returnTypes[i], bs.returnTypes[i]) {
+		for i := range as.returnTypes() {
+			if !runtimeTypesEqual(as.returnTypes()[i], bs.returnTypes()[i]) {
 				return false
 			}
 		}
@@ -452,12 +452,12 @@ func runtimeTypesEqual(a, b *_type) bool {
 		if as == nil || bs == nil {
 			return as == bs
 		}
-		if len(as.fields) != len(bs.fields) || as.pkgPath != bs.pkgPath {
+		if len(as.fields()) != len(bs.fields()) || as.pkgPath != bs.pkgPath {
 			return false
 		}
-		for i := range as.fields {
-			af := as.fields[i]
-			bf := bs.fields[i]
+		for i := range as.fields() {
+			af := as.fields()[i]
+			bf := bs.fields()[i]
 			if af.name != bf.name || !runtimeTypesEqual(af.dataType, bf.dataType) {
 				return false
 			}

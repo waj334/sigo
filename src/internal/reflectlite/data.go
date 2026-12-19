@@ -7,7 +7,18 @@ import "unsafe"
 
 type _namedTypeData struct {
 	underlyingType *_type
-	methods        []*_funcData
+	methodList     _list // []*_funcData
+}
+
+// _list holds a list in type data: its first element and its length. Type
+// data never grows a list, so it has no capacity.
+type _list struct {
+	data unsafe.Pointer
+	len  int
+}
+
+func (d *_namedTypeData) methods() []*_funcData {
+	return unsafe.Slice((**_funcData)(d.methodList.data), d.methodList.len)
 }
 
 type _funcData struct {
@@ -18,9 +29,17 @@ type _funcData struct {
 }
 
 type _signatureTypeData struct {
-	receiverType   *_type
-	parameterTypes []*_type
-	returnTypes    []*_type
+	receiverType  *_type
+	parameterList _list // []*_type
+	returnList    _list // []*_type
+}
+
+func (d *_signatureTypeData) parameterTypes() []*_type {
+	return unsafe.Slice((**_type)(d.parameterList.data), d.parameterList.len)
+}
+
+func (d *_signatureTypeData) returnTypes() []*_type {
+	return unsafe.Slice((**_type)(d.returnList.data), d.returnList.len)
 }
 
 type _arrayTypeData struct {
@@ -29,8 +48,12 @@ type _arrayTypeData struct {
 }
 
 type _structTypeData struct {
-	fields  []_structFieldData
-	pkgPath string
+	fieldList _list // []_structFieldData
+	pkgPath   string
+}
+
+func (d *_structTypeData) fields() []_structFieldData {
+	return unsafe.Slice((*_structFieldData)(d.fieldList.data), d.fieldList.len)
 }
 
 type _structFieldData struct {
@@ -50,7 +73,11 @@ type _mapTypeData struct {
 }
 
 type _interfaceData struct {
-	methods []*_interfaceMethodData
+	methodList _list // []*_interfaceMethodData
+}
+
+func (d *_interfaceData) methods() []*_interfaceMethodData {
+	return unsafe.Slice((**_interfaceMethodData)(d.methodList.data), d.methodList.len)
 }
 
 type _interfaceMethodData struct {

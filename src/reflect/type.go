@@ -381,14 +381,21 @@ type rtStructFieldData struct {
 }
 
 type rtStructTypeData struct {
-	fields  []rtStructFieldData
-	pkgPath string
+	fieldList rtList // []rtStructFieldData
+	pkgPath   string
+}
+
+// rtList mirrors runtime._list: a list in type data, its first element and
+// its length.
+type rtList struct {
+	data unsafe.Pointer
+	len  int
 }
 
 type rtSignatureTypeData struct {
-	receiverType   *abi.Type
-	parameterTypes []*abi.Type
-	returnTypes    []*abi.Type
+	receiverType  *abi.Type
+	parameterList rtList // []*abi.Type
+	returnList    rtList // []*abi.Type
 }
 
 type rtype abi.Type
@@ -1551,9 +1558,9 @@ func FuncOf(in, out []Type, variadic bool) Type {
 		outs[i] = r.common()
 	}
 	sd := &rtSignatureTypeData{
-		receiverType:   nil,
-		parameterTypes: ins,
-		returnTypes:    outs,
+		receiverType:  nil,
+		parameterList: rtList{unsafe.Pointer(unsafe.SliceData(ins)), len(ins)},
+		returnList:    rtList{unsafe.Pointer(unsafe.SliceData(outs)), len(outs)},
 	}
 	nt := &abi.Type{
 		Size_: unsafe.Sizeof(rtFunc{}),
@@ -1646,7 +1653,10 @@ func StructOf(fields []StructField) Type {
 	if rem := offset % maxAlign; rem != 0 {
 		offset += maxAlign - rem
 	}
-	sd := &rtStructTypeData{fields: rawFields, pkgPath: structPkgPath}
+	sd := &rtStructTypeData{
+		fieldList: rtList{unsafe.Pointer(unsafe.SliceData(rawFields)), len(rawFields)},
+		pkgPath:   structPkgPath,
+	}
 	nt := &abi.Type{
 		Size_: offset,
 		Data:  unsafe.Pointer(sd),

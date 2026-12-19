@@ -288,8 +288,8 @@ func keyHash(h uint64, p unsafe.Pointer, T *_type, rootT *_type) uint64 {
 	case Struct:
 		// Hash field by field, skipping padding and blank fields.
 		sd := structTypeData(T)
-		for i := range sd.fields {
-			f := &sd.fields[i]
+		for i := range sd.fields() {
+			f := &sd.fields()[i]
 			if f.fieldName() == "_" {
 				continue
 			}
