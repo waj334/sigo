@@ -15,5 +15,8 @@ extern "C" void mlirGoEnableTargetSectionGC(void *targetMachine) {
   if (tm) {
     tm->Options.FunctionSections = true;
     tm->Options.DataSections = true;
+    // Mark the symbols whose addresses are significant, so the linker's
+    // --icf=safe may fold identical sections that no one compares by address.
+    tm->Options.EmitAddrsig = true;
   }
 }

@@ -1041,6 +1041,14 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 	}
 	args = append(args, deadDebugRelocArgs...)
 
+	// Fold identical functions and read-only data whose addresses no one
+	// observes: the object files carry address-significance tables. Not on
+	// Xtensa, where a folded function's L32R loads can end up out of reach of
+	// the literal pool it uses.
+	if !strings.HasPrefix(options.triplet, "xtensa") {
+		args = append(args, "--icf=safe")
+	}
+
 	// Add all linker files
 	for _, ld := range append(options.prog.Files[".ld"], options.prog.Files[".linker"]...) {
 		args = append(args, "-L"+filepath.Dir(ld))
