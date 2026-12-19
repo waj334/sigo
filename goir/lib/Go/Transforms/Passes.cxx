@@ -456,6 +456,128 @@ static void splitLargeAggregateStores(ModuleOp module, const DataLayout& dataLay
   }
 }
 
+static Value createElementAddress(OpBuilder& builder,
+                                  Location loc,
+                                  Type aggregateType,
+                                  Value ptr,
+                                  ArrayRef<int64_t> position);
+
+// Stores value, an aggregate, to dst one scalar element at a time.
+static void storeElements(OpBuilder& builder, Location loc, Value value, Value dst)
+{
+  const Type type = value.getType();
+  SmallVector<Type> elements;
+  if (auto structType = dyn_cast<mlir::LLVM::LLVMStructType>(type))
+  {
+    llvm::append_range(elements, structType.getBody());
+  }
+  else if (auto arrayType = dyn_cast<mlir::LLVM::LLVMArrayType>(type))
+  {
+    elements.assign(arrayType.getNumElements(), arrayType.getElementType());
+  }
+  for (const auto& [i, elementType] : llvm::enumerate(elements))
+  {
+    const int64_t position[] = { static_cast<int64_t>(i) };
+    const Value element = mlir::LLVM::ExtractValueOp::create(builder, loc, value, position);
+    const Value address = createElementAddress(builder, loc, type, dst, position);
+    if (isa<mlir::LLVM::LLVMStructType, mlir::LLVM::LLVMArrayType>(elementType))
+    {
+      storeElements(builder, loc, element, address);
+    }
+    else
+    {
+      mlir::LLVM::StoreOp::create(builder, loc, element, address);
+    }
+  }
+}
+
+// The scalar elements of an aggregate type, in order.
+static void scalarElements(Type type, SmallVectorImpl<Type>& out)
+{
+  if (auto structType = dyn_cast<mlir::LLVM::LLVMStructType>(type))
+  {
+    for (Type element : structType.getBody())
+    {
+      scalarElements(element, out);
+    }
+  }
+  else if (auto arrayType = dyn_cast<mlir::LLVM::LLVMArrayType>(type))
+  {
+    for (unsigned i = 0; i < arrayType.getNumElements(); i++)
+    {
+      scalarElements(arrayType.getElementType(), out);
+    }
+  }
+  else
+  {
+    out.push_back(type);
+  }
+}
+
+// Spills parameters element by element where LLVM would get them wrong. A
+// parameter stored whole into a stack slot is an argument copy, which
+// instruction selection elides when the argument came on the stack: the slot
+// becomes the incoming argument's. An aggregate argument arrives split, each
+// scalar element in a stack slot of its own of at least a pointer's size,
+// and LLVM checks only the first element's slot against the copy's. An
+// aggregate of several elements that fits in that one slot passes the check
+// ([4 x i8] on 32-bit ARM: four 4-byte slots, a 4-byte copy), and the
+// elided copy holds the first element and the slots' padding: the parameter
+// reads wrong at -O0, where nothing else promotes the slot. Clang never
+// passes aggregates as such, so it never meets this.
+static void splitAggregateArgumentStores(ModuleOp module, const DataLayout& dataLayout)
+{
+  const uint64_t pointerSize =
+    dataLayout.getTypeSize(mlir::LLVM::LLVMPointerType::get(module.getContext())).getFixedValue();
+  const auto misElided = [&](Type type)
+  {
+    if (!isa<mlir::LLVM::LLVMStructType, mlir::LLVM::LLVMArrayType>(type))
+    {
+      return false;
+    }
+    SmallVector<Type> scalars;
+    scalarElements(type, scalars);
+    if (scalars.size() < 2)
+    {
+      return false;
+    }
+    const uint64_t firstSlot =
+      std::max<uint64_t>(dataLayout.getTypeSize(scalars.front()).getFixedValue(), pointerSize);
+    return dataLayout.getTypeSize(type).getFixedValue() <= firstSlot;
+  };
+  module.walk(
+    [&](mlir::LLVM::LLVMFuncOp func)
+    {
+      if (func.getBody().empty())
+      {
+        return;
+      }
+      for (BlockArgument arg : func.getBody().front().getArguments())
+      {
+        if (!misElided(arg.getType()))
+        {
+          continue;
+        }
+        SmallVector<mlir::LLVM::StoreOp> stores;
+        for (Operation* user : arg.getUsers())
+        {
+          auto store = dyn_cast<mlir::LLVM::StoreOp>(user);
+          if (store && store.getValue() == arg && !store.getVolatile_() &&
+              store.getOrdering() == mlir::LLVM::AtomicOrdering::not_atomic)
+          {
+            stores.push_back(store);
+          }
+        }
+        for (auto store : stores)
+        {
+          OpBuilder builder(store);
+          storeElements(builder, store.getLoc(), arg, store.getAddr());
+          store.erase();
+        }
+      }
+    });
+}
+
 // Erases aggregate-valued operations the rewrites left without uses, so they
 // do not count as uses of the loads the copy lowering pairs with stores.
 static void eraseDeadAggregateValues(ModuleOp module)
@@ -1543,6 +1665,7 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
     keepNilGuardedLoads(module);
     lowerIndirectAggregates(module, dataLayout);
     splitLargeAggregateStores(module, dataLayout);
+    splitAggregateArgumentStores(module, dataLayout);
     eraseDeadAggregateValues(module);
     lowerLargeAggregateCopies(module, dataLayout);
     pruneUncalledMethods(module);
