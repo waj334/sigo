@@ -1,4 +1,4 @@
-//go:build nilguard && !arm
+//go:build nilguard && (!arm || riscv || xtensa)
 
 package runtime
 

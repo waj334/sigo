@@ -13,9 +13,9 @@ type deferFrame struct {
 	next *deferFrame
 }
 
-// ARM picolibc defines _JBLEN=20 and _JBTYPE=long long (160 bytes, 8-byte aligned)
-// to hold r4-r10, fp, sp, lr plus VFP d8-d15.
-type jmp_buf [20]int64
+// jmp_buf holds what setjmp saves; each architecture's size is in a
+// jmpbuf_*.go file. Its elements are int64, as picolibc's are, for 8-byte
+// alignment.
 
 //sigo:extern setjmp setjmp
 func setjmp(*jmp_buf) int32
