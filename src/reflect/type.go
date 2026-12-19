@@ -376,13 +376,13 @@ type rtMapTypeData struct {
 
 type rtStructFieldData struct {
 	dataType *abi.Type
-	tag      string
 	offset   uintptr
-	name     string
+	name     string // the name, then \x00 and the encoded tag if any
 }
 
 type rtStructTypeData struct {
-	fields []rtStructFieldData
+	fields  []rtStructFieldData
+	pkgPath string
 }
 
 type rtSignatureTypeData struct {
@@ -1567,6 +1567,16 @@ func FuncOf(in, out []Type, variadic bool) Type {
 }
 
 func StructOf(fields []StructField) Type {
+	// Unexported fields are recorded under the struct's package, the first
+	// one's, as the compiler records them; a field from another package
+	// carries its own in its tag.
+	structPkgPath := ""
+	for _, f := range fields {
+		if f.Name != "_" && !isExportedName(f.Name) && f.PkgPath != "" {
+			structPkgPath = f.PkgPath
+			break
+		}
+	}
 	rawFields := make([]rtStructFieldData, len(fields))
 	metas := make([]structFieldMeta, len(fields))
 	seen := map[string]bool{}
@@ -1606,14 +1616,20 @@ func StructOf(fields []StructField) Type {
 		ft := f.Type.common()
 		fsize := valueStorageSize(ft)
 		rawTag := string(f.Tag)
+		if f.PkgPath != "" && f.PkgPath != structPkgPath {
+			rawTag = "\x02" + f.PkgPath + "\x02" + rawTag
+		}
 		if f.Anonymous {
 			rawTag = "\x01" + rawTag
 		}
+		name := f.Name
+		if rawTag != "" {
+			name += "\x00" + rawTag
+		}
 		rawFields[i] = rtStructFieldData{
 			dataType: ft,
-			tag:      rawTag,
 			offset:   offset,
-			name:     f.Name,
+			name:     name,
 		}
 		metas[i] = structFieldMeta{
 			pkgPath:   f.PkgPath,
@@ -1630,7 +1646,7 @@ func StructOf(fields []StructField) Type {
 	if rem := offset % maxAlign; rem != 0 {
 		offset += maxAlign - rem
 	}
-	sd := &rtStructTypeData{fields: rawFields}
+	sd := &rtStructTypeData{fields: rawFields, pkgPath: structPkgPath}
 	nt := &abi.Type{
 		Size_: offset,
 		Data:  unsafe.Pointer(sd),

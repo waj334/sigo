@@ -123,7 +123,7 @@ func interfaceCompareTo(X _interface, otherType *_type, otherValue unsafe.Pointe
 			sd := structTypeData(X.valueT)
 			for i := range sd.fields {
 				f := &sd.fields[i]
-				if f.name == "_" {
+				if f.fieldName() == "_" {
 					continue
 				}
 				if !fieldEqualRoot(f.dataType,
@@ -207,7 +207,7 @@ func fieldEqualRoot(T *_type, a, b unsafe.Pointer, rootT *_type) bool {
 		sd := structTypeData(T)
 		for i := range sd.fields {
 			f := &sd.fields[i]
-			if f.name == "_" {
+			if f.fieldName() == "_" {
 				continue
 			}
 			if !fieldEqualRoot(f.dataType,
@@ -452,13 +452,13 @@ func runtimeTypesEqual(a, b *_type) bool {
 		if as == nil || bs == nil {
 			return as == bs
 		}
-		if len(as.fields) != len(bs.fields) {
+		if len(as.fields) != len(bs.fields) || as.pkgPath != bs.pkgPath {
 			return false
 		}
 		for i := range as.fields {
 			af := as.fields[i]
 			bf := bs.fields[i]
-			if af.name != bf.name || af.tag != bf.tag || !runtimeTypesEqual(af.dataType, bf.dataType) {
+			if af.name != bf.name || !runtimeTypesEqual(af.dataType, bf.dataType) {
 				return false
 			}
 		}

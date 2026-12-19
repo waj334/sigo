@@ -127,13 +127,13 @@ type rtMap struct {
 
 type rtStructFieldData struct {
 	dataType *rtType
-	tag      string
 	offset   uintptr
-	name     string
+	name     string // the name, then \x00 and the encoded tag if any
 }
 
 type rtStructTypeData struct {
-	fields []rtStructFieldData
+	fields  []rtStructFieldData
+	pkgPath string
 }
 
 type rtArrayTypeData struct {
@@ -537,6 +537,17 @@ func buildCodecLocked(t *rtType) *typeCodec {
 	return c
 }
 
+// splitFieldName splits a struct field record's name string into the
+// field's name and its encoded tag.
+func splitFieldName(s string) (name, tag string) {
+	for i := 0; i < len(s); i++ {
+		if s[i] == 0 {
+			return s[:i], s[i+1:]
+		}
+	}
+	return s, ""
+}
+
 func decodeRawFieldTag(raw string) (cleanTag string, embedded bool) {
 	cleanTag = raw
 	if len(cleanTag) > 0 && (cleanTag[0] == 0 || cleanTag[0] == 1) {
@@ -619,8 +630,9 @@ func buildStructCodecLocked(root *rtType) *structCodec {
 			sd := (*rtStructTypeData)(nu.data)
 			for i := 0; i < len(sd.fields); i++ {
 				rf := sd.fields[i]
-				tagStr, isEmbedded := decodeRawFieldTag(rf.tag)
-				exported := isExportedIdent(rf.name)
+				fieldName, rawTag := splitFieldName(rf.name)
+				tagStr, isEmbedded := decodeRawFieldTag(rawTag)
+				exported := isExportedIdent(fieldName)
 
 				if !exported && !isEmbedded {
 					continue
@@ -664,7 +676,7 @@ func buildStructCodecLocked(root *rtType) *structCodec {
 					continue
 				}
 
-				jsonName := rf.name
+				jsonName := fieldName
 				tagged := false
 				if hasJSONTag && pt.name != "" {
 					jsonName = pt.name

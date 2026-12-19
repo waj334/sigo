@@ -88,14 +88,28 @@ type _arrayTypeData struct {
 }
 
 type _structTypeData struct {
-	fields []_structFieldData
+	fields  []_structFieldData
+	pkgPath string // the package of the unexported fields
 }
 
 type _structFieldData struct {
 	dataType *_type
-	tag      string
 	offset   uintptr
-	name     string
+	// name is the field's name, followed by \x00 and its tag when it has
+	// one: \x01 for an embedded field, \x02<package>\x02 for an unexported
+	// field from a package other than the struct's (pkgPath), and the struct
+	// tag.
+	name string
+}
+
+// fieldName returns the field's name, without its tag.
+func (f *_structFieldData) fieldName() string {
+	for i := 0; i < len(f.name); i++ {
+		if f.name[i] == 0 {
+			return f.name[:i]
+		}
+	}
+	return f.name
 }
 
 type _channelTypeData struct {

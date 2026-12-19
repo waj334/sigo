@@ -290,7 +290,7 @@ func keyHash(h uint64, p unsafe.Pointer, T *_type, rootT *_type) uint64 {
 		sd := structTypeData(T)
 		for i := range sd.fields {
 			f := &sd.fields[i]
-			if f.name == "_" {
+			if f.fieldName() == "_" {
 				continue
 			}
 			h = keyHash(h, unsafe.Add(p, f.offset), f.dataType, rootT)

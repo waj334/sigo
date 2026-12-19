@@ -868,6 +868,52 @@ mlir::LLVM::GlobalOp createTypeInfo(
             fieldOffsets.push_back(type.getFieldOffset(dataLayout, i));
           }
 
+          // The front end encodes a field's tag as an optional \x01 (embedded),
+          // an optional \x02<package>\x02 (unexported) and the struct tag. All
+          // of a struct's unexported fields share its package, so the package
+          // is stored once, in the struct, and each field's record holds one
+          // string: its name, followed by \x00 and what remains of the tag
+          // when anything does. A field from another package keeps its
+          // \x02<package>\x02.
+          StringRef structPkgPath;
+          SmallVector<std::string> fieldNames;
+          fieldNames.reserve(fields.size());
+          for (const auto& field : fields)
+          {
+            StringRef tag = std::get<2>(field) ? std::get<2>(field).getValue() : StringRef();
+            tag.consume_front("\x01");
+            if (tag.starts_with("\x02"))
+            {
+              const StringRef pkgPath = tag.drop_front().take_until([](char c) { return c == 2; });
+              if (structPkgPath.empty())
+                structPkgPath = pkgPath;
+            }
+          }
+          for (const auto& field : fields)
+          {
+            const StringAttr nameAttr = std::get<0>(field);
+            std::string fieldName = nameAttr ? nameAttr.getValue().str() : std::string();
+            StringRef tag = std::get<2>(field) ? std::get<2>(field).getValue() : StringRef();
+            std::string rest;
+            if (tag.consume_front("\x01"))
+              rest += '\x01';
+            if (tag.starts_with("\x02"))
+            {
+              const StringRef pkgPath = tag.drop_front().take_until([](char c) { return c == 2; });
+              const StringRef encoded = tag.take_front(pkgPath.size() + 2);
+              if (pkgPath != structPkgPath)
+                rest += encoded.str();
+              tag = tag.drop_front(encoded.size());
+            }
+            rest += tag.str();
+            if (!rest.empty())
+            {
+              fieldName += '\0';
+              fieldName += rest;
+            }
+            fieldNames.push_back(std::move(fieldName));
+          }
+
           return createGlobal(
             builder,
             module,
@@ -896,7 +942,6 @@ mlir::LLVM::GlobalOp createTypeInfo(
                     values.reserve(fields.size());
                     for (size_t i = 0; i < fields.size(); i++)
                     {
-                      auto [name, fieldType, tags] = fields[i];
 
                       // Build a _structFieldData struct value inline.
                       Value fieldValue =
@@ -908,28 +953,19 @@ mlir::LLVM::GlobalOp createTypeInfo(
                       fieldValue = mlir::LLVM::InsertValueOp::create(
                         builder, loc, fieldValue, typePtr, ArrayRef<int64_t>{ 0 });
 
-                      // Insert tag string (index 1).
-                      if (tags && !tags.empty())
-                      {
-                        Value tagValue =
-                          createGoStringValue(builder, module, converter, tags.getValue(), loc);
-                        fieldValue = mlir::LLVM::InsertValueOp::create(
-                          builder, loc, fieldValue, tagValue, ArrayRef<int64_t>{ 1 });
-                      }
-
-                      // Insert offset uintptr (index 2).
+                      // Insert offset uintptr (index 1).
                       Value offsetValue =
                         mlir::LLVM::ConstantOp::create(builder, loc, uintptrType, fieldOffsets[i]);
                       fieldValue = mlir::LLVM::InsertValueOp::create(
-                        builder, loc, fieldValue, offsetValue, ArrayRef<int64_t>{ 2 });
+                        builder, loc, fieldValue, offsetValue, ArrayRef<int64_t>{ 1 });
 
-                      // Insert field name string (index 3).
-                      if (name && !name.empty())
+                      // Insert the name string, with the tag (index 2).
+                      if (!fieldNames[i].empty())
                       {
                         Value nameValue =
-                          createGoStringValue(builder, module, converter, name.getValue(), loc);
+                          createGoStringValue(builder, module, converter, fieldNames[i], loc);
                         fieldValue = mlir::LLVM::InsertValueOp::create(
-                          builder, loc, fieldValue, nameValue, ArrayRef<int64_t>{ 3 });
+                          builder, loc, fieldValue, nameValue, ArrayRef<int64_t>{ 2 });
                       }
 
                       values.push_back(fieldValue);
@@ -939,6 +975,15 @@ mlir::LLVM::GlobalOp createTypeInfo(
                   loc);
                 dataValue = mlir::LLVM::InsertValueOp::create(
                   builder, loc, dataValue, fieldsSlice, ArrayRef<int64_t>{ 0 });
+              }
+
+              // Insert the package of the unexported fields (index 1).
+              if (!structPkgPath.empty())
+              {
+                Value pkgPathValue =
+                  createGoStringValue(builder, module, converter, structPkgPath, loc);
+                dataValue = mlir::LLVM::InsertValueOp::create(
+                  builder, loc, dataValue, pkgPathValue, ArrayRef<int64_t>{ 1 });
               }
 
               // Yield the struct type data value.

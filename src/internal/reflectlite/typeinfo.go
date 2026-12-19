@@ -185,13 +185,13 @@ func typesEqual(a, b *_type) bool {
 	case Struct:
 		as := (*_structTypeData)(a.data)
 		bs := (*_structTypeData)(b.data)
-		if len(as.fields) != len(bs.fields) {
+		if len(as.fields) != len(bs.fields) || as.pkgPath != bs.pkgPath {
 			return false
 		}
 		for i := range as.fields {
 			af := &as.fields[i]
 			bf := &bs.fields[i]
-			if af.name != bf.name || af.tag != bf.tag || af.offset != bf.offset || !typesEqual(af.dataType, bf.dataType) {
+			if af.name != bf.name || af.offset != bf.offset || !typesEqual(af.dataType, bf.dataType) {
 				return false
 			}
 		}

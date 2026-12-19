@@ -29,14 +29,14 @@ type _arrayTypeData struct {
 }
 
 type _structTypeData struct {
-	fields []_structFieldData
+	fields  []_structFieldData
+	pkgPath string
 }
 
 type _structFieldData struct {
 	dataType *_type
-	tag      string
 	offset   uintptr
-	name     string
+	name     string // the name, then \x00 and the encoded tag if any
 }
 
 type _channelTypeData struct {

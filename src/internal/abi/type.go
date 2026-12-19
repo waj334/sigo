@@ -156,14 +156,25 @@ func (t *Type) ArrayType() *ArrayType {
 // _structFieldData mirrors runtime._structFieldData.
 type _structFieldData struct {
 	dataType *Type
-	tag      string
 	offset   uintptr
-	name     string
+	name     string // the name, then \x00 and the encoded tag if any
 }
 
 // _structTypeData mirrors runtime._structTypeData.
 type _structTypeData struct {
-	fields []_structFieldData
+	fields  []_structFieldData
+	pkgPath string
+}
+
+// SplitFieldName splits a struct field record's name string into the
+// field's name and its encoded tag.
+func SplitFieldName(s string) (name, tag string) {
+	for i := 0; i < len(s); i++ {
+		if s[i] == 0 {
+			return s[:i], s[i+1:]
+		}
+	}
+	return s, ""
 }
 
 // StructField describes a single struct field.
@@ -189,7 +200,7 @@ func (t *Type) StructType() *StructType {
 	d := (*_structTypeData)(u.Data)
 	fields := make([]StructField, len(d.fields))
 	for i := range d.fields {
-		tag := d.fields[i].tag
+		name, tag := SplitFieldName(d.fields[i].name)
 		embedded := false
 		if len(tag) > 0 && (tag[0] == 0 || tag[0] == 1) {
 			embedded = true
@@ -205,7 +216,7 @@ func (t *Type) StructType() *StructType {
 			}
 		}
 		fields[i] = StructField{
-			Name:     d.fields[i].name,
+			Name:     name,
 			Tag:      tag,
 			Typ:      d.fields[i].dataType,
 			Offset:   d.fields[i].offset,
