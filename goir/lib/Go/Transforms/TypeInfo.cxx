@@ -759,6 +759,8 @@ mlir::LLVM::GlobalOp createTypeInfo(
                 // Yield the function data value.
                 mlir::LLVM::ReturnOp::create(builder, loc, funcDataValue);
               });
+            // Mark the record for pruneUncalledMethods, which removes the mark.
+            funcDataGlobalOp->setAttr(kMethodRecordAttrName, builder.getStringAttr(methodName));
             funcDataGlobalOps.push_back(funcDataGlobalOp);
           }
 

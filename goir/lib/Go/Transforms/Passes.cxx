@@ -1,5 +1,6 @@
 #include "Go/Transforms/Passes.h"
 
+#include <llvm/ADT/DenseSet.h>
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/StringMap.h>
 #include <llvm/ADT/StringSet.h>
@@ -22,6 +23,7 @@
 
 #include "Go/IR/GoDialect.h"
 #include "Go/IR/GoOps.h"
+#include "Go/Transforms/TypeInfo.h"
 #include "Go/Transforms/Util.h"
 
 namespace mlir::go
@@ -1169,6 +1171,203 @@ static void inferNoReturn(ModuleOp module)
   }
 }
 
+/// pruneUncalledMethods drops the function from each method record that
+/// nothing can call through it, so the linker can remove the method's code.
+///
+/// A record holds a method of a type that is converted to an interface. It
+/// stays, and so do its ID, signature and name: type assertions, Implements
+/// and reflect's method lists read those. Only its function pointer is read
+/// to call the method, by interface method calls (runtime.interfaceLookUp,
+/// with a constant ID) and by reflect's Method values. So, as Go's linker
+/// does, a method's code is kept if its ID is called through an interface
+/// in code that can run, or if it is exported and reflect.Value.Method or
+/// reflect.rtype.Method can run.
+///
+/// Functions other than methods and their wrappers and closures are taken to
+/// run; methods run when code that runs references them or when their record
+/// keeps them.
+static void pruneUncalledMethods(ModuleOp module)
+{
+  struct Record
+  {
+    mlir::LLVM::AddressOfOp funcPtr;
+    uint32_t id;
+    StringRef name;
+  };
+
+  auto constantID = [](Value value) -> std::optional<uint32_t>
+  {
+    if (auto constant = value.getDefiningOp<mlir::LLVM::ConstantOp>())
+      if (auto integer = dyn_cast<IntegerAttr>(constant.getValue()))
+        return static_cast<uint32_t>(integer.getValue().getZExtValue());
+    return std::nullopt;
+  };
+
+  // Find the records. Any whose layout is not the expected one leaves every
+  // method as it is.
+  SmallVector<Record> records;
+  llvm::StringSet<> recordSymbols;
+  bool understood = true;
+  for (auto global : module.getOps<mlir::LLVM::GlobalOp>())
+  {
+    auto name = global->getAttrOfType<StringAttr>(kMethodRecordAttrName);
+    if (!name)
+      continue;
+    global->removeAttr(kMethodRecordAttrName);
+    recordSymbols.insert(global.getSymName());
+
+    Record record{ {}, 0, name.getValue() };
+    std::optional<uint32_t> id;
+    if (Block* init = global.getInitializerBlock())
+    {
+      // Only inserts into the record itself: its name is a string built
+      // with inserts of its own.
+      for (auto insert : init->getOps<mlir::LLVM::InsertValueOp>())
+      {
+        if (insert.getType() != global.getGlobalType() || insert.getPosition().size() != 1)
+          continue;
+        if (insert.getPosition()[0] == 0)
+          id = constantID(insert.getValue());
+        else if (insert.getPosition()[0] == 1)
+          record.funcPtr = insert.getValue().getDefiningOp<mlir::LLVM::AddressOfOp>();
+      }
+    }
+    if (!id || !record.funcPtr || !record.funcPtr->hasOneUse())
+    {
+      understood = false;
+      continue;
+    }
+    record.id = *id;
+    records.push_back(record);
+  }
+  if (!understood || records.empty())
+    return;
+
+  // Methods, their interface thunks, promoted-method wrappers, and anything
+  // named after one of them (closures, generic instances) are not roots.
+  llvm::StringSet<> methodLike;
+  for (Record& record : records)
+    methodLike.insert(record.funcPtr.getGlobalName());
+  for (auto func : module.getOps<mlir::LLVM::LLVMFuncOp>())
+  {
+    if (func->hasAttr("methodId") || func->hasAttr("promotedFrom") ||
+        func.getSymName().starts_with("__iface_thunk."))
+      methodLike.insert(func.getSymName());
+  }
+  for (auto func : module.getOps<mlir::LLVM::LLVMFuncOp>())
+  {
+    const StringRef symbol = func.getSymName();
+    for (size_t pos = symbol.find('$'); pos != StringRef::npos; pos = symbol.find('$', pos + 1))
+    {
+      if (methodLike.contains(symbol.take_front(pos)))
+      {
+        methodLike.insert(symbol);
+        break;
+      }
+    }
+  }
+
+  // What each top-level operation references, and the interface method IDs
+  // each function calls. A lookup of an ID that is not a constant could
+  // call any method, so it leaves them all.
+  llvm::StringMap<SmallVector<StringRef>> references;
+  llvm::StringMap<SmallVector<uint32_t>> lookups;
+  llvm::StringSet<> reached;
+  SmallVector<StringRef> worklist;
+  auto reach = [&](StringRef symbol)
+  {
+    if (reached.insert(symbol).second)
+      worklist.push_back(symbol);
+  };
+  SmallVector<StringRef> rootReferences;
+  for (Operation& op : module.getBody()->getOperations())
+  {
+    auto symbolAttr = op.getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName());
+    const StringRef symbol = symbolAttr ? symbolAttr.getValue() : StringRef();
+    if (symbolAttr && recordSymbols.contains(symbol))
+      continue;
+
+    // A symbol's operations reference what they take the address of or
+    // call. Its attributes are left out: a function's Go type names every
+    // method of each named type it mentions. Other top-level operations
+    // (global constructors) are roots, and all they reference is reached.
+    SmallVector<StringRef>& refs = symbolAttr ? references[symbol] : rootReferences;
+    if (symbolAttr)
+    {
+      op.walk(
+        [&](Operation* nested)
+        {
+          if (auto addressOf = dyn_cast<mlir::LLVM::AddressOfOp>(nested))
+            refs.push_back(addressOf.getGlobalName());
+          else if (auto call = dyn_cast<mlir::LLVM::CallOp>(nested); call && call.getCallee())
+            refs.push_back(*call.getCallee());
+          else if (auto invoke = dyn_cast<mlir::LLVM::InvokeOp>(nested); invoke && invoke.getCallee())
+            refs.push_back(*invoke.getCallee());
+        });
+    }
+    else if (const auto uses = SymbolTable::getSymbolUses(&op))
+    {
+      for (const SymbolTable::SymbolUse& use : *uses)
+        refs.push_back(use.getSymbolRef().getRootReference().getValue());
+    }
+
+    bool dynamic = false;
+    op.walk(
+      [&](mlir::LLVM::CallOp call)
+      {
+        if (call.getCallee() != "runtime.interfaceLookUp" || call.getNumOperands() == 0)
+          return;
+        if (auto id = constantID(call.getOperands().back()); id && symbolAttr)
+          lookups[symbol].push_back(*id);
+        else
+          dynamic = true;
+      });
+    if (dynamic)
+      return;
+
+    if (symbolAttr && !methodLike.contains(symbol))
+      reach(symbol);
+  }
+  for (StringRef symbol : rootReferences)
+    reach(symbol);
+
+  // Reach everything that can run, keeping each record's method once its ID
+  // is called or reflect can call it, until nothing more is reached.
+  llvm::DenseSet<uint32_t> calledIDs;
+  auto exported = [](StringRef name)
+  { return !name.empty() && (llvm::isUpper(name[0]) || static_cast<unsigned char>(name[0]) >= 0x80); };
+  for (;;)
+  {
+    while (!worklist.empty())
+    {
+      const StringRef symbol = worklist.pop_back_val();
+      for (uint32_t id : lookups.lookup(symbol))
+        calledIDs.insert(id);
+      for (StringRef ref : references.lookup(symbol))
+        reach(ref);
+    }
+    const bool reflectCalls =
+      reached.contains("reflect.Value.Method") || reached.contains("reflect.rtype.Method");
+    for (Record& record : records)
+    {
+      if (calledIDs.contains(record.id) || (reflectCalls && exported(record.name)))
+        reach(record.funcPtr.getGlobalName());
+    }
+    if (worklist.empty())
+      break;
+  }
+  for (Record& record : records)
+  {
+    if (reached.contains(record.funcPtr.getGlobalName()))
+      continue;
+    OpBuilder builder(record.funcPtr);
+    Value null =
+      mlir::LLVM::ZeroOp::create(builder, record.funcPtr.getLoc(), record.funcPtr.getType());
+    record.funcPtr.replaceAllUsesWith(null);
+    record.funcPtr.erase();
+  }
+}
+
 /// alignConstantGlobals gives each constant global without an explicit
 /// alignment the ABI alignment of its type. LLVM otherwise aligns any global
 /// over 16 bytes to 16, padding type data, string data and constant arrays
@@ -1346,6 +1545,7 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
     splitLargeAggregateStores(module, dataLayout);
     eraseDeadAggregateValues(module);
     lowerLargeAggregateCopies(module, dataLayout);
+    pruneUncalledMethods(module);
     shareStringData(module);
     alignConstantGlobals(module, dataLayout);
 
