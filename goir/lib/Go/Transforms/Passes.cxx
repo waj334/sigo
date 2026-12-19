@@ -1172,15 +1172,22 @@ static void inferNoReturn(ModuleOp module)
 /// alignConstantGlobals gives each constant global without an explicit
 /// alignment the ABI alignment of its type. LLVM otherwise aligns any global
 /// over 16 bytes to 16, padding type data, string data and constant arrays
-/// that need at most 8. Writable globals keep LLVM's choice: code may rely on
-/// a buffer being word aligned.
+/// that need at most 8.
+///
+/// Writable globals keep LLVM's choice: code may rely on a buffer being word
+/// aligned. So do constants placed in a section and large ones, such as
+/// embedded files, which code hands to DMA engines that need aligned data.
 static void alignConstantGlobals(ModuleOp module, const DataLayout& dataLayout)
 {
+  constexpr uint64_t kMaxRealignedSize = 512;
   for (auto global : module.getOps<mlir::LLVM::GlobalOp>())
   {
-    if (!global.getConstant() || global.getAlignment())
+    if (!global.getConstant() || global.getAlignment() || global.getSection())
       continue;
-    global.setAlignment(dataLayout.getTypeABIAlignment(global.getGlobalType()));
+    const Type type = global.getGlobalType();
+    if (dataLayout.getTypeSize(type) > kMaxRealignedSize)
+      continue;
+    global.setAlignment(dataLayout.getTypeABIAlignment(type));
   }
 }
 
