@@ -257,6 +257,7 @@ func inferBootstrapTagsForCPU(moduleDir string, env Env, cpu string) ([]string, 
 				return nil
 			}
 			rk := tablegen.NewRecordKeeper()
+			defer rk.Dispose()
 			if !tablegen.ParseTableGenFile(path, rk, []string{root, filepath.Dir(path)}) {
 				return nil
 			}
@@ -375,6 +376,7 @@ func DiscoverTargets(moduleDir string, env Env, filter string) ([]TargetSummary,
 			}
 
 			rk := tablegen.NewRecordKeeper()
+			defer rk.Dispose()
 			if !tablegen.ParseTableGenFile(path, rk, []string{root, filepath.Dir(path)}) {
 				return nil
 			}

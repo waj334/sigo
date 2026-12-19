@@ -427,6 +427,10 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 			relocMode,
 			mlir.LLVMCodeModelDefault)
 		goir.EnableTargetSectionGC(machine)
+		// Everything the build needs from the platform's records is copied
+		// out by now: free the parsed definitions instead of carrying them
+		// through code generation.
+		rk.Dispose()
 		break
 	}
 
@@ -582,14 +586,25 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 
 	// Initialize MLIR.
 	mlirCtx := mlir.NewContext()
-	defer mlirCtx.Destroy()
+	// The Go IR is freed once it's translated to LLVM IR (mlirReleased);
+	// these free it on the paths that return before.
+	mlirReleased := false
+	defer func() {
+		if !mlirReleased {
+			mlirCtx.Destroy()
+		}
+	}()
 	goir.InitModuleTranslation(mlirCtx)
 	goir.DialectHandle().RegisterDialect(mlirCtx)
 	mlirCtx.LoadAllAvailableDialects()
 
 	// Create the MLIR module.
 	mlirModule := mlir.NewModule(mlir.NewUnknownLoc(mlirCtx))
-	defer mlirModule.Destroy()
+	defer func() {
+		if !mlirReleased {
+			mlirModule.Destroy()
+		}
+	}()
 
 	// Set module attributes before creating the SSA builder.
 	goir.SetTargetDataLayout(mlirModule, targetLayout)
@@ -800,6 +815,12 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		return errors.Join(ErrCodeGeneratorError, errors.New("translation of Go IR to LLVM IR failed"))
 	}
 	defer llvmModule.Dispose()
+	// Nothing reads the Go IR after translation: free it now, rather than
+	// carry it through LLVM's optimization and code generation, where the
+	// build's memory use peaks.
+	mlirModule.Destroy()
+	mlirCtx.Destroy()
+	mlirReleased = true
 
 	if !options.GenerateDebugInfo {
 		// Strip debug info

@@ -72,6 +72,7 @@ type Enum struct {
 // variant; peripherals are shared by every variant of a series.
 func LoadPeripherals(tdPath string, includes []string, cpu string) (*PeripheralMap, error) {
 	rk := tablegen.NewRecordKeeper()
+	defer rk.Dispose()
 	if !tablegen.ParseTableGenFile(tdPath, rk, includes) {
 		return nil, fmt.Errorf("parsing %s failed", tdPath)
 	}
@@ -105,6 +106,7 @@ func LoadPeripherals(tdPath string, includes []string, cpu string) (*PeripheralM
 	if arch := resolveVariantArch(series, variant); slices.Contains(arch.GetValueAsListOfStrings("tags"), "cortexm") {
 		if coreTD := findInIncludes(includes, filepath.Join("arm", "cortexm", "def", "platform.td")); coreTD != "" {
 			core := tablegen.NewRecordKeeper()
+			defer core.Dispose()
 			coreIncludes := append(slices.Clone(includes), filepath.Dir(coreTD))
 			if !tablegen.ParseTableGenFile(coreTD, core, coreIncludes) {
 				return nil, fmt.Errorf("parsing %s failed", coreTD)

@@ -115,6 +115,7 @@ func findPlatformDefinitions(moduleDir string) []string {
 // could set to add, mirroring how the build derives the active tags.
 func collectPlatformTags(fname, moduleDir string, add func(string)) {
 	rk := tablegen.NewRecordKeeper()
+	defer rk.Dispose()
 	if !tablegen.ParseTableGenFile(fname, rk, []string{moduleDir, filepath.Dir(fname)}) {
 		return
 	}

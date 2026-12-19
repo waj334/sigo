@@ -167,6 +167,7 @@ func resolveVariantArch(series, variant *tablegen.Record) *tablegen.Record {
 
 func parsePlatformTDForCPU(tdPath string, includeDirs []string, cpu string, floatMode string) (*elfimg.TargetMetadata, bool) {
 	rk := tablegen.NewRecordKeeper()
+	defer rk.Dispose()
 	if !tablegen.ParseTableGenFile(tdPath, rk, includeDirs) {
 		return nil, false
 	}
