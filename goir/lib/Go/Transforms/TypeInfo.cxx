@@ -593,9 +593,15 @@ mlir::LLVM::GlobalOp createTypeInfo(
             const auto methodHashId =
               computeMethodHash(methodName, fnT.getInputs(), fnT.getResults());
 
-            // Create the type info for this function's signature.
-            auto signatureTypeDataGlobalOp =
-              createSignatureDataGlobal(builder, module, loc, fnT, converter);
+            // The signature leaves the receiver out, so methods of the same
+            // shape (and func types of that shape) share one. Whether the
+            // receiver is a pointer, all the runtime needs of it, goes in bit
+            // 0 of the method's pointer to the signature, which its 4-byte
+            // alignment leaves free.
+            auto signatureTypeDataGlobalOp = createSignatureDataGlobal(
+              builder, module, loc, fnT.clone(fnT.getInputs(), fnT.getResults()), converter);
+            const bool hasPointerReceiver =
+              fnT.hasReceiver() && mlir::go::isa<mlir::go::PointerType>(fnT.getReceiver());
 
             // Determine the symbol to use for the function pointer in the method table.
             // For value receiver methods, generate a wrapper thunk that loads the receiver
@@ -714,9 +720,20 @@ mlir::LLVM::GlobalOp createTypeInfo(
                 funcDataValue = mlir::LLVM::InsertValueOp::create(
                   builder, loc, funcDataValue, funcPtrValue, ArrayRef<int64_t>{ 1 });
 
-                // Insert the address to the signature type data.
+                // Insert the address to the signature type data, tagged in bit
+                // 0 with a pointer receiver.
                 Value signatureTypeDataValue =
                   mlir::LLVM::AddressOfOp::create(builder, loc, signatureTypeDataGlobalOp);
+                if (hasPointerReceiver)
+                {
+                  signatureTypeDataValue = mlir::LLVM::GEPOp::create(
+                    builder,
+                    loc,
+                    ptrType,
+                    builder.getI8Type(),
+                    signatureTypeDataValue,
+                    ArrayRef<mlir::LLVM::GEPArg>{ 1 });
+                }
                 funcDataValue = mlir::LLVM::InsertValueOp::create(
                   builder, loc, funcDataValue, signatureTypeDataValue, ArrayRef<int64_t>{ 2 });
 

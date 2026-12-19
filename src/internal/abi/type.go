@@ -266,10 +266,12 @@ func (t *Type) FuncType() *FuncType {
 }
 
 type _funcData struct {
-	id        uint32
-	funcPtr   unsafe.Pointer
-	signature *_signatureTypeData
-	name      string
+	id      uint32
+	funcPtr unsafe.Pointer
+	// sig points at the method's signature, which has no receiver; bit 0 is
+	// set when the receiver is a pointer.
+	sig  unsafe.Pointer
+	name string
 }
 
 type _namedTypeDataFull struct {
@@ -277,14 +279,15 @@ type _namedTypeDataFull struct {
 	methods        []*_funcData
 }
 
-// Method describes a concrete method on a named type.
+// Method describes a concrete method on a named type. Sig has no Recv.
 type Method struct {
-	ID       uint32
-	Name     string
-	PkgPath  string
-	Exported bool
-	FuncPtr  unsafe.Pointer
-	Sig      FuncType
+	ID          uint32
+	Name        string
+	PkgPath     string
+	Exported    bool
+	PointerRecv bool // the method has a pointer receiver
+	FuncPtr     unsafe.Pointer
+	Sig         FuncType
 }
 
 func splitMethodId(raw string) (name, pkgPath string, exported bool) {
@@ -312,21 +315,21 @@ func (t *Type) Methods() []Method {
 	out := make([]Method, len(nd.methods))
 	for i, m := range nd.methods {
 		var sig FuncType
-		if m.signature != nil {
+		if s := (*_signatureTypeData)(unsafe.Pointer(uintptr(m.sig) &^ 1)); s != nil {
 			sig = FuncType{
-				Recv: m.signature.receiverType,
-				In:   m.signature.parameterTypes,
-				Out:  m.signature.returnTypes,
+				In:  s.parameterTypes,
+				Out: s.returnTypes,
 			}
 		}
 		name, pkgPath, exported := splitMethodId(m.name)
 		out[i] = Method{
-			ID:       m.id,
-			Name:     name,
-			PkgPath:  pkgPath,
-			Exported: exported,
-			FuncPtr:  m.funcPtr,
-			Sig:      sig,
+			ID:          m.id,
+			Name:        name,
+			PkgPath:     pkgPath,
+			Exported:    exported,
+			PointerRecv: uintptr(m.sig)&1 != 0,
+			FuncPtr:     m.funcPtr,
+			Sig:         sig,
 		}
 	}
 	return out

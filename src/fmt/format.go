@@ -1008,7 +1008,7 @@ func isNilValueReceiver(arg any, which int) bool {
 	targetID := imethods[0].ID
 	for _, m := range iface.typ.Methods() {
 		if m.ID == targetID {
-			return m.Sig.Recv != nil && m.Sig.Recv.Kind() != abi.Pointer
+			return !m.PointerRecv
 		}
 	}
 	return false

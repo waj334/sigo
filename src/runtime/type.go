@@ -47,10 +47,23 @@ type _namedTypeData struct {
 }
 
 type _funcData struct {
-	id        uint32
-	funcPtr   unsafe.Pointer
-	signature *_signatureTypeData
-	name      string
+	id      uint32
+	funcPtr unsafe.Pointer
+	// sig points at the method's signature, which has no receiver, so methods
+	// of the same shape share one. Bit 0 is set when the receiver is a
+	// pointer. Read it through signature and pointerReceiver.
+	sig  unsafe.Pointer
+	name string
+}
+
+// signature returns the method's signature, without its receiver.
+func (f *_funcData) signature() *_signatureTypeData {
+	return (*_signatureTypeData)(unsafe.Pointer(uintptr(f.sig) &^ 1))
+}
+
+// pointerReceiver reports whether the method has a pointer receiver.
+func (f *_funcData) pointerReceiver() bool {
+	return uintptr(f.sig)&1 != 0
 }
 
 type _interfaceData struct {

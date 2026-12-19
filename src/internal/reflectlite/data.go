@@ -11,10 +11,10 @@ type _namedTypeData struct {
 }
 
 type _funcData struct {
-	id        uint32
-	funcPtr   unsafe.Pointer
-	signature *_signatureTypeData
-	name      string
+	id      uint32
+	funcPtr unsafe.Pointer
+	sig     unsafe.Pointer // the signature, tagged in bit 0 with a pointer receiver
+	name    string
 }
 
 type _signatureTypeData struct {

@@ -251,7 +251,7 @@ func interfaceLookUp(i _interface, id uint32) (receiver, result unsafe.Pointer) 
 
 	for _, method := range elementType.methods {
 		if method.id == id {
-			if isPtr && i.value == nil && method.signature != nil && method.signature.receiverType != nil && method.signature.receiverType.kind != Pointer {
+			if isPtr && i.value == nil && !method.pointerReceiver() {
 				panicmem()
 			}
 			receiver = i.value
@@ -362,7 +362,7 @@ func interfaceIsAssignable(src *_type, dest *_type) error {
 		for i := range destMethods {
 			found := false
 			for j := range srcMethods {
-				if src.kind != Pointer && srcMethods[j].signature != nil && srcMethods[j].signature.receiverType != nil && srcMethods[j].signature.receiverType.kind == Pointer {
+				if src.kind != Pointer && srcMethods[j].pointerReceiver() {
 					continue
 				}
 				if destMethods[i].id == srcMethods[j].id {

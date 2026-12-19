@@ -1027,7 +1027,7 @@ func (t *rtype) exportedMethods() []abi.Method {
 		if len(m.Name) > 0 && !m.Exported {
 			continue
 		}
-		if !isPtr && m.Sig.Recv != nil && m.Sig.Recv.Kind() == abi.Pointer {
+		if !isPtr && m.PointerRecv {
 			continue
 		}
 		out = append(out, m)
