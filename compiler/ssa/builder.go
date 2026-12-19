@@ -489,17 +489,17 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 				if !types.Identical(varType, assetType) {
 					return mlir.Value{}, fmt.Errorf("unsupported asset variable type: %s", varType)
 				}
-				return b.emitAsset(ctx, embedData, b._asset, info.Section, location), nil
+				return b.emitAsset(ctx, embedData, b._asset, info.Section, info.Alignment, location), nil
 			}
 
 			T := b.GetStoredType(ctx, varType)
 			switch t := baseType(varType).(type) {
 			case *types.Basic:
 				if t.Kind() == types.String {
-					return b.emitConstStringInSection(ctx, string(embedData), T, info.Section, location), nil
+					return b.emitConstStringInSection(ctx, string(embedData), T, info.Section, info.Alignment, location), nil
 				}
 			case *types.Slice:
-				return b.emitEmbedSlice(ctx, embedData, T, info.Section, location), nil
+				return b.emitEmbedSlice(ctx, embedData, T, info.Section, info.Alignment, location), nil
 			}
 			return mlir.Value{}, fmt.Errorf("unsupported embed variable type: %s", varType)
 		}, location)

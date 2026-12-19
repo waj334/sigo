@@ -117,7 +117,8 @@ mlir::Value createGlobalString(
   mlir::StringRef name,
   mlir::StringRef value,
   mlir::StringRef section,
-  mlir::LLVM::Linkage linkage)
+  mlir::LLVM::Linkage linkage,
+  uint64_t alignment)
 {
   assert(
     builder.getInsertionBlock() && builder.getInsertionBlock()->getParentOp() &&
@@ -137,7 +138,7 @@ mlir::Value createGlobalString(
     linkage,
     name,
     builder.getStringAttr(value),
-    /*alignment=*/0);
+    alignment);
 
   if (!section.empty())
   {

@@ -1175,27 +1175,23 @@ static void inferNoReturn(ModuleOp module)
 /// that need at most 8.
 ///
 /// Writable globals keep LLVM's choice: code may rely on a buffer being word
-/// aligned. So do constants placed in a section and large ones, such as
-/// embedded files, which code hands to DMA engines that need aligned data.
+/// aligned. Constant data that needs more, such as an embedded file handed to
+/// a DMA engine, asks for it with //sigo:align.
 static void alignConstantGlobals(ModuleOp module, const DataLayout& dataLayout)
 {
-  constexpr uint64_t kMaxRealignedSize = 512;
   for (auto global : module.getOps<mlir::LLVM::GlobalOp>())
   {
-    if (!global.getConstant() || global.getAlignment() || global.getSection())
+    if (!global.getConstant() || global.getAlignment())
       continue;
-    const Type type = global.getGlobalType();
-    if (dataLayout.getTypeSize(type) > kMaxRealignedSize)
-      continue;
-    global.setAlignment(dataLayout.getTypeABIAlignment(type));
+    global.setAlignment(dataLayout.getTypeABIAlignment(global.getGlobalType()));
   }
 }
 
 /// shareStringData points each string constant whose bytes occur inside a
 /// longer one into that one's data instead of storing them again. Go strings
 /// need no terminating NUL, so any substring will do. Strings placed in a
-/// section, large ones (embedded files) and ones referenced other than by
-/// address are left alone.
+/// section or given an alignment, large ones (embedded files) and ones
+/// referenced other than by address are left alone.
 static void shareStringData(ModuleOp module)
 {
   constexpr size_t kMaxSharedStringSize = 4096;
@@ -1228,7 +1224,7 @@ static void shareStringData(ModuleOp module)
   {
     const auto value = dyn_cast_or_null<StringAttr>(global.getValueOrNull());
     if (!global.getSymName().starts_with("cstr_") || !global.getConstant() || !value ||
-        global.getSection() || value.size() > kMaxSharedStringSize ||
+        global.getSection() || global.getAlignment() || value.size() > kMaxSharedStringSize ||
         otherUses.contains(global.getSymName()))
       continue;
     strings.push_back({ global, value.getValue() });

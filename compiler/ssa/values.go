@@ -241,13 +241,18 @@ func (b *Builder) emitConstInt(ctx context.Context, value int64, T mlir.TypeLike
 }
 
 func (b *Builder) emitConstString(ctx context.Context, value string, T mlir.TypeLike, location mlir.LocationLike) mlir.Value {
-	return b.emitConstStringInSection(ctx, value, T, "", location)
+	return b.emitConstStringInSection(ctx, value, T, "", 0, location)
 }
 
-func (b *Builder) emitConstStringInSection(ctx context.Context, value string, T mlir.TypeLike, section string, location mlir.LocationLike) mlir.Value {
+// emitConstStringInSection emits a string constant whose bytes are placed in
+// section, if not empty, and aligned to alignment bytes, if not zero.
+func (b *Builder) emitConstStringInSection(ctx context.Context, value string, T mlir.TypeLike, section string, alignment int64, location mlir.LocationLike) mlir.Value {
 	op := goir.NewConstantOperation(b.ctx, mlir.NewStringAttr(b.ctx, value), nil, T, location)
 	if len(section) > 0 {
 		op.SetAttributeByName("go.section", mlir.NewStringAttr(b.ctx, section))
+	}
+	if alignment > 0 {
+		op.SetAttributeByName("go.alignment", b.intAttr(alignment))
 	}
 	appendOperation(ctx, op)
 	return resultOf(op).AsValue()
@@ -284,10 +289,10 @@ func (b *Builder) emitConstSlice(ctx context.Context, arr mlir.ValueLike, length
 	return resultOf(insertOp).AsValue()
 }
 
-func (b *Builder) emitEmbedSlice(ctx context.Context, data []byte, T mlir.TypeLike, section string, location mlir.LocationLike) mlir.Value {
+func (b *Builder) emitEmbedSlice(ctx context.Context, data []byte, T mlir.TypeLike, section string, alignment int64, location mlir.LocationLike) mlir.Value {
 	// Emit the data as a string constant (reuses the existing GlobalConstantsPass pipeline
 	// which materializes string data into LLVM globals).
-	strVal := b.emitConstStringInSection(ctx, string(data), b.str, section, location)
+	strVal := b.emitConstStringInSection(ctx, string(data), b.str, section, alignment, location)
 	rawStrVal := b.bitcastTo(ctx, strVal, b._string, location)
 
 	// Extract the pointer from the string struct (index 0).
@@ -318,10 +323,11 @@ func (b *Builder) emitAsset(
 	data []byte,
 	T mlir.TypeLike,
 	section string,
+	alignment int64,
 	location mlir.LocationLike,
 ) mlir.Value {
 	// Materialize the encoded SGFX bytes using the same path as embedded data.
-	strVal := b.emitConstStringInSection(ctx, string(data), b.str, section, location)
+	strVal := b.emitConstStringInSection(ctx, string(data), b.str, section, alignment, location)
 	rawStrVal := b.bitcastTo(ctx, strVal, b._string, location)
 
 	// Extract string backing pointer.

@@ -2184,6 +2184,18 @@ struct ConstantOpLowering : ConvertOpToLLVMPattern<ConstantOp>
             goConv.registerLLVMGlobal(name, global);
           }
 
+          // A //sigo:align on an embedded file's variable aligns its bytes,
+          // which every use of the same bytes shares.
+          if (auto alignAttr = op->getAttrOfType<mlir::IntegerAttr>("go.alignment"))
+          {
+            if (auto global = goConv.lookupLLVMGlobal(name))
+            {
+              const uint64_t alignment = alignAttr.getValue().getZExtValue();
+              if (alignment > global.getAlignment().value_or(0))
+                global.setAlignment(alignment);
+            }
+          }
+
           // Get the pointer to the first character in the global string.
           Value globalPtr = mlir::LLVM::AddressOfOp::create(rewriter, loc, pointerT, name);
           Value addr = mlir::LLVM::GEPOp::create(

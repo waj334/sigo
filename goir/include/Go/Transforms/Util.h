@@ -43,6 +43,7 @@ mlir::ArrayAttr getFreestandingRoots(mlir::Operation* op);
 mlir::Value createGlobalString(mlir::Location loc, mlir::OpBuilder &builder,
                                      mlir::StringRef name, mlir::StringRef value,
                                      mlir::StringRef section,
-                                     mlir::LLVM::Linkage linkage);
+                                     mlir::LLVM::Linkage linkage,
+                                     uint64_t alignment = 0);
 
 } // namespace mlir::go

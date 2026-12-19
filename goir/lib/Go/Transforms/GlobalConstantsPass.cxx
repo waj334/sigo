@@ -310,6 +310,7 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
 
     // Collect the values that globals will be created from.
     llvm::StringMap<mlir::Location> globalStringMap;
+    llvm::StringMap<uint64_t> stringAlignments;
     SmallVector<std::tuple<std::string, std::string, mlir::Location>> globalStrings;
     module.walk(
       [&](ConstantOp constOp)
@@ -323,7 +324,13 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
         {
           if (const auto strAttr = mlir::dyn_cast<mlir::StringAttr>(*constOp.getValue()))
           {
-            // Has this string already been encountered?
+            // A //sigo:align on an embedded file's variable aligns its bytes.
+            uint64_t alignment = 0;
+            if (auto alignAttr = constOp->getAttrOfType<mlir::IntegerAttr>("go.alignment"))
+              alignment = alignAttr.getValue().getZExtValue();
+
+            // Has this string already been encountered? Every use shares
+            // one copy, aligned for the use that needs the most.
             auto [it, inserted] = globalStringMap.try_emplace(strAttr.getValue(), constOp.getLoc());
             if (inserted)
             {
@@ -332,8 +339,14 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
               {
                 section = constOp->getAttrOfType<mlir::StringAttr>("go.section").getValue();
               }
+              stringAlignments[strAttr.getValue()] = alignment;
               globalStrings.push_back(
                 std::make_tuple(strAttr.getValue().str(), section, constOp.getLoc()));
+            }
+            else
+            {
+              uint64_t& existing = stringAlignments[strAttr.getValue()];
+              existing = std::max(existing, alignment);
             }
           }
         }
@@ -371,7 +384,9 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
           // Create the global C-string
           name = "cstr_" + std::to_string(strHash);
           auto globalCStr =
-            mlir::go::createGlobalString(loc, builder, name, str, section, mlir::LLVM::Linkage::External);
+            mlir::go::createGlobalString(
+              loc, builder, name, str, section, mlir::LLVM::Linkage::External,
+              stringAlignments.lookup(str));
 
           // Position the global after the C-string
           builder.setInsertionPointAfterValue(globalCStr);
