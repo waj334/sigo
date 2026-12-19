@@ -107,8 +107,8 @@ func (d *probeRsDriver) Plan(req *Request) (*Plan, error) {
 	if req.SpeedKHz > 0 {
 		commonArgs = append(commonArgs, "--speed", strconv.Itoa(req.SpeedKHz))
 	}
-	if req.Probe != "" {
-		commonArgs = append(commonArgs, "--probe", req.Probe)
+	if probe := ProbeRsSelector(req.Probe); probe != "" {
+		commonArgs = append(commonArgs, "--probe", probe)
 	}
 
 	espChip := espChipForRequest(req)

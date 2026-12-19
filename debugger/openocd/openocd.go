@@ -149,8 +149,11 @@ func (s *Spawner) plan(port int, dryRun bool) (programmer.CommandStep, error) {
 	if isEspressifTargetCfg(ocdTarget) {
 		// Espressif's target configs default to FreeRTOS awareness, which
 		// finds no FreeRTOS in a SiGo image: it logs an error on every stop
-		// and reports thread 0. The goroutine middleware lists the threads.
-		args = append(args, "-c", "set ESP_RTOS none")
+		// and reports thread 0. Each core as a thread instead: without, GDB
+		// sees core 0 alone, and a breakpoint hit on core 1 reaches it as
+		// core 0's SIGINT (halted by the cross-core break). The goroutine
+		// middleware lists the goroutines as the threads.
+		args = append(args, "-c", "set ESP_RTOS hwthread")
 	}
 	args = append(args, "-f", ocdTarget)
 
@@ -161,6 +164,10 @@ func (s *Spawner) plan(port int, dryRun bool) (programmer.CommandStep, error) {
 	}
 	if (s.cfg.ExplicitSpeed || hasDefaultSpeed) && speed > 0 {
 		args = append(args, "-c", fmt.Sprintf("adapter speed %d", speed))
+	} else if strings.Contains(strings.ToLower(ocdIface), "esp_usb_jtag") {
+		// The interface config sets no speed, and OpenOCD then runs it at
+		// 156 kHz; Espressif's board configs use 40 MHz.
+		args = append(args, "-c", "adapter speed 40000")
 	}
 
 	for _, ldr := range s.cfg.Loaders {

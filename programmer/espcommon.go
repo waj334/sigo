@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"pkg.si-go.dev/sigo/programmer/elfimg"
@@ -143,6 +144,20 @@ func espHasBuiltinUSBJTAG(chip string) bool {
 	}
 }
 
+// isSerialPortSelector reports whether p names a serial port: a /dev path
+// or a Windows COM port.
+func isSerialPortSelector(p string) bool {
+	if strings.HasPrefix(p, "/dev/") {
+		return true
+	}
+	u := strings.ToUpper(strings.TrimSuffix(strings.TrimPrefix(p, `\\.\`), ":"))
+	if n := strings.TrimPrefix(u, "COM"); n != u && n != "" {
+		_, err := strconv.Atoi(n)
+		return err == nil
+	}
+	return false
+}
+
 func isJLinkProbeSelector(probe string) bool {
 	p := strings.ToLower(strings.TrimSpace(probe))
 	return p == "jlink" || strings.HasPrefix(p, "1366:")
@@ -150,10 +165,21 @@ func isJLinkProbeSelector(probe string) bool {
 
 // OpenOCDAdapterSerial extracts an OpenOCD USB serial number from a probe
 // selector, ignoring bare "jlink" or "VID:PID" selectors while keeping the
-// serial suffix of "VID:PID:SERIAL" or a plain serial string.
+// serial suffix of "VID:PID:SERIAL" or a plain serial string. A serial port
+// (/dev/ttyACM0, COM5) names the USB device it belongs to, such as an
+// ESP32's USB Serial/JTAG: its serial number, or "" when it has none.
 func OpenOCDAdapterSerial(probe string) string {
 	p := strings.TrimSpace(probe)
 	if p == "" || strings.EqualFold(p, "jlink") {
+		return ""
+	}
+	if isSerialPortSelector(p) {
+		want := normalizeSerialPortPath(p)
+		for _, port := range listSerialPorts() {
+			if normalizeSerialPortPath(port.Name) == want {
+				return port.SerialNumber
+			}
+		}
 		return ""
 	}
 	parts := strings.Split(p, ":")
@@ -198,4 +224,26 @@ func DefaultOpenOCDInterfaceCfgForProbe(meta *elfimg.TargetMetadata, targetCfg, 
 		return "interface/esp_usb_jtag.cfg"
 	}
 	return "interface/cmsis-dap.cfg"
+}
+
+// ProbeRsSelector returns probe as probe-rs's --probe takes it,
+// VID:PID[:SERIAL]. A serial port (/dev/ttyACM0, COM5) becomes the USB
+// device it belongs to, such as an ESP32's USB Serial/JTAG; "" when it isn't
+// a USB device that is attached. Other selectors pass through.
+func ProbeRsSelector(probe string) string {
+	p := strings.TrimSpace(probe)
+	if !isSerialPortSelector(p) {
+		return p
+	}
+	want := normalizeSerialPortPath(p)
+	for _, port := range listSerialPorts() {
+		if normalizeSerialPortPath(port.Name) != want || port.VID == "" || port.PID == "" {
+			continue
+		}
+		if port.SerialNumber != "" {
+			return port.VID + ":" + port.PID + ":" + port.SerialNumber
+		}
+		return port.VID + ":" + port.PID
+	}
+	return ""
 }

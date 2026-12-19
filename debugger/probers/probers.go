@@ -148,7 +148,7 @@ func (s *Spawner) plan(port int, dryRun bool) (programmer.CommandStep, error) {
 	if probe == "" {
 		probe = strings.TrimSpace(s.cfg.DeviceID)
 	}
-	if probe != "" {
+	if probe = programmer.ProbeRsSelector(probe); probe != "" {
 		args = append(args, "--probe", probe)
 	}
 

@@ -63,8 +63,15 @@ func (d *openocdDriver) Plan(req *Request) (*Plan, error) {
 	ifaceCfg := d.resolveInterfaceCfg(req, targetCfg)
 
 	bin := "openocd"
-	if resolved, ok := d.Available(req.Env); ok {
+	if resolved, ok := OpenOCDForTarget(req.Target, req.Env); ok {
 		bin = resolved
+	}
+	if espChipForRequest(req) != "" && req.Image.Format == elfimg.FormatELF && req.Env["OPENOCD"] == "" && !req.DryRun && !isEspressifOpenOCD(bin) {
+		return nil, fmt.Errorf(
+			"programming %s with OpenOCD needs Espressif's OpenOCD (openocd-esp32), which has program_esp; %s isn't it. "+
+				"Install it with ESP-IDF or the Arduino esp32 core, set OPENOCD to it, or flash with -p espserial",
+			req.Target.CPU, bin,
+		)
 	}
 
 	var args []string
