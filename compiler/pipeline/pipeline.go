@@ -135,6 +135,19 @@ func SetFreestanding(module mlir.Module, roots []string) {
 	module.Operation().SetDiscardableAttributeByName(freestandingAttr, mlir.NewArrayAttr(ctx, attrs).AsAttribute())
 }
 
+// nilGuardAttr names the module attribute that holds the size of the region
+// at address 0 whose accesses fault, in a build whose nil checks rely on it.
+const nilGuardAttr = "go.nilguard"
+
+// SetNilGuard records that accesses to the first size bytes of the address
+// space fault (the nilguard build tag), so nil checks before an access that
+// lies wholly within them may be left to the hardware.
+func SetNilGuard(module mlir.Module, size int64) {
+	ctx := module.Context()
+	attr := mlir.NewIntegerAttr(mlir.NewIntegerType(ctx, 64), size)
+	module.Operation().SetDiscardableAttributeByName(nilGuardAttr, attr.AsAttribute())
+}
+
 // IsFreestanding reports whether module was built in freestanding mode.
 func IsFreestanding(module mlir.Module) bool {
 	return !module.Operation().DiscardableAttributeByName(freestandingAttr).IsNull()

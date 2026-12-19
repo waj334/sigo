@@ -21,6 +21,15 @@ bool canMaterializeImmutableGlobalInitializer(
 // array of symbol names that stay public: the built package's exports.
 inline constexpr llvm::StringLiteral kFreestandingAttr = "go.freestanding";
 
+/// The module attribute holding the size of the region at address 0 whose
+/// accesses fault, in a build whose nil checks rely on it (nilguard).
+inline constexpr llvm::StringLiteral kNilGuardAttr = "go.nilguard";
+
+/// Marks a load whose fault on a nil pointer replaces a nil check, in a
+/// nilguard build. It survives lowering to llvm.load, where loads whose
+/// value is unused are made volatile so they aren't deleted.
+inline constexpr llvm::StringLiteral kNilGuardedLoadAttr = "go.nilguarded";
+
 // The attribute on a global whose initializer was erased because package
 // initialization never runs in a freestanding build.
 inline constexpr llvm::StringLiteral kNeedsInitAttr = "go.needsInit";

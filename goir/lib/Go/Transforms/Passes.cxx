@@ -951,6 +951,165 @@ static void lowerIndirectAggregates(ModuleOp module, const DataLayout& dataLayou
   }
 }
 
+/// constantOffsetFrom returns the byte offset of addr from base when addr is
+/// base, or a chain of GEPs from it with only constant indices.
+static std::optional<uint64_t> constantOffsetFrom(
+  Value addr, Value base, const DataLayout& dataLayout)
+{
+  uint64_t offset = 0;
+  for (unsigned depth = 0; depth < 16; ++depth)
+  {
+    if (addr == base)
+      return offset;
+    auto gep = addr.getDefiningOp<GetElementPointerOp>();
+    if (!gep || !gep.getDynamicIndices().empty())
+      return std::nullopt;
+
+    const ArrayRef<int32_t> indices = gep.getConstIndices();
+    if (indices.empty() || indices[0] != 0)
+      return std::nullopt;
+    Type type = gep.getBaseType();
+    for (const int32_t index : indices.drop_front())
+    {
+      if (index < 0)
+        return std::nullopt;
+      type = go::baseType(type);
+      if (auto structType = go::dyn_cast<GoStructType>(type))
+      {
+        offset += structType.getFieldOffset(dataLayout, index);
+        type = structType.getFieldType(index);
+      }
+      else if (auto arrayType = go::dyn_cast<ArrayType>(type))
+      {
+        offset += dataLayout.getTypeSize(arrayType.getElementType()).getFixedValue() * index;
+        type = arrayType.getElementType();
+      }
+      else
+        return std::nullopt;
+    }
+    addr = gep.getValue();
+  }
+  return std::nullopt;
+}
+
+/// isZeroSized reports whether a value of type takes no memory: no access to
+/// one happens, so none can fault.
+static bool isZeroSized(Type type)
+{
+  type = go::baseType(type);
+  if (auto structType = go::dyn_cast<GoStructType>(type))
+  {
+    for (size_t i = 0; i < structType.getNumFields(); ++i)
+      if (!isZeroSized(structType.getFieldType(i)))
+        return false;
+    return true;
+  }
+  if (auto arrayType = go::dyn_cast<ArrayType>(type))
+    return arrayType.getLength() == 0 || isZeroSized(arrayType.getElementType());
+  return false;
+}
+
+/// reachesEffect reports whether one of op's results reaches an operation
+/// with an effect (a store, call, terminator, ...), following uses through
+/// operations without one. Otherwise dead code elimination would delete op.
+static bool reachesEffect(Operation* op);
+
+/// keepNilGuardedLoads makes a load a dropped nil check relies on volatile
+/// when its value reaches nothing with an effect (`_ = *p`, `_ = [0]byte(*p)`,
+/// whose conversion lowers to nothing): it would be deleted, and the fault
+/// with it. Making every such load volatile would cost more than the checks.
+static void keepNilGuardedLoads(ModuleOp module)
+{
+  module.walk(
+    [](mlir::LLVM::LoadOp load)
+    {
+      if (!load->removeAttr(kNilGuardedLoadAttr))
+        return;
+      if (!reachesEffect(load))
+        load.setVolatile_(true);
+    });
+}
+
+static bool reachesEffect(Operation* op)
+{
+  SmallVector<Operation*> worklist{ op };
+  llvm::SmallPtrSet<Operation*, 16> seen{ op };
+  while (!worklist.empty())
+  {
+    Operation* current = worklist.pop_back_val();
+    for (Operation* user : current->getUsers())
+    {
+      if (!seen.insert(user).second)
+        continue;
+      if (user->hasTrait<OpTrait::IsTerminator>() || user->getNumRegions() > 0 ||
+          !isMemoryEffectFree(user))
+        return true;
+      worklist.push_back(user);
+    }
+  }
+  return false;
+}
+
+/// assignNilCheckOffsets, in a nilguard build (kNilGuardAttr), hands a nil
+/// check to the hardware when the access right after it lies wholly in the
+/// guard region at address 0: the next operation with any effect in the
+/// block is a load or store through the pointer at a constant offset, whose
+/// last byte is below the guard size. With a nil pointer that access faults
+/// before anything else happens. The check gets the offset of that last
+/// byte, which lets runtime.nilcheck skip it, and a load is marked for
+/// keepNilGuardedLoads. Checks with
+/// no such access (one before &p.f, a call, a store a write barrier
+/// replaced, a large copy) keep no offset and are always checked.
+static void assignNilCheckOffsets(ModuleOp module, const DataLayout& dataLayout)
+{
+  const auto guardAttr = module->getAttrOfType<IntegerAttr>(kNilGuardAttr);
+  if (!guardAttr)
+    return;
+  const uint64_t guardSize = guardAttr.getInt();
+
+  module.walk(
+    [&](NilPointerCheckOp check)
+    {
+      const Value ptr = check.getAddr();
+      if (check.getOffset() || !go::isa<PointerType>(ptr.getType()))
+        return;
+      for (Operation* op = check->getNextNode(); op; op = op->getNextNode())
+      {
+        Value addr;
+        Type accessType;
+        if (auto load = dyn_cast<LoadOp>(op))
+        {
+          addr = load.getOperand();
+          accessType = load.getType();
+        }
+        else if (auto store = dyn_cast<StoreOp>(op))
+        {
+          addr = store.getAddr();
+          accessType = store.getValue().getType();
+        }
+        else if (op->getNumRegions() == 0 && isMemoryEffectFree(op))
+          continue;
+        else
+          return;
+
+        if (isZeroSized(accessType))
+          return;
+        const auto offset = constantOffsetFrom(addr, ptr, dataLayout);
+        const uint64_t size = dataLayout.getTypeSize(accessType).getFixedValue();
+        if (!offset || size == 0 || *offset + size > guardSize)
+          return;
+
+        check.setOffsetAttr(IntegerAttr::get(
+          mlir::IntegerType::get(module.getContext(), 64), *offset + size - 1));
+        // keepNilGuardedLoads decides, once lowered, whether this load
+        // must be volatile to survive.
+        if (isa<LoadOp>(op))
+          op->setAttr(kNilGuardedLoadAttr, UnitAttr::get(module.getContext()));
+        return;
+      }
+    });
+}
+
 /// inferNoReturn marks the functions that never return, such as
 /// runtime.panicmem, whose every path panics: none has an llvm.return. Each
 /// call to one is marked noreturn too, and ends its block with unreachable,
@@ -1025,6 +1184,8 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
       options.dataLayout = llvmDataLayout;
     }
 
+    assignNilCheckOffsets(module, dataLayout);
+
     LLVMTypeConverter typeConverter(module, options);
     LLVMConversionTarget target(getContext());
     RewritePatternSet patterns(&getContext());
@@ -1070,6 +1231,7 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
     // Conversion leaves unrealized casts behind; the ones nothing uses would
     // count as extra uses of the values the aggregate rewrites inspect.
     eraseDeadUnrealizedCasts(module);
+    keepNilGuardedLoads(module);
     lowerIndirectAggregates(module, dataLayout);
     splitLargeAggregateStores(module, dataLayout);
     eraseDeadAggregateValues(module);

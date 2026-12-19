@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"go/types"
+	"maps"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -761,6 +762,12 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		pipeline.SetFreestanding(mlirModule, roots)
 	}
 
+	// A nilguard platform makes accesses to the first 4 KB fault, so nil
+	// checks before an access within them are left to it (runtime.nilGuardSize).
+	if slices.Contains(tags, "nilguard") {
+		pipeline.SetNilGuard(mlirModule, nilGuardSize)
+	}
+
 	// Verify the initial IR.
 	if !mlirModule.Operation().Verify() {
 		fmt.Fprintf(options.stderr(), "\n\nThe compiler produced invalid IR. The resulting binary may not be valid!\n"+
@@ -858,6 +865,12 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	}
 	phaseStart = time.Now()
 	options.emit(BuildEvent{Phase: "Optimizing LLVM IR", Status: PhaseStarted})
+	// A nilguard platform traps accesses near address 0, and runtime.nilcheck
+	// leaves those to it: LLVM must not treat them as undefined behavior.
+	if slices.Contains(tags, "nilguard") {
+		applyNullPointerIsValid(llvmModule)
+	}
+
 	if err = optimize(llvmModule, options.Optimization, machine); err != nil {
 		if !options.Quiet {
 			fmt.Println()
@@ -902,7 +915,8 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		module:        llvmModule,
 		preambleObj:   preambleObjFile,
 		targetMeta:    targetMeta,
-		linkerDefines: options.LinkerDefines,
+		linkerDefines: withNilGuardDefine(options.LinkerDefines, tags),
+		tags:          tags,
 		outSizeReport: &sizeReport,
 		freestanding:  freestanding,
 	}, options,
@@ -942,6 +956,7 @@ type linkOptions struct {
 	preambleObj   string // path to compiled C preamble object file (empty if none)
 	targetMeta    *elfimg.TargetMetadata
 	linkerDefines map[string]string
+	tags          []string // build tags, defined as _GO_BUILD_TAG_<tag>
 	outSizeReport **elfimg.SizeReport
 	freestanding  bool // a CMSIS flash loader (.flm output)
 }
@@ -1239,6 +1254,40 @@ func applySizeOptimizationAttributes(module mlir.LLVMModuleRef, minSize bool) {
 		}
 		if minSize && !minSizeAttr.IsNil() && fn.EnumAttributeAtIndex(mlir.LLVMAttributeFunctionIndex, minSizeKind).IsNil() {
 			fn.AddAttributeAtIndex(mlir.LLVMAttributeFunctionIndex, minSizeAttr)
+		}
+	}
+}
+
+// nilGuardSize is the size of the region at address 0 whose accesses fault
+// in a nilguard build. It matches runtime.nilGuardSize and the chip's MPU
+// region.
+const nilGuardSize = 4096
+
+// withNilGuardDefine adds NIL_GUARD_SIZE, the size of the region at address 0
+// whose accesses fault, to a nilguard build's linker defines, so linker
+// scripts keep code and data out of it. Defines the user gave take
+// precedence.
+func withNilGuardDefine(defines map[string]string, tags []string) map[string]string {
+	if !slices.Contains(tags, "nilguard") {
+		return defines
+	}
+	out := map[string]string{"NIL_GUARD_SIZE": fmt.Sprintf("%#x", nilGuardSize)}
+	maps.Copy(out, defines)
+	return out
+}
+
+// applyNullPointerIsValid marks every function null_pointer_is_valid, so
+// optimizations keep loads and stores through a nil pointer instead of
+// treating them as unreachable.
+func applyNullPointerIsValid(module mlir.LLVMModuleRef) {
+	kind := mlir.EnumAttributeKindForName("null_pointer_is_valid")
+	if module.IsNil() || kind == 0 {
+		return
+	}
+	attr := module.Context().CreateEnumAttribute(kind, 0)
+	for fn := module.FirstFunction(); !fn.IsNil(); fn = fn.NextFunction() {
+		if !fn.IsDeclaration() {
+			fn.AddAttributeAtIndex(mlir.LLVMAttributeFunctionIndex, attr)
 		}
 	}
 }

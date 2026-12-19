@@ -2972,8 +2972,10 @@ struct LoadOpLowering : ConvertOpToLLVMPattern<LoadOp>
     }
 
     auto operand = adaptor.getOperand();
-    rewriter.replaceOpWithNewOp<mlir::LLVM::LoadOp>(
+    auto load = rewriter.replaceOpWithNewOp<mlir::LLVM::LoadOp>(
       op, type, operand, alignment, isVolatile, false, false, false, ordering);
+    if (op->hasAttr(kNilGuardedLoadAttr))
+      load->setAttr(kNilGuardedLoadAttr, rewriter.getUnitAttr());
     return success();
   }
 };

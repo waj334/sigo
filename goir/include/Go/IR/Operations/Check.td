@@ -17,9 +17,10 @@ def NilPointerCheckOp : Go_Op<"check.nilPtr"> {
     let summary = "Panics if a pointer or interface is nil";
     let description = [{
         The `go.check.nilPtr` operation panics if `addr` is nil. The optional
-        `offset` is the byte offset from `addr` of the access it guards; without
-        it the offset is unknown. It lowers to an always-inlined call to
-        `runtime.nilcheck(addr, offset)`, so the runtime decides how to check.
+        `offset` is the byte offset from `addr` of the last byte of the access
+        it guards; without it the offset is unknown. It lowers to an
+        always-inlined call to `runtime.nilcheck(addr, offset)`, so the runtime
+        decides how to check.
     }];
     let arguments = (ins AnyTypeOrNamedOf<[PointerType, InterfaceType]>:$addr,
                          OptionalAttr<I64Attr>:$offset);

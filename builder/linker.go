@@ -38,6 +38,12 @@ func collectLinkerIncludePaths(options linkOptions) []string {
 func collectLinkerDefines(options linkOptions) map[string]string {
 	defines := map[string]string{}
 
+	// Build tags, so linker scripts and assembly can test them with
+	// #ifdef _GO_BUILD_TAG_<tag>.
+	for _, tag := range options.tags {
+		defines[buildTagDefine(tag)] = "1"
+	}
+
 	if options.targetMeta != nil {
 		if options.targetMeta.DefaultRAMRegion != "" {
 			defines["RAM_REGION"] = options.targetMeta.DefaultRAMRegion
@@ -86,6 +92,18 @@ func collectLinkerDefines(options linkOptions) map[string]string {
 	}
 
 	return defines
+}
+
+// buildTagDefine names the preprocessor macro defined for a build tag:
+// _GO_BUILD_TAG_ followed by the tag, with any character a macro name can't
+// hold (such as the dot in go1.21) replaced by an underscore.
+func buildTagDefine(tag string) string {
+	return "_GO_BUILD_TAG_" + strings.Map(func(r rune) rune {
+		if r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' {
+			return r
+		}
+		return '_'
+	}, tag)
 }
 
 func isZeroTextOffset(v string) bool {

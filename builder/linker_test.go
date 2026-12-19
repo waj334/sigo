@@ -44,3 +44,19 @@ func TestCollectLinkerDefinesTextOffsetPrecedence(t *testing.T) {
 		t.Fatalf("expected TEXT_OFFSET=0x4000, got %q", defsNonZero["TEXT_OFFSET"])
 	}
 }
+
+func TestCollectLinkerDefinesBuildTags(t *testing.T) {
+	defs := collectLinkerDefines(linkOptions{
+		tags:          []string{"nilguard", "go1.21", "armv7m"},
+		linkerDefines: map[string]string{"_GO_BUILD_TAG_armv7m": "2"},
+	})
+	for name, want := range map[string]string{
+		"_GO_BUILD_TAG_nilguard": "1",
+		"_GO_BUILD_TAG_go1_21":   "1",
+		"_GO_BUILD_TAG_armv7m":   "2", // a -D the user gave wins
+	} {
+		if got := defs[name]; got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}

@@ -102,16 +102,27 @@ func generateLinkerScript(out io.Writer, variant *tablegen.Record) (int, error) 
 		if i > 0 {
 			builder.WriteByte('\n')
 		}
+		// A nilguard build makes accesses to [0, NIL_GUARD_SIZE) fault:
+		// nothing may be placed there. When the program's code is in this
+		// region too, program.ld moves it past the guard instead, after the
+		// vector table that must stay at 0 (vector fetches ignore the MPU).
+		guard := ""
+		if memory.GetValueAsInt(constRangeFieldOffset) == 0 {
+			guard = fmt.Sprintf("#ifdef NIL_GUARD_SIZE\n"+
+				"\t\t. += (ORIGIN(TEXT) != ORIGIN(%[1]s) && ABSOLUTE(.) < (NIL_GUARD_SIZE)) ? ((NIL_GUARD_SIZE) - ABSOLUTE(.)) : 0;\n"+
+				"#endif\n", name)
+		}
 		fmt.Fprintf(&builder,
 			"\t.%[1]s (NOLOAD) : ALIGN(%[3]d)\n"+
 				"\t{\n"+
+				"%[4]s"+
 				"\t\t__%[1]s_start = .;\n"+
 				"\t\tKEEP(*(.%[1]s))\n"+
 				"\t\tKEEP(*(.%[1]s.*))\n"+
 				"\t\t. = ALIGN(%[3]d);\n"+
 				"\t\t__%[1]s_end = .;\n"+
 				"\t} > %[2]s\n",
-			lower, name, align)
+			lower, name, align, guard)
 	}
 	builder.WriteString("}\n\n")
 

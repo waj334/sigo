@@ -34,10 +34,11 @@ Directives are placed immediately above a function or variable declaration (with
 | `//sigo:align <Bytes>` | `var` | Enforces minimum byte alignment (power of two) on a global variable (e.g. DMA descriptors or vector tables). |
 | `//sigo:required` | `func` or `var` | Prevents dead-code / linker garbage collection from stripping an unreferenced symbol. |
 | `//sigo:stacksize <Bytes>` | `func`, `go ...`, or `func(){}` | Overrides the goroutine or coroutine stack size (rounded up to 8 bytes) for a specific function or `go` statement. |
-| `//sigo:define <NAME> [VALUE]` | package/file | Passes `-D<NAME>[=<VALUE>]` when preprocessing linker scripts (`.ld`) and assembling `.s`/`.asm` files. `VALUE` is the rest of the line, verbatim, so it can hold a linker-script fragment. `target.yaml`'s `regions` and `linkerDefines` and the `-D` flag override it. |
+| `//sigo:define <NAME> [VALUE]` | package/file | Passes `-D<NAME>[=<VALUE>]` when preprocessing linker scripts (`.ld`) and assembling `.s`/`.asm` files. `VALUE` is the rest of the line, verbatim, so it can hold a linker-script fragment. `target.yaml`'s `regions` and `linkerDefines` and the `-D` flag override it. Every build tag is also defined, as `_GO_BUILD_TAG_<tag>=1` (any character other than a letter, digit or underscore becomes `_`), so a linker script or assembly file can test one with `#ifdef _GO_BUILD_TAG_nilguard`. |
 | `//sigo:asset <path> [args...]` | `var` | Invokes SiGo's asset pipeline on `<path>` for custom binary asset embedding. |
 | `//go:embed <pattern>` | `var` (`string`, `[]byte`) | Embeds static files into read-only flash memory (`import _ "embed"`). |
 | `//go:noinline` / `//go:nosplit` / `//go:nowritebarrier` | `func` | Low-level function attributes for runtime and ISR code. |
+| `//sigo:alwaysinline` | `func` | Inlines the function at every call, at every optimization level, `-O0` included. Parameters the body only reads get no stack slot, so a debugger can't show them. For small runtime helpers. |
 
 ### Examples
 
@@ -108,6 +109,17 @@ In addition to standard `Mutex`, `RWMutex`, `WaitGroup`, `Once`, `Cond`, and `Ma
 - **Main stack (`runtime.MainStackSize`)**: Configurable in an `init()` function when `main()` needs a larger stack than the default goroutine stack size.
 - **Custom memory layout (`target.ld`)**: Place a `target.ld` file in your package or module root alongside `target.yaml` to define custom `MEMORY` regions or output sections (such as `.qspi_flash` or DMA buffers in uncached `SRAM`).
 - **Region selection (`regions`, `linkerDefines`)**: To move code or data into another region of the chip's memory map, such as running from QSPI flash, set `regions` in `target.yaml` instead of writing a linker script (see [Running a Program From External Flash](flashing.md#running-a-program-from-external-flash)).
+
+## Nil Checks Left to the MPU (`nilguard`)
+
+Every dereference that could be of a nil pointer is checked, which costs code at every access. With `--tags=nilguard`, a Cortex-M core with an ARMv7-M MPU (Cortex-M3, M4 and M7) makes the first 4 KB of the address space fault on any access instead, and a fault there becomes the usual `runtime error: invalid memory address or nil pointer dereference` panic, which `recover` catches. A check is then dropped when the access right after it lies wholly within 4 KB of the pointer; others stay. On the GIGA R1 example this saves 27 KB of code at `-O0` and 7 KB at `-Oz`.
+
+- The build fails on cores without that MPU, and the runtime aborts at reset if the MPU is missing.
+- Nothing may live in the first 4 KB: the linker scripts move code and data out of it, but the vector table may stay at address 0. Where flash starts at 0 and the program does too (an nRF52840 or SAMD51 without a bootloader), about 3.5 KB of flash after the vector table goes unused. Where address 0 is ITCM (STM32H7, i.MX RT1062), its first 4 KB go unused, and the RT1062's `.fastcode` starts after them.
+- On an nRF52840 with a bootloader, Nordic's boot code at 0x0–0xFFF is inside the guard. Nothing calls into it while the program runs, but a program that used Nordic's Bluetooth stack (the SoftDevice) would need it, and can't use `nilguard`.
+- The on-target GDB stub (`gdbstub`) still reads and writes the first 4 KB. An external debug probe isn't affected: the MPU doesn't check its accesses. A debugger set to halt on MemManage or HardFault faults halts at every nil access the guard catches, recovered or not.
+- The guard uses the highest-numbered MPU region, and enables the MemManage fault.
+- A load whose value is never used (`_ = p.f`) is kept volatile, so it still faults. With optimization, LLVM may still drop a load whose value becomes unused later, or move an access past other memory accesses: a nil dereference may then not panic, or panic a few instructions from where a check would have.
 
 ## Freestanding Builds (CMSIS Flash Loaders)
 

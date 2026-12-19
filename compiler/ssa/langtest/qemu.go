@@ -284,7 +284,7 @@ func (q *QEMURunner) Run(tc TestCase, compiled Result) Result {
 	elf := filepath.Join(dir, "test.elf")
 	buildCtx, cancel := context.WithTimeout(context.Background(), qemuBuildLimit)
 	defer cancel()
-	buildArgs := append([]string{"build", "--cpu", q.target.cpu}, q.target.buildFlags...)
+	buildArgs := append([]string{"build", "--cpu", q.target.cpu}, withExtraTags(q.target.buildFlags, os.Getenv("SIGO_LANGTEST_TAGS"))...)
 	buildArgs = append(buildArgs, "-O0", "--stack-size="+strconv.Itoa(q.stackSize()), "-j", "2", "-o", elf, ".")
 	build := exec.CommandContext(buildCtx, q.sigoc, buildArgs...)
 	build.Dir = dir
@@ -349,6 +349,24 @@ func (q *QEMURunner) Run(tc TestCase, compiled Result) Result {
 	res.Detail = ""
 	res.Duration += time.Since(start)
 	return res
+}
+
+// withExtraTags adds the comma-separated build tags extra to flags, joining
+// them with the target's own --tags (sigoc keeps only the last --tags).
+// SIGO_LANGTEST_TAGS sets extra: nilguard, say, runs the suite with nil
+// checks left to the MPU.
+func withExtraTags(flags []string, extra string) []string {
+	if extra == "" {
+		return flags
+	}
+	out := slices.Clone(flags)
+	for i := 0; i+1 < len(out); i++ {
+		if out[i] == "--tags" {
+			out[i+1] += "," + extra
+			return out
+		}
+	}
+	return append(out, "--tags", extra)
 }
 
 var relImportRe = regexp.MustCompile(`"(?:\.|test)/([\w.-]+)"`)
