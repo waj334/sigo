@@ -357,6 +357,10 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 }
 
+// childExitSettle is how long a single-session server is given to exit
+// after its session, before it is taken to be serving another.
+const childExitSettle = 150 * time.Millisecond
+
 func (s *Server) acquireUpstream(ctx context.Context) (net.Conn, error) {
 	s.mu.Lock()
 	if s.closed {
@@ -371,12 +375,28 @@ func (s *Server) acquireUpstream(ctx context.Context) (net.Conn, error) {
 	}
 	remoteAddr := s.cfg.RemoteAddr
 	child := s.child
+	sessionEnded := s.sessionEnded
 	s.mu.Unlock()
 
 	dialer := net.Dialer{Timeout: minDuration(s.cfg.StartupTimeout, 5*time.Second)}
 
 	if remoteAddr != "" {
 		return dialer.DialContext(ctx, "tcp", remoteAddr)
+	}
+
+	// A server that serves one session exits once it ends, but its
+	// listening socket can still take a connection for a moment, which is
+	// then dropped: right after a session, give the child that moment to
+	// exit before connecting to it again.
+	if child != nil && s.cfg.RespawnOnDisconnect && !sessionEnded.IsZero() {
+		if wait := childExitSettle - time.Since(sessionEnded); wait > 0 {
+			select {
+			case <-child.Done():
+			case <-time.After(wait):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
 	}
 
 	// Check if existing child process is still running.
@@ -392,7 +412,7 @@ func (s *Server) acquireUpstream(ctx context.Context) (net.Conn, error) {
 			select {
 			case <-child.Done():
 				child = nil
-			case <-time.After(150 * time.Millisecond):
+			case <-time.After(childExitSettle):
 				if conn, err := dialer.DialContext(ctx, "tcp", child.Addr()); err == nil {
 					return conn, nil
 				}
