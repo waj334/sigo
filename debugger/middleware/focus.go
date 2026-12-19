@@ -183,10 +183,8 @@ func (h *Handler) stoppedCoreOf(pkt string) int {
 		return 0
 	}
 	if hwTid := extractStopThreadField(pkt); hwTid != "" {
-		for i, id := range h.hwTIDs {
-			if strings.EqualFold(id, hwTid) {
-				return i
-			}
+		if i := h.hwCoreOf(hwTid); i >= 0 {
+			return i
 		}
 	}
 	return 0

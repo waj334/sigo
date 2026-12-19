@@ -16,6 +16,7 @@ import (
 	"pkg.si-go.dev/sigo/debugger/dap"
 	"pkg.si-go.dev/sigo/debugger/forward"
 	"pkg.si-go.dev/sigo/debugger/middleware"
+	"pkg.si-go.dev/sigo/programmer"
 	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
 
@@ -122,7 +123,12 @@ func dapLaunch(ctx context.Context, command string, args dap.LaunchArguments, ou
 		if sErr != nil {
 			return nil, sErr
 		}
-		handlerFactory = func() forward.SessionHandler { return middleware.NewHandler(syms) }
+		resume := resumesOnDetach(sess.backend)
+		handlerFactory = func() forward.SessionHandler {
+			h := middleware.NewHandler(syms)
+			h.ResumeOnDetach = resume
+			return h
+		}
 	}
 
 	listen := "127.0.0.1:0"
@@ -159,12 +165,15 @@ func dapLaunch(ctx context.Context, command string, args dap.LaunchArguments, ou
 
 	ok = true
 	return &dap.Backend{
-		GDB:          gdbBin,
-		GDBArgs:      gdbArgs,
-		ELF:          sess.elfPath,
-		Target:       srv.ClientConnectAddr(),
-		MainPrefix:   dap.MainPrefix(sess.elfPath),
-		ResetCommand: gdbResetCommand(sess.backend),
+		GDB:                 gdbBin,
+		GDBArgs:             gdbArgs,
+		ELF:                 sess.elfPath,
+		Target:              srv.ClientConnectAddr(),
+		ServerDone:          srv.ChildDone(),
+		ServerLogs:          srv.ChildLogs,
+		MainPrefix:          dap.MainPrefix(sess.elfPath),
+		ResetCommand:        gdbResetCommand(sess.backend),
+		HardwareBreakpoints: hardwareBreakpointLimit(sess.backend, sess.targetMeta, sess.env),
 		Peripherals: sync.OnceValues(func() (any, error) {
 			if sess.cpu == "" {
 				return nil, errors.New("the target CPU is unknown")
@@ -183,6 +192,36 @@ func dapLaunch(ctx context.Context, command string, args dap.LaunchArguments, ou
 			sess.cleanup()
 		},
 	}, nil
+}
+
+// resumesOnDetach reports whether the middleware has to resume the target
+// when GDB detaches: OpenOCD (upstream) answers a detach without resuming.
+func resumesOnDetach(backend string) bool {
+	switch normalizeGDBBackendName(backend) {
+	case "openocd", "cmsis-dap", "esp-usb-jtag":
+		return true
+	}
+	return false
+}
+
+// hardwareBreakpointLimit is how many breakpoints a debug session can have
+// when every one is a hardware breakpoint, or 0 for no fixed limit: an
+// ESP32, -S2 or -S3 (Xtensa: two instruction breakpoints per core) under an
+// upstream OpenOCD, which forces hardware breakpoints because it can't
+// write software ones into flash. Espressif's OpenOCD can.
+func hardwareBreakpointLimit(backend string, meta *elfimg.TargetMetadata, env map[string]string) int {
+	switch normalizeGDBBackendName(backend) {
+	case "openocd", "cmsis-dap", "esp-usb-jtag":
+	default:
+		return 0
+	}
+	if !isXtensaTarget(meta) {
+		return 0
+	}
+	if bin, ok := programmer.OpenOCDForTarget(meta, env); ok && programmer.IsEspressifOpenOCD(bin) {
+		return 0
+	}
+	return 2
 }
 
 // gdbResetCommand is the GDB command that resets the target through the

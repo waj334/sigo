@@ -269,6 +269,17 @@ func (s *Server) ChildLogs() string {
 	return c.Logs()
 }
 
+// ChildDone is closed (after sending its exit error) when the local child
+// GDB server exits; nil when there is none.
+func (s *Server) ChildDone() <-chan error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.child == nil {
+		return nil
+	}
+	return s.child.Done()
+}
+
 // Serve accepts incoming GDB client connections sequentially and bridges each
 // session to the upstream server until ctx is cancelled or Close is called.
 func (s *Server) Serve(ctx context.Context) error {

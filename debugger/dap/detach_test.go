@@ -44,6 +44,7 @@ func fakeGDB(logPath string) {
 	}
 	ok := true
 	var attachSeq int
+	bpNum := 0
 	for {
 		m, err := r.ReadMessage()
 		if err != nil {
@@ -78,6 +79,27 @@ func fakeGDB(logPath string) {
 			send(&Message{Type: "response", RequestSeq: m.Seq, Command: m.Command, Success: &ok})
 			send(&Message{Type: "response", RequestSeq: attachSeq, Command: "attach", Success: &ok})
 			send(&Message{Type: "event", Event: "stopped", Body: json.RawMessage(`{"reason":"attach","threadId":1}`)})
+			continue
+		case "evaluate":
+			var args struct{ Expression string }
+			_ = json.Unmarshal(m.Arguments, &args)
+			if strings.HasPrefix(args.Expression, "break ") {
+				bpNum++
+				body, _ := json.Marshal(map[string]any{"result": fmt.Sprintf("Breakpoint %d at 0x%x", bpNum, 0x1000*bpNum), "variablesReference": 0})
+				send(&Message{Type: "response", RequestSeq: m.Seq, Command: m.Command, Success: &ok, Body: body})
+				continue
+			}
+		case "setBreakpoints", "setFunctionBreakpoints", "setInstructionBreakpoints":
+			// Every breakpoint is placed, with a new number.
+			var args struct{ Breakpoints []json.RawMessage }
+			_ = json.Unmarshal(m.Arguments, &args)
+			results := []map[string]any{}
+			for range args.Breakpoints {
+				bpNum++
+				results = append(results, map[string]any{"id": bpNum, "verified": true})
+			}
+			body, _ := json.Marshal(map[string]any{"breakpoints": results})
+			send(&Message{Type: "response", RequestSeq: m.Seq, Command: m.Command, Success: &ok, Body: body})
 			continue
 		case "readMemory", "writeMemory":
 			// Memory reads as its own address's low bytes, except at

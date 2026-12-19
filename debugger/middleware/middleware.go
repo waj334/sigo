@@ -3,6 +3,7 @@ package middleware
 import (
 	"bytes"
 	"context"
+	"debug/elf"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -82,6 +83,12 @@ type rxEvent struct {
 // commands.
 type Handler struct {
 	syms *Symbols
+
+	// ResumeOnDetach resumes the target with the upstream's 'monitor
+	// resume' before passing GDB's detach on: upstream OpenOCD answers a
+	// detach without resuming, leaving a target stopped at a breakpoint
+	// halted after the session ends.
+	ResumeOnDetach bool
 
 	client   *rsp.Conn
 	upstream *rsp.Conn
@@ -495,6 +502,11 @@ func (h *Handler) handleHaltedPacket(ctx context.Context, raw []byte) (resumed b
 	case pkt == "D" || strings.HasPrefix(pkt, "D;"):
 		h.focusGAddr = 0
 		h.invalidateSnapshot()
+		if h.ResumeOnDetach {
+			// The reply (OK, or an error when it's already running) and
+			// any console output don't matter.
+			_, _ = h.callUpstream(ctx, []byte("qRcmd,"+hex.EncodeToString([]byte("resume"))), false)
+		}
 		rep, err := h.callUpstream(ctx, raw, false)
 		if err != nil {
 			return false, err
@@ -759,6 +771,22 @@ func (h *Handler) discoverUpstreamHardwareThreads(ctx context.Context) {
 	h.hwTIDs = tids
 }
 
+// hwCoreOf is the core whose upstream thread id is tid, or -1. Ids compare
+// as numbers: OpenOCD lists its hwthread cores zero-padded
+// (0000000000000002) and names them in stop replies without (thread:2).
+func (h *Handler) hwCoreOf(tid string) int {
+	want, err := strconv.ParseUint(tid, 16, 64)
+	for i, id := range h.hwTIDs {
+		if strings.EqualFold(id, tid) {
+			return i
+		}
+		if n, err2 := strconv.ParseUint(id, 16, 64); err == nil && err2 == nil && n == want {
+			return i
+		}
+	}
+	return -1
+}
+
 func (h *Handler) selectUpstreamCore(ctx context.Context, core int) error {
 	if core < 0 || core >= len(h.hwTIDs) || len(h.hwTIDs) <= 1 {
 		return nil
@@ -785,11 +813,8 @@ func (h *Handler) onTargetStopReply(ctx context.Context, pkt string) (string, er
 	stoppedCore := 0
 	if pkt[0] == 'T' {
 		if hwTid := extractStopThreadField(pkt); hwTid != "" {
-			for i, id := range h.hwTIDs {
-				if strings.EqualFold(id, hwTid) {
-					stoppedCore = i
-					break
-				}
+			if i := h.hwCoreOf(hwTid); i >= 0 {
+				stoppedCore = i
 			}
 		}
 	}
@@ -871,6 +896,28 @@ func (h *Handler) assignTID(gAddr uint64) int {
 	return tid
 }
 
+// coreCount is how many cores the firmware runs goroutines on: the
+// runtime's _numCores, or the target record's count when the optimizer
+// folded _numCores into its uses and dropped the symbol (an ESP32-S3 build),
+// at most the runtime.cpus slots.
+func (h *Handler) coreCount(ctx context.Context) int {
+	numCores := 1
+	if h.syms.NumCores != 0 {
+		if v, err := h.readUintPtr(ctx, h.syms.NumCores); err == nil && v >= 1 && v <= maxCoresSupported {
+			numCores = int(v)
+		}
+	} else if m := h.syms.TargetMeta; m != nil && m.NumCores >= 1 && m.NumCores <= maxCoresSupported {
+		numCores = m.NumCores
+	}
+	if h.syms.CPUsByteSize > 0 && h.syms.CPUSlot.SlotSize > 0 {
+		maxSlots := int(h.syms.CPUsByteSize) / h.syms.CPUSlot.SlotSize
+		if maxSlots >= 1 && numCores > maxSlots {
+			numCores = maxSlots
+		}
+	}
+	return numCores
+}
+
 func (h *Handler) refreshSnapshot(ctx context.Context, stoppedCore int) error {
 	h.goroutines = nil
 	h.byTID = make(map[int]*GoroutineInfo)
@@ -881,18 +928,7 @@ func (h *Handler) refreshSnapshot(ctx context.Context, stoppedCore int) error {
 	}
 
 	ptrSize := h.syms.PtrSize
-	numCores := 1
-	if h.syms.NumCores != 0 {
-		if v, err := h.readUintPtr(ctx, h.syms.NumCores); err == nil && v >= 1 && v <= maxCoresSupported {
-			numCores = int(v)
-		}
-	}
-	if h.syms.CPUsByteSize > 0 && h.syms.CPUSlot.SlotSize > 0 {
-		maxSlots := int(h.syms.CPUsByteSize) / h.syms.CPUSlot.SlotSize
-		if maxSlots >= 1 && numCores > maxSlots {
-			numCores = maxSlots
-		}
-	}
+	numCores := h.coreCount(ctx)
 
 	var defaultStack uint64 = defaultStackSize
 	if h.syms.GoroutineStackSize != 0 {
@@ -1026,10 +1062,14 @@ func (h *Handler) refreshSnapshot(ctx context.Context, stoppedCore int) error {
 				g.IsLive = true
 				g.LiveCore = c
 				g.SPValid = false
-				if liveSP, ok := h.readLiveCoreSP(ctx, c); ok &&
-					liveSP >= g.StackBase && liveSP <= g.StackBase+g.StackSize {
-					g.StackUsed = (g.StackBase + g.StackSize) - liveSP
-					g.SPValid = true
+				// sp, or on a core stopped in an interrupt handler (a
+				// Cortex-M server that reports it) psp, is the goroutine's.
+				for _, liveSP := range h.readLiveCoreSPs(ctx, c) {
+					if liveSP >= g.StackBase && liveSP <= g.StackBase+g.StackSize {
+						g.StackUsed = (g.StackBase + g.StackSize) - liveSP
+						g.SPValid = true
+						break
+					}
 				}
 				break
 			}
@@ -1156,6 +1196,25 @@ func (h *Handler) readGoroutineStruct(ctx context.Context, addr uint64, defaultS
 	}, nextAddr, true
 }
 
+// readLiveCoreSPs returns core's stack pointer, then its psp where the
+// register map has one.
+func (h *Handler) readLiveCoreSPs(ctx context.Context, core int) []uint64 {
+	var out []uint64
+	sp, ok := h.readLiveCoreSP(ctx, core)
+	if !ok {
+		return nil
+	}
+	out = append(out, sp)
+	// readLiveCoreSP fetched the core's registers into lastLiveG.
+	gBytes := h.lastLiveG
+	for _, r := range h.effectiveRegMap().ordered {
+		if strings.EqualFold(r.Name, "psp") && r.ByteSize == 4 && r.GOffset >= 0 && r.GOffset+4 <= len(gBytes) {
+			out = append(out, uint64(binary.LittleEndian.Uint32(gBytes[r.GOffset:])))
+		}
+	}
+	return out
+}
+
 func (h *Handler) readLiveCoreSP(ctx context.Context, core int) (uint64, bool) {
 	_ = h.selectUpstreamCore(ctx, core)
 	gBytes, err := h.fetchLiveGBytes(ctx)
@@ -1163,6 +1222,9 @@ func (h *Handler) readLiveCoreSP(ctx context.Context, core int) (uint64, bool) {
 		return 0, false
 	}
 	rm := h.effectiveRegMap()
+	if sp, ok := xtensaLiveSP(rm, gBytes); ok {
+		return sp, true
+	}
 	for _, r := range rm.ordered {
 		if strings.EqualFold(r.Name, "sp") || strings.EqualFold(r.Name, "x2") {
 			if r.GOffset >= 0 && r.GOffset+r.ByteSize <= len(gBytes) {
@@ -1176,6 +1238,26 @@ func (h *Handler) readLiveCoreSP(ctx context.Context, core int) (uint64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// xtensaLiveSP reads an Xtensa core's stack pointer, a1, from its g reply:
+// the windowed register file holds it in ar[(windowbase*4 + 1) % 64]. ok is
+// false for a register map without windowbase (not Xtensa).
+func xtensaLiveSP(rm *RegMap, g []byte) (uint64, bool) {
+	word := func(name string) (uint32, bool) {
+		for _, r := range rm.ordered {
+			if r.Name == name && r.ByteSize == 4 && r.GOffset >= 0 && r.GOffset+4 <= len(g) {
+				return binary.LittleEndian.Uint32(g[r.GOffset:]), true
+			}
+		}
+		return 0, false
+	}
+	wb, ok := word("windowbase")
+	if !ok {
+		return 0, false
+	}
+	sp, ok := word(fmt.Sprintf("ar%d", (wb*4+1)%64))
+	return uint64(sp), ok
 }
 
 func (h *Handler) fetchLiveGBytes(ctx context.Context) ([]byte, error) {
@@ -1214,6 +1296,15 @@ func (h *Handler) effectiveRegMap() *RegMap {
 		return h.parsedRegMap
 	}
 	var mach = h.syms.Machine
+	if mach == elf.EM_XTENSA && h.syms.TargetMeta != nil {
+		chip := h.syms.TargetMeta.Flash.ESPChip
+		if chip == "" {
+			chip = h.syms.TargetMeta.CPU
+		}
+		if m := XtensaRegMap(chip); m != nil {
+			return m
+		}
+	}
 	return DefaultRegMap(mach, len(h.lastLiveG))
 }
 
@@ -1659,36 +1750,54 @@ func (h *Handler) readUintPtr(ctx context.Context, addr uint64) (uint64, error) 
 	return uint64(h.syms.ByteOrder.Uint32(b)), nil
 }
 
+// readMemoryContext reads size bytes at addr. A server may answer an m
+// packet with fewer bytes than asked (the GDB stub returns at most 256), so
+// it reads on from where each reply ends.
 func (h *Handler) readMemoryContext(ctx context.Context, addr uint64, size int) ([]byte, error) {
 	if size <= 0 {
 		return nil, nil
 	}
-	cmd := fmt.Sprintf("m%x,%x", addr, size)
-	rep, err := h.callUpstreamString(ctx, cmd)
-	if err != nil {
-		return nil, err
+	out := make([]byte, 0, size)
+	for len(out) < size {
+		at := addr + uint64(len(out))
+		rep, err := h.callUpstreamString(ctx, fmt.Sprintf("m%x,%x", at, size-len(out)))
+		if err != nil {
+			return nil, err
+		}
+		if rep == "" || strings.HasPrefix(rep, "E") {
+			return nil, fmt.Errorf("memory read at 0x%x failed (%s)", at, rep)
+		}
+		data, err := rsp.DecodeHex(rep)
+		if err != nil {
+			return nil, err
+		}
+		if len(data) == 0 {
+			return nil, fmt.Errorf("short memory read at 0x%x (%d/%d bytes)", addr, len(out), size)
+		}
+		out = append(out, data[:min(len(data), size-len(out))]...)
 	}
-	if rep == "" || strings.HasPrefix(rep, "E") {
-		return nil, fmt.Errorf("memory read at 0x%x failed (%s)", addr, rep)
-	}
-	data, err := rsp.DecodeHex(rep)
-	if err != nil {
-		return nil, err
-	}
-	if len(data) < size {
-		return nil, fmt.Errorf("short memory read at 0x%x (%d/%d bytes)", addr, len(data), size)
-	}
-	return data[:size], nil
+	return out, nil
 }
 
+// memWriteChunk is the most one M packet writes: the GDB stub refuses more
+// than 256 bytes, and its packets hold 528.
+const memWriteChunk = 256
+
 func (h *Handler) writeMemoryContext(ctx context.Context, addr uint64, data []byte) error {
-	cmd := fmt.Sprintf("M%x,%x:%s", addr, len(data), rsp.EncodeHex(data))
-	rep, err := h.callUpstreamString(ctx, cmd)
-	if err != nil {
-		return err
-	}
-	if rep != "OK" {
-		return fmt.Errorf("memory write at 0x%x failed (%s)", addr, rep)
+	for off := 0; off < len(data) || off == 0; off += memWriteChunk {
+		part := data[off:min(off+memWriteChunk, len(data))]
+		at := addr + uint64(off)
+		cmd := fmt.Sprintf("M%x,%x:%s", at, len(part), rsp.EncodeHex(part))
+		rep, err := h.callUpstreamString(ctx, cmd)
+		if err != nil {
+			return err
+		}
+		if rep != "OK" {
+			return fmt.Errorf("memory write at 0x%x failed (%s)", at, rep)
+		}
+		if len(data) == 0 {
+			break
+		}
 	}
 	return nil
 }

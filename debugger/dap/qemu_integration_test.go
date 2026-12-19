@@ -7,7 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -587,4 +589,78 @@ func TestQEMUDAPGoValues(t *testing.T) {
 	}
 
 	c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
+}
+
+// dapForeverMain runs until the debugger stops it.
+const dapForeverMain = `package main
+
+import (
+	_ "pkg.si-go.dev/chip/arm/cortexm/platform/qemu/mps2an500"
+)
+
+var n int
+
+//go:noinline
+func tick() { n++ }
+
+func main() {
+	for {
+		tick()
+	}
+}
+`
+
+// TestQEMUDAPServerExit: the console says when the debugger is attached,
+// and a GDB server that exits mid-session ends it, with its log shown.
+func TestQEMUDAPServerExit(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("finds QEMU through /proc")
+	}
+	sigoc, dir, env := qemuFirmware(t, dapForeverMain)
+	c := startDAP(t, sigoc, dir, env)
+	c.request("initialize", map[string]any{"adapterID": "sigo", "linesStartAt1": true, "columnsStartAt1": true}, nil)
+	launch := c.send("launch", map[string]any{"args": []string{"target.yaml"}})
+	c.await("initialized", 3*time.Minute, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "initialized" })
+	c.request("configurationDone", nil, nil)
+	if r := c.response(launch, time.Minute); r.Success == nil || !*r.Success {
+		t.Fatalf("launch failed: %s\n%s", r.Message, c.output.String())
+	}
+	// Any answer will do: it comes after the console output before it.
+	c.response(c.send("threads", nil), 30*time.Second)
+	if !strings.Contains(c.output.String(), "Debugger attached: the program is running.") {
+		t.Errorf("no attached message in the console:\n%s", c.output.String())
+	}
+
+	// QEMU is the GDB server: kill it.
+	server, err := os.FindProcess(childProcess(t, c.cmd.Process.Pid, "qemu-system"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	c.await("terminated", 30*time.Second, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "terminated" })
+	if !strings.Contains(c.output.String(), "The GDB server exited") {
+		t.Errorf("the console doesn't say the GDB server exited:\n%s", c.output.String())
+	}
+}
+
+// childProcess returns the pid of parent's child whose command starts with name.
+func childProcess(t *testing.T, parent int, name string) int {
+	t.Helper()
+	tasks, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/children", parent))
+	for _, f := range tasks {
+		data, _ := os.ReadFile(f)
+		for _, field := range strings.Fields(string(data)) {
+			pid, err := strconv.Atoi(field)
+			if err != nil {
+				continue
+			}
+			if comm, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid)); strings.HasPrefix(string(comm), name) {
+				return pid
+			}
+		}
+	}
+	t.Fatalf("no %s child of %d", name, parent)
+	return 0
 }

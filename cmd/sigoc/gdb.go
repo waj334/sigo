@@ -224,13 +224,14 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[s
 			}
 			return "jlink", "JLinkGDBServerCLExe", nil
 		case "openocd":
-			if drv, ok := programmer.LookupDriver("openocd"); ok {
-				if bin, avail := drv.Available(env); avail {
-					return "openocd", bin, nil
-				}
+			if bin, avail := programmer.OpenOCDForTarget(meta, env); avail {
+				return "openocd", bin, nil
 			}
 			return "openocd", "openocd", nil
 		case "probe-rs":
+			if isXtensaTarget(meta) {
+				return "", "", fmt.Errorf("probe-rs's GDB server doesn't support Xtensa (target %q): debug with '-p openocd'", meta.CPU)
+			}
 			if drv, ok := programmer.LookupDriver("probe-rs"); ok {
 				if bin, avail := drv.Available(env); avail {
 					return "probe-rs", bin, nil
@@ -301,6 +302,12 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[s
 				}
 			}
 		case "probe-rs":
+			if isXtensaTarget(meta) {
+				if req == "auto" {
+					continue
+				}
+				return "", "", fmt.Errorf("probe-rs's GDB server doesn't support Xtensa (target %q): debug with '-p openocd'", meta.CPU)
+			}
 			if drv, ok := programmer.LookupDriver("probe-rs"); ok {
 				if bin, avail := drv.Available(env); avail {
 					if req != "auto" || (meta != nil && meta.Flash.ProbeRsChip != "") {
@@ -309,11 +316,9 @@ func selectDebugBackend(requested string, meta *elfimg.TargetMetadata, env map[s
 				}
 			}
 		case "openocd":
-			if drv, ok := programmer.LookupDriver("openocd"); ok {
-				if bin, avail := drv.Available(env); avail {
-					if req != "auto" || (meta != nil && meta.Flash.OpenOCDTarget != "") {
-						return "openocd", bin, nil
-					}
+			if bin, avail := programmer.OpenOCDForTarget(meta, env); avail {
+				if req != "auto" || (meta != nil && meta.Flash.OpenOCDTarget != "") {
+					return "openocd", bin, nil
 				}
 			}
 		case "qemu":
@@ -386,7 +391,7 @@ func gdbBackendSupport(meta *elfimg.TargetMetadata, env map[string]string) []gdb
 			b.Configured = meta != nil && meta.Flash.JLinkDevice != ""
 			_, b.Installed = programmer.FindJLinkGDBServer(env)
 		case "probe-rs":
-			b.Configured = meta != nil && meta.Flash.ProbeRsChip != ""
+			b.Configured = meta != nil && meta.Flash.ProbeRsChip != "" && !isXtensaTarget(meta)
 			b.Installed = installed("probe-rs")
 		case "openocd":
 			b.Configured = meta != nil && meta.Flash.OpenOCDTarget != ""
@@ -408,6 +413,11 @@ func gdbBackendSupport(meta *elfimg.TargetMetadata, env map[string]string) []gdb
 		out = append(out, b)
 	}
 	return out
+}
+
+// isXtensaTarget reports whether meta is an Xtensa target (ESP32, -S2, -S3).
+func isXtensaTarget(meta *elfimg.TargetMetadata) bool {
+	return meta != nil && strings.EqualFold(strings.TrimSpace(meta.Arch), "xtensa")
 }
 
 func isEspressifRISCVTarget(meta *elfimg.TargetMetadata) bool {
@@ -805,6 +815,15 @@ func prepareGDBSession(ctx context.Context, cmd *cobra.Command, args []string, o
 				flashProg = cfg.Flash.Programmer
 			}
 		}
+		// An ESP32 is flashed with its own programmer (espserial), which
+		// writes the app alone: OpenOCD and probe-rs write a whole image,
+		// bootloader and partition table included, over the board's.
+		if targetMeta != nil && targetMeta.Flash.ESPChip != "" && (backend == "openocd" || backend == "probe-rs" || backend == "jlink") {
+			flashProg = "auto"
+			if cfg != nil && cfg.Flash.Programmer != "" {
+				flashProg = cfg.Flash.Programmer
+			}
+		}
 		devOverride := o.device
 		if devOverride == "" && cfg != nil && cfg.Flash.Device != "" {
 			devOverride = cfg.Flash.Device
@@ -873,7 +892,7 @@ func prepareGDBSession(ctx context.Context, cmd *cobra.Command, args []string, o
 		// Reuse any probe serial resolved during flash so we don't prompt twice
 		// (except for usb-stub, where --flash talks to a DFU/UF2/HalfKay bootloader
 		// whose USB VID:PID/serial differs from the booted application).
-		if flashReq.Probe != "" && probe == "" && backend != "usb-stub" && backend != "esp-usb-jtag" {
+		if flashReq.Probe != "" && probe == "" && flashProg == backend {
 			probe = flashReq.Probe
 		}
 	}
@@ -1154,8 +1173,11 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 		if sErr != nil {
 			return sErr
 		}
+		resume := resumesOnDetach(backend)
 		handlerFactory = func() forward.SessionHandler {
-			return middleware.NewHandler(syms)
+			h := middleware.NewHandler(syms)
+			h.ResumeOnDetach = resume
+			return h
 		}
 	}
 

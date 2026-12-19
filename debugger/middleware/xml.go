@@ -162,6 +162,25 @@ func SynthesizeTargetXML(meta *elfimg.TargetMetadata) string {
 	return b.String()
 }
 
+// SynthesizeStubTargetXML is SynthesizeTargetXML for SiGo's GDB stub, which
+// also reports msp and psp after the core and FPU registers: on a core
+// stopped in an interrupt handler, psp is the running goroutine's stack.
+func SynthesizeStubTargetXML(meta *elfimg.TargetMetadata) string {
+	x := SynthesizeTargetXML(meta)
+	if !strings.Contains(x, "org.gnu.gdb.arm.m-profile\"") {
+		return x
+	}
+	next := 17
+	if strings.Contains(x, "org.gnu.gdb.arm.m-profile-vfp") {
+		next = 50
+	}
+	sys := fmt.Sprintf("  <feature name=\"org.gnu.gdb.arm.m-system\">\n"+
+		"    <reg name=\"msp\" bitsize=\"32\" regnum=\"%d\" type=\"data_ptr\"/>\n"+
+		"    <reg name=\"psp\" bitsize=\"32\" regnum=\"%d\" type=\"data_ptr\"/>\n"+
+		"  </feature>\n", next, next+1)
+	return strings.Replace(x, "</target>\n", sys+"</target>\n", 1)
+}
+
 // mergedUpstreamMemoryMap reads the upstream's whole memory map and adds the
 // regions of this session's own view (the chip's memories and the image's
 // linked segments, such as a heap in external SDRAM) that no upstream region

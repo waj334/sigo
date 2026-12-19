@@ -129,6 +129,23 @@ Backend notes:
 - **Teensy 4.x (usb-stub):** attach, pause and inspection work; breakpoints, steps and watchpoints don't. The board's bootloader chip holds the core's halting debug enable (`DHCSR.C_DEBUGEN`), so these debug events halt the core instead of entering the stub, and the bootloader chip takes a halt as a request to reboot into HalfKay. The stub refuses them with an error rather than letting the board reboot.
 - **ESP32-S2/S3 (Xtensa):** use `-p openocd` with Espressif's OpenOCD ([openocd-esp32](https://github.com/espressif/openocd-esp32); set `OPENOCD` to its binary if it's not the `openocd` on `PATH`) and Espressif's GDB (`xtensa-esp32s3-elf-gdb` from [binutils-gdb](https://github.com/espressif/binutils-gdb)): `gdb-multiarch` can't read Xtensa registers from a target description. OpenOCD reports every stop on core 0, so on an SMP image a breakpoint hit on core 1 shows the wrong goroutine and registers; build with `--tags nosmp` to debug on one core. (OpenOCD's `hwthread` mode reports the right core, but then loses track of core 0 and reads memory as zeros.)
 
+### USB stub permissions on Linux
+
+The usb-stub backend opens the target's USB device (`/dev/bus/usb/*`) directly, and those nodes are `root`-only by default. The stub has no USB IDs of its own: with `-tags gdbstub` it adds a "SiGo GDB" interface to the program's USB device (the board's USB serial port, say) or, when the program doesn't start USB, enumerates as `1209:5347`. This rule matches the interface instead, so it covers every board; it gives the `plugdev` group access (check `id -nG` lists it):
+
+```sh
+cat <<'EOF' | sudo tee /etc/udev/rules.d/60-sigo-gdbstub.rules
+# SiGo's GDB stub ('sigoc gdb -p usb-stub', the IDE's usb-stub debugging):
+# give the plugdev group access to any USB device with a "SiGo GDB"
+# interface (vendor class 0xff, subclass 0x53, protocol 0x47), whatever its
+# vendor and product IDs: the stub joins the program's own USB device.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="ff", ATTR{bInterfaceSubClass}=="53", ATTR{bInterfaceProtocol}=="47", ATTRS{busnum}=="?*", ATTRS{devnum}=="?*", RUN+="/bin/sh -c 'f=$$(printf /dev/bus/usb/%%03d/%%03d $attr{busnum} $attr{devnum}); chgrp plugdev $$f && chmod 0664 $$f'"
+EOF
+sudo udevadm control --reload-rules && sudo udevadm trigger --action=add --subsystem-match=usb
+```
+
+Unplug and replug the board, or reflash it, if it was attached already.
+
 ### `monitor sigo focus`
 
 The goroutine middleware of `sigoc gdb` takes `monitor sigo focus <thread-id>`. While it's set, only that goroutine's stops reach GDB: when another goroutine stops at one of GDB's breakpoints, the middleware steps it over the breakpoint and resumes the target. Clear it with `monitor sigo focus off`. `sigoc dap` sets it for each step. From the GDB prompt it's useful the same way:

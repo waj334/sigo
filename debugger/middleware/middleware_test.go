@@ -778,3 +778,95 @@ func TestDisplayFuncName(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeXtensaSavedFrame(t *testing.T) {
+	const top = 0x3fc9af00
+	mem := make([]byte, 240)
+	put := func(off int, v uint32) { binary.LittleEndian.PutUint32(mem[off:], v) }
+	put(0, 0x42016ca3) // pc
+	put(4, 0x00060730) // ps, with EXCM: as the trap read it
+	for i := 0; i < 16; i++ {
+		put(8+i*4, 0x1000+uint32(i))
+	}
+	put(12, 0x3fc9b000) // a1, the interrupted stack pointer
+	put(72, 7)          // sar
+	put(92, 3)          // lcount
+	put(120+15*4, 0xf15)
+	read := func(addr uint64, size int) ([]byte, error) {
+		if addr != top || size != len(mem) {
+			t.Fatalf("read(0x%x, %d), want the frame at 0x%x", addr, size, top)
+		}
+		return mem, nil
+	}
+	f, err := DecodeSavedFrame(elf.EM_XTENSA, top, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.PC != 0x42016ca3 || f.SP != 0x3fc9b000 {
+		t.Errorf("PC, SP = 0x%x, 0x%x", f.PC, f.SP)
+	}
+	for name, want := range map[string]uint64{
+		"pc": 0x42016ca3, "ps": 0x00060720, "a0": 0x1000, "ar0": 0x1000, "a1": 0x3fc9b000, "sp": 0x3fc9b000,
+		"a15": 0x100f, "ar15": 0x100f, "sar": 7, "lcount": 3, "f15": 0xf15, "windowbase": 0, "windowstart": 1,
+	} {
+		v, ok := f.Lookup(name)
+		if !ok || v.Val != want {
+			t.Errorf("%s = 0x%x (%v), want 0x%x", name, v.Val, ok, want)
+		}
+	}
+	if v, _ := f.Lookup("a2"); v.StackAddr != top+16 {
+		t.Errorf("a2's stack slot = 0x%x, want 0x%x", v.StackAddr, top+16)
+	}
+	if _, ok := f.Lookup("ar16"); ok {
+		t.Error("ar16 is outside the live window and shouldn't be in the frame")
+	}
+}
+
+func TestXtensaRegMapGPacket(t *testing.T) {
+	if XtensaRegMap("rp2040") != nil {
+		t.Error("a register map for a non-Xtensa chip")
+	}
+	m := XtensaRegMap("esp32s3")
+	frame := &SavedFrame{Regs: map[string]SavedRegValue{
+		"pc": {Val: 0x42016ca3, ByteSize: 4}, "ar1": {Val: 0x3fc9b000, ByteSize: 4},
+		"windowbase": {Val: 0, ByteSize: 4}, "windowstart": {Val: 1, ByteSize: 4}, "ps": {Val: 0x40023, ByteSize: 4},
+	}}
+	live := make([]byte, 512) // OpenOCD's g reply for an ESP32-S3
+	for i := range live {
+		live[i] = 0xee
+	}
+	g, err := hex.DecodeString(m.FormatGPacket(frame, live))
+	if err != nil || len(g) != len(live) {
+		t.Fatalf("g packet: %d bytes, %v", len(g), err)
+	}
+	word := func(reg int) uint32 { return binary.LittleEndian.Uint32(g[reg*4:]) }
+	// GDB's ESP32-S3 numbers: pc 0, ar1 2, windowbase 69, windowstart 70, ps 73.
+	for reg, want := range map[int]uint32{0: 0x42016ca3, 2: 0x3fc9b000, 69: 0, 70: 1, 73: 0x40023, 20: 0xeeeeeeee} {
+		if got := word(reg); got != want {
+			t.Errorf("register %d = 0x%x, want 0x%x", reg, got, want)
+		}
+	}
+	if p, ok := m.FormatPPacket(70, frame); !ok || p != "01000000" {
+		t.Errorf("p70 (windowstart) = %q, %v", p, ok)
+	}
+}
+
+func TestXtensaLiveSP(t *testing.T) {
+	m := XtensaRegMap("esp32s3")
+	g := make([]byte, 512)
+	put := func(reg int, v uint32) { binary.LittleEndian.PutUint32(g[reg*4:], v) }
+	put(69, 5)            // windowbase: a0..a15 are ar20..ar35
+	put(1+21, 0x3fc9a290) // ar21, a1
+	put(1+1, 0xdeadbeef)  // ar1, another window's
+	if sp, ok := xtensaLiveSP(m, g); !ok || sp != 0x3fc9a290 {
+		t.Errorf("windowbase 5: sp = 0x%x, %v", sp, ok)
+	}
+	put(69, 15) // a1 wraps to ar61... (15*4+1) % 64 = 61
+	put(1+61, 0x3fc9b000)
+	if sp, _ := xtensaLiveSP(m, g); sp != 0x3fc9b000 {
+		t.Errorf("windowbase 15: sp = 0x%x", sp)
+	}
+	if _, ok := xtensaLiveSP(DefaultRegMap(elf.EM_ARM, 0), g); ok {
+		t.Error("a Cortex-M map read as Xtensa")
+	}
+}

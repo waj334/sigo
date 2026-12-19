@@ -8,6 +8,7 @@ import (
 	"io"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,6 +48,15 @@ type Backend struct {
 	// Sizes returns the firmware's images' memory region and section use,
 	// for sigo/sizes; nil if unknown.
 	Sizes func() Sizes
+	// ServerDone, if not nil, delivers when the GDB server exits; ServerLogs
+	// returns its output. The proxy ends the session when it exits early.
+	ServerDone <-chan error
+	ServerLogs func() string
+	// HardwareBreakpoints, if not 0, is how many breakpoints the target can
+	// have, each one a hardware breakpoint: an ESP32's two per core, when
+	// its OpenOCD can't place software breakpoints in flash. Exception
+	// breakpoints then give way to the IDE's own.
+	HardwareBreakpoints int
 	// Close stops the server and removes temporary files.
 	Close func()
 }
@@ -62,7 +72,11 @@ var ExceptionFilters = []struct {
 	Functions                  []string
 }{
 	{"panic", "Runtime panics", "Stop when a goroutine panics", []string{"runtime._panic"}},
-	{"hardfault", "Hard faults", "Stop in the fault handler (HardFault, exceptions)", []string{"runtime.hardfault", "HardfaultHandler", "HardFault_Handler"}},
+	{"hardfault", "Hard faults", "Stop in the fault handler (HardFault, exceptions)", []string{
+		"runtime.hardfault", "HardfaultHandler", "HardFault_Handler", // Cortex-M
+		"pkg.si-go.dev/chip/xtensa/lx.fault",  // Xtensa (ESP32, -S2, -S3)
+		"pkg.si-go.dev/chip/riscv/rv32.fault", // RISC-V (ESP32-C3)
+	}},
 }
 
 // Proxy relays DAP between an IDE and 'gdb -i=dap'.
@@ -99,9 +113,19 @@ type Proxy struct {
 
 	// Exception breakpoint numbers, to their filter.
 	exceptionBPs map[int]string
+	// With Backend.HardwareBreakpoints: the IDE's breakpoints GDB placed,
+	// by request ("function", "instruction" or "source:" and its path);
+	// the exception breakpoints disabled to make room for them; and the
+	// labels of those last reported as off.
+	userBPs         map[string]int
+	exceptionOff    map[int]bool
+	exceptionOffMsg string
 	// Whether GDB's stop on attaching is shown, as an entry stop, or
 	// passed over.
 	stopOnEntry bool
+	// exited: GDB reported that the program exited, which can end the GDB
+	// server too (QEMU with semihosting).
+	exited bool
 	// Whether the IDE asked for a pause that hasn't stopped yet.
 	pausing bool
 	// Whether the target was last resumed and hasn't stopped since.
@@ -140,6 +164,8 @@ func NewProxy(ide io.Reader, ideOut io.Writer, launcher Launcher) *Proxy {
 		ideOut:       NewWriter(ideOut),
 		pending:      map[int]*pendingRequest{},
 		exceptionBPs: map[int]string{},
+		userBPs:      map[string]int{},
+		exceptionOff: map[int]bool{},
 		hitConds:     map[int]hitCondition{},
 		hits:         map[int]int{},
 		done:         make(chan struct{}),
@@ -204,16 +230,16 @@ func (p *Proxy) handleIDERequest(ctx context.Context, m *Message) (stop bool) {
 
 	switch m.Command {
 	case "setBreakpoints", "setInstructionBreakpoints":
-		p.forwardBreakpoints(m)
+		p.whileStopped(func() { p.forwardBreakpoints(m) })
 		return false
 	case "setFunctionBreakpoints":
 		m.Arguments = p.rewriteFunctionBreakpoints(m.Arguments)
-		p.forwardBreakpoints(m)
+		p.whileStopped(func() { p.forwardBreakpoints(m) })
 		return false
 	case "evaluate", "setExpression":
 		m.Arguments = p.rewriteExpression(m.Arguments)
 	case "setExceptionBreakpoints":
-		p.setExceptionBreakpoints(m)
+		p.whileStopped(func() { p.setExceptionBreakpoints(m) })
 		return false
 	case "next", "stepIn", "stepOut":
 		p.confineStep(m.Arguments)
@@ -343,6 +369,10 @@ func (p *Proxy) launch(ctx context.Context, m *Message) {
 		return
 	}
 
+	if backend.ServerDone != nil {
+		go p.watchServer(backend)
+	}
+
 	init := gdbInitArgs(p.initArgs)
 	if r := p.call("initialize", init, 30*time.Second); r == nil || r.Success == nil || !*r.Success {
 		p.respond(m, false, "GDB did not initialize: "+messageOf(r), nil)
@@ -361,6 +391,51 @@ func (p *Proxy) launch(ctx context.Context, m *Message) {
 	go func() {
 		p.toIDE(<-reply, m.Seq, m.Command)
 	}()
+}
+
+// watchServer ends the session when the GDB server exits before the
+// session does, showing why in the debug console: GDB itself would sit
+// there with no target, and the IDE would show nothing.
+func (p *Proxy) watchServer(b *Backend) {
+	var err error
+	select {
+	case <-p.done:
+		return
+	case err = <-b.ServerDone:
+	}
+	select {
+	case <-p.done:
+		return // the session is ending and stopped it
+	default:
+	}
+	p.mu.Lock()
+	exited := p.exited
+	p.mu.Unlock()
+	if exited {
+		return // the program ended, and the server with it
+	}
+	text := "The GDB server exited"
+	if err != nil {
+		text += " (" + err.Error() + ")"
+	}
+	text += ", ending the debug session.\n"
+	if b.ServerLogs != nil {
+		if logs := lastLines(strings.TrimSpace(b.ServerLogs()), 20); logs != "" {
+			text += "--- GDB server log ---\n" + logs + "\n"
+		}
+	}
+	p.Output("stderr", text)
+	p.shutdown()
+	p.sendEvent("terminated", nil)
+}
+
+// lastLines returns the last n lines of s.
+func lastLines(s string, n int) string {
+	lines := strings.Split(s, "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // gdbInitArgs are the IDE's initialize arguments for GDB, with what the
@@ -436,6 +511,26 @@ func (p *Proxy) stopQuietly() bool {
 	case <-p.done:
 	}
 	return false
+}
+
+// whileStopped runs change, which sets breakpoints, with the target stopped:
+// GDB (all-stop) changes breakpoints only then, failing with "Cannot execute
+// this command while the target is running". A running target is
+// interrupted without telling the IDE, and continued after.
+func (p *Proxy) whileStopped(change func()) {
+	p.mu.Lock()
+	running := p.running
+	p.mu.Unlock()
+	if !running || !p.stopQuietly() {
+		// Stopped already, or it won't stop: GDB's answer says why.
+		change()
+		return
+	}
+	change()
+	// GDB handles requests in order: the continue goes after the change.
+	args, _ := json.Marshal(map[string]any{"threadId": p.firstThread()})
+	p.setRunning(true)
+	p.call("continue", args, 30*time.Second)
 }
 
 func (p *Proxy) setRunning(running bool) {
@@ -557,6 +652,11 @@ func (p *Proxy) gdbEvent(m *Message) {
 		p.setRunning(true)
 	case "exited", "terminated":
 		p.setRunning(false)
+		if m.Event == "exited" {
+			p.mu.Lock()
+			p.exited = true
+			p.mu.Unlock()
+		}
 	}
 	if m.Event == "stopped" {
 		p.mu.Lock()
@@ -576,11 +676,13 @@ func (p *Proxy) gdbEvent(m *Message) {
 		_ = json.Unmarshal(m.Body, &stop)
 		if stop.Reason == "attach" {
 			if !p.stopOnEntry {
+				p.Output("console", "Debugger attached: the program is running.\n")
 				args, _ := json.Marshal(map[string]any{"threadId": stop.ThreadID})
 				p.setRunning(true)
 				p.call("continue", args, 30*time.Second)
 				return
 			}
+			p.Output("console", "Debugger attached: the program is halted.\n")
 			var body map[string]any
 			_ = json.Unmarshal(m.Body, &body)
 			body["reason"] = "entry"
@@ -757,6 +859,7 @@ func (p *Proxy) setExceptionBreakpoints(m *Message) {
 	p.mu.Lock()
 	old := p.exceptionBPs
 	p.exceptionBPs = map[int]string{}
+	p.exceptionOff = map[int]bool{}
 	p.mu.Unlock()
 	for id := range old {
 		p.repl(fmt.Sprintf("delete %d", id))
@@ -782,6 +885,7 @@ func (p *Proxy) setExceptionBreakpoints(m *Message) {
 		}
 		results = append(results, map[string]any{"verified": verified})
 	}
+	p.fitExceptionBreakpoints()
 	p.respond(m, true, "", map[string]any{"breakpoints": results})
 }
 
@@ -899,7 +1003,7 @@ func (p *Proxy) forwardBreakpoints(m *Message) {
 	}
 	m.Arguments, _ = json.Marshal(args)
 
-	p.forwardEdited(m, func(r *Message) {
+	edit := func(r *Message) {
 		var body map[string]any
 		if r.Success == nil || !*r.Success || json.Unmarshal(r.Body, &body) != nil {
 			return
@@ -933,7 +1037,127 @@ func (p *Proxy) forwardBreakpoints(m *Message) {
 			}
 		}
 		r.Body, _ = json.Marshal(body)
-	})
+	}
+	if p.hardwareBreakpoints() == 0 {
+		p.forwardEdited(m, edit)
+		return
+	}
+
+	// Every breakpoint takes one of a few hardware breakpoints: wait for
+	// GDB's answer, so the exception breakpoints are fitted around the new
+	// set before the IDE's next request can resume the target.
+	r := p.call(m.Command, m.Arguments, 30*time.Second)
+	if r == nil {
+		p.respond(m, false, "GDB didn't answer "+m.Command, nil)
+		return
+	}
+	edit(r)
+	p.toIDE(r, m.Seq, "")
+	key := m.Command
+	if m.Command == "setBreakpoints" {
+		var src struct {
+			Source struct {
+				Path string `json:"path"`
+				Name string `json:"name"`
+			} `json:"source"`
+		}
+		_ = json.Unmarshal(m.Arguments, &src)
+		key = "source:" + src.Source.Path + "|" + src.Source.Name
+	}
+	placed := 0
+	var body struct {
+		Breakpoints []struct {
+			Verified bool `json:"verified"`
+		} `json:"breakpoints"`
+	}
+	if r.Success != nil && *r.Success && json.Unmarshal(r.Body, &body) == nil {
+		for _, b := range body.Breakpoints {
+			if b.Verified {
+				placed++
+			}
+		}
+	}
+	p.mu.Lock()
+	p.userBPs[key] = placed
+	p.mu.Unlock()
+	p.fitExceptionBreakpoints()
+}
+
+func (p *Proxy) hardwareBreakpoints() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.backend == nil {
+		return 0
+	}
+	return p.backend.HardwareBreakpoints
+}
+
+// fitExceptionBreakpoints disables the exception breakpoints that would take
+// hardware breakpoints the IDE's own need, and enables them again once
+// there's room. One hardware breakpoint stays free: GDB places one at the
+// return address to step over a call or out of a function.
+func (p *Proxy) fitExceptionBreakpoints() {
+	limit := p.hardwareBreakpoints()
+	if limit == 0 {
+		return
+	}
+	type exceptionBP struct {
+		id   int
+		rank int
+	}
+	p.mu.Lock()
+	used := 0
+	for _, n := range p.userBPs {
+		used += n
+	}
+	var bps []exceptionBP
+	for id, filter := range p.exceptionBPs {
+		for rank, f := range ExceptionFilters {
+			if f.Filter == filter {
+				bps = append(bps, exceptionBP{id, rank})
+			}
+		}
+	}
+	p.mu.Unlock()
+	sort.Slice(bps, func(i, j int) bool { return bps[i].rank < bps[j].rank })
+
+	room := limit - used - 1
+	var off []string
+	for i, bp := range bps {
+		disable := i >= room
+		p.mu.Lock()
+		was := p.exceptionOff[bp.id]
+		p.mu.Unlock()
+		if disable != was {
+			cmd := "enable"
+			if disable {
+				cmd = "disable"
+			}
+			if _, ok := p.repl(fmt.Sprintf("%s %d", cmd, bp.id)); !ok {
+				continue
+			}
+			p.mu.Lock()
+			p.exceptionOff[bp.id] = disable
+			p.mu.Unlock()
+		}
+		if disable {
+			off = append(off, ExceptionFilters[bp.rank].Label)
+		}
+	}
+
+	msg := strings.Join(off, " and ")
+	p.mu.Lock()
+	before := p.exceptionOffMsg
+	p.exceptionOffMsg = msg
+	p.mu.Unlock()
+	switch {
+	case msg == before:
+	case msg != "":
+		p.Output("console", fmt.Sprintf("The target has %d hardware breakpoints, and every breakpoint takes one, with one kept free for stepping: "+
+			"the %s exception breakpoints are off while your breakpoints need them.\n", limit, msg))
+	default:
+		p.Output("console", "The exception breakpoints are back on.\n")
+	}
 }
 
 // forwardEdited is forward, with edit applied to GDB's response.

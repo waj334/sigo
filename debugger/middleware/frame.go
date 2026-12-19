@@ -143,9 +143,78 @@ func DecodeSavedFrame(machine elf.Machine, sp uint64, memRead MemoryReader) (*Sa
 	switch machine {
 	case elf.EM_RISCV:
 		return DecodeRV32SavedFrame(uint32(sp), memRead)
+	case elf.EM_XTENSA:
+		return DecodeXtensaSavedFrame(uint32(sp), memRead)
 	default:
 		return DecodeCortexMSavedFrame(uint32(sp), memRead)
 	}
+}
+
+// DecodeXtensaSavedFrame decodes a suspended Xtensa goroutine's context: the
+// trapFrame at its stack top, as chip/xtensa/lx/vectors.S saves it (keep in
+// sync with its FRAME_* offsets and goroutine.go's trapFrame):
+//
+//	+0 pc, +4 ps, +8 a0..a15, +72 sar, +76 exccause, +80 excvaddr,
+//	+84 lbeg, +88 lend, +92 lcount, +96 scompare1, +100 br, +104 acclo,
+//	+108 acchi, +112 fcr, +116 fsr, +120 f0..f15 (240 bytes in all)
+//
+// The trap spilled every other register window to the stack, so the frame
+// holds the only live window: it is presented as window 0 (windowbase 0,
+// windowstart 1), and GDB finds the callers' registers in their spill
+// areas, as it does for any window not marked live.
+// xtensaPSEXCM is PS.EXCM, set while an exception is handled.
+const xtensaPSEXCM = 0x10
+
+func DecodeXtensaSavedFrame(sp uint32, memRead MemoryReader) (*SavedFrame, error) {
+	const (
+		word      = 4
+		frameSize = 240
+	)
+	buf, err := memRead(uint64(sp), frameSize)
+	if err != nil {
+		return nil, err
+	}
+	if len(buf) < frameSize {
+		return nil, fmt.Errorf("short Xtensa trapFrame read at 0x%08x (%d/%d bytes)", sp, len(buf), frameSize)
+	}
+	regs := make(map[string]SavedRegValue, 64)
+	set := func(off int, names ...string) uint32 {
+		v := binary.LittleEndian.Uint32(buf[off : off+word])
+		for _, n := range names {
+			regs[n] = SavedRegValue{Val: uint64(v), ByteSize: word, StackAddr: uint64(sp) + uint64(off)}
+		}
+		return v
+	}
+	pc := set(0, "pc")
+	// The trap stores PS as the handler read it, with EXCM set; the context
+	// itself runs without it (rfe clears it), and GDB unwinds a frame whose
+	// PS has EXCM as an exception handler's.
+	ps := set(4, "ps")
+	regs["ps"] = SavedRegValue{Val: uint64(ps &^ xtensaPSEXCM), ByteSize: word}
+	var a1 uint32
+	for i := 0; i < 16; i++ {
+		v := set(8+i*word, fmt.Sprintf("a%d", i), fmt.Sprintf("ar%d", i))
+		if i == 1 {
+			a1 = v
+		}
+	}
+	regs["sp"] = regs["a1"]
+	set(72, "sar")
+	set(84, "lbeg")
+	set(88, "lend")
+	set(92, "lcount")
+	set(96, "scompare1")
+	set(100, "br")
+	set(104, "acclo")
+	set(108, "acchi")
+	set(112, "fcr")
+	set(116, "fsr")
+	for i := 0; i < 16; i++ {
+		set(120+i*word, fmt.Sprintf("f%d", i))
+	}
+	regs["windowbase"] = SavedRegValue{Val: 0, ByteSize: word}
+	regs["windowstart"] = SavedRegValue{Val: 1, ByteSize: word}
+	return &SavedFrame{Regs: regs, PC: uint64(pc), SP: uint64(a1)}, nil
 }
 
 // DecodeCortexMSavedFrame decodes a suspended Cortex-M goroutine stack frame
@@ -421,6 +490,49 @@ func DefaultRegMap(machine elf.Machine, liveGByteLen int) *RegMap {
 				GOffset:  16 * 4,
 			})
 		}
+	}
+	return newRegMapFromList(regs)
+}
+
+// xtensaRegsAfterAR are each ESP32 core's GDB registers after pc and
+// ar0..ar63 (numbers 0..64, the same on every core), in register number
+// order, as far as the registers a saved goroutine context holds. From
+// 'maint print remote-registers' of Espressif's GDB for each chip: OpenOCD
+// serves no target description for Xtensa, so GDB uses these built-in
+// layouts.
+var xtensaRegsAfterAR = map[string][]string{
+	"esp32": {
+		"lbeg", "lend", "lcount", "sar", "windowbase", "windowstart", "configid0", "configid1",
+		"ps", "threadptr", "br", "scompare1", "acclo", "acchi", "m0", "m1",
+		"m2", "m3", "expstate", "f64r_lo", "f64r_hi", "f64s", "f0", "f1",
+		"f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9",
+		"f10", "f11", "f12", "f13", "f14", "f15", "fcr", "fsr",
+	},
+	"esp32s2": {
+		"sar", "windowbase", "windowstart", "configid0", "configid1", "ps",
+	},
+	"esp32s3": {
+		"lbeg", "lend", "lcount", "sar", "windowbase", "windowstart", "configid0", "configid1",
+		"ps", "threadptr", "br", "scompare1", "acclo", "acchi", "m0", "m1",
+		"m2", "m3", "gpio_out", "f0", "f1", "f2", "f3", "f4",
+		"f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+		"f13", "f14", "f15", "fcr", "fsr",
+	},
+}
+
+// XtensaRegMap returns the register map of the ESP32 core chip (esp32,
+// esp32s2, esp32s3), or nil for another chip.
+func XtensaRegMap(chip string) *RegMap {
+	after, ok := xtensaRegsAfterAR[strings.ToLower(chip)]
+	if !ok {
+		return nil
+	}
+	regs := []RegDesc{{Name: "pc", RegNum: 0, ByteSize: 4, GOffset: 0}}
+	for i := 0; i < 64; i++ {
+		regs = append(regs, RegDesc{Name: fmt.Sprintf("ar%d", i), RegNum: 1 + i, ByteSize: 4, GOffset: (1 + i) * 4})
+	}
+	for i, name := range after {
+		regs = append(regs, RegDesc{Name: name, RegNum: 65 + i, ByteSize: 4, GOffset: (65 + i) * 4})
 	}
 	return newRegMapFromList(regs)
 }

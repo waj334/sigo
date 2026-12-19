@@ -41,6 +41,11 @@ const (
 	USBWinUSBGUID        string = "{CDB3B5AD-293B-4663-AA36-1AAE46463776}"
 )
 
+// LinuxPermissionHint tells how to let a user open the stub's USB device:
+// a udev rule matching its "SiGo GDB" interface, whatever the device's IDs.
+const LinuxPermissionHint = "install the udev rule for SiGo's GDB stub (docs/debugging.md, \"USB stub permissions on Linux\") " +
+	"to let the plugdev group open any device with a SiGo GDB interface"
+
 // Stream abstracts a byte-oriented USB Bulk or CDC serial link to the target stub.
 type Stream interface {
 	// ReadTimed reads up to len(p) bytes, returning usbtransport.ErrTimeout if no
@@ -136,7 +141,7 @@ func (b *Bridge) Start(ctx context.Context) (forward.ChildProcess, error) {
 		readyStream: initialStream,
 		cancel:      cancel,
 		doneCh:      make(chan error, 1),
-		targetXML:   middleware.SynthesizeTargetXML(b.cfg.Target),
+		targetXML:   middleware.SynthesizeStubTargetXML(b.cfg.Target),
 		memMapXML:   middleware.SynthesizeMemoryMapXML(b.cfg.Target),
 	}
 	proc.logf("Attached to %s\n", initialStream.Label())
@@ -1006,6 +1011,9 @@ func discoverAndOpen(
 
 		if time.Now().After(deadline) {
 			if lastOpenErr != nil {
+				if runtime.GOOS == "linux" && errors.Is(lastOpenErr, os.ErrPermission) {
+					return nil, "", fmt.Errorf("opening SiGo GDB USB interface failed: %w; %s", lastOpenErr, LinuxPermissionHint)
+				}
 				return nil, "", fmt.Errorf("opening SiGo GDB USB interface failed: %w", lastOpenErr)
 			}
 			if selector != "" {
