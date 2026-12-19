@@ -36,6 +36,7 @@ func init() {
 	sigoCmd.AddCommand(testCmd)
 	sigoCmd.AddCommand(sizeCmd)
 	sigoCmd.AddCommand(targetsCmd)
+	sigoCmd.AddCommand(boardsCmd)
 	sigoCmd.AddCommand(gdbCmd)
 	sigoCmd.AddCommand(envCmd)
 	sigoCmd.AddCommand(doctorCmd)

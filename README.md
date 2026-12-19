@@ -99,6 +99,7 @@ ESP32-S3 vendor radio archives are normalized in the drivers repository with
 | `sigoc test` | Compile and execute `*_test.go` unit tests in QEMU (`mps2an500`) or on hardware |
 | `sigoc size` | Report Flash, RAM, external memory, and section usage for an ELF or package |
 | `sigoc targets` | List supported target CPUs, cores, FPU modes, memory sizes, and packages |
+| `sigoc boards` | List the boards with a board support package (`pkg.si-go.dev/board`), their CPUs, LED and programmer |
 | `sigoc gdb` | Launch a GDB server and attach GDB with `gdb.py` runtime pretty-printers |
 | `sigoc env` | Print resolved SiGo environment and cross-toolchain paths |
 | `sigoc doctor` | Check host Go, cross-compiler, sysroots, target definitions, and flash probes |

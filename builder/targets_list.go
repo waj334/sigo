@@ -3,6 +3,7 @@ package builder
 import (
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -35,6 +36,14 @@ type TargetSummary struct {
 }
 
 func locateChipRoots(moduleDir string, env Env) []string {
+	return locateModuleRoots(moduleDir, env, "pkg.si-go.dev/chip", "SIGO_CHIP_DIR")
+}
+
+// locateModuleRoots lists the directories to search for module's sources:
+// moduleDir and its replaced and workspace directories, envVar's directory,
+// the module's checkout beside SIGOROOT, and else its newest copy in the
+// module cache.
+func locateModuleRoots(moduleDir string, env Env, module, envVar string) []string {
 	var roots []string
 	seen := map[string]struct{}{}
 	add := func(dir string) {
@@ -66,23 +75,23 @@ func locateChipRoots(moduleDir string, env Env) []string {
 			add(wd)
 		}
 	}
-	if chipEnv := os.Getenv("SIGO_CHIP_DIR"); chipEnv != "" {
-		add(chipEnv)
+	if dir := os.Getenv(envVar); dir != "" {
+		add(dir)
 	}
 	if sigoRoot := env.Value("SIGOROOT"); sigoRoot != "" {
-		add(filepath.Join(filepath.Dir(sigoRoot), "chip"))
+		add(filepath.Join(filepath.Dir(sigoRoot), path.Base(module)))
 	}
-	hasChipModule := func() bool {
+	hasModule := func() bool {
 		for _, r := range roots {
-			if readModuleName(r) == "pkg.si-go.dev/chip" {
+			if readModuleName(r) == module {
 				return true
 			}
 		}
 		return false
 	}
-	if !hasChipModule() {
+	if !hasModule() {
 		if modCache := env.Value("GOMODCACHE"); modCache != "" {
-			matches, _ := filepath.Glob(filepath.Join(modCache, "pkg.si-go.dev", "chip@*"))
+			matches, _ := filepath.Glob(filepath.Join(modCache, filepath.FromSlash(path.Dir(module)), path.Base(module)+"@*"))
 			sort.Strings(matches)
 			if len(matches) > 0 {
 				add(matches[len(matches)-1])
