@@ -42,6 +42,9 @@ func main() {
 `
 	ir := compileToLLVMIR(t, "static_literal.go", src)
 
+	// String data: a string global, or a point inside one.
+	const strData = `(?:@cstr_\d+|getelementptr [a-z ]*\(i8, ptr @cstr_\d+, i32 \d+\))`
+
 	for _, c := range []struct {
 		what    string
 		pattern string
@@ -53,7 +56,8 @@ func main() {
 		{"pointer to it", `(?m)^@main\._Lu = private constant ptr @"main\._Lu\$lit1"`},
 		{"copy of an unwritten global", `(?m)^@main\.Lu = constant ptr @"main\._Lu\$lit1"`},
 		{"table of tables", `(?m)^@"main\.tabs\$lit" = internal global \[1 x ptr\] \[ptr @"main\._Lu\$lit1"\]`},
-		{"strings", `(?m)^@"main\.strs\$lit" = internal global \[2 x %llvm_struct_runtime\._string\] \[%llvm_struct_runtime\._string \{ ptr @cstr_\d+, i32 1 \}, %llvm_struct_runtime\._string \{ ptr @cstr_\d+, i32 2 \}\]`},
+		// A string whose bytes occur in a longer one points into it.
+		{"strings", `(?m)^@"main\.strs\$lit" = internal global \[2 x %llvm_struct_runtime\._string\] \[%llvm_struct_runtime\._string \{ ptr ` + strData + `, i32 1 \}, %llvm_struct_runtime\._string \{ ptr ` + strData + `, i32 2 \}\]`},
 		{"nested", `(?m)^@"main\.nested\$lit2" = internal global \[2 x %llvm_struct_runtime\._slice\] \[%llvm_struct_runtime\._slice \{ ptr @"main\.nested\$lit", i32 1, i32 1 \}, %llvm_struct_runtime\._slice \{ ptr @"main\.nested\$lit1", i32 2, i32 2 \}\]`},
 		{"funcs", `(?m)^@"main\.fns\$lit" = internal global \[1 x %llvm_struct_runtime\._func\] \[%llvm_struct_runtime\._func \{ ptr @"main\.f\$shim"`},
 		{"assigned variable stays writable", `(?m)^@main\.assigned = private global %llvm_struct_runtime\._slice \{ ptr @"main\.assigned\$lit", i32 2, i32 2 \}`},

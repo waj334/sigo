@@ -1,5 +1,8 @@
 #include "Go/Transforms/Passes.h"
 
+#include <llvm/ADT/STLExtras.h>
+#include <llvm/ADT/StringMap.h>
+#include <llvm/ADT/StringSet.h>
 #include <mlir/Conversion/ArithToLLVM/ArithToLLVM.h>
 #include <mlir/Conversion/ComplexToLLVM/ComplexToLLVM.h>
 #include <mlir/Conversion/ControlFlowToLLVM/ControlFlowToLLVM.h>
@@ -1181,6 +1184,95 @@ static void alignConstantGlobals(ModuleOp module, const DataLayout& dataLayout)
   }
 }
 
+/// shareStringData points each string constant whose bytes occur inside a
+/// longer one into that one's data instead of storing them again. Go strings
+/// need no terminating NUL, so any substring will do. Strings placed in a
+/// section, large ones (embedded files) and ones referenced other than by
+/// address are left alone.
+static void shareStringData(ModuleOp module)
+{
+  constexpr size_t kMaxSharedStringSize = 4096;
+
+  // Find each candidate's address-of uses in one walk of the module.
+  llvm::StringMap<SmallVector<mlir::LLVM::AddressOfOp>> addressUses;
+  llvm::StringSet<> otherUses;
+  if (const auto uses = SymbolTable::getSymbolUses(&module.getBodyRegion()))
+  {
+    for (const SymbolTable::SymbolUse& use : *uses)
+    {
+      const StringRef symbol = use.getSymbolRef().getRootReference().getValue();
+      if (!symbol.starts_with("cstr_"))
+        continue;
+      if (auto addressOf = dyn_cast<mlir::LLVM::AddressOfOp>(use.getUser());
+          addressOf && use.getSymbolRef().getNestedReferences().empty())
+        addressUses[symbol].push_back(addressOf);
+      else
+        otherUses.insert(symbol);
+    }
+  }
+
+  struct String
+  {
+    mlir::LLVM::GlobalOp global;
+    StringRef data;
+  };
+  SmallVector<String> strings;
+  for (auto global : module.getOps<mlir::LLVM::GlobalOp>())
+  {
+    const auto value = dyn_cast_or_null<StringAttr>(global.getValueOrNull());
+    if (!global.getSymName().starts_with("cstr_") || !global.getConstant() || !value ||
+        global.getSection() || value.size() > kMaxSharedStringSize ||
+        otherUses.contains(global.getSymName()))
+      continue;
+    strings.push_back({ global, value.getValue() });
+  }
+
+  // Longest first: a string is looked for only in strings that are kept, and
+  // whatever a removed string held, the string it went into holds too.
+  llvm::stable_sort(
+    strings, [](const String& a, const String& b) { return a.data.size() > b.data.size(); });
+  SmallVector<const String*> kept;
+  for (String& string : strings)
+  {
+    const String* container = nullptr;
+    size_t offset = StringRef::npos;
+    for (const String* candidate : kept)
+    {
+      offset = candidate->data.find(string.data);
+      if (offset != StringRef::npos)
+      {
+        container = candidate;
+        break;
+      }
+    }
+    if (!container)
+    {
+      kept.push_back(&string);
+      continue;
+    }
+
+    for (auto addressOf : addressUses.lookup(string.global.getSymName()))
+    {
+      OpBuilder builder(addressOf);
+      Value address =
+        mlir::LLVM::AddressOfOp::create(builder, addressOf.getLoc(), container->global);
+      if (offset != 0)
+      {
+        address = mlir::LLVM::GEPOp::create(
+          builder,
+          addressOf.getLoc(),
+          addressOf.getType(),
+          builder.getI8Type(),
+          address,
+          ArrayRef<mlir::LLVM::GEPArg>{ static_cast<int32_t>(offset) });
+      }
+      addressOf.replaceAllUsesWith(address);
+      addressOf.erase();
+    }
+    string.global.erase();
+  }
+}
+
 struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
 {
   using LowerToLLVMPassBase<LowerToLLVMPass>::LowerToLLVMPassBase;
@@ -1251,6 +1343,7 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
     splitLargeAggregateStores(module, dataLayout);
     eraseDeadAggregateValues(module);
     lowerLargeAggregateCopies(module, dataLayout);
+    shareStringData(module);
     alignConstantGlobals(module, dataLayout);
 
     // Runtime helpers marked //sigo:alwaysinline are inlined at every
