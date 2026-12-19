@@ -45,14 +45,17 @@ const (
 
 // rtType mirrors SiGo's runtime._type descriptor layout.
 type rtType struct {
-	size uintptr
-	data unsafe.Pointer
-	name string
-	kind rtKind
+	size     uintptr
+	data     unsafe.Pointer
+	nameData *byte
+	nameLen  uint16
+	kind     rtKind
 }
 
+func (t *rtType) name() string { return unsafe.String(t.nameData, t.nameLen) }
+
 func (t *rtType) underlying() *rtType {
-	if len(t.name) > 0 && t.data != nil {
+	if len(t.name()) > 0 && t.data != nil {
 		return (*rtNamedTypeData)(t.data).underlyingType
 	}
 	return t
@@ -452,10 +455,10 @@ func buildCodecLocked(t *rtType) *typeCodec {
 	}
 	inProgress[t] = c
 
-	if t == rawMessageExactT || (rawMessageExactT != nil && len(t.name) > 0 && t.name == rawMessageExactT.name && t.kind == rawMessageExactT.kind) {
+	if t == rawMessageExactT || (rawMessageExactT != nil && len(t.name()) > 0 && t.name() == rawMessageExactT.name() && t.kind == rawMessageExactT.kind) {
 		c.flags |= cFlagRawMessage
 	}
-	if t == jsonNumberExactT || (jsonNumberExactT != nil && len(t.name) > 0 && t.name == jsonNumberExactT.name && t.kind == jsonNumberExactT.kind) {
+	if t == jsonNumberExactT || (jsonNumberExactT != nil && len(t.name()) > 0 && t.name() == jsonNumberExactT.name() && t.kind == jsonNumberExactT.kind) {
 		c.flags |= cFlagJSONNumber
 	}
 
@@ -527,7 +530,7 @@ func buildCodecLocked(t *rtType) *typeCodec {
 			if md.elementType != nil {
 				c.elemCodec = buildCodecLocked(md.elementType)
 			}
-			if t.name == "" && md.keyType != nil && md.keyType.kind == kindString && md.keyType.name == "" && md.elementType != nil && md.elementType.name == "" {
+			if t.name() == "" && md.keyType != nil && md.keyType.kind == kindString && md.keyType.name() == "" && md.elementType != nil && md.elementType.name() == "" {
 				if md.elementType.kind == kindString {
 					c.flags |= cFlagMapStringStr
 				} else if md.elementType.kind == kindInterface && !md.elementType.hasInterfaceMethods() {
@@ -613,7 +616,7 @@ type candidateField struct {
 
 func buildStructCodecLocked(root *rtType) *structCodec {
 	sc := &structCodec{
-		typeName: root.name,
+		typeName: root.name(),
 	}
 	u := root.underlying()
 	if u == nil || u.data == nil {

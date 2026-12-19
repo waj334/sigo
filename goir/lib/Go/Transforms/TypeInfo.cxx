@@ -12,7 +12,8 @@
 constexpr int64_t constSizeIndex = 0;
 constexpr int64_t constDataIndex = 1;
 constexpr int64_t constNameIndex = 2;
-constexpr int64_t constKindIndex = 3;
+constexpr int64_t constNameLenIndex = 3;
+constexpr int64_t constKindIndex = 4;
 
 namespace mlir::go
 {
@@ -95,16 +96,15 @@ std::string typeInfoSymbol(const mlir::Type& type, const std::string& prefix)
   return globalOp;
 }
 
-Value createGoStringValue(
+// createCStringAddress returns the address of a constant holding value's
+// bytes, which every use of the same bytes shares.
+Value createCStringAddress(
   mlir::OpBuilder& builder,
   ModuleOp module,
   const mlir::go::LLVMTypeConverter& converter,
   StringRef value,
   const mlir::Location& loc)
 {
-  const auto gostrType = converter.convertType(converter.lookupRuntimeType("string"));
-
-  // Look up the C string value.
   Value cstrValue;
   const auto strHash = stableHash(value);
   std::string cstrName = "cstr_" + std::to_string(strHash);
@@ -126,6 +126,18 @@ Value createGoStringValue(
       }
     }
   }
+  return cstrValue;
+}
+
+Value createGoStringValue(
+  mlir::OpBuilder& builder,
+  ModuleOp module,
+  const mlir::go::LLVMTypeConverter& converter,
+  StringRef value,
+  const mlir::Location& loc)
+{
+  const auto gostrType = converter.convertType(converter.lookupRuntimeType("string"));
+  Value cstrValue = createCStringAddress(builder, module, converter, value, loc);
 
   // Create the Go string value.
   Value gostrValue = mlir::LLVM::ZeroOp::create(builder, loc, gostrType);
@@ -1041,11 +1053,22 @@ mlir::LLVM::GlobalOp createTypeInfo(
           builder, loc, typeValue, dataValue, ArrayRef<int64_t>{ constDataIndex });
       }
 
+      // The name is a pointer to its bytes and a 16-bit length, which keeps
+      // the header to four words.
       if (!typeName.empty())
       {
-        Value nameValue = createGoStringValue(builder, module, converter, typeName, loc);
+        if (typeName.size() > 0xFFFF)
+        {
+          module.emitError() << "type name longer than 65535 bytes: " << typeName.take_front(64)
+                             << "...";
+        }
+        Value nameValue = createCStringAddress(builder, module, converter, typeName, loc);
         typeValue = mlir::LLVM::InsertValueOp::create(
           builder, loc, typeValue, nameValue, ArrayRef<int64_t>{ constNameIndex });
+        Value nameLenValue = mlir::LLVM::ConstantOp::create(
+          builder, loc, builder.getI16Type(), static_cast<uint64_t>(typeName.size() & 0xFFFF));
+        typeValue = mlir::LLVM::InsertValueOp::create(
+          builder, loc, typeValue, nameLenValue, ArrayRef<int64_t>{ constNameLenIndex });
       }
 
       // Yield the type data value.

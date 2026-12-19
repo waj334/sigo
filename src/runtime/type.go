@@ -34,11 +34,19 @@ const (
 	UnsafePointer
 )
 
+// _type is a type's descriptor. Its name is a pointer to the bytes and a
+// 16-bit length, which keeps it to four words.
 type _type struct {
-	size uintptr
-	data unsafe.Pointer
-	name string
-	kind kind
+	size     uintptr
+	data     unsafe.Pointer
+	nameData *byte
+	nameLen  uint16
+	kind     kind
+}
+
+// name is the type's name, empty for an unnamed type.
+func (t *_type) name() string {
+	return unsafe.String(t.nameData, t.nameLen)
 }
 
 type _namedTypeData struct {

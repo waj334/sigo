@@ -209,7 +209,7 @@ func (e *encState) encodeTopPointer(p unsafe.Pointer, ptrCodec *typeCodec, strin
 	hadCycleTrack := e.depth > cycleCheckStartDepth
 	if !e.pushPtr(p) {
 		e.depth--
-		return &UnsupportedValueError{Str: "encountered a cycle via " + ptrCodec.typ.name}
+		return &UnsupportedValueError{Str: "encountered a cycle via " + ptrCodec.typ.name()}
 	}
 	err := e.encodeValue(p, ptrCodec.elemCodec, true, stringWrap)
 	e.popPtr(hadCycleTrack)
@@ -664,7 +664,7 @@ func (e *encState) encodeSlice(ptr unsafe.Pointer, tc *typeCodec) error {
 	hadCycleTrack := e.depth > cycleCheckStartDepth
 	if sh.len > 0 && !e.pushPtr(sh.array) {
 		e.depth--
-		return &UnsupportedValueError{Str: "encountered a cycle via " + tc.typ.name}
+		return &UnsupportedValueError{Str: "encountered a cycle via " + tc.typ.name()}
 	}
 
 	e.buf = appendByte(e.buf, '[')
@@ -733,7 +733,7 @@ func (e *encState) encodeMap(ptr unsafe.Pointer, tc *typeCodec) error {
 	hadCycleTrack := e.depth > cycleCheckStartDepth
 	if !e.pushPtr(mp.state) {
 		e.depth--
-		return &UnsupportedValueError{Str: "encountered a cycle via " + tc.typ.name}
+		return &UnsupportedValueError{Str: "encountered a cycle via " + tc.typ.name()}
 	}
 
 	// Snapshot parent map arena offsets and e.buf mark so nested maps never alias e.buf!

@@ -32,8 +32,8 @@ func runtimeTypeName(t *_type) string {
 	if t == nil {
 		return "nil"
 	}
-	if len(t.name) > 0 {
-		s := t.name
+	if len(t.name()) > 0 {
+		s := t.name()
 		for i := 0; i+7 <= len(s); i++ {
 			if s[i:i+7] == "$local_" {
 				j := i + 7
@@ -159,7 +159,7 @@ func (e *TypeAssertError) Error() string {
 	if len(e.missingMethod) == 0 {
 		msg := "interface conversion: " + inter + " is " + cs + ", not " + as
 		if cs == as && e.concrete != e.asserted {
-			if len(e.concrete.name) > 0 && e.concrete.name != e.asserted.name && runtimeTypePkgPath(e.concrete.name) == runtimeTypePkgPath(e.asserted.name) {
+			if len(e.concrete.name()) > 0 && e.concrete.name() != e.asserted.name() && runtimeTypePkgPath(e.concrete.name()) == runtimeTypePkgPath(e.asserted.name()) {
 				msg += " (types from different scopes)"
 			} else {
 				msg += " (types from different packages)"

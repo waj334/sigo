@@ -223,14 +223,14 @@ func fieldEqualRoot(T *_type, a, b unsafe.Pointer, rootT *_type) bool {
 }
 
 func arrayTypeData(T *_type) *_arrayTypeData {
-	if len(T.name) > 0 {
+	if len(T.name()) > 0 {
 		return (*_arrayTypeData)(((*_namedTypeData)(T.data)).underlyingType.data)
 	}
 	return (*_arrayTypeData)(T.data)
 }
 
 func structTypeData(T *_type) *_structTypeData {
-	if len(T.name) > 0 {
+	if len(T.name()) > 0 {
 		return (*_structTypeData)(((*_namedTypeData)(T.data)).underlyingType.data)
 	}
 	return (*_structTypeData)(T.data)
@@ -284,7 +284,7 @@ func interfaceMethods(T *_type) []*_interfaceMethodData {
 	if T.kind != Interface {
 		return nil
 	}
-	if len(T.name) > 0 {
+	if len(T.name()) > 0 {
 		// Named interface: data is _namedTypeData; follow underlyingType
 		// to its _interfaceData.
 		named := (*_namedTypeData)(T.data)
@@ -355,7 +355,7 @@ func interfaceIsAssignable(src *_type, dest *_type) error {
 	} else if dest.kind == Interface {
 		// Concrete source (named or unnamed) against a non-empty interface destination.
 		var srcMethods []*_funcData
-		if !(src.kind == Pointer && srcForName.kind == Interface) && len(srcForName.name) > 0 && srcForName.kind != Interface && srcForName.data != nil {
+		if !(src.kind == Pointer && srcForName.kind == Interface) && len(srcForName.name()) > 0 && srcForName.kind != Interface && srcForName.data != nil {
 			srcMethods = ((*_namedTypeData)(srcForName.data)).methods()
 		}
 		destMethods := interfaceMethods(dest)
@@ -397,12 +397,12 @@ func runtimeTypesEqual(a, b *_type) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	if (a.name == "runtime._func" && b.kind == kindFunc && len(b.name) == 0) ||
-		(b.name == "runtime._func" && a.kind == kindFunc && len(a.name) == 0) {
+	if (a.name() == "runtime._func" && b.kind == kindFunc && len(b.name()) == 0) ||
+		(b.name() == "runtime._func" && a.kind == kindFunc && len(a.name()) == 0) {
 		return true
 	}
-	if len(a.name) > 0 || len(b.name) > 0 {
-		return len(a.name) > 0 && a.name == b.name && a.kind == b.kind
+	if len(a.name()) > 0 || len(b.name()) > 0 {
+		return len(a.name()) > 0 && a.name() == b.name() && a.kind == b.kind
 	}
 	if a.kind != b.kind {
 		return false

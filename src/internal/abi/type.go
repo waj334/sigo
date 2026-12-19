@@ -39,17 +39,18 @@ const (
 // Type is the runtime representation of a Go type.
 // This struct is layout-compatible with runtime._type:
 //
-//	{size uintptr, data unsafe.Pointer, name string, kind uint8}
+//	{size uintptr, data unsafe.Pointer, nameData *byte, nameLen uint16, kind uint8}
 type Type struct {
-	Size_ uintptr
-	Data  unsafe.Pointer
-	Name_ string
-	Kind_ Kind
+	Size_    uintptr
+	Data     unsafe.Pointer
+	NameData *byte
+	NameLen  uint16
+	Kind_    Kind
 }
 
 func (t *Type) Kind() Kind    { return t.Kind_ }
 func (t *Type) Size() uintptr { return t.Size_ }
-func (t *Type) Name() string  { return t.Name_ }
+func (t *Type) Name() string  { return unsafe.String(t.NameData, t.NameLen) }
 
 // _namedTypeData mirrors runtime._namedTypeData.
 type _namedTypeData struct {
@@ -67,7 +68,7 @@ type _list struct {
 // Underlying returns the underlying unnamed *Type if t is a named type,
 // or t itself if unnamed.
 func (t *Type) Underlying() *Type {
-	if len(t.Name_) > 0 && t.Data != nil {
+	if len(t.Name()) > 0 && t.Data != nil {
 		return (*_namedTypeData)(t.Data).underlyingType
 	}
 	return t
@@ -342,7 +343,7 @@ func (t *Type) Methods() []Method {
 	if base.Kind_ == Pointer && base.Data != nil {
 		base = (*Type)(base.Data)
 	}
-	if len(base.Name_) == 0 || base.Data == nil {
+	if len(base.Name()) == 0 || base.Data == nil {
 		return nil
 	}
 	nd := (*_namedTypeDataFull)(base.Data)

@@ -10,11 +10,14 @@ type rtInterface struct {
 }
 
 type rtType struct {
-	size uintptr
-	data unsafe.Pointer
-	name string
-	kind uint8
+	size     uintptr
+	data     unsafe.Pointer
+	nameData *byte
+	nameLen  uint16
+	kind     uint8
 }
+
+func (t *rtType) name() string { return unsafe.String(t.nameData, t.nameLen) }
 
 type rtNamedTypeData struct {
 	underlying *rtType
@@ -35,7 +38,7 @@ const rtKindSlice = 23
 func Swapper(slice any) func(i, j int) {
 	iface := (*rtInterface)(unsafe.Pointer(&slice))
 	T := iface.typ
-	if T != nil && len(T.name) > 0 {
+	if T != nil && len(T.name()) > 0 {
 		// A named slice type: use its underlying type.
 		T = (*rtNamedTypeData)(T.data).underlying
 	}

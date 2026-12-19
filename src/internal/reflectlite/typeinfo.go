@@ -3,13 +3,16 @@ package reflectlite
 import "unsafe"
 
 // _type matches the runtime's type descriptor layout exactly.
-// Field order must match runtime._type: {size, data, name, kind}.
+// Field order must match runtime._type: {size, data, nameData, nameLen, kind}.
 type _type struct {
-	size uintptr
-	data unsafe.Pointer
-	name string
-	kind uint8
+	size     uintptr
+	data     unsafe.Pointer
+	nameData *byte
+	nameLen  uint16
+	kind     uint8
 }
+
+func (t *_type) name() string { return unsafe.String(t.nameData, t.nameLen) }
 
 // toType extracts the underlying *_type from a Type interface value.
 func toType(t Type) *_type {
@@ -18,8 +21,8 @@ func toType(t Type) *_type {
 }
 
 func (t *_type) Name() string {
-	if len(t.name) > 0 {
-		return t.name
+	if len(t.name()) > 0 {
+		return t.name()
 	}
 	return ""
 }
@@ -82,7 +85,7 @@ func typeImplements(t *_type, u *_type) bool {
 		src = (*_type)(src.data)
 	}
 
-	if len(src.name) > 0 {
+	if len(src.name()) > 0 {
 		namedType := (*_namedTypeData)(src.data)
 		tmethods = namedType.methods()
 	} else {
@@ -109,7 +112,7 @@ func typeImplements(t *_type, u *_type) bool {
 // interfaceTypeData handles both named interfaces (such as net.Error) and
 // unnamed interfaces. Named descriptors wrap their underlying method table.
 func interfaceTypeData(t *_type) *_interfaceData {
-	for len(t.name) > 0 {
+	for len(t.name()) > 0 {
 		t = (*_namedTypeData)(t.data).underlyingType
 	}
 	return (*_interfaceData)(t.data)
@@ -125,8 +128,8 @@ func typesEqual(a, b *_type) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	if len(a.name) > 0 || len(b.name) > 0 {
-		return len(a.name) > 0 && a.name == b.name && a.kind == b.kind
+	if len(a.name()) > 0 || len(b.name()) > 0 {
+		return len(a.name()) > 0 && a.name() == b.name() && a.kind == b.kind
 	}
 	if a.kind != b.kind {
 		return false
@@ -218,7 +221,7 @@ func (t *_type) Comparable() bool {
 	// Named composite descriptors carry _namedTypeData rather than their
 	// array/struct layout. Follow the underlying descriptor before inspecting
 	// elements or fields (notably for errors.Is targets such as os's timeout).
-	if (Kind(t.kind) == Array || Kind(t.kind) == Struct) && len(t.name) > 0 {
+	if (Kind(t.kind) == Array || Kind(t.kind) == Struct) && len(t.name()) > 0 {
 		return (*_namedTypeData)(t.data).underlyingType.Comparable()
 	}
 	switch Kind(t.kind) {
@@ -241,8 +244,8 @@ func (t *_type) Comparable() bool {
 }
 
 func (t *_type) String() string {
-	if len(t.name) > 0 {
-		return t.name
+	if len(t.name()) > 0 {
+		return t.name()
 	}
 	switch Kind(t.kind) {
 	case Invalid:

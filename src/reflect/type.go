@@ -400,6 +400,10 @@ type rtSignatureTypeData struct {
 
 type rtype abi.Type
 
+// descName is the name in t's descriptor: the package-qualified name of a
+// named type, empty for any other.
+func (t *rtype) descName() string { return (*abi.Type)(t).Name() }
+
 var (
 	canonicalByPtr = map[*abi.Type]*abi.Type{}
 	canonicalByKey = map[string]*abi.Type{}
@@ -409,8 +413,8 @@ func typeCanonicalKey(t *abi.Type) string {
 	if t == nil {
 		return ""
 	}
-	if len(t.Name_) > 0 {
-		return "N:" + t.Name_ + "#" + itoa(int(t.Kind_))
+	if len(t.Name()) > 0 {
+		return "N:" + t.Name() + "#" + itoa(int(t.Kind_))
 	}
 	switch Kind(t.Kind_) {
 	case Bool, Int, Int8, Int16, Int32, Int64,
@@ -622,11 +626,11 @@ func isExportedName(name string) bool {
 }
 
 func (t *rtype) Name() string {
-	if len(t.Name_) > 0 {
-		if t.Name_ == "runtime._func" {
+	if len(t.descName()) > 0 {
+		if t.descName() == "runtime._func" {
 			return ""
 		}
-		_, name := splitPkgAndName(t.Name_)
+		_, name := splitPkgAndName(t.descName())
 		return name
 	}
 	k := t.Kind()
@@ -642,11 +646,11 @@ func (t *rtype) Name() string {
 }
 
 func (t *rtype) PkgPath() string {
-	if len(t.Name_) > 0 {
-		if t.Name_ == "runtime._func" {
+	if len(t.descName()) > 0 {
+		if t.descName() == "runtime._func" {
 			return ""
 		}
-		pkg, _ := splitPkgAndName(t.Name_)
+		pkg, _ := splitPkgAndName(t.descName())
 		return pkg
 	}
 	if t.Kind() == UnsafePointer {
@@ -656,8 +660,8 @@ func (t *rtype) PkgPath() string {
 }
 
 func (t *rtype) String() string {
-	if len(t.Name_) > 0 && t.Name_ != "runtime._func" {
-		pkg, name := splitPkgAndName(t.Name_)
+	if len(t.descName()) > 0 && t.descName() != "runtime._func" {
+		pkg, name := splitPkgAndName(t.descName())
 		if pkg == "" {
 			return name
 		}
@@ -724,7 +728,7 @@ func (t *rtype) String() string {
 		}
 		return s
 	case Struct:
-		if t.Name_ == "runtime._func" {
+		if t.descName() == "runtime._func" {
 			return "func()"
 		}
 		nf := t.NumField()

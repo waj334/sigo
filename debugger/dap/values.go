@@ -754,9 +754,21 @@ func (v *values) typeDesc(addr uint64, types *goTypes) (*typeDesc, error) {
 		data: types.uint(b, layout.offset("data"), ps),
 		kind: b[layout.offset("kind")],
 	}
-	nameOff := layout.offset("name")
-	if n := types.int(b, nameOff+int64(ps), ps); n > 0 && n < 4096 {
-		if nb, err := v.readMemory(types.uint(b, nameOff, ps), int(n)); err == nil {
+	// The name is a pointer and a 16-bit length (nameData, nameLen), or in
+	// older runtimes a string (name).
+	var nameAddr uint64
+	var nameLen int64
+	if off := layout.offset("nameData"); off >= 0 {
+		nameAddr = types.uint(b, off, ps)
+		if lenOff := layout.offset("nameLen"); lenOff >= 0 {
+			nameLen = int64(types.uint(b, lenOff, 2))
+		}
+	} else if off := layout.offset("name"); off >= 0 {
+		nameAddr = types.uint(b, off, ps)
+		nameLen = types.int(b, off+int64(ps), ps)
+	}
+	if nameLen > 0 && nameLen < 4096 {
+		if nb, err := v.readMemory(nameAddr, int(nameLen)); err == nil {
 			d.name = string(nb)
 		}
 	}
