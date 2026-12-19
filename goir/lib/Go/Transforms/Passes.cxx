@@ -1166,6 +1166,21 @@ static void inferNoReturn(ModuleOp module)
   }
 }
 
+/// alignConstantGlobals gives each constant global without an explicit
+/// alignment the ABI alignment of its type. LLVM otherwise aligns any global
+/// over 16 bytes to 16, padding type data, string data and constant arrays
+/// that need at most 8. Writable globals keep LLVM's choice: code may rely on
+/// a buffer being word aligned.
+static void alignConstantGlobals(ModuleOp module, const DataLayout& dataLayout)
+{
+  for (auto global : module.getOps<mlir::LLVM::GlobalOp>())
+  {
+    if (!global.getConstant() || global.getAlignment())
+      continue;
+    global.setAlignment(dataLayout.getTypeABIAlignment(global.getGlobalType()));
+  }
+}
+
 struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
 {
   using LowerToLLVMPassBase<LowerToLLVMPass>::LowerToLLVMPassBase;
@@ -1236,6 +1251,7 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
     splitLargeAggregateStores(module, dataLayout);
     eraseDeadAggregateValues(module);
     lowerLargeAggregateCopies(module, dataLayout);
+    alignConstantGlobals(module, dataLayout);
 
     // Runtime helpers marked //sigo:alwaysinline are inlined at every
     // optimization level, -O0 included.
