@@ -420,6 +420,31 @@ struct AddStrOpLowering : ConvertOpToLLVMPattern<AddStrOp>
   }
 };
 
+/// isOverwrittenBeforeUse reports whether a stack slot's first use is a store
+/// of a whole value into it, in the same block with no call in between, as for
+/// a copy made to take an address or `x := expr`. Zeroing it first would be a
+/// dead store, and -O0 keeps every one. A call is a barrier only to stay on
+/// the safe side: nothing can hold the slot's address before its first use.
+static bool isOverwrittenBeforeUse(AllocaOp op)
+{
+  Operation* first = nullptr;
+  for (Operation* user : op->getUsers())
+  {
+    if (user->getBlock() != op->getBlock())
+      return false;
+    if (!first || user->isBeforeInBlock(first))
+      first = user;
+  }
+  auto store = dyn_cast_or_null<StoreOp>(first);
+  if (!store || store.getAddr() != op.getResult() || store.getValue() == op.getResult() ||
+      store.getValue().getType() != op.getElement())
+    return false;
+  for (Operation* it = op->getNextNode(); it && it != first; it = it->getNextNode())
+    if (isa<CallOpInterface>(it) || it->getNumRegions() > 0)
+      return false;
+  return true;
+}
+
 class AllocaOpLowering : public ConvertOpToLLVMPattern<AllocaOp>
 {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -507,7 +532,8 @@ class AllocaOpLowering : public ConvertOpToLLVMPattern<AllocaOp>
       // where LLVM places prologue_end, before the real store, so a debugger
       // stopping on the function would read garbage.
       if (const auto elemSize = dataLayout.getTypeSize(elementType).getFixedValue();
-          elemSize > 0 && numElements > 0 && !op->hasAttr("prologueInit"))
+          elemSize > 0 && numElements > 0 && !op->hasAttr("prologueInit") &&
+          !isOverwrittenBeforeUse(op))
       {
         const uint64_t totalSize = elemSize * static_cast<uint64_t>(numElements);
         if (numElements == 1 && totalSize <= 64)
@@ -2295,6 +2321,12 @@ struct CmpNilOpLowering : ConvertOpToLLVMPattern<CmpNilOp>
           {
             return createRuntimeCall(
               rewriter, loc, "mapIsNil", this->getTypeConverter(), { adaptor.getValue() })[0];
+          })
+        .Case<mlir::go::InterfaceType>(
+          [&](auto)
+          {
+            return createRuntimeCall(
+              rewriter, loc, "interfaceIsNil", this->getTypeConverter(), { adaptor.getValue() })[0];
           })
         .Default([&](auto) { return mlir::Value(); });
 

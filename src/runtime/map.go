@@ -369,6 +369,7 @@ func mapRange(it *_mapIterator) (unsafe.Pointer, unsafe.Pointer, bool) {
 	return k, v, true
 }
 
+//sigo:alwaysinline
 func mapIsNil(m _map) bool {
 	return m.state == nil
 }

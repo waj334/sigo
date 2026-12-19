@@ -230,7 +230,7 @@ func (b *Builder) emitArrayCompare(ctx context.Context, op token.Token, X mlir.V
 func (b *Builder) emitIsNil(ctx context.Context, T types.Type, X mlir.ValueLike, location mlir.LocationLike) mlir.Value {
 	T = baseType(resolveType(ctx, T))
 	switch T.(type) {
-	case *types.Chan, *types.Slice, *types.Map:
+	case *types.Chan, *types.Slice, *types.Map, *types.Interface:
 		op := goir.NewCmpNilOperation(b.ctx, b.i1, X, location)
 		appendOperation(ctx, op)
 		return resultOf(op).AsValue()

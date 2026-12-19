@@ -22,7 +22,7 @@ package main
 // CHECK: ptrtoint %[[#]] : !go.ptr<!go.si> to !go.uiptr
 // CHECK: cmpi %[[#]] eq %[[#]] : (!go.uiptr, !go.uiptr) -> !go.bool
 // CHECK-LABEL: go.func @main.compareNil2 (!go.interface<any>) -> !go.bool {
-// CHECK: go.cmp.interface %[[#]], %[[#]] : (!go.interface<any>, !go.interface<any>) -> !go.bool
+// CHECK: go.cmp.nil %[[#]] : (!go.interface<any>) -> !go.bool
 // CHECK-LABEL: go.func @main.fn$shim (%arg0: !go.ptr) {
 // CHECK: call @main.fn() : () -> ()
 // CHECK-LABEL: go.func @main.inferUntypedType (!go.uiptr) -> !go.uiptr {

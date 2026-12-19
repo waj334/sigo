@@ -9,6 +9,7 @@ type _interface struct {
 	valueT *_type
 }
 
+//sigo:alwaysinline
 func interfaceMake(value unsafe.Pointer, valueType *_type) _interface {
 	return _interface{
 		value:  value,
@@ -39,6 +40,11 @@ func interfaceAssert(X _interface, T *_type, hasOk bool) (result unsafe.Pointer,
 
 func interfaceValue(X _interface) unsafe.Pointer {
 	return X.value
+}
+
+//sigo:alwaysinline
+func interfaceIsNil(X _interface) bool {
+	return X.valueT == nil
 }
 
 func interfaceCompare(X _interface, Y _interface) bool {

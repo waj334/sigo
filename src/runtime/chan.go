@@ -767,6 +767,7 @@ func channelSelect(chanArr *_channel, sendArr *bool, readyArr *int, waiterArr un
 	}
 }
 
+//sigo:alwaysinline
 func channelIsNil(c _channel) bool {
 	return c.state == nil
 }

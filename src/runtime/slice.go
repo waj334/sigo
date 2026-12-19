@@ -89,10 +89,12 @@ func sliceAppend(base _slice, incoming _slice, elemSize uintptr) _slice {
 	}
 }
 
+//sigo:alwaysinline
 func sliceLen(s _slice) int {
 	return s.len
 }
 
+//sigo:alwaysinline
 func sliceCap(s _slice) int {
 	return s.cap
 }
@@ -186,10 +188,12 @@ func sliceAddr(ptr unsafe.Pointer, low, high, max, length int, stride uintptr) _
 	}
 }
 
+//sigo:alwaysinline
 func sliceIsNil(s _slice) bool {
 	return s.array == nil
 }
 
+//sigo:alwaysinline
 func sliceData(s _slice) unsafe.Pointer {
 	return s.array
 }

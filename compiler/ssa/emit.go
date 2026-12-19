@@ -1684,6 +1684,10 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 			// Create the function value.
 			return []mlir.ValueLike{b.createFunctionValue(ctx, wrapperAddr, argsValue, 0, location)}
 		case *types.Var:
+			if value, ok := b.emitSelectFromValue(ctx, expr, sel, location); ok {
+				return []mlir.ValueLike{value}
+			}
+
 			// Evaluate the address of the selected member.
 			baseAddr := b.emitSelectAddr(ctx, expr)
 
@@ -1694,6 +1698,49 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 			panic("unhandled")
 		}
 	}
+}
+
+// emitSelectFromValue reads x.f straight out of x's value when x is a local
+// with no stack slot (a read-only parameter of an alwaysinline function) and
+// reaching f follows no pointer. Going through emitSelectAddr would copy x to
+// the stack just to load the field back.
+func (b *Builder) emitSelectFromValue(ctx context.Context, expr *ast.SelectorExpr, sel *types.Selection, location mlir.LocationLike) (mlir.Value, bool) {
+	ident, ok := ast.Unparen(expr.X).(*ast.Ident)
+	if !ok || sel.Kind() != types.FieldVal || sel.Indirect() {
+		return mlir.Value{}, false
+	}
+	if _, ok := currentInfo(ctx).ObjectOf(ident).(*types.Var); !ok {
+		return mlir.Value{}, false
+	}
+	local, ok := b.valueOf(ctx, ident).(ConstantValue)
+	if !ok {
+		return mlir.Value{}, false
+	}
+
+	// Check the whole path before emitting anything: an embedded pointer
+	// on the way needs a load and a nil check.
+	fieldTypes := make([]types.Type, 0, len(sel.Index()))
+	currentType := sel.Recv()
+	for _, index := range sel.Index() {
+		if isPointer(currentType) {
+			return mlir.Value{}, false
+		}
+		fieldType := baseStructTypeOf(currentType).Field(index).Type()
+		if _, isSignature := fieldType.(*types.Signature); isSignature {
+			// Functions are stored as the func struct type.
+			fieldType = b.config.Program.LookupType("runtime", "_func")
+		}
+		fieldTypes = append(fieldTypes, fieldType)
+		currentType = fieldType.Underlying()
+	}
+
+	value := local.Load(ctx, location)
+	for i, index := range sel.Index() {
+		extractOp := goir.NewExtractOperation(b.ctx, uint64(index), b.GetStoredType(ctx, fieldTypes[i]), value, location)
+		appendOperation(ctx, extractOp)
+		value = resultOf(extractOp).AsValue()
+	}
+	return value, true
 }
 
 func (b *Builder) emitSelectAddr(ctx context.Context, expr *ast.SelectorExpr) mlir.Value {

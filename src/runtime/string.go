@@ -10,6 +10,7 @@ type _string struct {
 	len   int
 }
 
+//sigo:alwaysinline
 func stringLen(s _string) int {
 	return s.len
 }
