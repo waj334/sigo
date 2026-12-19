@@ -1034,6 +1034,7 @@ func (f *formatter) formatDefault(flags string, width, prec int, hasWidth, hasPr
 		f.formatABIValue(iface.typ, iface.value, true, flags, width, prec, hasWidth, hasPrec, 0)
 		return
 	}
+	numFlags := stripVFlags(flags)
 	switch v := arg.(type) {
 	case bool:
 		if v {
@@ -1042,35 +1043,35 @@ func (f *formatter) formatDefault(flags string, width, prec int, hasWidth, hasPr
 			f.writeString("false")
 		}
 	case int:
-		f.formatInt('d', flags, width, prec, hasWidth, hasPrec, v)
+		f.formatInt('d', numFlags, width, prec, hasWidth, hasPrec, v)
 	case int8:
-		f.formatInt('d', flags, width, prec, hasWidth, hasPrec, v)
+		f.formatInt('d', numFlags, width, prec, hasWidth, hasPrec, v)
 	case int16:
-		f.formatInt('d', flags, width, prec, hasWidth, hasPrec, v)
+		f.formatInt('d', numFlags, width, prec, hasWidth, hasPrec, v)
 	case int32:
-		f.formatInt('d', flags, width, prec, hasWidth, hasPrec, v)
+		f.formatInt('d', numFlags, width, prec, hasWidth, hasPrec, v)
 	case int64:
-		f.formatInt('d', flags, width, prec, hasWidth, hasPrec, v)
+		f.formatInt('d', numFlags, width, prec, hasWidth, hasPrec, v)
 	case uint:
-		f.formatInt('d', flags, width, prec, hasWidth, hasPrec, v)
+		f.formatInt('d', numFlags, width, prec, hasWidth, hasPrec, v)
 	case uint8:
-		f.formatInt('d', flags, width, prec, hasWidth, hasPrec, v)
+		f.formatInt('d', numFlags, width, prec, hasWidth, hasPrec, v)
 	case uint16:
-		f.formatInt('d', flags, width, prec, hasWidth, hasPrec, v)
+		f.formatInt('d', numFlags, width, prec, hasWidth, hasPrec, v)
 	case uint32:
-		f.formatInt('d', flags, width, prec, hasWidth, hasPrec, v)
+		f.formatInt('d', numFlags, width, prec, hasWidth, hasPrec, v)
 	case uint64:
-		f.formatInt('d', flags, width, prec, hasWidth, hasPrec, v)
+		f.formatInt('d', numFlags, width, prec, hasWidth, hasPrec, v)
 	case uintptr:
-		f.formatInt('d', flags, width, prec, hasWidth, hasPrec, v)
+		f.formatInt('d', numFlags, width, prec, hasWidth, hasPrec, v)
 	case float32:
-		f.formatFloat('g', flags, width, prec, hasWidth, hasPrec, v)
+		f.formatFloat('g', numFlags, width, prec, hasWidth, hasPrec, v)
 	case float64:
-		f.formatFloat('g', flags, width, prec, hasWidth, hasPrec, v)
+		f.formatFloat('g', numFlags, width, prec, hasWidth, hasPrec, v)
 	case complex64:
-		f.formatComplex('g', flags, width, prec, hasWidth, hasPrec, complex128(v))
+		f.formatComplex('g', numFlags, width, prec, hasWidth, hasPrec, complex128(v))
 	case complex128:
-		f.formatComplex('g', flags, width, prec, hasWidth, hasPrec, v)
+		f.formatComplex('g', numFlags, width, prec, hasWidth, hasPrec, v)
 	case string:
 		f.writeString(v)
 	case error:
@@ -1091,13 +1092,16 @@ func (f *formatter) formatDefault(flags string, width, prec int, hasWidth, hasPr
 	}
 }
 
-func stripSharpFlag(flags string) string {
-	if !containsByte(flags, '#') {
+// stripVFlags removes the flags that %v gives its own meaning, '#' (Go
+// syntax) and '+' (field names), so they don't also reach the numbers it
+// prints: in Go, %+v of 5 is "5", not "+5".
+func stripVFlags(flags string) string {
+	if !containsByte(flags, '#') && !containsByte(flags, '+') {
 		return flags
 	}
 	buf := make([]byte, 0, len(flags))
 	for i := 0; i < len(flags); i++ {
-		if flags[i] != '#' {
+		if flags[i] != '#' && flags[i] != '+' {
 			buf = append(buf, flags[i])
 		}
 	}
@@ -1115,7 +1119,7 @@ func (f *formatter) formatABIValue(typ *abi.Type, ptr unsafe.Pointer, isDirectPt
 	}
 	sharp := containsByte(flags, '#')
 	plus := containsByte(flags, '+')
-	numFlags := stripSharpFlag(flags)
+	numFlags := stripVFlags(flags)
 
 	switch typ.Kind() {
 	case abi.Bool:
