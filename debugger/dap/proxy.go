@@ -344,6 +344,13 @@ func (p *Proxy) launch(ctx context.Context, m *Message) {
 	// refuses to touch memory outside it: let the probe decide instead, so
 	// registers can be read and written and memory viewed anywhere.
 	gdbArgs = append(gdbArgs, "-iex", "set mem inaccessible-by-default off")
+	// An internal error in GDB (a bug of its own, such as its unwinder
+	// meeting call-frame information it can't handle) asks whether to quit
+	// and dump core; with no terminal to answer, GDB aborts and the session
+	// ends. Fail just the request instead.
+	for _, problem := range []string{"internal-error", "internal-warning"} {
+		gdbArgs = append(gdbArgs, "-iex", "maint set "+problem+" quit no", "-iex", "maint set "+problem+" corefile no")
+	}
 	// Loading the ELF first lets breakpoints set before attaching verify.
 	gdbArgs = append(gdbArgs, "-iex", "file "+backend.ELF)
 	cmd := exec.Command(backend.GDB, gdbArgs...)

@@ -639,6 +639,14 @@ func TestQEMUDAPGoValues(t *testing.T) {
 		t.Errorf("console p/x len(nums) = %q, want $N = 0x3", repl.Result)
 	}
 
+	// An internal error in GDB fails its request, not the session.
+	if r := c.response(c.send("evaluate", map[string]any{"expression": "maint internal-error probe", "frameId": frame, "context": "repl"}), 30*time.Second); r.Success != nil && *r.Success {
+		t.Errorf("maint internal-error succeeded")
+	}
+	if got := c.evaluate("len(s)", frame); got != "12" {
+		t.Errorf("after an internal error, len(s) = %q, want 12", got)
+	}
+
 	c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
 }
 
