@@ -2983,10 +2983,12 @@ struct LoadOpLowering : ConvertOpToLLVMPattern<LoadOp>
       ordering = mlir::LLVM::AtomicOrdering::acquire;
     }
 
+    // Read op before replacing it: the conversion may free it at once.
+    const bool nilGuarded = op->hasAttr(kNilGuardedLoadAttr);
     auto operand = adaptor.getOperand();
     auto load = rewriter.replaceOpWithNewOp<mlir::LLVM::LoadOp>(
       op, type, operand, alignment, isVolatile, false, false, false, ordering);
-    if (op->hasAttr(kNilGuardedLoadAttr))
+    if (nilGuarded)
       load->setAttr(kNilGuardedLoadAttr, rewriter.getUnitAttr());
     return success();
   }

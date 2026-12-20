@@ -486,13 +486,18 @@ private:
 
   static void eraseBuilding(ArrayRef<Operation*> building)
   {
-    // Stores and nil checks first: they use the addresses.
+    // Stores and nil checks first: they use the addresses. Pick the
+    // addresses out before erasing anything: an erased op's memory is freed,
+    // so it cannot be asked what it is afterwards.
+    SmallVector<Operation*> addrs;
+    for (Operation* op : building)
+      if (isa<SliceAddrOp>(op))
+        addrs.push_back(op);
     for (Operation* op : building)
       if (!isa<SliceAddrOp>(op))
         op->erase();
-    for (Operation* op : building)
-      if (isa<SliceAddrOp>(op))
-        op->erase();
+    for (Operation* op : addrs)
+      op->erase();
   }
 
   ModuleOp module;
