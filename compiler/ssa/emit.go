@@ -1851,7 +1851,9 @@ func (b *Builder) emitSliceExpr(ctx context.Context, expr *ast.SliceExpr) []mlir
 
 	// Evaluate the input to slice.
 	var X mlir.Value
-	switch b.typeOf(ctx, expr.X).(type) {
+	// Unwrap named and alias types: a named array type (type T [N]E) is
+	// sliced through its address like any other array, not as a loaded copy.
+	switch baseType(b.typeOf(ctx, expr.X)).(type) {
 	case *types.Array:
 		// Use the base address of the array (pointer to array).
 		X = b.addressOf(ctx, expr.X, location)
