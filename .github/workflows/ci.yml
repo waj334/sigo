@@ -57,7 +57,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
-      MAKE_ARGS: LLVM_PREBUILT=1 SYSROOTS_PREBUILT=1 XTENSA_SYSROOTS=1 CC=clang CXX=clang++ LD=lld
+      # SIGO_STRIP=0: a sigoc crash's addresses can be symbolized against the
+      # binary that the failure upload keeps.
+      MAKE_ARGS: LLVM_PREBUILT=1 SYSROOTS_PREBUILT=1 XTENSA_SYSROOTS=1 SIGO_STRIP=0 CC=clang CXX=clang++ LD=lld
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -189,3 +191,14 @@ jobs:
           name: langtest-failures
           path: compiler/ssa/langtest/**/failures-*.log
           if-no-files-found: ignore
+
+      # The sigoc that failed, with its symbols, to symbolize the addresses
+      # of a crash in its compiler libraries (llvm-symbolizer --obj=sigoc).
+      - name: Upload sigoc
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sigoc
+          path: bin/sigoc
+          if-no-files-found: ignore
+          retention-days: 7

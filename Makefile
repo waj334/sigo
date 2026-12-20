@@ -11,6 +11,10 @@ ifneq ($(origin SIGO_BUILD_RELEASE),undefined)
     $(error SIGO_BUILD_RELEASE was removed: release is now the default; use SIGO_BUILD_DEBUG=1 for a debug build)
 endif
 SIGO_BUILD_DEBUG ?= 0
+# SIGO_STRIP=0 keeps the symbol table of an optimized sigoc, so that the
+# address of a crash in the compiler libraries can be symbolized (CI does).
+SIGO_STRIP ?= 1
+SIGO_STRIP_LDFLAGS := $(if $(filter 1,$(SIGO_STRIP)),-s -w)
 ifeq ($(SIGO_BUILD_DEBUG),1)
     CMAKE_BUILD_TYPE := Debug
     SIGO_BUILD_MODE  := debug
@@ -401,7 +405,7 @@ $(SIGO_EXE): install-goir sysroots $(_MODE_STAMP) $(GO_SRCS)
 	rm -f $(SIGO_EXE)
 ifneq ($(SIGO_BUILD_DEBUG),1)
 	$(GO_CGO_ENV) CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" \
-		go build -trimpath -o $(SIGO_EXE) -ldflags="-s -w -linkmode external $(SIGO_VERSION_LDFLAGS)" $(ROOT_DIR)/cmd/sigoc
+		go build -trimpath -o $(SIGO_EXE) -ldflags="$(SIGO_STRIP_LDFLAGS) -linkmode external $(SIGO_VERSION_LDFLAGS)" $(ROOT_DIR)/cmd/sigoc
 else
 	$(GO_CGO_ENV) CGO_CFLAGS="$(CGO_CFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CXXFLAGS="$(CGO_CXXFLAGS)" \
 		go build -o $(SIGO_EXE) -gcflags "all=-N -l" -ldflags="-linkmode external $(SIGO_VERSION_LDFLAGS)" $(ROOT_DIR)/cmd/sigoc
@@ -679,7 +683,10 @@ build-examples: sigo
 		if (cd $$dir && env -u CC -u LD GOWORK=$(EXAMPLES_GOWORK) $(ABS_SIGO_EXE) build --no-tui) > $$log 2>&1; then \
 			echo "ok    $$name"; \
 		else \
-			echo "FAIL  $$name"; tail -n 30 $$log | sed 's/^/      /'; failed="$$failed $$name"; \
+			echo "FAIL  $$name"; \
+			if [ $$(wc -l < $$log) -le 70 ]; then sed 's/^/      /' $$log; \
+			else head -n 40 $$log | sed 's/^/      /'; echo "      ..."; tail -n 30 $$log | sed 's/^/      /'; fi; \
+			failed="$$failed $$name"; \
 		fi; \
 	done; \
 	rm -f $$log; \
