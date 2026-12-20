@@ -83,9 +83,10 @@ type registerWriteMasks struct {
 }
 
 // emitPlainSetter emits the read-modify-write setter of a field in a register
-// that writing has no side effects on.
+// that writing has no side effects on. after, if set, is a statement emitted
+// after the store.
 func emitPlainSetter(b *strings.Builder, recv, name, description, readClearsNote string,
-	fieldWidth int64, paramType string, registerWidth int64, regType, addr, load, constMask, constShift string) {
+	fieldWidth int64, paramType string, registerWidth int64, regType, addr, load, constMask, constShift, after string) {
 	emitDoc(b, name, description, readClearsNote)
 	fmt.Fprintf(b, "func (r *%s) %s(value %s) {\n", recv, name, paramType)
 	if fieldWidth == 1 {
@@ -96,6 +97,9 @@ func emitPlainSetter(b *strings.Builder, recv, name, description, readClearsNote
 		fmt.Fprintf(b, "}\n")
 	} else {
 		fmt.Fprintf(b, "volatile.StoreUint%d(%s, (%s&^%s)|(%s(value)<<%s))\n", registerWidth, addr, load, constMask, regType, constShift)
+	}
+	if after != "" {
+		fmt.Fprintf(b, "%s\n", after)
 	}
 	fmt.Fprintf(b, "}\n\n")
 }

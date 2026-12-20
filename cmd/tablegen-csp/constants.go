@@ -28,6 +28,18 @@ const (
 	constRecordRegister      = "register"
 	constRegisterFieldFields = "fields"
 	constRegisterFieldCount  = "count"
+	// readBack and writeSync are optional: platforms whose base.td predates
+	// them get the defaults.
+	constRegisterFieldReadBack  = "readBack"
+	constRegisterFieldWriteSync = "writeSync"
+
+	constStringValue = "value"
+
+	constWriteSyncFieldRegister      = "statusRegister"
+	constWriteSyncFieldField         = "statusField"
+	constWriteSyncFieldDoneValue     = "doneValue"
+	constWriteSyncFieldClearRegister = "clearRegister"
+	constWriteSyncFieldClearField    = "clearField"
 
 	constRecordField      = "field"
 	constFieldFieldAccess = "access"
