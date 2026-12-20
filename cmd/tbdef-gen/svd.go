@@ -447,7 +447,7 @@ func generatePeripheral(ctx context.Context, out io.Writer, peripheral svd.Perip
 
 	fmt.Fprintf(&builder, "#endif // _PERIPHERALS_%s_TD\n", strings.ToUpper(name))
 
-	return fmt.Fprint(out, builder.String())
+	return writeFormatted(out, builder.String())
 }
 
 func generateSeries(ctx context.Context, out io.Writer, device svd.DeviceElement, includes []string) (int, error) {
@@ -604,7 +604,7 @@ func generateSeries(ctx context.Context, out io.Writer, device svd.DeviceElement
 	fmt.Fprintf(&builder, "}\n\n")
 
 	fmt.Fprintf(&builder, "#endif // _%s_TD\n", strings.ToUpper(name))
-	return fmt.Fprint(out, builder.String())
+	return writeFormatted(out, builder.String())
 }
 
 // accessMode returns the base.td AccessMode of a field from its SVD access,

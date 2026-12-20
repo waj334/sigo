@@ -1,8 +1,12 @@
 package main
 
 import (
+	"fmt"
+	"io"
 	"regexp"
 	"strings"
+
+	"pkg.si-go.dev/sigo/internal/tdfmt"
 )
 
 func sanitizeName(display, fallback string) string {
@@ -39,4 +43,13 @@ func sanitizeDescription(description string) string {
 	// Descriptions become TableGen string literals.
 	description = strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(description)
 	return description
+}
+
+// writeFormatted writes the .td source src to out in tablegen-fmt's style.
+func writeFormatted(out io.Writer, src string) (int, error) {
+	formatted, err := tdfmt.Format([]byte(src))
+	if err != nil {
+		return 0, fmt.Errorf("formatting generated TableGen: %w", err)
+	}
+	return out.Write(formatted)
 }

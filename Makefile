@@ -293,7 +293,10 @@ GO_CMD_SIGOC_SRCS    		:= $(wildcard $(ROOT_DIR)/cmd/sigoc/*.go)
 GO_SRCS 					:= $(GO_BUILDER_SRCS) $(GO_PROGRAMMER_SRCS) $(GO_DEBUGGER_SRCS) $(GO_COMPILER_SSA_SRCS) $(GO_CMD_SIGOC_SRCS)
 
 GO_CMD_TBDEF_GEN_SRCS       := $(wildcard $(ROOT_DIR)/cmd/tbdef-gen/*.go) \
-							   $(wildcard $(ROOT_DIR)/cmd/tbdef-gen/*/*.go)
+							   $(wildcard $(ROOT_DIR)/cmd/tbdef-gen/*/*.go) \
+							   $(wildcard $(ROOT_DIR)/internal/tdfmt/*.go)
+GO_CMD_TABLEGEN_FMT_SRCS    := $(wildcard $(ROOT_DIR)/cmd/tablegen-fmt/*.go) \
+							   $(wildcard $(ROOT_DIR)/internal/tdfmt/*.go)
 GO_CMD_TABLEGEN_CSP_SRCS    := $(wildcard $(ROOT_DIR)/cmd/tablegen-csp/*.go)
 GO_LLVM_TABLEGEN_SRCS       := $(wildcard $(ROOT_DIR)/llvm/tablegen/*.go) \
 							   $(wildcard $(ROOT_DIR)/llvm/tablegen/*.cxx) \
@@ -323,6 +326,7 @@ ABS_SIGO_EXE := $(ABS_BINDIR)/sigoc$(EXECUTABLE_POSTFIX)
 CSP_GEN_EXE      := $(BINDIR)/csp-gen$(EXECUTABLE_POSTFIX)
 DEF_GEN_EXE      := $(BINDIR)/def-gen$(EXECUTABLE_POSTFIX)
 TBDEF_GEN_EXE    := $(BINDIR)/tbdef-gen$(EXECUTABLE_POSTFIX)
+TABLEGEN_FMT_EXE := $(BINDIR)/tablegen-fmt$(EXECUTABLE_POSTFIX)
 TABLEGEN_CSP_EXE := $(BINDIR)/tablegen-csp$(EXECUTABLE_POSTFIX)
 BIN2STR_EXE      := $(BINDIR)/bin2str$(EXECUTABLE_POSTFIX)
 
@@ -411,12 +415,12 @@ debug:
 	dlv --listen=:2346 --headless=true --api-version=2 --accept-multiclient exec $(SIGO_EXE) -- $(args)
 
 clean-sigo:
-	rm -f $(SIGO_EXE) $(TBDEF_GEN_EXE) $(TABLEGEN_CSP_EXE) $(BOARDGEN_EXE) $(_MODE_STAMP_DIR)/.sigo-mode-*
+	rm -f $(SIGO_EXE) $(TBDEF_GEN_EXE) $(TABLEGEN_FMT_EXE) $(TABLEGEN_CSP_EXE) $(BOARDGEN_EXE) $(_MODE_STAMP_DIR)/.sigo-mode-*
 
 # ----------------------------------------------------------------------------
 # Release build & distribution packaging
 #
-#   make release-bin                          # build optimized, stripped bin/{sigoc,tbdef-gen,tablegen-csp}
+#   make release-bin                          # build optimized, stripped bin/{sigoc,tbdef-gen,tablegen-fmt,tablegen-csp}
 #   make toolchain                            # build the bundled clang, ld.lld, llvm-objcopy (toolchain-build.mk)
 #   make install-toolchain                    # ... and symlink them into bin/ for development builds
 #   make release                              # build release-bin + toolchain + package dist/ archive + .sha256
@@ -446,10 +450,10 @@ RELEASE_ARCHIVE    := $(DIST_DIR)/$(RELEASE_NAME).$(RELEASE_ARCHIVE_FMT)
 RELEASE_KEEP_STAGE ?= 0
 
 ifeq ($(SIGO_BUILD_DEBUG)_$(HAVE_LLVM),0_1)
-release-bin: sigo tbdef-gen tablegen-csp
+release-bin: sigo tbdef-gen tablegen-fmt tablegen-csp
 else
 release-bin: install-llvm
-	+$(MAKE) TARGET="$(TARGET)" SIGO_BUILD_DEBUG=0 sigo tbdef-gen tablegen-csp
+	+$(MAKE) TARGET="$(TARGET)" SIGO_BUILD_DEBUG=0 sigo tbdef-gen tablegen-fmt tablegen-csp
 endif
 
 stage-release: release-bin toolchain
@@ -458,6 +462,7 @@ stage-release: release-bin toolchain
 	@mkdir -p "$(RELEASE_STAGE_DIR)/bin"
 	@install -m 0755 "$(SIGO_EXE)" "$(RELEASE_STAGE_DIR)/bin/sigoc$(EXECUTABLE_POSTFIX)"
 	@install -m 0755 "$(TBDEF_GEN_EXE)" "$(RELEASE_STAGE_DIR)/bin/tbdef-gen$(EXECUTABLE_POSTFIX)"
+	@install -m 0755 "$(TABLEGEN_FMT_EXE)" "$(RELEASE_STAGE_DIR)/bin/tablegen-fmt$(EXECUTABLE_POSTFIX)"
 	@install -m 0755 "$(TABLEGEN_CSP_EXE)" "$(RELEASE_STAGE_DIR)/bin/tablegen-csp$(EXECUTABLE_POSTFIX)"
 	@# go.work files name modules by paths on the build machine; on
 	@# another machine they break every build that picks them up.
@@ -756,7 +761,7 @@ clean-qemu-esp:
 # ----------------------------------------------------------------------------
 # Codegen tools
 # ----------------------------------------------------------------------------
-.PHONY: tbdef-gen tablegen-csp
+.PHONY: tbdef-gen tablegen-fmt tablegen-csp
 
 $(TBDEF_GEN_EXE): $(_MODE_STAMP) $(GO_CMD_TBDEF_GEN_SRCS) $(TARGETS_DEVICE_SRCS)
 	@mkdir -p $(BINDIR)
@@ -771,6 +776,17 @@ tbdef-gen: $(TBDEF_GEN_EXE)
 ifeq ($(DEBUG),1)
 	dlv --listen=:2346 --headless=true --api-version=2 --accept-multiclient exec $(TBDEF_GEN_EXE) -- $(args)
 endif
+
+$(TABLEGEN_FMT_EXE): $(_MODE_STAMP) $(GO_CMD_TABLEGEN_FMT_SRCS)
+	@mkdir -p $(BINDIR)
+	rm -f $(TABLEGEN_FMT_EXE)
+ifneq ($(SIGO_BUILD_DEBUG),1)
+	$(GO_PURE_ENV) go build -trimpath -ldflags="-s -w" -o $(TABLEGEN_FMT_EXE) $(ROOT_DIR)/cmd/tablegen-fmt
+else
+	$(GO_PURE_ENV) go build -o $(TABLEGEN_FMT_EXE) -gcflags "all=-N -l" $(ROOT_DIR)/cmd/tablegen-fmt
+endif
+
+tablegen-fmt: $(TABLEGEN_FMT_EXE)
 
 $(TABLEGEN_CSP_EXE): install-llvm $(_MODE_STAMP) $(GO_CMD_TABLEGEN_CSP_SRCS) $(GO_LLVM_TABLEGEN_SRCS)
 	@mkdir -p $(BINDIR)
