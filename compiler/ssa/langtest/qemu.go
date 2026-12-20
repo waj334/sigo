@@ -475,12 +475,28 @@ func (q *QEMURunner) writeModule(tc TestCase, dir string) error {
 
 var buildErrRe = regexp.MustCompile(`(?i)(error|undefined|panic)`)
 
+// crashRe matches the line that says why sigoc crashed: a Go runtime crash,
+// or a C or C++ abort in the compiler libraries, after which Go prints
+// "SIGABRT: abort" and every goroutine's stack.
+var crashRe = regexp.MustCompile(`^(SIG[A-Z]+: |fatal error: |panic: |LLVM ERROR: |terminate called |.*Assertion .* failed|.*(double free|corrupted|invalid pointer|unaligned tcache))`)
+
 // buildError extracts the most informative line of sigoc's output.
 func buildError(out []byte, err error) string {
 	lines := strings.Split(string(out), "\n")
 	var picked string
 	if bytes.Contains(out, []byte("out of memory")) {
 		picked = fmt.Sprintf("out of memory (build limit %d GiB)", qemuBuildMemLimit>>30)
+	}
+	// The first crash line comes before the goroutine dump that would
+	// otherwise fill the excerpt: an abort's own message comes before the
+	// SIGABRT line.
+	for _, l := range lines {
+		if picked != "" {
+			break
+		}
+		if l = strings.TrimSpace(l); crashRe.MatchString(l) {
+			picked = l
+		}
 	}
 	for _, l := range lines {
 		if picked != "" {
@@ -498,7 +514,17 @@ func buildError(out []byte, err error) string {
 	if picked == "" {
 		picked = err.Error()
 	}
-	return picked + "\n--- sigoc output ---\n" + tail(string(out))
+	return picked + "\n--- sigoc output ---\n" + headTail(string(out))
+}
+
+// headTail shortens a long sigoc output to its start, where a crash says
+// why, and its end.
+func headTail(s string) string {
+	const half = 4096
+	if len(s) <= 2*half {
+		return s
+	}
+	return s[:half] + "\n...\n" + s[len(s)-half:]
 }
 
 func lastLine(s string) string {
