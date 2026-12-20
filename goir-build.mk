@@ -34,6 +34,8 @@
 #   install-goir       — install to $(GOIR_INSTALL_DIR)
 #   reconfigure-goir   — drop the CMake cache and re-run configure
 #   clean-goir         — remove the GoIR build tree entirely
+#   build-goir-tsan    — GoIR libraries built with ThreadSanitizer (sigo-tsan)
+#   clean-goir-tsan    — remove the ThreadSanitizer build tree
 # ============================================================================
 
 ifndef GOIR_BUILD_MK_INCLUDED
@@ -117,5 +119,33 @@ reconfigure-goir:
 
 clean-goir:
 	rm -rf $(GOIR_BUILD_DIR)
+
+# ----------------------------------------------------------------------------
+# ThreadSanitizer build of the GoIR libraries, which `make sigo-tsan` links
+# into a sigoc that reports data races in GoIR (see goir/tsan.sh), and a
+# go-opt that runs a dumped pipeline (build/tsan/goir-build/bin/go-opt). It has
+# its own build tree and installs nothing, so the regular sigoc is not affected.
+# ----------------------------------------------------------------------------
+GOIR_TSAN_BUILD_DIR ?= $(ROOT_DIR)/build/tsan/goir-build
+
+.PHONY: build-goir-tsan clean-goir-tsan
+
+$(GOIR_TSAN_BUILD_DIR)/CMakeCache.txt: $(GOIR_CONFIGURE_DEPS)
+	@mkdir -p $(GOIR_TSAN_BUILD_DIR)
+	CC="$(GOIR_CC)" CXX="$(GOIR_CXX)" LD="$(GOIR_LD)" cmake -G "Ninja" -B $(GOIR_TSAN_BUILD_DIR) $(GOIR_ROOT) \
+		-DCMAKE_BUILD_TYPE=RelWithDebInfo \
+		$(_GOIR_CMAKE_COMPILER_ARGS) \
+		$(_GOIR_CMAKE_LINKER_ARGS) \
+		-DLLVM_USE_SANITIZER=Thread \
+		-DGOIR_BUILD_TOOLS=ON -DGOIR_BUILD_TESTS=OFF \
+		-DCMAKE_PREFIX_PATH="$(LLVM_INSTALL_DIR)/lib/cmake" \
+		$(GOIR_EXTRA_CMAKE_ARGS)
+
+build-goir-tsan: install-llvm $(GOIR_TSAN_BUILD_DIR)/CMakeCache.txt
+	PATH="$(if $(HOST_LLVM_NATIVE_TOOL_DIR),$(HOST_LLVM_NATIVE_TOOL_DIR):)$(PATH)" \
+		cmake --build $(GOIR_TSAN_BUILD_DIR) --target GoIR CGoIR go-opt $(if $(NUM_JOBS),-j$(NUM_JOBS))
+
+clean-goir-tsan:
+	rm -rf $(GOIR_TSAN_BUILD_DIR)
 
 endif # GOIR_BUILD_MK_INCLUDED

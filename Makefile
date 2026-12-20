@@ -413,6 +413,22 @@ endif
 
 sigo: $(SIGO_EXE)
 
+# sigoc with its GoIR libraries built with ThreadSanitizer, to find data races
+# in the multithreaded GoIR pipeline and SSA builder (see goir/tsan.sh). Go's
+# race detector cannot be used: it brings its own TSan runtime. Build with
+# CC/CXX set to a clang with the TSan runtime (CC=clang CXX=clang++). LLVM
+# and MLIR are not instrumented, so their synchronization is invisible to TSan
+# and some reports are false; goir/tsan.supp holds the known ones.
+SIGO_TSAN_EXE := $(ROOT_DIR)/build/tsan/sigoc
+
+.PHONY: sigo-tsan
+sigo-tsan: build-goir-tsan sysroots
+	CC="$(GOIR_CC)" CXX="$(GOIR_CXX)" \
+	CGO_CFLAGS="-fsanitize=thread -g -I$(GOIR_ROOT)/include -I$(GOIR_TSAN_BUILD_DIR)/include $(CGO_CFLAGS)" \
+	CGO_CXXFLAGS="-fsanitize=thread -g -I$(GOIR_ROOT)/include -I$(GOIR_TSAN_BUILD_DIR)/include $(CGO_CXXFLAGS)" \
+	CGO_LDFLAGS="-fsanitize=thread $(subst -L$(GOIR_INSTALL_DIR)/lib,-L$(GOIR_TSAN_BUILD_DIR)/lib,$(CGO_LDFLAGS))" \
+		go build -trimpath -o $(SIGO_TSAN_EXE) -ldflags="-linkmode external $(SIGO_VERSION_LDFLAGS)" $(ROOT_DIR)/cmd/sigoc
+
 # Runs sigoc under Delve, rebuilding it in debug mode first.
 debug:
 	+$(MAKE) TARGET="$(TARGET)" SIGO_BUILD_DEBUG=1 sigo

@@ -1,0 +1,14 @@
+# ThreadSanitizer suppressions for build/tsan/sigoc (make sigo-tsan).
+#
+# LLVM and MLIR are linked uninstrumented, so TSan does not see the atomics
+# they synchronize with; only pthread calls are intercepted. Races it
+# reports between threads that MLIR orders through those atomics are false.
+
+# The storage uniquer publishes its shards and instances through atomics.
+race:ParametricStorageUniquer
+race:mlir::StorageUniquer
+
+# A pass instance runs on one thread at a time, handed between pool workers
+# through an atomic flag (OpToOpPassAdaptor). goir/tsan.sh also drops
+# reports on memory private to one pass instance, for the same reason.
+race:mlir::detail::PreservedAnalyses

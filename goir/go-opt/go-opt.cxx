@@ -19,11 +19,9 @@
 int main(int argc, char** argv)
 {
   mlir::registerAllPasses();
-  mlir::registerPass(mlir::go::createLowerToCorePass);
-  mlir::registerPass(mlir::go::createGlobalConstantsPass);
-  mlir::registerPass(mlir::go::createGlobalInitializerPass);
-  mlir::registerPass(mlir::go::createLowerToLLVMPass);
-  mlir::registerPass(mlir::go::createHeapEscapePass);
+  // Every GoIR pass, so the pipeline sigoc runs (compiler/pipeline) can be
+  // rerun here on a sigoc build --dump-ir dump.
+  mlir::go::registerGoPasses();
 
   mlir::DialectRegistry registry;
   registry.insert<
