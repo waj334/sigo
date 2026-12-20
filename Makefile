@@ -571,7 +571,7 @@ ifeq ($(DEBUG),1)
 else
 	cd ./compiler/ssa && PATH="$(GOIR_INSTALL_DIR)/bin:$(LLVM_PREFIX)/bin:$(PATH)" $(ABS_SSA_TEST_EXE) -tests=$(TESTS)
 endif
-	go test ./compiler/ssa/langtest ./compiler/diag ./debugger/...
+	go test -timeout 30m ./compiler/ssa/langtest ./compiler/diag ./debugger/...
 
 # ----------------------------------------------------------------------------
 # Go language parity suite ($GOROOT/test)

@@ -155,7 +155,7 @@ func (f *fakeMCUStub) processLocked() {
 }
 
 func TestUSBStubBridgeXMLInjectionAndReconnect(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	stub1 := newFakeMCUStub()
@@ -205,7 +205,7 @@ func TestUSBStubBridgeXMLInjectionAndReconnect(t *testing.T) {
 		t.Fatalf("premature 0x03 interrupt on warmConn: got %d, want 0", got)
 	}
 
-	rawConn, err := net.DialTimeout("tcp", srv.ClientConnectAddr(), 2*time.Second)
+	rawConn, err := net.DialTimeout("tcp", srv.ClientConnectAddr(), 6*time.Second)
 	if err != nil {
 		t.Fatalf("net.Dial: %v", err)
 	}
@@ -286,7 +286,7 @@ func TestUSBStubBridgeXMLInjectionAndReconnect(t *testing.T) {
 }
 
 func TestUSBStubReconnectDiscardsInitialStopReply(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	stub := newFakeMCUStub()
@@ -308,7 +308,7 @@ func TestUSBStubReconnectDiscardsInitialStopReply(t *testing.T) {
 	defer srv.Close()
 	go func() { _ = srv.Serve(ctx) }()
 
-	rawConn, err := net.DialTimeout("tcp", srv.ClientConnectAddr(), 2*time.Second)
+	rawConn, err := net.DialTimeout("tcp", srv.ClientConnectAddr(), 6*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

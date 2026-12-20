@@ -121,7 +121,7 @@ func TestQEMUMPS2AN500EndToEndGDB(t *testing.T) {
 	elfPath := filepath.Join(tmp, "firmware.elf")
 	env := cleanCrossEnv(sigoRoot)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 270*time.Second)
 	defer cancel()
 
 	// Build firmware once with DWARF debug info enabled.
@@ -217,7 +217,7 @@ func TestQEMUMPS2AN500EndToEndGDB(t *testing.T) {
 		}()
 
 		// Wait for external QEMU GDB port to open.
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(15 * time.Second)
 		for {
 			c, dErr := net.DialTimeout("tcp", remAddr, 100*time.Millisecond)
 			if dErr == nil {

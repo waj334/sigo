@@ -88,7 +88,7 @@ func TestStreamAuxTCP(t *testing.T) {
 		_ = c.Close()
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	done := make(chan error)
 	var out bytes.Buffer

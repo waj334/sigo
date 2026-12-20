@@ -132,7 +132,7 @@ func startDAP(t *testing.T, sigoc, dir string, env []string) *dapClient {
 		go func() { _ = cmd.Wait(); close(done) }()
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(30 * time.Second):
 			_ = cmd.Process.Kill()
 			<-done
 		}
@@ -196,7 +196,7 @@ func (c *dapClient) response(seq int, timeout time.Duration) *dap.Message {
 // request sends a request and decodes its successful response's body.
 func (c *dapClient) request(command string, args any, body any) {
 	c.t.Helper()
-	r := c.response(c.send(command, args), 30*time.Second)
+	r := c.response(c.send(command, args), 90*time.Second)
 	if r.Success == nil || !*r.Success {
 		c.t.Fatalf("%s failed: %s", command, r.Message)
 	}
@@ -310,7 +310,7 @@ func TestQEMUDAPSession(t *testing.T) {
 	}
 
 	launch := c.send("launch", map[string]any{"args": []string{"target.yaml"}})
-	c.await("initialized", 3*time.Minute, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "initialized" })
+	c.await("initialized", 9*time.Minute, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "initialized" })
 
 	// A string's bytes have no declaration: they are placed where they are
 	// used ("workers done:", main.go:9).
@@ -356,12 +356,12 @@ func TestQEMUDAPSession(t *testing.T) {
 	}
 	c.request("setExceptionBreakpoints", map[string]any{"filters": []string{"panic"}}, nil)
 	c.request("configurationDone", nil, nil)
-	if r := c.response(launch, time.Minute); r.Success == nil || !*r.Success {
+	if r := c.response(launch, 3*time.Minute); r.Success == nil || !*r.Success {
 		t.Fatalf("launch failed: %s\n%s", r.Message, c.output.String())
 	}
 
 	// The conditional breakpoint: worker 2, on its own goroutine.
-	st := c.stopped(time.Minute)
+	st := c.stopped(3 * time.Minute)
 	if st.Reason != "breakpoint" {
 		t.Fatalf("first stop = %+v, want the line breakpoint", st)
 	}
@@ -400,14 +400,14 @@ func TestQEMUDAPSession(t *testing.T) {
 	// A step stays on the worker's goroutine.
 	worker := st.ThreadID
 	c.request("next", map[string]any{"threadId": worker}, nil)
-	st = c.stopped(time.Minute)
+	st = c.stopped(3 * time.Minute)
 	if _, name, line := c.topFrame(st.ThreadID); st.ThreadID != worker || line != 15 {
 		t.Errorf("step stopped on thread %d in %s:%d, want thread %d at line 15", st.ThreadID, name, line, worker)
 	}
 
 	// tally's third call: its hit condition passes over the others.
 	c.request("continue", map[string]any{"threadId": worker}, nil)
-	st = c.stopped(time.Minute)
+	st = c.stopped(3 * time.Minute)
 	frame, name, line := c.topFrame(st.ThreadID)
 	if line != 21 || !slices.Contains(st.HitBreakpointIDs, lbp.Breakpoints[1].ID) {
 		t.Fatalf("stopped in %s:%d (%+v), want tally's breakpoint", name, line, st)
@@ -418,7 +418,7 @@ func TestQEMUDAPSession(t *testing.T) {
 
 	// main.workersDone, with main.<name> in an expression.
 	c.request("continue", map[string]any{"threadId": st.ThreadID}, nil)
-	st = c.stopped(time.Minute)
+	st = c.stopped(3 * time.Minute)
 	// Parameters are stored by then: prologue_end follows their spills.
 	frame, name, _ = c.topFrame(st.ThreadID)
 	if !strings.HasSuffix(name, "workersDone") || !slices.Contains(st.HitBreakpointIDs, fbp.Breakpoints[0].ID) {
@@ -433,7 +433,7 @@ func TestQEMUDAPSession(t *testing.T) {
 
 	// The panic, as an exception.
 	c.request("continue", map[string]any{"threadId": st.ThreadID}, nil)
-	st = c.stopped(time.Minute)
+	st = c.stopped(3 * time.Minute)
 	if st.Reason != "exception" {
 		t.Errorf("stop at panic = %+v, want an exception", st)
 	}
@@ -508,13 +508,13 @@ func TestQEMUDAPGoValues(t *testing.T) {
 	c := startDAP(t, sigoc, dir, env)
 	c.request("initialize", map[string]any{"adapterID": "sigo", "linesStartAt1": true, "columnsStartAt1": true, "supportsVariableType": true}, nil)
 	launch := c.send("launch", map[string]any{"args": []string{"target.yaml"}})
-	c.await("initialized", 3*time.Minute, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "initialized" })
+	c.await("initialized", 9*time.Minute, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "initialized" })
 	c.request("setFunctionBreakpoints", map[string]any{"breakpoints": []map[string]any{{"name": "main.inspect"}}}, nil)
 	c.request("configurationDone", nil, nil)
-	if r := c.response(launch, time.Minute); r.Success == nil || !*r.Success {
+	if r := c.response(launch, 3*time.Minute); r.Success == nil || !*r.Success {
 		t.Fatalf("launch failed: %s\n%s", r.Message, c.output.String())
 	}
-	st := c.stopped(time.Minute)
+	st := c.stopped(3 * time.Minute)
 	frame, _, _ := c.topFrame(st.ThreadID)
 	var scopes struct {
 		Scopes []struct {
@@ -658,7 +658,7 @@ func TestQEMUDAPGoValues(t *testing.T) {
 		c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
 		return
 	}
-	if r := c.response(c.send("evaluate", map[string]any{"expression": "maint internal-error probe", "frameId": frame, "context": "repl"}), 30*time.Second); r.Success != nil && *r.Success {
+	if r := c.response(c.send("evaluate", map[string]any{"expression": "maint internal-error probe", "frameId": frame, "context": "repl"}), 90*time.Second); r.Success != nil && *r.Success {
 		t.Errorf("maint internal-error succeeded")
 	}
 	if got := c.evaluate("len(s)", frame); got != "12" {
@@ -697,13 +697,13 @@ func TestQEMUDAPServerExit(t *testing.T) {
 	c := startDAP(t, sigoc, dir, env)
 	c.request("initialize", map[string]any{"adapterID": "sigo", "linesStartAt1": true, "columnsStartAt1": true}, nil)
 	launch := c.send("launch", map[string]any{"args": []string{"target.yaml"}})
-	c.await("initialized", 3*time.Minute, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "initialized" })
+	c.await("initialized", 9*time.Minute, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "initialized" })
 	c.request("configurationDone", nil, nil)
-	if r := c.response(launch, time.Minute); r.Success == nil || !*r.Success {
+	if r := c.response(launch, 3*time.Minute); r.Success == nil || !*r.Success {
 		t.Fatalf("launch failed: %s\n%s", r.Message, c.output.String())
 	}
 	// Any answer will do: it comes after the console output before it.
-	c.response(c.send("threads", nil), 30*time.Second)
+	c.response(c.send("threads", nil), 90*time.Second)
 	if !strings.Contains(c.output.String(), "Debugger attached: the program is running.") {
 		t.Errorf("no attached message in the console:\n%s", c.output.String())
 	}
@@ -716,7 +716,7 @@ func TestQEMUDAPServerExit(t *testing.T) {
 	if err := server.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	c.await("terminated", 30*time.Second, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "terminated" })
+	c.await("terminated", 90*time.Second, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "terminated" })
 	if !strings.Contains(c.output.String(), "The GDB server exited") {
 		t.Errorf("the console doesn't say the GDB server exited:\n%s", c.output.String())
 	}

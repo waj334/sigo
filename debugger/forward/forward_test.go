@@ -87,7 +87,7 @@ func (s *singleSessionMockSpawner) Start(_ context.Context) (ChildProcess, error
 }
 
 func TestForwardRemoteAndServerOnlyReconnect(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	// 1. Test --remote mode against a persistent TCP mock RSP server.

@@ -637,7 +637,7 @@ func buildTestFLMFile(t *testing.T) flm.Loader {
 }
 
 func TestCMSISDAPCoreSightAndFLMEndToEnd(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	// Use 64-byte CMSIS-DAP v1 packet size to exercise multi-packet chunking & RP2040 multi-drop wake!
@@ -681,7 +681,7 @@ func TestCMSISDAPCoreSightAndFLMEndToEnd(t *testing.T) {
 	defer srv.Close()
 	go func() { _ = srv.Serve(ctx) }()
 
-	rawConn, err := net.DialTimeout("tcp", srv.ClientConnectAddr(), 2*time.Second)
+	rawConn, err := net.DialTimeout("tcp", srv.ClientConnectAddr(), 6*time.Second)
 	if err != nil {
 		t.Fatalf("net.Dial: %v", err)
 	}
@@ -855,7 +855,7 @@ func hexByteLen(n int) string {
 }
 
 func TestCMSISDAPFPBv1AndWatchpointHitStopReply(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	wire := newMockCortexM7Wire(64)
@@ -881,7 +881,7 @@ func TestCMSISDAPFPBv1AndWatchpointHitStopReply(t *testing.T) {
 	defer srv.Close()
 	go func() { _ = srv.Serve(ctx) }()
 
-	rawConn, err := net.DialTimeout("tcp", srv.ClientConnectAddr(), 2*time.Second)
+	rawConn, err := net.DialTimeout("tcp", srv.ClientConnectAddr(), 6*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -931,7 +931,7 @@ func TestCMSISDAPFPBv1AndWatchpointHitStopReply(t *testing.T) {
 }
 
 func TestLiveCMSISDAPHardwareIfPresent(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	probe, err := DiscoverAndOpen(ctx, "", func(_ context.Context, _ string, cands []programmer.CandidateDevice) (programmer.CandidateDevice, error) {

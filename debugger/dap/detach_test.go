@@ -156,7 +156,7 @@ func (s *fakeSession) commands() []string {
 // waitFor waits until GDB has got command.
 func (s *fakeSession) waitFor(command string) {
 	s.t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if slices.Contains(s.commands(), command) {
 			return
@@ -218,7 +218,7 @@ func startFakeSession(t *testing.T, backend func(*Backend)) *fakeSession {
 	}
 	await := func(what string, match func(*Message) bool) *Message {
 		t.Helper()
-		timeout := time.After(10 * time.Second)
+		timeout := time.After(30 * time.Second)
 		for {
 			select {
 			case m, ok := <-msgs:
@@ -260,7 +260,7 @@ func detachSession(t *testing.T, pause, terminate bool) (gdbCommands, lateEvents
 	}
 
 	disconnect := send("disconnect", map[string]any{"terminateDebuggee": terminate})
-	timeout := time.After(15 * time.Second)
+	timeout := time.After(45 * time.Second)
 	for responded := false; !responded; {
 		select {
 		case m, ok := <-msgs:

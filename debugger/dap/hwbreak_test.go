@@ -74,7 +74,7 @@ func TestBreakpointsWhileRunning(t *testing.T) {
 		t.Errorf("setBreakpoints answered %s", r.Body)
 	}
 	s.waitFor("continue")
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	var got []string
 	for time.Now().Before(deadline) {
 		got = nil

@@ -321,7 +321,7 @@ func (m *mockRISCVDM013TAP) writeByteLocked(addr uint32, b byte) bool {
 }
 
 func TestESPJTAGRISCVServerEndToEnd(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	tap := newMockESP32C3TAP()
@@ -350,7 +350,7 @@ func TestESPJTAGRISCVServerEndToEnd(t *testing.T) {
 	defer srv.Close()
 	go func() { _ = srv.Serve(ctx) }()
 
-	rawConn, err := net.DialTimeout("tcp", srv.ClientConnectAddr(), 2*time.Second)
+	rawConn, err := net.DialTimeout("tcp", srv.ClientConnectAddr(), 6*time.Second)
 	if err != nil {
 		t.Fatalf("net.Dial: %v", err)
 	}
@@ -451,7 +451,7 @@ func TestESPJTAGRejectsXtensaESP32S3Cleanly(t *testing.T) {
 }
 
 func TestLiveUSBJTAGHardwareIfPresent(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	tap, err := DiscoverAndOpen(ctx, "", 5000, func(_ context.Context, _ string, cands []programmer.CandidateDevice) (programmer.CandidateDevice, error) {

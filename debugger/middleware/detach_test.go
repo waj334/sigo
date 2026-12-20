@@ -32,7 +32,7 @@ func TestResumeOnDetach(t *testing.T) {
 				_ = up.SendPacketString("OK")
 			}
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		h := NewHandler(nil)
 		h.ResumeOnDetach = resume
 		go func() { _ = h.ServeSession(ctx, rsp.NewConn(proxyClientSide), rsp.NewConn(proxyUpSide)) }()

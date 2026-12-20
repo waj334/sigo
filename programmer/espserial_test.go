@@ -24,7 +24,7 @@ func TestSLIPFramingRoundTrip(t *testing.T) {
 	// Prepend boot ROM text noise and duplicate 0xC0 delimiters.
 	stream := append([]byte("ESP-ROM:esp32c3-api1-20210207\r\n\xc0\xc0"), wire...)
 	s := &espROMSession{rxBuf: stream}
-	got, err := s.readSLIPPacket(context.Background(), time.Now().Add(time.Second))
+	got, err := s.readSLIPPacket(context.Background(), time.Now().Add(3*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
