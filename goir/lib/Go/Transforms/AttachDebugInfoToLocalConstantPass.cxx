@@ -6,6 +6,7 @@
 
 #include "Go/IR/GoOps.h"
 #include "Go/Transforms/BaseAttachDebugInfoPass.h"
+#include "Go/Transforms/ModuleSymbols.h"
 #include "Go/Transforms/Passes.h"
 #include "Go/Transforms/TypeConverter.h"
 #include "Go/Util.h"
@@ -36,7 +37,30 @@ struct AttachDebugInfoToLocalConstantPass final
     {
       if (auto yieldOp = mlir::dyn_cast<YieldOp>(op.getBody().front().getTerminator()))
       {
-        if (const auto folded = foldConstantValue(module, yieldOp.getOperand(), dataLayout))
+        // Global constants come from the module's ModuleSymbols: this pass
+        // runs in parallel and must not look at the module's other ops.
+        // Folding may change the ops it folds, so each is folded in a copy of
+        // this pass's own, not in the copy the threads share.
+        const auto* symbols =
+          requireModuleSymbols(getCachedParentAnalysis<ModuleSymbols>(module), op);
+        if (!symbols)
+        {
+          return signalPassFailure();
+        }
+        llvm::StringMap<mlir::OwningOpRef<GlobalConstantOp>> copies;
+        const auto lookupGlobalConstant = [&](llvm::StringRef name) -> GlobalConstantOp
+        {
+          auto& copy = copies[name];
+          if (!copy)
+          {
+            if (auto shared = symbols->lookupGlobalConstant(name))
+            {
+              copy = shared.clone();
+            }
+          }
+          return copy.get();
+        };
+        if (const auto folded = foldConstantValue(lookupGlobalConstant, yieldOp.getOperand(), dataLayout))
         {
           op.setValueAttr(folded);
         }

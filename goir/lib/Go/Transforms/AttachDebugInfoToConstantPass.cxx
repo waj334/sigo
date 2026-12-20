@@ -32,6 +32,8 @@ struct AttachDebugInfoToConstantPass final
 
     const auto runtimeTypes = RuntimeTypeLookUp(module);
     const DataLayout dataLayout(module);
+    // One table for every lookup: Operation::lookupSymbol scans the module.
+    mlir::SymbolTable symbolTable(module);
 
     for (auto op : module.getOps<GlobalConstantOp>())
     {
@@ -86,7 +88,10 @@ struct AttachDebugInfoToConstantPass final
         }
         else
         {
-          valueAttr = foldConstantValue(module, yieldOp.getOperand(), dataLayout);
+          valueAttr = foldConstantValue(
+            [&](llvm::StringRef name) { return symbolTable.lookup<GlobalConstantOp>(name); },
+            yieldOp.getOperand(),
+            dataLayout);
           if (valueAttr && !mlir::isa<PointerType>(baseType(elementT)))
           {
             op.setValueAttr(valueAttr);

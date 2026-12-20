@@ -2,6 +2,7 @@
 #include <llvm/ADT/TypeSwitch.h>
 
 #include "Go/IR/GoOps.h"
+#include "Go/Transforms/ModuleSymbols.h"
 #include "Go/Transforms/Passes.h"
 
 namespace mlir::go
@@ -29,7 +30,6 @@ struct FuncPass : ::mlir::go::impl::FuncPassBase<FuncPass>
       return;
     }
 
-    auto moduleOp = funcOp->getParentOfType<mlir::ModuleOp>();
     const auto loc = funcOp->getLoc();
     auto* entryBlock = &*funcOp.getBody().begin();
     auto continueFromBlock = entryBlock;
@@ -63,10 +63,21 @@ struct FuncPass : ::mlir::go::impl::FuncPassBase<FuncPass>
     {
       builder.setInsertionPointToEnd(entryBlock);
 
-      // Create the defer stack.
-      const auto deferStackCreateFnType =
-        mlir::dyn_cast<mlir::go::FuncOp>(moduleOp.lookupSymbol("runtime.deferStackCreate"))
-          .getFunctionType();
+      // Create the defer stack. Its type is what runtime.deferStackCreate
+      // returns; the function is another top-level op, which this pass must
+      // not look at, so its signature comes from the module's ModuleSymbols.
+      const auto* symbols = requireModuleSymbols(
+        getCachedParentAnalysis<ModuleSymbols>(funcOp->getParentOfType<mlir::ModuleOp>()), funcOp);
+      if (!symbols)
+      {
+        return signalPassFailure();
+      }
+      const auto deferStackCreateFnType = symbols->lookupFunctionType("runtime.deferStackCreate");
+      if (!deferStackCreateFnType)
+      {
+        funcOp->emitOpError() << "defers need runtime.deferStackCreate, which the module lacks";
+        return signalPassFailure();
+      }
 
       const auto deferStackType = deferStackCreateFnType.getResult(0);
       const auto jmpBufType = go::dyn_cast<GoStructType>(deferStackType).getFieldType(2);

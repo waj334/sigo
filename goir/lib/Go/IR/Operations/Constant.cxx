@@ -114,20 +114,6 @@ LogicalResult ConstantOp::verify()
     return emitOpError("cannot have both a reference and a body");
   }
 
-  if (hasRef)
-  {
-    auto moduleOp = this->getOperation()->getParentOfType<ModuleOp>();
-    const auto op = moduleOp.lookupSymbol(this->getSymRefAttr());
-    if (!op)
-    {
-      return emitOpError() << "operation with symbol " << this->getSymRefAttr()
-                           << " does not exist";
-    }
-    if (!mlir::isa<GlobalConstantOp>(op))
-    {
-      return emitOpError("reference must be to a global constant");
-    }
-  }
 
   if (hasRegion)
   {
@@ -150,6 +136,29 @@ LogicalResult ConstantOp::verify()
     }
   }
 
+  return success();
+}
+
+// The global constant a reference names. MLIR runs this when it verifies the
+// module, not each function on its own: a function is verified after each
+// pass nested under the module, in parallel with the others, and must not
+// look at them.
+LogicalResult ConstantOp::verifySymbolUses(SymbolTableCollection& symbolTable)
+{
+  const auto symRef = this->getSymRefAttr();
+  if (!symRef)
+  {
+    return success();
+  }
+  Operation* op = symbolTable.lookupNearestSymbolFrom(*this, symRef);
+  if (!op)
+  {
+    return emitOpError() << "operation with symbol " << symRef << " does not exist";
+  }
+  if (!mlir::isa<GlobalConstantOp>(op))
+  {
+    return emitOpError("reference must be to a global constant");
+  }
   return success();
 }
 

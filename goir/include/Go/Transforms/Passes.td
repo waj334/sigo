@@ -54,6 +54,18 @@ def AttachDebugInfoToLLVMFuncPass : Pass<"attach-debug-info-to-llvm-func-pass", 
     let dependentDialects = ["mlir::LLVM::LLVMDialect"];
 }
 
+def IndexSymbolsPass : Pass<"go-index-symbols", "::mlir::ModuleOp"> {
+    let summary = "Indexes the module's functions and global constants for nested passes.";
+    let description = [{
+        Computes the ModuleSymbols analysis of the module: the signature of
+        every go.func and a copy of every go.constant_global. Passes nested
+        under the module run in parallel and must not look at the module's
+        other operations, which may be changing; they read this analysis
+        instead. Run it immediately before them: it changes nothing, but
+        any module pass in between invalidates the analysis.
+    }];
+}
+
 def CallPass : Pass<"call-pass", "::mlir::ModuleOp"> {
     let summary = "Generates call wrapper functions for special calls.";
     let description = [{
@@ -117,10 +129,12 @@ def GlobalInitializerPass : Pass<"global-initializer-pass", "::mlir::ModuleOp"> 
     }];
 }
 
-def HeapEscapePass : Pass<"go-heap-escape-pass", "::mlir::go::FuncOp"> {
+def HeapEscapePass : Pass<"go-heap-escape-pass", "::mlir::ModuleOp"> {
     let summary = "Analyzes stack allocations that escape the stack.";
     let description = [{
-        Analyzes stack allocations that escape the stack.
+        Analyzes stack allocations that escape the stack. It runs on the
+        module rather than on each go.func: the analysis steps into callees,
+        which must not change under it.
     }];
 }
 

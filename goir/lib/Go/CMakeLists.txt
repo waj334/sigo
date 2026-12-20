@@ -44,6 +44,7 @@ add_mlir_dialect_library(GoIR
         Transforms/InsertGCWriteBarrierPass.cxx
         Transforms/LowerToCore.cxx
         Transforms/LowerToLLVM.cxx
+        Transforms/ModuleSymbols.cxx
         Transforms/Passes.cxx
         Transforms/PreprocessingPass.cxx
         Transforms/TypeConverter.cxx

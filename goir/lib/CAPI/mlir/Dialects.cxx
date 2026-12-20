@@ -295,10 +295,16 @@ mlirGoOptimizeModule(MlirModule module, MlirStringRef name, MlirStringRef output
     pm.enableTiming();
   }
 
+  pm.addPass(mlir::go::createHeapEscapePass());
+
+  // The passes nested below run in parallel, one function or global each, and
+  // read what they need of the rest of the module from the ModuleSymbols this
+  // computes. Nothing may run between it and them: any module pass would
+  // invalidate it. (The pass manager runs the two nests as one.)
+  pm.addPass(mlir::go::createIndexSymbolsPass());
   {
     auto& nestedPM = pm.nest<mlir::go::FuncOp>();
     nestedPM.addPass(mlir::go::createValueNormalizationFuncPass());
-    nestedPM.addPass(mlir::go::createHeapEscapePass());
     nestedPM.addPass(mlir::go::createFuncPass());
     nestedPM.addPass(mlir::go::createAttachDebugInfoToFuncPass());
     nestedPM.addNestedPass<mlir::go::AllocaOp>(mlir::go::createAttachDebugInfoToAllocaPass());

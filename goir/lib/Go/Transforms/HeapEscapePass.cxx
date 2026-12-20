@@ -79,10 +79,20 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
   }
   std::shared_ptr<ModuleFuncIndex> funcIndex = std::make_shared<ModuleFuncIndex>();
 
+  // A module pass, not a go.func one: the analysis steps into callees, which
+  // a pass running on another function in parallel may be changing.
   void runOnOperation() override
   {
-    auto funcOp = getOperation();
-    funcIndex->init(funcOp->getParentOfType<mlir::ModuleOp>());
+    mlir::ModuleOp module = getOperation();
+    funcIndex->init(module);
+    for (auto funcOp : module.getOps<FuncOp>())
+    {
+      runOnFunc(funcOp);
+    }
+  }
+
+  void runOnFunc(FuncOp funcOp)
+  {
 
     // Lower "new" built-in calls to alloca operations.
     OpBuilder builder(&this->getContext());

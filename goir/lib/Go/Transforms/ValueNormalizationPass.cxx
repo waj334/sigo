@@ -9,6 +9,7 @@
 #include <mlir/Interfaces/DataLayoutInterfaces.h>
 
 #include "Go/IR/GoOps.h"
+#include "Go/Transforms/ModuleSymbols.h"
 #include "Go/Transforms/Passes.h"
 #include "Go/Transforms/TypeConverter.h"
 #include "Go/Util.h"
@@ -20,63 +21,39 @@ namespace mlir::go
 #define GEN_PASS_DEF_VALUENORMALIZATIONGLOBALPASS
 #include "Go/Transforms/Passes.h.inc"
 
-namespace
-{
-struct ModuleSymbolIndex
-{
-  std::once_flag once;
-  llvm::StringMap<mlir::go::GlobalConstantOp> globalConstants;
-  llvm::StringMap<mlir::go::FuncOp> funcs;
-
-  void init(mlir::ModuleOp module)
-  {
-    std::call_once(
-      once,
-      [&]()
-      {
-        for (mlir::Operation& op : *module.getBody())
-        {
-          if (auto gc = mlir::dyn_cast<mlir::go::GlobalConstantOp>(&op))
-          {
-            globalConstants[gc.getSymName()] = gc;
-          }
-          else if (auto fn = mlir::dyn_cast<mlir::go::FuncOp>(&op))
-          {
-            funcs[fn.getSymName()] = fn;
-          }
-        }
-      });
-  }
-};
-} // namespace
-
 template <typename OpT, typename BaseT>
 struct ValueNormalizationPass : public BaseT
 {
   using BaseT::BaseT;
 
-  std::shared_ptr<ModuleSymbolIndex> symIndex = std::make_shared<ModuleSymbolIndex>();
-
-  mlir::SmallVector<mlir::Type>
-  resolveOperandTypesFast(mlir::Operation* op, mlir::go::UntypedTypeResolverInterface resolver)
+  /// The operand types op takes. A call by symbol takes the callee's, from
+  /// symbols, the module's ModuleSymbols: the resolver interface would look the
+  /// callee up in the module, which this pass, running in parallel on the
+  /// module's functions and globals, must not look at.
+  static mlir::SmallVector<mlir::Type> resolveOperandTypesFast(
+    const ModuleSymbols& symbols,
+    mlir::Operation* op,
+    mlir::go::UntypedTypeResolverInterface resolver)
   {
     if (auto callOp = mlir::dyn_cast<mlir::go::CallOp>(op))
     {
-      if (const auto symbolName = callOp.getCallee())
+      if (const auto callee = callOp.getCallee())
       {
-        auto it = symIndex->funcs.find(*symbolName);
-        if (it == symIndex->funcs.end())
-        {
-          return {};
-        }
-        const auto fnT = it->second.getFunctionType();
-        mlir::SmallVector<mlir::Type> result;
-        if (const auto recvT = fnT.getReceiver())
-        {
-          result.push_back(recvT);
-        }
-        llvm::append_range(result, fnT.getInputs());
-        return result;
+        return symbols.calleeOperandTypes(*callee);
+      }
+    }
+    else if (auto deferOp = mlir::dyn_cast<mlir::go::DeferOp>(op))
+    {
+      if (const auto callee = deferOp.getSymName())
+      {
+        return symbols.calleeOperandTypes(*callee);
+      }
+    }
+    else if (auto goOp = mlir::dyn_cast<mlir::go::GoOp>(op))
+    {
+      if (const auto callee = goOp.getSymName())
+      {
+        return symbols.calleeOperandTypes(*callee);
       }
     }
     return resolver.resolveOperandTypes();
@@ -85,8 +62,15 @@ struct ValueNormalizationPass : public BaseT
   void runOnOperation() override
   {
     const auto parentOp = this->getOperation();
-    auto module = this->getOperation()->template getParentOfType<mlir::ModuleOp>();
-    symIndex->init(module);
+    const ModuleSymbols* symbolsPtr = requireModuleSymbols(
+      this->template getCachedParentAnalysis<ModuleSymbols>(
+        parentOp->template getParentOfType<mlir::ModuleOp>()),
+      parentOp);
+    if (!symbolsPtr)
+    {
+      return this->signalPassFailure();
+    }
+    const ModuleSymbols& symbols = *symbolsPtr;
 
     // Set up the rewriter so the operations can be replaced.
     mlir::IRRewriter rewriter(&this->getContext());
@@ -111,9 +95,8 @@ struct ValueNormalizationPass : public BaseT
       for (mlir::go::ConstantOp constantRefOp : refOps)
       {
         const auto loc = constantRefOp->getLoc();
-        auto gcIt = symIndex->globalConstants.find(*constantRefOp.getSymRef());
-        auto globalConstantOp =
-          gcIt != symIndex->globalConstants.end() ? gcIt->second : mlir::go::GlobalConstantOp();
+        // A copy of the global constant, not the op in the module.
+        auto globalConstantOp = symbols.lookupGlobalConstant(*constantRefOp.getSymRef());
         if (!globalConstantOp)
         {
           constantRefOp->emitOpError()
@@ -193,7 +176,7 @@ struct ValueNormalizationPass : public BaseT
           return;
         }
 
-        const auto resolvedOperandsTypes = this->resolveOperandTypesFast(op, resolver);
+        const auto resolvedOperandsTypes = resolveOperandTypesFast(symbols, op, resolver);
 
 #if 0
         static std::mutex mutex;
@@ -247,7 +230,7 @@ struct ValueNormalizationPass : public BaseT
               const auto wideT = mlir::go::IntegerType::get(
                 &this->getContext(), mlir::go::IntegerType::Signed, 64);
               const auto wideOp =
-                this->rewriteOp(rewriter, definingOp, resultIndex, wideT, erasureSet, erasures);
+                this->rewriteOp(symbols, rewriter, definingOp, resultIndex, wideT, erasureSet, erasures);
               if (failed(wideOp))
               {
                 definingOp->emitOpError("failed to rewrite the operation");
@@ -263,7 +246,7 @@ struct ValueNormalizationPass : public BaseT
           }
 
           const auto result =
-            this->rewriteOp(rewriter, definingOp, resultIndex, expectedType, erasureSet, erasures);
+            this->rewriteOp(symbols, rewriter, definingOp, resultIndex, expectedType, erasureSet, erasures);
           if (failed(result))
           {
             definingOp->emitOpError("failed to rewrite the operation");
@@ -318,6 +301,7 @@ struct ValueNormalizationPass : public BaseT
   }
 
   mlir::FailureOr<mlir::Operation*> rewriteOp(
+    const ModuleSymbols& symbols,
     mlir::IRRewriter& rewriter,
     mlir::Operation* originalOp,
     const size_t resultIndex,
@@ -374,7 +358,7 @@ struct ValueNormalizationPass : public BaseT
       return newOp;
     }
 
-    const auto resolvedOperandsTypes = this->resolveOperandTypesFast(newOp, resolver);
+    const auto resolvedOperandsTypes = resolveOperandTypesFast(symbols, newOp, resolver);
 
     for (auto [operand, resolvedType] : llvm::zip(newOp->getOperands(), resolvedOperandsTypes))
     {
@@ -393,7 +377,7 @@ struct ValueNormalizationPass : public BaseT
 
       const unsigned definingOpResultIndex = llvm::cast<OpResult>(operand).getResultNumber();
       const auto result =
-        this->rewriteOp(rewriter, definingOp, definingOpResultIndex, resolvedType, erasureSet, erasures);
+        this->rewriteOp(symbols, rewriter, definingOp, definingOpResultIndex, resolvedType, erasureSet, erasures);
       if (failed(result))
       {
         definingOp->emitOpError("failed to rewrite the operation");

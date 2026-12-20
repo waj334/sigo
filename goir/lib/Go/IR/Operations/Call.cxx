@@ -42,238 +42,143 @@ std::optional<resultT> getOrFold(opT op, adaptorT adaptor, const size_t index)
   return operand;
 }
 
-::mlir::LogicalResult DeferOp::verify()
+namespace
 {
-  FunctionType Fn;
-
-  // Validate attribute combinations.
-  const bool hasIface = !!this->getIfaceValue();
-  const bool hasSym = this->getSymName().has_value();
-  const bool hasCallee = !!this->getCalleeValue();
-
-  const int calleeCount =
-    static_cast<int>(hasIface) + static_cast<int>(hasSym) + static_cast<int>(hasCallee);
-  if (calleeCount != 1)
+/// The callee of a call_defer or call_go: exactly one of a symbol, a value or
+/// an interface method.
+template<typename OpT>
+LogicalResult verifySpecialCallee(OpT op)
+{
+  const bool hasIface = !!op.getIfaceValue();
+  const bool hasSym = op.getSymName().has_value();
+  const bool hasCallee = !!op.getCalleeValue();
+  if (static_cast<int>(hasIface) + static_cast<int>(hasSym) + static_cast<int>(hasCallee) != 1)
   {
-    return this->emitOpError()
-      << "must have exactly one of callee_value, iface_value, or sym_name set";
+    return op.emitOpError() << "must have exactly one of callee_value, iface_value, or sym_name set";
+  }
+  if (hasIface && !op.getMethodName())
+  {
+    return op.emitOpError() << "method_name must be specified when iface_value is used";
+  }
+  return success();
+}
+
+/// That the operands of a call_defer or call_go suit fn, the callee's
+/// signature. A call by symbol passes a method's receiver as its first
+/// operand; a call through an interface does not.
+template<typename OpT>
+LogicalResult verifySpecialCallOperands(OpT op, FunctionType fn, bool bySymbol)
+{
+  const auto operands = op.getCalleeOperands();
+  const bool passesReceiver = fn.hasReceiver() && bySymbol;
+  const size_t expectedNumArgs = fn.getNumInputs() + (passesReceiver ? 1 : 0);
+  if (operands.size() != expectedNumArgs)
+  {
+    return op.emitOpError() << "expected " << expectedNumArgs << " operands for function call, but got "
+                            << operands.size();
   }
 
-  if (hasSym && (hasIface || hasCallee))
-  {
-    return this->emitOpError()
-      << "sym_name cannot be specified together with callee_value or iface_value";
-  }
-
-  if (hasIface && !this->getMethodName())
-  {
-    return this->emitOpError() << "method_name must be specified when iface_value is used";
-  }
-
-  if (hasIface)
-  {
-    auto ifaceType = mlir::go::dyn_cast<InterfaceType>(this->getIfaceValue().getType());
-    if (!ifaceType)
-    {
-      return this->emitOpError() << "iface_value must have an interface type";
-    }
-
-    auto methods = ifaceType.getMethods();
-    auto it = methods.find(this->getMethodNameAttr().str());
-    if (it == methods.end())
-    {
-      return this->emitOpError() << "method \"" << this->getMethodNameAttr()
-                                 << "\" not found in interface";
-    }
-
-    Fn = mlir::cast<mlir::go::FunctionType>(it->second);
-  }
-
-  if (hasSym)
-  {
-    auto moduleOp = this->getOperation()->getParentOfType<mlir::ModuleOp>();
-    auto funcOp = moduleOp.lookupSymbol(*this->getSymName());
-    if (!funcOp)
-    {
-      return this->emitOpError() << "callee with symbol \"" << *this->getSymName()
-                                 << "\" not found in module";
-    }
-
-    // TODO: GoOp is lowered in a later LLVM lowering pass. So, the following check will fail when
-    //       functions are lowered to func.func.
-
-    auto goFuncOp = mlir::dyn_cast<mlir::go::FuncOp>(funcOp);
-    if (!goFuncOp)
-    {
-      // TODO: For now, no further verification can take place.
-      return success();
-
-      // return this->emitOpError() << "callee symbol must reference a mlir::go::FuncOp, but got "
-      //                            << funcOp;
-    }
-
-    Fn = mlir::go::dyn_cast<mlir::go::FunctionType>(goFuncOp.getFunctionType());
-  }
-
-  if (hasCallee)
-  {
-    // TODO: support passing a signature with the callee value.
-    // Skipping function signature validation for now.
-    return success();
-  }
-
-  // Validate operands against function signature.
-  const auto numOperands = this->getCalleeOperands().size();
-  const auto expectedNumArgs =
-    Fn.hasReceiver() ? (hasSym ? Fn.getNumInputs() + 1 : Fn.getNumInputs()) : Fn.getNumInputs();
-  if (numOperands != expectedNumArgs)
-  {
-    return this->emitOpError() << "expected " << expectedNumArgs
-                               << " operands for function call, but got " << numOperands;
-  }
-
-  // Validate receiver type.
   size_t operandIdx = 0;
-  if (Fn.hasReceiver() && hasSym)
+  if (passesReceiver)
   {
-    auto got = this->getCalleeOperands()[0].getType();
-    auto expected = Fn.getReceiver();
+    const auto got = operands[0].getType();
+    const auto expected = fn.getReceiver();
     if (got != expected)
     {
-      return this->emitOpError() << "expected receiver type " << expected << ", but got " << got;
+      return op.emitOpError() << "expected receiver type " << expected << ", but got " << got;
     }
     operandIdx = 1;
   }
 
-  // Validate parameter types.
-  for (size_t i = 0; i < Fn.getNumInputs(); ++i, ++operandIdx)
+  for (size_t i = 0; i < fn.getNumInputs(); ++i, ++operandIdx)
   {
-    auto got = this->getCalleeOperands()[operandIdx].getType();
-    auto expected = Fn.getInput(i);
+    const auto got = operands[operandIdx].getType();
+    const auto expected = fn.getInput(i);
     if (got != expected)
     {
-      return this->emitOpError() << "expected type " << expected << " for parameter " << i
-                                 << ", but got " << got;
+      return op.emitOpError() << "expected type " << expected << " for parameter " << i << ", but got "
+                              << got;
     }
   }
   return success();
 }
 
-::mlir::LogicalResult GoOp::verify()
+/// The checks of a call_defer or call_go that need only the op itself. A call
+/// by symbol is checked against its callee in verifySpecialCallSymbolUses.
+template<typename OpT>
+LogicalResult verifySpecialCall(OpT op)
 {
-  FunctionType Fn;
-
-  // Validate attribute combinations.
-  const bool hasIface = !!this->getIfaceValue();
-  const bool hasSym = this->getSymName().has_value();
-  const bool hasCallee = !!this->getCalleeValue();
-
-  const int calleeCount =
-    static_cast<int>(hasIface) + static_cast<int>(hasSym) + static_cast<int>(hasCallee);
-  if (calleeCount != 1)
+  if (failed(verifySpecialCallee(op)))
   {
-    return this->emitOpError()
-      << "must have exactly one of callee_value, iface_value, or sym_name set";
+    return failure();
   }
-
-  if (hasSym && (hasIface || hasCallee))
-  {
-    return this->emitOpError()
-      << "sym_name cannot be specified together with callee_value or iface_value";
-  }
-
-  if (hasIface && !this->getMethodName())
-  {
-    return this->emitOpError() << "method_name must be specified when iface_value is used";
-  }
-
-  if (hasIface)
-  {
-    auto ifaceType = mlir::go::dyn_cast<InterfaceType>(this->getIfaceValue().getType());
-    if (!ifaceType)
-    {
-      return this->emitOpError() << "iface_value must have an interface type";
-    }
-
-    auto methods = ifaceType.getMethods();
-    auto it = methods.find(this->getMethodNameAttr().str());
-    if (it == methods.end())
-    {
-      return this->emitOpError() << "method \"" << this->getMethodNameAttr()
-                                 << "\" not found in interface";
-    }
-
-    Fn = mlir::cast<mlir::go::FunctionType>(it->second);
-  }
-
-  if (hasSym)
-  {
-    auto moduleOp = this->getOperation()->getParentOfType<mlir::ModuleOp>();
-    auto funcOp = moduleOp.lookupSymbol(*this->getSymName());
-    if (!funcOp)
-    {
-      return this->emitOpError() << "callee with symbol \"" << *this->getSymName()
-                                 << "\" not found in module";
-    }
-
-    // TODO: GoOp is lowered in a later LLVM lowering pass. So, the following check will fail when
-    //       functions are lowered to func.func.
-
-    auto goFuncOp = mlir::dyn_cast<mlir::go::FuncOp>(funcOp);
-    if (!goFuncOp)
-    {
-      // TODO: For now, no further verification can take place.
-      return success();
-
-      // return this->emitOpError() << "callee symbol must reference a mlir::go::FuncOp, but got "
-      //                            << funcOp;
-    }
-
-    Fn = mlir::go::dyn_cast<mlir::go::FunctionType>(goFuncOp.getFunctionType());
-  }
-
-  if (hasCallee)
+  if (!op.getIfaceValue())
   {
     // TODO: support passing a signature with the callee value.
-    // Skipping function signature validation for now.
     return success();
   }
 
-  // Validate operands against function signature.
-  const auto numOperands = this->getCalleeOperands().size();
-  const auto expectedNumArgs =
-    Fn.hasReceiver() ? (hasSym ? Fn.getNumInputs() + 1 : Fn.getNumInputs()) : Fn.getNumInputs();
-  if (numOperands != expectedNumArgs)
+  auto ifaceType = mlir::go::dyn_cast<InterfaceType>(op.getIfaceValue().getType());
+  if (!ifaceType)
   {
-    return this->emitOpError() << "expected " << expectedNumArgs
-                               << " operands for function call, but got " << numOperands;
+    return op.emitOpError() << "iface_value must have an interface type";
+  }
+  const auto methods = ifaceType.getMethods();
+  const auto it = methods.find(op.getMethodNameAttr().str());
+  if (it == methods.end())
+  {
+    return op.emitOpError() << "method \"" << op.getMethodNameAttr() << "\" not found in interface";
+  }
+  return verifySpecialCallOperands(op, mlir::cast<FunctionType>(it->second), /*bySymbol=*/false);
+}
+
+/// The checks of a call_defer or call_go by symbol against its callee. MLIR
+/// runs them when it verifies the module, not each function on its own: a
+/// function is verified after each pass nested under the module, in parallel
+/// with the others, and must not look at them.
+template<typename OpT>
+LogicalResult verifySpecialCallSymbolUses(OpT op, SymbolTableCollection& symbolTable)
+{
+  if (!op.getSymName())
+  {
+    return success();
+  }
+  Operation* callee = symbolTable.lookupNearestSymbolFrom(op, op.getSymNameAttr());
+  if (!callee)
+  {
+    return op.emitOpError() << "callee with symbol \"" << *op.getSymName() << "\" not found in module";
   }
 
-  // Validate receiver type.
-  size_t operandIdx = 0;
-  if (Fn.hasReceiver() && hasSym)
+  // TODO: these ops are lowered after functions become func.func or
+  //       llvm.func, whose signatures cannot be checked here yet.
+  auto funcOp = mlir::dyn_cast<FuncOp>(callee);
+  if (!funcOp)
   {
-    auto got = this->getCalleeOperands()[0].getType();
-    auto expected = Fn.getReceiver();
-    if (got != expected)
-    {
-      return this->emitOpError() << "expected receiver type " << expected << ", but got " << got;
-    }
-    operandIdx = 1;
+    return success();
   }
+  return verifySpecialCallOperands(
+    op, mlir::go::cast<FunctionType>(funcOp.getFunctionType()), /*bySymbol=*/true);
+}
+} // namespace
 
-  // Validate parameter types.
-  for (size_t i = 0; i < Fn.getNumInputs(); ++i, ++operandIdx)
-  {
-    auto got = this->getCalleeOperands()[operandIdx].getType();
-    auto expected = Fn.getInput(i);
-    if (got != expected)
-    {
-      return this->emitOpError() << "expected type " << expected << " for parameter " << i
-      << ", but got " << got;
-    }
-  }
-  return success();
+::mlir::LogicalResult DeferOp::verify()
+{
+  return verifySpecialCall(*this);
+}
+
+::mlir::LogicalResult DeferOp::verifySymbolUses(SymbolTableCollection& symbolTable)
+{
+  return verifySpecialCallSymbolUses(*this, symbolTable);
+}
+
+::mlir::LogicalResult GoOp::verify()
+{
+  return verifySpecialCall(*this);
+}
+
+::mlir::LogicalResult GoOp::verifySymbolUses(SymbolTableCollection& symbolTable)
+{
+  return verifySpecialCallSymbolUses(*this, symbolTable);
 }
 
 mlir::LogicalResult InterfaceCallOp::verify()

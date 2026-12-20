@@ -90,6 +90,13 @@ func NewLowerToLLVMPass() mlir.Pass {
 	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoLowerToLLVMPass().ptr))
 }
 
+// NewIndexSymbolsPass computes the ModuleSymbols analysis that GoIR passes
+// nested under the module read instead of the module's other operations. Add
+// it immediately before such a nest: any module pass in between invalidates it.
+func NewIndexSymbolsPass() mlir.Pass {
+	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoIndexSymbolsPass().ptr))
+}
+
 func NewPreprocessingPass() mlir.Pass {
 	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoPreprocessingPass().ptr))
 }

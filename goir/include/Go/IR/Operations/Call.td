@@ -1,6 +1,8 @@
 #ifndef GO_OPERATIONS_CALL_TD
 #define GO_OPERATIONS_CALL_TD
 
+include "mlir/IR/SymbolInterfaces.td"
+
 include "Go/IR/GoOpBase.td"
 include "Go/IR/GoEnums.td"
 include "Go/IR/GoTypes.td"
@@ -86,6 +88,7 @@ def CallIndirectOp : Go_Op<"call_indirect"> {
 //===----------------------------------------------------------------------===//
 
 def DeferOp : Go_Op<"call_defer", [
+            DeclareOpInterfaceMethods<SymbolUserOpInterface>,
             AttrSizedOperandSegments,
             DeclareOpInterfaceMethods<UntypedTypeResolverInterface, ["resolveOperandTypes", "resolveResultTypes"]>
         ]> {
@@ -166,6 +169,7 @@ def DeferOp : Go_Op<"call_defer", [
 //===----------------------------------------------------------------------===//
 
 def GoOp : Go_Op<"call_go", [
+            DeclareOpInterfaceMethods<SymbolUserOpInterface>,
             AttrSizedOperandSegments,
             DeclareOpInterfaceMethods<UntypedTypeResolverInterface, ["resolveOperandTypes", "resolveResultTypes"]>
         ]> {

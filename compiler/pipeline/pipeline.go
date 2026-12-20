@@ -46,6 +46,12 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 		pm.AddOwnedPass(goir.NewFreestandingPreparePass())
 	}
 
+	// GoIR passes nested under the module run in parallel, one go.func or
+	// go.global each, and must not look at the module's other operations.
+	// What they need of those they read from the analysis IndexSymbolsPass
+	// computes, which is added right before each nest that needs it: any
+	// module pass in between invalidates it.
+	pm.AddOwnedPass(goir.NewIndexSymbolsPass())
 	pm.NestedUnder("go.func").
 		AddOwnedPass(goir.NewValueNormalizationFuncPass()).
 		AddOwnedPass(goir.NewEliminateRedundantNilChecksPass())
@@ -57,6 +63,7 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 
 	// Canonicalize functions and globals in parallel following NewGlobalConstantsPass
 	// so constant expressions are folded before global immutability analysis.
+	pm.AddOwnedPass(goir.NewIndexSymbolsPass())
 	pm.NestedUnder("go.func").
 		AddOwnedPass(mlir.NewTransformsCanonicalizer())
 
@@ -71,9 +78,12 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 		AddOwnedPass(goir.NewAttachDebugInfoToGlobalPass())
 
 	// Handle heap and stack allocations after lowering globals, then canonicalize
-	// each go.func in parallel before lowering to Core.
+	// each go.func in parallel before lowering to Core. Escape analysis runs on
+	// the whole module: it steps into callees, which a pass running on another
+	// go.func in parallel would be changing under it.
+	pm.AddOwnedPass(goir.NewHeapEscapePass()).
+		AddOwnedPass(goir.NewIndexSymbolsPass())
 	goFuncPM := pm.NestedUnder("go.func").
-		AddOwnedPass(goir.NewHeapEscapePass()).
 		AddOwnedPass(goir.NewFuncPass())
 	if !freestanding {
 		// A freestanding build has no GC to tell about pointer stores.

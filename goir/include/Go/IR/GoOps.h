@@ -188,6 +188,10 @@ mlir::SmallVector<mlir::Type> unOpResolveTypes(OpT* op)
   return { resolvedType };
 }
 
+// The resolvers of calls below look a callee named by symbol up in the module.
+// A pass nested under the module (on go.func, go.global, ...) runs in parallel
+// with the others and must not do that: it resolves such a call from the
+// ModuleSymbols analysis instead (see ValueNormalizationPass).
 inline mlir::SmallVector<mlir::Type> callOpResolveOperandTypes(mlir::go::CallOp* op)
 {
   mlir::SmallVector<mlir::Type> result;

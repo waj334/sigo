@@ -902,8 +902,12 @@ struct BaseAttachDebugInfoPass
     return attr;
   }
 
+  /// Looks up the go.constant_global a constant refers to, by name; null
+  /// when there is none.
+  using GlobalConstantLookup = llvm::function_ref<GlobalConstantOp(llvm::StringRef)>;
+
   static mlir::Attribute foldConstantValue(
-    ModuleOp module,
+    GlobalConstantLookup lookupGlobalConstant,
     Value value,
     const DataLayout& dataLayout,
     llvm::SmallPtrSetImpl<Operation*>& activeGlobals)
@@ -917,7 +921,7 @@ struct BaseAttachDebugInfoPass
     {
       return {};
     }
-    auto* context = module.getContext();
+    auto* context = value.getContext();
 
     if (auto constOp = mlir::dyn_cast<ConstantOp>(defOp))
     {
@@ -927,7 +931,7 @@ struct BaseAttachDebugInfoPass
       }
       if (const auto sym = constOp.getSymRef())
       {
-        if (auto refOp = mlir::dyn_cast_or_null<GlobalConstantOp>(module.lookupSymbol(*sym)))
+        if (auto refOp = lookupGlobalConstant(*sym))
         {
           if (!activeGlobals.insert(refOp.getOperation()).second)
           {
@@ -942,7 +946,7 @@ struct BaseAttachDebugInfoPass
           {
             if (auto yieldOp = mlir::dyn_cast<YieldOp>(refOp.getBody().front().getTerminator()))
             {
-              folded = foldConstantValue(module, yieldOp.getOperand(), dataLayout, activeGlobals);
+              folded = foldConstantValue(lookupGlobalConstant, yieldOp.getOperand(), dataLayout, activeGlobals);
             }
           }
           activeGlobals.erase(refOp.getOperation());
@@ -955,7 +959,7 @@ struct BaseAttachDebugInfoPass
         if (auto yieldOp = mlir::dyn_cast<YieldOp>(constOp.getBody().front().getTerminator()))
         {
           const auto folded =
-            foldConstantValue(module, yieldOp.getOperand(), dataLayout, activeGlobals);
+            foldConstantValue(lookupGlobalConstant, yieldOp.getOperand(), dataLayout, activeGlobals);
           return normalizeConstantAttrForType(context, folded, constOp.getType(), dataLayout);
         }
       }
@@ -965,7 +969,7 @@ struct BaseAttachDebugInfoPass
     if (auto intToPtrOp = mlir::dyn_cast<IntToPtrOp>(defOp))
     {
       const auto folded =
-        foldConstantValue(module, intToPtrOp.getValue(), dataLayout, activeGlobals);
+        foldConstantValue(lookupGlobalConstant, intToPtrOp.getValue(), dataLayout, activeGlobals);
       return normalizeConstantAttrForType(context, folded, intToPtrOp.getType(), dataLayout);
     }
 
@@ -973,7 +977,7 @@ struct BaseAttachDebugInfoPass
     operandAttrs.reserve(defOp->getNumOperands());
     for (Value operand : defOp->getOperands())
     {
-      operandAttrs.push_back(foldConstantValue(module, operand, dataLayout, activeGlobals));
+      operandAttrs.push_back(foldConstantValue(lookupGlobalConstant, operand, dataLayout, activeGlobals));
     }
 
     SmallVector<OpFoldResult, 4> foldResults;
@@ -986,12 +990,12 @@ struct BaseAttachDebugInfoPass
   }
 
   static mlir::Attribute foldConstantValue(
-    ModuleOp module,
+    GlobalConstantLookup lookupGlobalConstant,
     Value value,
     const DataLayout& dataLayout)
   {
     llvm::SmallPtrSet<Operation*, 8> activeGlobals;
-    return foldConstantValue(module, value, dataLayout, activeGlobals);
+    return foldConstantValue(lookupGlobalConstant, value, dataLayout, activeGlobals);
   }
 };
 
