@@ -63,8 +63,11 @@ type writeSync struct {
 	statusWidth int64
 	statusMask  uint64
 	doneValue   bool
-	// statusName is "SR.RVU", for comments.
+	// statusName is "SR.RVU", or "SYNCBUSY.{SWRST, ENABLE}" for several
+	// flags, for comments.
 	statusName string
+	// multiple reports that statusMask covers several flags.
+	multiple bool
 
 	hasClear   bool
 	clearDelta int64
@@ -89,8 +92,11 @@ func (s *writeSync) doneExpr() string {
 
 // doneWords describes the completed state, for comments.
 func (s *writeSync) doneWords() string {
-	if s.doneValue {
+	switch {
+	case s.doneValue:
 		return s.statusName + " is set"
+	case s.multiple:
+		return s.statusName + " are clear"
 	}
 	return s.statusName + " is clear"
 }
@@ -140,17 +146,36 @@ func parseWriteSync(register *tablegen.Record, siblings []*tablegen.Record) (*wr
 	}
 	offset := register.GetValueAsInt(constRangeFieldOffset)
 
-	statusName := def.GetValueAsString(constWriteSyncFieldField)
-	sr, sf, err := findRegisterField(siblings, statusReg, statusName)
-	if err != nil {
-		return nil, fmt.Errorf("WriteSync status: %w", err)
+	// The status field may name several busy flags of the status register,
+	// joined by "|" ("SWRST|ENABLE"): the write has completed once all of them
+	// are clear.
+	statusField := def.GetValueAsString(constWriteSyncFieldField)
+	doneValue := def.GetValueAsBit(constWriteSyncFieldDoneValue)
+	statusFields := strings.Split(statusField, "|")
+	if len(statusFields) > 1 && doneValue {
+		return nil, fmt.Errorf("WriteSync status %s.%s: several status fields need a done value of false", statusReg, statusField)
+	}
+	var sr *tablegen.Record
+	var statusMask uint64
+	for _, name := range statusFields {
+		r, f, err := findRegisterField(siblings, statusReg, name)
+		if err != nil {
+			return nil, fmt.Errorf("WriteSync status: %w", err)
+		}
+		sr = r
+		statusMask |= fieldMask(f)
+	}
+	statusName := statusReg + "." + statusField
+	if len(statusFields) > 1 {
+		statusName = statusReg + ".{" + strings.Join(statusFields, ", ") + "}"
 	}
 	s := &writeSync{
 		statusDelta: sr.GetValueAsInt(constRangeFieldOffset) - offset,
 		statusWidth: sr.GetValueAsInt(constRangeFieldWidth),
-		statusMask:  fieldMask(sf),
-		doneValue:   def.GetValueAsBit(constWriteSyncFieldDoneValue),
-		statusName:  statusReg + "." + statusName,
+		statusMask:  statusMask,
+		doneValue:   doneValue,
+		statusName:  statusName,
+		multiple:    len(statusFields) > 1,
 	}
 
 	clearReg := def.GetValueAsString(constWriteSyncFieldClearRegister)
@@ -224,24 +249,48 @@ func emitWriteSyncMethods(b *strings.Builder, recv, underlying string, s *writeS
 }
 
 // emitValueBuilder emits the value type of a register that must be written
-// whole (readsActive or readsQueueHead), with a getter and a With method per
+// whole (readsActive or readsQueueHead) or that has a WriteSync, with a getter and a With method per
 // field, plus LoadValue and StoreValue on the register.
-func emitValueBuilder(b *strings.Builder, recv, valueType, underlying string, width int64, rb readBack, regName string,
-	fields []*tablegen.Record, modes []accessMode) error {
+//
+// A register with a WriteSync (ws not nil) keeps its per-field setters, which
+// wait for every write; the value type lets a value be built away from the
+// register, where those setters cannot be used because they read the status
+// flag next to it, and StoreValue waits for the write to complete.
+func emitValueBuilder(b *strings.Builder, recv, valueType, underlying string, width int64, rb readBack, ws *writeSync,
+	regName string, fields []*tablegen.Record, modes []accessMode) error {
 	fmt.Fprintf(b, "// %s is a whole value of the %s register, built with the With\n", valueType, regName)
-	fmt.Fprintf(b, "// methods and written with StoreValue. The register has no per-field\n")
-	fmt.Fprintf(b, "// setters, because they would rebuild the value from a read:\n")
-	fmt.Fprintf(b, "// %s\n", lowerFirst(rb.loadNote()))
+	if ws != nil {
+		fmt.Fprintf(b, "// methods and written with StoreValue. Build values in it rather than\n")
+		fmt.Fprintf(b, "// in a variable of the register type: the register's setters wait on its\n")
+		fmt.Fprintf(b, "// write-synchronization flag, which only the register itself has.\n")
+	} else {
+		fmt.Fprintf(b, "// methods and written with StoreValue. The register has no per-field\n")
+		fmt.Fprintf(b, "// setters, because they would rebuild the value from a read:\n")
+		fmt.Fprintf(b, "// %s\n", lowerFirst(rb.loadNote()))
+	}
 	fmt.Fprintf(b, "type %s %s\n\n", valueType, underlying)
 
-	fmt.Fprintf(b, "// LoadValue reads the register. %s\n", rb.loadNote())
+	if ws != nil {
+		fmt.Fprintf(b, "// LoadValue reads the register. A read may be stale while a write is in\n")
+		fmt.Fprintf(b, "// progress (see WriteComplete).\n")
+	} else {
+		fmt.Fprintf(b, "// LoadValue reads the register. %s\n", rb.loadNote())
+	}
 	fmt.Fprintf(b, "func (r *%s) LoadValue() %s {\n", recv, valueType)
 	fmt.Fprintf(b, "return %s(volatile.LoadUint%d((*%s)(r)))\n", valueType, width, underlying)
 	fmt.Fprintf(b, "}\n\n")
 
-	fmt.Fprintf(b, "// StoreValue writes v to the register in one store.\n")
+	if ws != nil {
+		fmt.Fprintf(b, "// StoreValue writes v to the register in one store and waits for the\n")
+		fmt.Fprintf(b, "// write to complete (see WaitWrite).\n")
+	} else {
+		fmt.Fprintf(b, "// StoreValue writes v to the register in one store.\n")
+	}
 	fmt.Fprintf(b, "func (r *%s) StoreValue(v %s) {\n", recv, valueType)
 	fmt.Fprintf(b, "volatile.StoreUint%d((*%s)(r), %s(v))\n", width, underlying, underlying)
+	if ws != nil {
+		fmt.Fprintf(b, "r.WaitWrite()\n")
+	}
 	fmt.Fprintf(b, "}\n\n")
 
 	used := map[string]bool{}

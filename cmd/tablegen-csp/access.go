@@ -112,12 +112,16 @@ func emitPlainSetter(b *strings.Builder, recv, name, description, readClearsNote
 // A plain field gets Set<F>(value). An action field gets a method named for
 // its action that takes no argument when the field is one bit wide, and the
 // bits to act on otherwise: Clear<F> (one-to-clear, zero-to-clear), Set<F>
-// (one-to-set) or Toggle<F> (one-to-toggle).
+// (one-to-set) or Toggle<F> (one-to-toggle). after, if set, is a statement
+// emitted after every store.
 func emitActionRegisterSetter(b *strings.Builder, recv string, mode accessMode, fieldName, description, readClearsNote string,
 	methodName func(string) string, fieldWidth int64, mask uint64, paramType string, registerWidth int64,
-	regType, addr, constMask, constShift string, base func(exclude uint64) (string, bool)) {
+	regType, addr, constMask, constShift string, base func(exclude uint64) (string, bool), after string) {
 	store := func(value string) {
 		fmt.Fprintf(b, "volatile.StoreUint%d(%s, %s)\n", registerWidth, addr, value)
+		if after != "" {
+			fmt.Fprintf(b, "%s\n", after)
+		}
 	}
 	expr, loads := base(mask)
 	zero := expr == fmt.Sprintf("%s(0x0)", regType)

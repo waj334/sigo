@@ -416,8 +416,8 @@ func generateRegister(out io.Writer, register *tablegen.Record, regName string, 
 	switch {
 	case rb.noReadModifyWrite() && ws != nil:
 		return 0, fmt.Errorf("register %s: a ReadBack other than ReadsWritten and a WriteSync together are not supported", regName)
-	case (rb.noReadModifyWrite() || ws != nil) && masks.hasAction:
-		return 0, fmt.Errorf("register %s: ReadBack and WriteSync are not supported on a register with action fields", regName)
+	case rb.noReadModifyWrite() && masks.hasAction:
+		return 0, fmt.Errorf("register %s: a ReadBack other than ReadsWritten is not supported on a register with action fields", regName)
 	}
 	// readNote is added to the doc of every method that reads the register.
 	readNote := rb.loadNote()
@@ -484,15 +484,27 @@ func generateRegister(out io.Writer, register *tablegen.Record, regName string, 
 		fmt.Fprintf(&builder, "// StoreBits writes 1 to the bits in mask on top of the readable plain\n")
 		fmt.Fprintf(&builder, "// fields. Writing 1 to an action bit performs its action (clear, set or\n")
 		fmt.Fprintf(&builder, "// toggle); the other action bits are written so that they do nothing.\n")
+		if ws != nil {
+			fmt.Fprintf(&builder, "// It waits for the write to complete.\n")
+		}
 		fmt.Fprintf(&builder, "func (r *%s) StoreBits(mask %s) {\n", registerTypeName, registerUnderlyingType)
 		fmt.Fprintf(&builder, "volatile.StoreUint%d(%s, %s)\n", registerWidth, addr, storeBits)
+		if waitStmt != "" {
+			fmt.Fprintf(&builder, "%s\n", waitStmt)
+		}
 		fmt.Fprintf(&builder, "}\n\n")
 
 		fmt.Fprintf(&builder, "// ClearBits writes 0 to the bits in mask on top of the readable plain\n")
 		fmt.Fprintf(&builder, "// fields; writing 0 to a zero-to-clear flag clears it. The other action\n")
 		fmt.Fprintf(&builder, "// bits are written so that they do nothing.\n")
+		if ws != nil {
+			fmt.Fprintf(&builder, "// It waits for the write to complete.\n")
+		}
 		fmt.Fprintf(&builder, "func (r *%s) ClearBits(mask %s) {\n", registerTypeName, registerUnderlyingType)
 		fmt.Fprintf(&builder, "volatile.StoreUint%d(%s, %s)\n", registerWidth, addr, clearBits)
+		if waitStmt != "" {
+			fmt.Fprintf(&builder, "%s\n", waitStmt)
+		}
 		fmt.Fprintf(&builder, "}\n\n")
 	} else if !rb.noReadModifyWrite() {
 		if ws != nil {
@@ -635,14 +647,19 @@ func generateRegister(out io.Writer, register *tablegen.Record, regName string, 
 				fieldWidth, paramType, registerWidth, registerUnderlyingType, addr, load, constMask, constShift, waitStmt)
 			continue
 		}
-		emitActionRegisterSetter(&builder, registerTypeName, mode, fieldName, fieldDescription, readClearsNote, methodName,
-			fieldWidth, uint64(mask), paramType, registerWidth, registerUnderlyingType, addr, constMask, constShift, base)
+		description := fieldDescription
+		if ws != nil {
+			description = joinDoc(description, "The setter waits for the write to complete (see WaitWrite).")
+		}
+		emitActionRegisterSetter(&builder, registerTypeName, mode, fieldName, description, readClearsNote, methodName,
+			fieldWidth, uint64(mask), paramType, registerWidth, registerUnderlyingType, addr, constMask, constShift, base,
+			waitStmt)
 	}
 
-	if rb.noReadModifyWrite() {
+	if rb.noReadModifyWrite() || ws != nil {
 		valueType := formatGoIdentifier(formatCamelCase("register", formatCamelCase(strings.Split(regName, "_")...), "Value"), true)
-		if err := emitValueBuilder(&builder, registerTypeName, valueType, registerUnderlyingType, registerWidth, rb, regName,
-			fields, modes); err != nil {
+		if err := emitValueBuilder(&builder, registerTypeName, valueType, registerUnderlyingType, registerWidth, rb, ws,
+			regName, fields, modes); err != nil {
 			return 0, fmt.Errorf("register %s: %w", regName, err)
 		}
 	}
