@@ -77,6 +77,73 @@ void printGEPIndices(
     });
 }
 
+// An optional symbol, such as the callee of call_defer and call_go when they
+// call a function by name. Only @ starts it: an optional attribute parser
+// would read what follows a missing symbol, the ( of an argument list or the
+// { of an attribute dictionary, as an attribute.
+ParseResult parseOptionalSymbol(OpAsmParser& parser, FlatSymbolRefAttr& callee)
+{
+  StringAttr name;
+  if (succeeded(parser.parseOptionalSymbolName(name)))
+  {
+    callee = FlatSymbolRefAttr::get(name);
+  }
+  return success();
+}
+
+void printOptionalSymbol(OpAsmPrinter& printer, Operation*, FlatSymbolRefAttr callee)
+{
+  if (callee)
+  {
+    printer.printAttributeWithoutType(callee);
+  }
+}
+
+ParseResult parseOptionalSymbol(OpAsmParser& parser, StringAttr& name)
+{
+  (void)parser.parseOptionalSymbolName(name);
+  return success();
+}
+
+void printOptionalSymbol(OpAsmPrinter& printer, Operation*, StringAttr name)
+{
+  if (name)
+  {
+    printer.printSymbolName(name.getValue());
+  }
+}
+
+// A possibly empty, comma-separated list of operand types: a call without
+// arguments prints : (). (parseTypeList needs at least one type.)
+ParseResult parseOperandTypes(OpAsmParser& parser, SmallVectorImpl<Type>& types)
+{
+  Type type;
+  const OptionalParseResult first = parser.parseOptionalType(type);
+  if (!first.has_value())
+  {
+    return success();
+  }
+  if (failed(*first))
+  {
+    return failure();
+  }
+  types.push_back(type);
+  while (succeeded(parser.parseOptionalComma()))
+  {
+    if (parser.parseType(type))
+    {
+      return failure();
+    }
+    types.push_back(type);
+  }
+  return success();
+}
+
+void printOperandTypes(OpAsmPrinter& printer, Operation*, TypeRange types)
+{
+  llvm::interleaveComma(types, printer);
+}
+
 } // namespace mlir::go
 
 #define GET_OP_CLASSES

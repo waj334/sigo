@@ -27,9 +27,9 @@ package main
 // CHECK: go.global "main.globalStringDecl" {{.*}} : !go.string init {
 // CHECK: go.global "main.globalUntypedStringDecl" {{.*}} : !go.string init {
 // CHECK: go.global "main.globalunsafePointerDecl" {{.*}} : !go.ptr init {
-// CHECK: go.global "main.globalPointerDecl" {{.*}} : !go.ptr<main.SOME_TYPE, !main2ESOME_TYPE> init {
+// CHECK: go.global "main.globalPointerDecl" {{.*}} : !go.ptr<"main.SOME_TYPE", !main2ESOME_TYPE> init {
 // CHECK: go.global "main.globalNilunsafePointerDecl" {{.*}} : !go.ptr init {
-// CHECK: go.global "main.globalStruct" {{.*}} : !go.struct<{(A !go.si), (B f32), (C !go.bool)}> init {
+// CHECK: go.global "main.globalStruct" {{.*}} : !go.struct<{("A" !go.si), ("B" f32), ("C" !go.bool)}> init {
 // CHECK: go.global "main.globalInterface" {{.*}} : !go.interface<any> init {
 // CHECK: go.global "main.globalInterfacePtr" {{.*}} : !go.interface<any> init {
 // CHECK: go.global "main.globalIntializeWithFunc" {{.*}} : !go.si init {

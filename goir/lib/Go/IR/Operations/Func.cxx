@@ -19,6 +19,17 @@ void FuncOp::build(
   odsState.addRegion();
 }
 
+// The assembly format, a definition and a declaration:
+//
+//   go.func [%recv : !T] @name(%a : !A, %b : !B) -> (!R, !S) attributes {...} {
+//     ...
+//   }
+//   go.func [!T] @name(!A, !B) -> !R attributes {...}
+//
+// The receiver is optional. A single result that is not a function type is
+// printed without parentheses. Every attribute but the symbol name and the
+// function type is printed in the dictionary, so a dump reads back to the
+// same function.
 ::mlir::ParseResult FuncOp::parse(::mlir::OpAsmParser& p, ::mlir::OperationState& result)
 {
   StringAttr symbolNameAttr;
@@ -27,220 +38,188 @@ void FuncOp::build(
   SmallVector<Type> inputTypes;
   SmallVector<Type> resultTypes;
 
-  // Functions can either start with a symbol name or begin with a receiver.
-  if (failed(p.parseOptionalSymbolName(symbolNameAttr)))
+  // An argument with a name, %a : !A, in a definition, or its type alone in
+  // a declaration.
+  const auto parseArg = [&](Type& type) -> ParseResult
   {
-    // Parse the receiver.
-    if (p.parseLSquare())
+    OpAsmParser::Argument arg;
+    const OptionalParseResult named = p.parseOptionalArgument(arg, /*allowType=*/true);
+    if (named.has_value())
     {
-      return p.emitError(p.getCurrentLocation()) << "expected `[`";
-    }
-
-    OpAsmParser::Argument receiverArg;
-    auto typeParseResult = p.parseOptionalArgument(receiverArg, true);
-    if (typeParseResult.has_value())
-    {
-      if (failed(*typeParseResult))
+      if (failed(*named))
       {
-        return p.emitError(p.getCurrentLocation()) << "expected receiver argument";
+        return failure();
+      }
+    }
+    else if (p.parseType(arg.type))
+    {
+      return failure();
+    }
+    type = arg.type;
+    args.push_back(arg);
+    return success();
+  };
+
+  if (succeeded(p.parseOptionalLSquare()))
+  {
+    Type type;
+    if (parseArg(type) || p.parseRSquare())
+    {
+      return failure();
+    }
+    receiverType = type;
+  }
+
+  if (p.parseSymbolName(symbolNameAttr))
+  {
+    return failure();
+  }
+
+  if (p.parseCommaSeparatedList(
+        OpAsmParser::Delimiter::Paren,
+        [&]() -> ParseResult
+        {
+          Type type;
+          if (parseArg(type))
+          {
+            return failure();
+          }
+          inputTypes.push_back(type);
+          return success();
+        }))
+  {
+    return failure();
+  }
+
+  // A definition names all of its arguments; a declaration none.
+  const bool named = !args.empty() && !args.front().ssaName.name.empty();
+  for (const auto& arg : args)
+  {
+    if (arg.ssaName.name.empty() == named)
+    {
+      return p.emitError(p.getCurrentLocation())
+        << "function arguments must be all named or all unnamed";
+    }
+  }
+
+  if (succeeded(p.parseOptionalArrow()))
+  {
+    if (succeeded(p.parseOptionalLParen()))
+    {
+      if (failed(p.parseOptionalRParen()) && (p.parseTypeList(resultTypes) || p.parseRParen()))
+      {
+        return failure();
       }
     }
     else
     {
-      if (p.parseType(receiverArg.type))
+      Type type;
+      if (p.parseType(type))
       {
-        return p.emitError(p.getCurrentLocation()) << "expected receiver type";
+        return failure();
       }
-    }
-
-    args.push_back(receiverArg);
-    receiverType = receiverArg.type;
-
-    if (p.parseRSquare())
-    {
-      return p.emitError(p.getCurrentLocation()) << "expected `]`";
-    }
-
-    if (p.parseSymbolName(symbolNameAttr))
-    {
-      return p.emitError(p.getCurrentLocation()) << "expected symbol name";
+      resultTypes.push_back(type);
     }
   }
 
-  // Parse function arguments.
-  if (failed(p.parseCommaSeparatedList(
-        OpAsmParser::Delimiter::Paren,
-        [&]() -> ParseResult
-        {
-          OpAsmParser::Argument arg;
-          auto result = p.parseOptionalArgument(arg, true, false);
-          if (result.has_value())
-          {
-            if (failed(*result))
-            {
-              // Argument is malformed.
-              return p.emitError(p.getCurrentLocation())
-                << "failure while parsing arg #" << args.size();
-            }
-            args.push_back(arg);
-            inputTypes.push_back(arg.type);
-          }
-          else
-          {
-            OpAsmParser::Argument arg;
-            if (p.parseType(arg.type))
-            {
-              return p.emitError(p.getCurrentLocation()) << "expected argument type";
-            }
-            args.push_back(arg);
-          }
-          return success();
-        })))
+  if (p.parseOptionalAttrDictWithKeyword(result.attributes))
   {
-    return p.emitError(p.getCurrentLocation()) << "expected argument list";
+    return failure();
   }
 
-  // Parse result types if present.
-  if (succeeded(p.parseOptionalArrow()))
+  // The optional body.
+  auto* body = result.addRegion();
+  const llvm::SMLoc bodyLoc = p.getCurrentLocation();
+  if (const OptionalParseResult parsed = p.parseOptionalRegion(*body, args, false); parsed.has_value())
   {
-    if (p.parseLParen() || p.parseTypeList(resultTypes) || p.parseRParen())
+    if (failed(*parsed))
     {
-      return p.emitError(p.getCurrentLocation()) << "expected result types";
+      return failure();
     }
-  }
-
-  // Parse function attributes.
-  NamedAttrList parsedAttrs;
-  if (failed(p.parseOptionalAttrDictWithKeyword(parsedAttrs)))
-  {
-    return p.emitError(p.getCurrentLocation()) << "failure while parsing attribute dictionary";
-  }
-  result.attributes.append(parsedAttrs);
-
-  // Parse the optional body.
-  auto body = result.addRegion();
-  auto loc = p.getCurrentLocation();
-
-  if (auto parseResult = p.parseOptionalRegion(*body, args, false); parseResult.has_value())
-  {
-    if (failed(*parseResult))
-    {
-      return p.emitError(loc) << "failed to parse region";
-    }
-
-    // Function body must NOT be empty.
     if (body->empty())
     {
-      return p.emitError(loc) << "expected non-empty function body";
+      return p.emitError(bodyLoc) << "expected non-empty function body";
+    }
+    if (!named && !args.empty())
+    {
+      return p.emitError(bodyLoc) << "a function with a body must name its arguments";
     }
   }
 
-  // Create the resulting function type.
   const auto fnT = FunctionType::get(p.getContext(), inputTypes, resultTypes, receiverType);
-
-  // Construct the operation.
   result.addAttribute(getFunctionTypeAttrName(result.name), mlir::TypeAttr::get(fnT));
   result.addAttribute(SymbolTable::getSymbolAttrName(), symbolNameAttr);
-  result.addAttributes(parsedAttrs);
   return success();
 }
 
 void FuncOp::print(::mlir::OpAsmPrinter& p)
 {
-  const auto symbolName = this->getSymName();
   const auto fnT = this->getFunctionType();
   const auto resultTypes = fnT.getResults();
-  const SmallVector<std::string> blacklist = {
-    "function_type",
-    "llvm.linkage",
-    "sym_name",
-    "sym_visibility",
-  };
-
-  SmallVector<NamedAttribute> attrs;
-  for (const auto& attr : this->getOperation()->getAttrs())
-  {
-    const std::string attrName = attr.getName().str();
-    if (llvm::is_contained(blacklist, attrName)) continue;
-    attrs.push_back(attr);
-  }
-
-  const auto linkageAttr =
-    mlir::dyn_cast_or_null<mlir::LLVM::LinkageAttr>(this->getOperation()->getAttr("llvm.linkage"));
-
   Region& body = this->getRegion();
-  const bool isExternal =
-    linkageAttr ? linkageAttr.getLinkage() == mlir::LLVM::Linkage::External : false;
+  const bool hasBody = !body.empty();
 
-  if (!this->getBody().empty())
+  // The arguments of a definition are its entry block's: their names are
+  // printed, and the body refers to them.
+  unsigned argIndex = 0;
+  const auto printArg = [&](Type type)
   {
-    unsigned argOffset = 0;
-
-    // Print optional receiver.
-    if (fnT.getReceiver())
+    if (hasBody)
     {
-      p << " [" << this->getBody().getArgument(0) << "] ";
-      argOffset = 1;
+      p.printRegionArgument(body.getArgument(argIndex));
     }
     else
     {
-      p << " ";
+      p << type;
     }
+    argIndex++;
+  };
 
-    p.printSymbolName(symbolName);
+  p << " ";
+  if (const auto receiver = fnT.getReceiver())
+  {
+    p << "[";
+    printArg(receiver);
+    p << "] ";
+  }
 
-    if (!attrs.empty())
+  p.printSymbolName(this->getSymName());
+
+  p << "(";
+  for (size_t i = 0; i < fnT.getNumInputs(); i++)
+  {
+    if (i != 0)
     {
-      p.printOptionalAttrDictWithKeyword(attrs);
-      p << " ";
+      p << ", ";
     }
+    printArg(fnT.getInput(i));
+  }
+  p << ")";
 
-    p << " (";
-    for (size_t i = 0; i < fnT.getNumInputs(); i++)
+  if (!resultTypes.empty())
+  {
+    p << " -> ";
+    const bool wrapped =
+      !llvm::hasSingleElement(resultTypes) || llvm::isa<FunctionType>(*resultTypes.begin());
+    if (wrapped)
     {
-      const auto argIndex = i + argOffset;
-      if (!isExternal)
-      {
-        p.printRegionArgument(body.getArgument(argIndex));
-      }
-      else
-      {
-        p << fnT.getInput(i);
-      }
-      if (i != fnT.getNumInputs() - 1)
-      {
-        p << ", ";
-      }
+      p << '(';
     }
-    p << ")";
-
-    // Print optional result types.
-    if (!resultTypes.empty())
+    llvm::interleaveComma(resultTypes, p);
+    if (wrapped)
     {
-      p << " -> ";
-      const auto wrapped =
-        !llvm::hasSingleElement(resultTypes) || llvm::isa<FunctionType>((*resultTypes.begin()));
-      if (wrapped)
-        p << '(';
-      llvm::interleaveComma(resultTypes, p);
-      if (wrapped)
-        p << ')';
-    }
-
-    // Print the optional function body.
-    if (!body.empty())
-    {
-      p << ' ';
-      p.printRegion(
-        body,
-        /*printEntryBlockArgs=*/false,
-        /*printBlockTerminators=*/true);
+      p << ')';
     }
   }
-  else
+
+  p.printOptionalAttrDictWithKeyword(
+    this->getOperation()->getAttrs(),
+    {getFunctionTypeAttrName(), SymbolTable::getSymbolAttrName()});
+
+  if (hasBody)
   {
-    // Just print the symbol name.
-    p << "@" << symbolName;
+    p << ' ';
+    p.printRegion(body, /*printEntryBlockArgs=*/false, /*printBlockTerminators=*/true);
   }
 }
 

@@ -22,6 +22,42 @@
 #include "Go/IR/Types/Pointer.h"
 #include "Go/IR/Types/Struct.h"
 
+// Custom directives of the type assembly formats in GoTypes.cpp.inc.
+namespace
+{
+/// Parses a possibly empty, comma-separated list of types, as the parameters
+/// and results of a function type are printed: () has none.
+mlir::ParseResult parseGoTypeList(mlir::AsmParser& parser, llvm::SmallVector<mlir::Type>& types)
+{
+  llvm::SmallVector<mlir::Type> result;
+  mlir::Type type;
+  const mlir::OptionalParseResult first = parser.parseOptionalType(type);
+  if (first.has_value())
+  {
+    if (failed(*first))
+    {
+      return mlir::failure();
+    }
+    result.push_back(type);
+    while (succeeded(parser.parseOptionalComma()))
+    {
+      if (parser.parseType(type))
+      {
+        return mlir::failure();
+      }
+      result.push_back(type);
+    }
+  }
+  types = std::move(result);
+  return mlir::success();
+}
+
+void printGoTypeList(mlir::AsmPrinter& printer, llvm::ArrayRef<mlir::Type> types)
+{
+  llvm::interleaveComma(types, printer);
+}
+} // namespace
+
 #define GET_TYPEDEF_CLASSES
 
 #include "Go/IR/GoTypes.cpp.inc"
@@ -35,9 +71,159 @@
 #include "Go/IR/GoOpInterfaces.cpp.inc"
 #include "Go/IR/GoTypeInterfaces.cpp.inc"
 
+namespace mlir::go
+{
+namespace
+{
+/// Parses the direction keywords, in and out, of an asm constraint.
+AsmConstraintDirectionAttr parseAsmConstraintDirection(AsmParser& parser)
+{
+  MLIRContext* context = parser.getContext();
+  const UnitAttr input = succeeded(parser.parseOptionalKeyword("in")) ? UnitAttr::get(context) : UnitAttr();
+  const UnitAttr output = succeeded(parser.parseOptionalKeyword("out")) ? UnitAttr::get(context) : UnitAttr();
+  return AsmConstraintDirectionAttr::get(context, input, output);
+}
+
+void printAsmConstraintDirection(AsmPrinter& printer, AsmConstraintDirectionAttr direction)
+{
+  if (direction.getInput())
+  {
+    printer << "in";
+  }
+  if (direction.getOutput())
+  {
+    printer << (direction.getInput() ? " out" : "out");
+  }
+}
+} // namespace
+
+Attribute AsmConstraintDirectionAttr::parse(AsmParser& parser, Type)
+{
+  AsmConstraintDirectionAttr direction;
+  if (parser.parseLess() || !(direction = parseAsmConstraintDirection(parser)) || parser.parseGreater())
+  {
+    return {};
+  }
+  return direction;
+}
+
+void AsmConstraintDirectionAttr::print(AsmPrinter& printer) const
+{
+  printer << "<";
+  printAsmConstraintDirection(printer, *this);
+  printer << ">";
+}
+
+Attribute AsmConstraintAttr::parse(AsmParser& parser, Type)
+{
+  MLIRContext* context = parser.getContext();
+  std::string registerClass;
+  if (parser.parseLess() || parser.parseString(&registerClass))
+  {
+    return {};
+  }
+  const AsmConstraintDirectionAttr direction = parseAsmConstraintDirection(parser);
+
+  StringAttr alias;
+  if (succeeded(parser.parseOptionalKeyword("alias")))
+  {
+    std::string name;
+    if (parser.parseString(&name))
+    {
+      return {};
+    }
+    alias = StringAttr::get(context, name);
+  }
+
+  IntegerAttr operandIndex;
+  if (succeeded(parser.parseOptionalKeyword("index")))
+  {
+    int32_t index;
+    if (parser.parseInteger(index))
+    {
+      return {};
+    }
+    operandIndex = IntegerAttr::get(::mlir::IntegerType::get(context, 32), index);
+  }
+
+  const UnitAttr reserve =
+    succeeded(parser.parseOptionalKeyword("reserve")) ? UnitAttr::get(context) : UnitAttr();
+  if (parser.parseGreater())
+  {
+    return {};
+  }
+  return AsmConstraintAttr::get(
+    context, StringAttr::get(context, registerClass), direction, alias, operandIndex, reserve);
+}
+
+void AsmConstraintAttr::print(AsmPrinter& printer) const
+{
+  printer << "<";
+  printer.printString(getRegisterClass().getValue());
+  if (getDirection().getInput() || getDirection().getOutput())
+  {
+    printer << " ";
+    printAsmConstraintDirection(printer, getDirection());
+  }
+  if (getAlias())
+  {
+    printer << " alias ";
+    printer.printString(getAlias().getValue());
+  }
+  if (getOperandIndex())
+  {
+    printer << " index " << getOperandIndex().getInt();
+  }
+  if (getReserve())
+  {
+    printer << " reserve";
+  }
+  printer << ">";
+}
+} // namespace mlir::go
+
 //===----------------------------------------------------------------------===//
 // Go dialect.
 //===----------------------------------------------------------------------===//
+
+namespace
+{
+/// Parses the ODS type Ts whose mnemonic, already consumed, is mnemonic.
+/// (generatedTypeParser cannot be used once the mnemonic is consumed: it
+/// parses the mnemonic itself.)
+template<typename T, typename = void>
+struct HasODSParse : std::false_type
+{
+};
+template<typename T>
+struct HasODSParse<T, std::void_t<decltype(T::parse(std::declval<mlir::AsmParser&>()))>>
+  : std::true_type
+{
+};
+
+template<typename T>
+mlir::Type parseODSTypeBody(mlir::AsmParser& parser)
+{
+  if constexpr (HasODSParse<T>::value)
+    return T::parse(parser);
+  else
+    return T::get(parser.getContext()); // No parameters: the mnemonic is all.
+}
+
+template<typename... Ts>
+mlir::OptionalParseResult parseODSType(
+  mlir::AsmParser& parser,
+  llvm::StringRef mnemonic,
+  mlir::Type& value)
+{
+  mlir::OptionalParseResult result = std::nullopt;
+  (void)((mnemonic == Ts::getMnemonic()
+            ? (value = parseODSTypeBody<Ts>(parser), result = mlir::success(!!value), true)
+            : false) ||
+         ...);
+  return result;
+}
+} // namespace
 
 namespace
 {
@@ -195,8 +381,20 @@ void GoDialect::initialize()
           value = PointerType::parse(parser);
           return success(!!value);
         })
-      .Default([&](llvm::StringRef, llvm::SMLoc)
-               { return ::generatedTypeParser(parser, &mnemonic, value); });
+      .Default(
+        [&](llvm::StringRef keyword, llvm::SMLoc) -> ::mlir::OptionalParseResult
+        {
+          // Integer types print as a bare keyword: si, si32, ui8, uiptr.
+          if (const auto intType = IntegerType::fromKeyword(getContext(), keyword))
+          {
+            value = intType;
+            return success();
+          }
+          return parseODSType<
+#define GET_TYPEDEF_LIST
+#include "Go/IR/GoTypes.cpp.inc"
+            >(parser, keyword, value);
+        });
 
   if (result.has_value())
   {

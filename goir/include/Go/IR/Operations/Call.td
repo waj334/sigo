@@ -145,7 +145,7 @@ def DeferOp : Go_Op<"call_defer", [
     ];
 
     let assemblyFormat = [{
-        ( `<` $callee_value^ `:` type($callee_value) `>` )? ( $sym_name^ )? ( `<` $iface_value^ `[` $method_name `]` `:` type($iface_value) `>` )? `(` $callee_operands `)` attr-dict `:` `(` type($callee_operands) `)`
+        ( `<` $callee_value^ `:` type($callee_value) `>` )? custom<OptionalSymbol>($sym_name) ( `<` $iface_value^ `[` $method_name `]` `:` type($iface_value) `>` )? `(` $callee_operands `)` attr-dict `:` `(` custom<OperandTypes>(type($callee_operands)) `)`
     }];
 
     let extraClassDefinition = [{
@@ -224,7 +224,7 @@ def GoOp : Go_Op<"call_go", [
     ];
 
     let assemblyFormat = [{
-        ( `<` $callee_value^ `:` type($callee_value) `>` )? ( $sym_name^ )? ( `<` $iface_value^ `[` $method_name `]` `:` type($iface_value) `>` )? `(` $callee_operands `)` attr-dict `:` `(` type($callee_operands) `)`
+        ( `<` $callee_value^ `:` type($callee_value) `>` )? custom<OptionalSymbol>($sym_name) ( `<` $iface_value^ `[` $method_name `]` `:` type($iface_value) `>` )? `(` $callee_operands `)` attr-dict `:` `(` custom<OperandTypes>(type($callee_operands)) `)`
     }];
 
     let extraClassDefinition = [{

@@ -56,7 +56,7 @@ def GoFunctionType : GoDialect_Type<"Function", "function", [
         }
     }];
     let assemblyFormat = [{
-        ( `[` $receiver^ `]` )? `(` $inputs `)` `->` `(` $results `)`
+        ( `[` $receiver^ `]` )? `(` custom<GoTypeList>($inputs) `)` `->` `(` custom<GoTypeList>($results) `)`
     }];
 }
 

@@ -3,7 +3,7 @@
 package main
 
 // Functions are emitted sorted by symbol name; the checks follow that order.
-// CHECK-LABEL: go.func @main.volatileIntrinsics () {
+// CHECK-LABEL: go.func @main.volatileIntrinsics()
 
 import (
 	"unsafe"

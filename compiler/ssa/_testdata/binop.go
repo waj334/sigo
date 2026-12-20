@@ -3,7 +3,7 @@
 package main
 
 // Functions are emitted sorted by symbol name; the checks follow that order.
-// CHECK-LABEL: go.func @main.si (!go.si, !go.si) -> !go.si {
+// CHECK-LABEL: go.func @main.si(%arg[[#]]: !go.si, %arg[[#]]: !go.si) -> !go.si
 // CHECK: addi %[[#]], %[[#]] : (!go.si, !go.si) -> !go.si
 // CHECK: subi %[[#]], %[[#]] : (!go.si, !go.si) -> !go.si
 // CHECK: muli %[[#]], %[[#]] : (!go.si, !go.si) -> !go.si
@@ -15,7 +15,7 @@ package main
 // CHECK: andnot %[[#]], %[[#]] : (!go.si, !go.si) -> !go.si
 // CHECK: shrsi %[[#]], %[[#]] : (!go.si, !go.si) -> !go.si
 // CHECK: shl %[[#]], %[[#]] : (!go.si, !go.si) -> !go.si
-// CHECK-LABEL: go.func @main.si16 (!go.si16, !go.si16) -> !go.si16 {
+// CHECK-LABEL: go.func @main.si16(%arg[[#]]: !go.si16, %arg[[#]]: !go.si16) -> !go.si16
 // CHECK: addi %[[#]], %[[#]] : (!go.si16, !go.si16) -> !go.si16
 // CHECK: subi %[[#]], %[[#]] : (!go.si16, !go.si16) -> !go.si16
 // CHECK: muli %[[#]], %[[#]] : (!go.si16, !go.si16) -> !go.si16
@@ -27,7 +27,7 @@ package main
 // CHECK: andnot %[[#]], %[[#]] : (!go.si16, !go.si16) -> !go.si16
 // CHECK: shrsi %[[#]], %[[#]] : (!go.si16, !go.si16) -> !go.si16
 // CHECK: shl %[[#]], %[[#]] : (!go.si16, !go.si16) -> !go.si16
-// CHECK-LABEL: go.func @main.si32 (!go.si32, !go.si32) -> !go.si32 {
+// CHECK-LABEL: go.func @main.si32(%arg[[#]]: !go.si32, %arg[[#]]: !go.si32) -> !go.si32
 // CHECK: addi %[[#]], %[[#]] : (!go.si32, !go.si32) -> !go.si32
 // CHECK: subi %[[#]], %[[#]] : (!go.si32, !go.si32) -> !go.si32
 // CHECK: muli %[[#]], %[[#]] : (!go.si32, !go.si32) -> !go.si32
@@ -39,7 +39,7 @@ package main
 // CHECK: andnot %[[#]], %[[#]] : (!go.si32, !go.si32) -> !go.si32
 // CHECK: shrsi %[[#]], %[[#]] : (!go.si32, !go.si32) -> !go.si32
 // CHECK: shl %[[#]], %[[#]] : (!go.si32, !go.si32) -> !go.si32
-// CHECK-LABEL: go.func @main.si64 (!go.si64, !go.si64) -> !go.si64 {
+// CHECK-LABEL: go.func @main.si64(%arg[[#]]: !go.si64, %arg[[#]]: !go.si64) -> !go.si64
 // CHECK: addi %[[#]], %[[#]] : (!go.si64, !go.si64) -> !go.si64
 // CHECK: subi %[[#]], %[[#]] : (!go.si64, !go.si64) -> !go.si64
 // CHECK: muli %[[#]], %[[#]] : (!go.si64, !go.si64) -> !go.si64
@@ -51,7 +51,7 @@ package main
 // CHECK: andnot %[[#]], %[[#]] : (!go.si64, !go.si64) -> !go.si64
 // CHECK: shrsi %[[#]], %[[#]] : (!go.si64, !go.si64) -> !go.si64
 // CHECK: shl %[[#]], %[[#]] : (!go.si64, !go.si64) -> !go.si64
-// CHECK-LABEL: go.func @main.si8 (!go.si8, !go.si8) -> !go.si8 {
+// CHECK-LABEL: go.func @main.si8(%arg[[#]]: !go.si8, %arg[[#]]: !go.si8) -> !go.si8
 // CHECK: addi %[[#]], %[[#]] : (!go.si8, !go.si8) -> !go.si8
 // CHECK: subi %[[#]], %[[#]] : (!go.si8, !go.si8) -> !go.si8
 // CHECK: muli %[[#]], %[[#]] : (!go.si8, !go.si8) -> !go.si8
@@ -63,7 +63,7 @@ package main
 // CHECK: andnot %[[#]], %[[#]] : (!go.si8, !go.si8) -> !go.si8
 // CHECK: shrsi %[[#]], %[[#]] : (!go.si8, !go.si8) -> !go.si8
 // CHECK: shl %[[#]], %[[#]] : (!go.si8, !go.si8) -> !go.si8
-// CHECK-LABEL: go.func @main.ui (!go.ui, !go.ui) -> !go.ui {
+// CHECK-LABEL: go.func @main.ui(%arg[[#]]: !go.ui, %arg[[#]]: !go.ui) -> !go.ui
 // CHECK: addi %[[#]], %[[#]] : (!go.ui, !go.ui) -> !go.ui
 // CHECK: subi %[[#]], %[[#]] : (!go.ui, !go.ui) -> !go.ui
 // CHECK: muli %[[#]], %[[#]] : (!go.ui, !go.ui) -> !go.ui
@@ -75,7 +75,7 @@ package main
 // CHECK: andnot %[[#]], %[[#]] : (!go.ui, !go.ui) -> !go.ui
 // CHECK: shrui %[[#]], %[[#]] : (!go.ui, !go.ui) -> !go.ui
 // CHECK: shl %[[#]], %[[#]] : (!go.ui, !go.ui) -> !go.ui
-// CHECK-LABEL: go.func @main.ui16 (!go.ui16, !go.ui16) -> !go.ui16 {
+// CHECK-LABEL: go.func @main.ui16(%arg[[#]]: !go.ui16, %arg[[#]]: !go.ui16) -> !go.ui16
 // CHECK: addi %[[#]], %[[#]] : (!go.ui16, !go.ui16) -> !go.ui16
 // CHECK: subi %[[#]], %[[#]] : (!go.ui16, !go.ui16) -> !go.ui16
 // CHECK: muli %[[#]], %[[#]] : (!go.ui16, !go.ui16) -> !go.ui16
@@ -87,7 +87,7 @@ package main
 // CHECK: andnot %[[#]], %[[#]] : (!go.ui16, !go.ui16) -> !go.ui16
 // CHECK: shrui %[[#]], %[[#]] : (!go.ui16, !go.ui16) -> !go.ui16
 // CHECK: shl %[[#]], %[[#]] : (!go.ui16, !go.ui16) -> !go.ui16
-// CHECK-LABEL: go.func @main.ui32 (!go.ui32, !go.ui32) -> !go.ui32 {
+// CHECK-LABEL: go.func @main.ui32(%arg[[#]]: !go.ui32, %arg[[#]]: !go.ui32) -> !go.ui32
 // CHECK: addi %[[#]], %[[#]] : (!go.ui32, !go.ui32) -> !go.ui32
 // CHECK: subi %[[#]], %[[#]] : (!go.ui32, !go.ui32) -> !go.ui32
 // CHECK: muli %[[#]], %[[#]] : (!go.ui32, !go.ui32) -> !go.ui32
@@ -99,7 +99,7 @@ package main
 // CHECK: andnot %[[#]], %[[#]] : (!go.ui32, !go.ui32) -> !go.ui32
 // CHECK: shrui %[[#]], %[[#]] : (!go.ui32, !go.ui32) -> !go.ui32
 // CHECK: shl %[[#]], %[[#]] : (!go.ui32, !go.ui32) -> !go.ui32
-// CHECK-LABEL: go.func @main.ui64 (!go.ui64, !go.ui64) -> !go.ui64 {
+// CHECK-LABEL: go.func @main.ui64(%arg[[#]]: !go.ui64, %arg[[#]]: !go.ui64) -> !go.ui64
 // CHECK: addi %[[#]], %[[#]] : (!go.ui64, !go.ui64) -> !go.ui64
 // CHECK: subi %[[#]], %[[#]] : (!go.ui64, !go.ui64) -> !go.ui64
 // CHECK: muli %[[#]], %[[#]] : (!go.ui64, !go.ui64) -> !go.ui64
@@ -111,7 +111,7 @@ package main
 // CHECK: andnot %[[#]], %[[#]] : (!go.ui64, !go.ui64) -> !go.ui64
 // CHECK: shrui %[[#]], %[[#]] : (!go.ui64, !go.ui64) -> !go.ui64
 // CHECK: shl %[[#]], %[[#]] : (!go.ui64, !go.ui64) -> !go.ui64
-// CHECK-LABEL: go.func @main.ui8 (!go.ui8, !go.ui8) -> !go.ui8 {
+// CHECK-LABEL: go.func @main.ui8(%arg[[#]]: !go.ui8, %arg[[#]]: !go.ui8) -> !go.ui8
 // CHECK: addi %[[#]], %[[#]] : (!go.ui8, !go.ui8) -> !go.ui8
 // CHECK: subi %[[#]], %[[#]] : (!go.ui8, !go.ui8) -> !go.ui8
 // CHECK: muli %[[#]], %[[#]] : (!go.ui8, !go.ui8) -> !go.ui8

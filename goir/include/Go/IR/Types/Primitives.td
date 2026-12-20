@@ -109,6 +109,10 @@ def GoIntegerType : GoDialect_Type<"Integer", "integer", [
         bool isUnsigned() const { return getSignedness() == Unsigned || getSignedness() == Uintptr; }
         /// Return true if this is an pointer value.
         bool isUintptr() const { return getSignedness() == Uintptr; }
+
+        /// Returns the integer type that prints as keyword (si, si32, ui8,
+        /// uiptr, ...), or a null type when keyword names none.
+        static IntegerType fromKeyword(::mlir::MLIRContext* context, ::llvm::StringRef keyword);
     }];
 
     let extraClassDefinition = [{

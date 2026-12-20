@@ -1455,8 +1455,10 @@ func dumpMLIRModuleToFile(module mlir.Module, filename string) error {
 
 	defer file.Close()
 
+	// Locations in the parseable form (not pretty), so go-opt can load the
+	// dump back.
 	flags := mlir.NewOpPrintingFlags().
-		WithEnableDebugInfo(true, true).
+		WithEnableDebugInfo(true, false).
 		WithPrintNameLocAsPrefix()
 	defer flags.Destroy()
 

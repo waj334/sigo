@@ -7,11 +7,11 @@ import (
 	"asm/register"
 )
 
-// CHECK-LABEL: go.func @main.asmOps (!go.ui32, f32) -> !go.ui32 {
+// CHECK-LABEL: go.func @main.asmOps(%arg[[#]]: !go.ui32, %arg[[#]]: f32) -> !go.ui32
 // CHECK: inline_asm {asm_string = "nop", registerClobbers = []}, []  : () -> ()
-// CHECK{LITERAL}: inline_asm {asm_string = "rev {{out}}, {{v}}", registerClobbers = []}, [#go.asm_constraint<"l"  <out unit>  "out"  0 : i32  unit reserve>, #go.asm_constraint<"l"  <in unit>  "v"  1 : i32>]
-// CHECK{LITERAL}: inline_asm {asm_string = "subs {{acc}}, #1", registerClobbers = ["cc"]}, [#go.asm_constraint<"r"  <in unitout unit>  "acc"  0 : i32>]
-// CHECK{LITERAL}: inline_asm {asm_string = "vsqrt.f32 {{fout}}, {{fin}}", registerClobbers = []}, [#go.asm_constraint<"t"  <out unit>  "fout"  0 : i32>, #go.asm_constraint<"t"  <in unit>  "fin"  1 : i32>]
+// CHECK{LITERAL}: inline_asm {asm_string = "rev {{out}}, {{v}}", registerClobbers = []}, [#go.asm_constraint<"l" out alias "out" index 0 reserve>, #go.asm_constraint<"l" in alias "v" index 1>]
+// CHECK{LITERAL}: inline_asm {asm_string = "subs {{acc}}, #1", registerClobbers = ["cc"]}, [#go.asm_constraint<"r" in out alias "acc" index 0>]
+// CHECK{LITERAL}: inline_asm {asm_string = "vsqrt.f32 {{fout}}, {{fin}}", registerClobbers = []}, [#go.asm_constraint<"t" out alias "fout" index 0>, #go.asm_constraint<"t" in alias "fin" index 1>]
 func asmOps(v uint32, fin float32) uint32 {
 	asm.Inline("nop")
 

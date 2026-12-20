@@ -3,13 +3,13 @@
 package main
 
 // Functions are emitted sorted by symbol name; the checks follow that order.
-// CHECK-LABEL: go.func @main.indirectCall (!go.si, !runtime2E_func) {
+// CHECK-LABEL: go.func @main.indirectCall(%arg[[#]]: !go.si, %arg[[#]]: !runtime2E_func)
 // CHECK: call(%[[#]] : !runtime2E_func)(%[[#]]) {signature = !go<function(!go.si) -> ()>} : (!go.si) -> ()
 // CHECK: addressOf @anon_func_{{[0-9A-F]+}} : !go.ptr
 // Capture discovery can order the fields either way. Check both typed captures;
 // the IR verifier checks that each insertion uses the matching field index.
 // CHECK: zero : [[CAPTURES:!go.struct<.*>]]
-// CHECK-DAG: insert(%[[#]] : !go.ptr<runtime._func, !runtime2E_func>) into (%[[#]] : [[CAPTURES]]) at {{[01]}} : [[CAPTURES]]
+// CHECK-DAG: insert(%[[#]] : !go.ptr<"runtime._func", !runtime2E_func>) into (%[[#]] : [[CAPTURES]]) at {{[01]}} : [[CAPTURES]]
 // CHECK-DAG: insert(%[[#]] : !go.ptr<!go.si>) into (%[[#]] : [[CAPTURES]]) at {{[01]}} : [[CAPTURES]]
 // CHECK: insert(%[[#]] : !go.ptr) into (%[[#]] : !runtime2E_func) at 0 : !runtime2E_func
 // CHECK: insert(%[[#]] : !go.ptr) into (%[[#]] : !runtime2E_func) at 1 : !runtime2E_func

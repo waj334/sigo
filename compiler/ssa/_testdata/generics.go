@@ -4,12 +4,12 @@ package main
 
 // Instances are named by a hash of their type arguments, and functions are
 // emitted sorted by symbol name: the instances are matched in any order.
-// CHECK-DAG: go.func @main.genericFn$instance_[[FNINT:[0-9a-f]+]] (!go.si) -> !go.si {
-// CHECK-DAG: go.func @main.genericFn$instance_[[FNF64:[0-9a-f]+]] (f64) -> f64 {
-// CHECK-LABEL: go.func @main.testGenericFn () {
+// CHECK-DAG: go.func @main.genericFn$instance_[[FNINT:[0-9a-f]+]](%arg[[#]]: !go.si) -> !go.si
+// CHECK-DAG: go.func @main.genericFn$instance_[[FNF64:[0-9a-f]+]](%arg[[#]]: f64) -> f64
+// CHECK-LABEL: go.func @main.testGenericFn()
 // CHECK: call @main.genericFn$instance_[[FNINT]](%[[#]]) : (!go.si) -> !go.si
 // CHECK: call @main.genericFn$instance_[[FNF64]](%[[#]]) : (f64) -> f64
-// CHECK-LABEL: go.func @main.testGenericStruct () -> (!main2EgenericStruct5Bint5D, !main2EgenericStruct5Bfloat645D) {
+// CHECK-LABEL: go.func @main.testGenericStruct() -> (!main2EgenericStruct5Bint5D, !main2EgenericStruct5Bfloat645D)
 // CHECK: insert(%[[#]] : !go.si) into (%[[#]] : !main2EgenericStruct5Bint5D) at 0 : !main2EgenericStruct5Bint5D
 // CHECK: call @main.genericStruct.genericMember$instance_{{[0-9a-f]+}}(%[[#]]) : (!main2EgenericStruct5Bint5D) -> !main2EgenericStruct5Bint5D
 // CHECK: insert(%[[#]] : f64) into (%[[#]] : !main2EgenericStruct5Bfloat645D) at 0 : !main2EgenericStruct5Bfloat645D

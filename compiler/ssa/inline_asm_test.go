@@ -201,9 +201,9 @@ func main() {
 	goirText := module.Operation().String()
 	for _, wantGoIR := range []string{
 		`inline_asm {asm_string = "nop", registerClobbers = []}`,
-		`#go.asm_constraint<"l"  <out unit>  "sum"  0 : i32  unit reserve>`,
-		`#go.asm_constraint<"r"  <in unitout unit>  "acc"  0 : i32>`,
-		`#go.asm_constraint<"t"  <in unitout unit>  "acc"  0 : i32>`,
+		`#go.asm_constraint<"l" out alias "sum" index 0 reserve>`,
+		`#go.asm_constraint<"r" in out alias "acc" index 0>`,
+		`#go.asm_constraint<"t" in out alias "acc" index 0>`,
 	} {
 		if !strings.Contains(goirText, wantGoIR) {
 			t.Errorf("expected GoIR to contain %q", wantGoIR)

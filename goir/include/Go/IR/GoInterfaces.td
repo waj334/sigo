@@ -106,12 +106,16 @@ def RuntimeTypeInterface : Go_TypeInterface<"RuntimeTypeInterface"> {
             [{
                 mlir::Type runtimeType;
 
-                // Look up the entry for the runtime type representation of this type.
+                // Look up the entry for the runtime type representation of this
+                // type: params holds the data layout entries keyed by this kind
+                // of type. sigoc makes them #go.runtime_type_entry, but they
+                // print as plain `!go.string = !runtime.string` entries, which
+                // read back as #dlti.dl_entry: accept any entry with a type.
                 for (auto entry : params)
                 {
-                    if (entry.getAbstractAttribute().getName() == "go.runtime_type_entry")
+                    if (auto typeAttr = mlir::dyn_cast_or_null<mlir::TypeAttr>(entry.getValue()))
                     {
-                        runtimeType = mlir::dyn_cast<mlir::TypeAttr>(entry.getValue()).getValue();
+                        runtimeType = typeAttr.getValue();
                     }
                 }
                 assert(runtimeType && "no runtime type representation found");

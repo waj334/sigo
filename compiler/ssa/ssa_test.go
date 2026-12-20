@@ -58,71 +58,13 @@ func TestSSA(t *testing.T) {
 			mlirCtx.LoadAllAvailableDialects()
 			defer mlirCtx.Destroy()
 
-			// Parse the source file into the shared FileSet.
-			parsedFile, err := parser.ParseFile(env.fset, sourceFile, nil, parser.ParseComments)
-			if err != nil {
-				t.Fatalf("Failed to parse the source file: %v", err)
-			}
-
-			// Resolve any test-local fixture packages (e.g. somepkg) from
-			// _testdata/src/<name>; all real SiGo stdlib packages (runtime,
-			// volatile, fmt, ...) are resolved automatically from env without
-			// stubbing.
-			localPkgs := map[string]*packages.Package{}
-			for _, importSpec := range parsedFile.Imports {
-				pkgPath := strings.Trim(importSpec.Path.Value, "\"")
-				if env.HasPackage(pkgPath) {
-					continue
-				}
-				pkgName := pkgPath
-				if last := strings.LastIndex(pkgPath, "/"); last >= 0 {
-					pkgName = pkgPath[last+1:]
-				}
-				pkgDir := filepath.Join("./_testdata/src", pkgName)
-				localPkg, err := env.loadLocalDir(pkgPath, pkgDir, localPkgs)
-				if err != nil {
-					t.Fatalf("Failed to load local fixture package %s: %v", pkgPath, err)
-				}
-				localPkgs[pkgPath] = localPkg
-			}
-
-			srcPkg, err := env.checkPackageFiles("main", []*ast.File{parsedFile}, localPkgs, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			program, err := env.buildProgram(srcPkg)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			forceEmit := map[string]bool{"main": true}
-			for path := range localPkgs {
-				forceEmit[path] = true
-			}
-
-			builder := NewBuilder(Config{
-				NumWorkers:          1,
-				Fset:                env.fset,
-				Ctx:                 mlirCtx,
-				Sizes:               env.sizes,
-				Module:              env.NewMLIRModule(mlirCtx),
-				Program:             program,
-				ForceEmitPackages:   forceEmit,
-				SkipRuntimeAutoEmit: true,
-			})
-
-			// Build SSA for parsed file.
-			ctx := context.Background()
-			if err := builder.GeneratePackages(ctx, program.OrderedPackages); err != nil {
-				t.Fatalf("GeneratePackages failed: %v", err)
-			}
+			parsedFile, module := buildTestdataModule(t, env, mlirCtx, sourceFile)
 
 			// Dump the module to a string.
-			inputText := builder.config.Module.Operation().String()
+			inputText := module.Operation().String()
 
 			// Verify the module.
-			if !builder.config.Module.Operation().Verify() {
+			if !module.Operation().Verify() {
 				t.Errorf("Module verification failed:\n\n%s\n\n----------------------\n\n", inputText)
 			}
 
@@ -149,6 +91,73 @@ func TestSSA(t *testing.T) {
 			}
 		})
 	}
+}
+
+// buildTestdataModule compiles the _testdata program sourceFile, with the
+// fixture packages it imports from _testdata/src, into a GoIR module in
+// mlirCtx.
+func buildTestdataModule(t *testing.T, env *stdlibEnv, mlirCtx mlir.Context, sourceFile string) (*ast.File, mlir.Module) {
+	t.Helper()
+
+	// Parse the source file into the shared FileSet.
+	parsedFile, err := parser.ParseFile(env.fset, sourceFile, nil, parser.ParseComments)
+	if err != nil {
+		t.Fatalf("Failed to parse the source file: %v", err)
+	}
+
+	// Resolve any test-local fixture packages (e.g. somepkg) from
+	// _testdata/src/<name>; all real SiGo stdlib packages (runtime,
+	// volatile, fmt, ...) are resolved automatically from env without
+	// stubbing.
+	localPkgs := map[string]*packages.Package{}
+	for _, importSpec := range parsedFile.Imports {
+		pkgPath := strings.Trim(importSpec.Path.Value, "\"")
+		if env.HasPackage(pkgPath) {
+			continue
+		}
+		pkgName := pkgPath
+		if last := strings.LastIndex(pkgPath, "/"); last >= 0 {
+			pkgName = pkgPath[last+1:]
+		}
+		pkgDir := filepath.Join("./_testdata/src", pkgName)
+		localPkg, err := env.loadLocalDir(pkgPath, pkgDir, localPkgs)
+		if err != nil {
+			t.Fatalf("Failed to load local fixture package %s: %v", pkgPath, err)
+		}
+		localPkgs[pkgPath] = localPkg
+	}
+
+	srcPkg, err := env.checkPackageFiles("main", []*ast.File{parsedFile}, localPkgs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	program, err := env.buildProgram(srcPkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	forceEmit := map[string]bool{"main": true}
+	for path := range localPkgs {
+		forceEmit[path] = true
+	}
+
+	builder := NewBuilder(Config{
+		NumWorkers:          1,
+		Fset:                env.fset,
+		Ctx:                 mlirCtx,
+		Sizes:               env.sizes,
+		Module:              env.NewMLIRModule(mlirCtx),
+		Program:             program,
+		ForceEmitPackages:   forceEmit,
+		SkipRuntimeAutoEmit: true,
+	})
+
+	// Build SSA for parsed file.
+	if err := builder.GeneratePackages(context.Background(), program.OrderedPackages); err != nil {
+		t.Fatalf("GeneratePackages failed: %v", err)
+	}
+	return parsedFile, builder.config.Module
 }
 
 // Function to run a single command with input

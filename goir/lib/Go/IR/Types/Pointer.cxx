@@ -58,48 +58,51 @@ bool PointerType::isDeferred() const
     return PointerType::get(p.getContext(), std::nullopt);
   }
 
-  // Try to parse a DistinctAttr (deferred/recursive pointer).
-  // DistinctAttr starts with the keyword `distinct`, which cannot begin a type,
-  // so parseOptionalAttribute safely backtracks if not present.
-  std::string idStr;
-  if (const auto parseResult = p.parseKeywordOrString(&idStr); succeeded(parseResult))
+  // A deferred pointer: <"id", element> where it is first printed, <"id">
+  // inside its own element type. The id is always a string, so it cannot be
+  // mistaken for a builtin element type such as i8.
+  if (std::string idStr; succeeded(p.parseOptionalString(&idStr)))
   {
+    const llvm::SMLoc idLoc = p.getCurrentLocation();
+    if (idStr.empty())
+    {
+      p.emitError(idLoc, "deferred pointer id must not be empty");
+      return {};
+    }
     auto ptrType = PointerType::getDeferred(p.getContext(), idStr);
     auto cyclicParse = p.tryStartCyclicParse(ptrType);
-    if (failed(cyclicParse))
+    if (failed(cyclicParse) || failed(p.parseOptionalComma()))
     {
-      // Back-reference: type already being parsed upstream — close and return.
+      // A back-reference from inside the element type, or no element type.
       if (p.parseGreater())
       {
-        p.emitError(p.getCurrentLocation(), "expected `>`");
         return {};
       }
       return ptrType;
     }
 
-    // First occurrence: parse the element type.
-    if (p.parseComma())
-    {
-      p.emitError(p.getCurrentLocation(), "expected `,`");
-      return {};
-    }
-
+    const llvm::SMLoc elementLoc = p.getCurrentLocation();
     ::mlir::Type elementType;
-    if (p.parseType(elementType))
+    if (p.parseType(elementType) || p.parseGreater())
     {
-      p.emitError(p.getCurrentLocation(), "expected element type");
       return {};
     }
 
-    if (p.parseGreater())
+    // The element type is printed wherever the pointer is used, so all but
+    // its first reading find the pointer complete already.
+    if (ptrType.getImpl()->m_complete)
     {
-      p.emitError(p.getCurrentLocation(), "expected `>`");
-      return {};
+      if (ptrType.getElementType() != std::optional<Type>(elementType))
+      {
+        p.emitError(elementLoc) << "deferred pointer \"" << idStr
+                                << "\" redefined with a different element type";
+        return {};
+      }
+      return ptrType;
     }
-
     if (ptrType.setElementType(elementType).failed())
     {
-      p.emitError(p.getCurrentLocation(), "failed to complete deferred pointer type");
+      p.emitError(elementLoc, "failed to complete deferred pointer type");
       return {};
     }
     return ptrType;
@@ -134,7 +137,7 @@ void PointerType::print(::mlir::AsmPrinter& p) const
   p << "<";
   if (this->isDeferred())
   {
-    p.printKeywordOrString(id);
+    p.printString(id);
     if (const auto cyclicPrint = p.tryStartCyclicPrint(*this);
         succeeded(cyclicPrint) && elementType)
     {

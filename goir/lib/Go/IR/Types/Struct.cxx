@@ -4,6 +4,9 @@
 
 #include <mlir/IR/OpImplementation.h>
 
+#include <optional>
+#include <string>
+
 namespace mlir::go
 {
 GoStructType GoStructType::get(MLIRContext* context, IdTy id)
@@ -11,6 +14,24 @@ GoStructType GoStructType::get(MLIRContext* context, IdTy id)
   assert(!id.empty() && "id must not be empty string");
   return Base::get(context, std::move(id), FieldsTy());
 }
+
+namespace
+{
+/// Returns fields with absent names and tags as empty strings rather than null
+/// attributes: both mean "none", and one spelling keeps literal structs that
+/// differ only in it the same type, and their printed form parseable back to it.
+SmallVector<GoStructType::FieldTy> canonicalFields(MLIRContext* context, GoStructType::FieldsTy fields)
+{
+  const StringAttr empty = StringAttr::get(context, "");
+  SmallVector<GoStructType::FieldTy> result;
+  result.reserve(fields.size());
+  for (const auto& [name, type, tags] : fields)
+  {
+    result.emplace_back(name ? name : empty, type, tags ? tags : empty);
+  }
+  return result;
+}
+} // namespace
 
 GoStructType GoStructType::getBasic(MLIRContext* context, mlir::ArrayRef<Type> fieldTypes)
 {
@@ -25,7 +46,7 @@ GoStructType GoStructType::getBasic(MLIRContext* context, mlir::ArrayRef<Type> f
 
 GoStructType GoStructType::getLiteral(MLIRContext* context, FieldsTy fields)
 {
-  return Base::get(context, IdTy(), fields);
+  return Base::get(context, IdTy(), canonicalFields(context, fields));
 }
 
 size_t GoStructType::getNumFields() const
@@ -57,7 +78,7 @@ GoStructType::FieldsTy GoStructType::getFields() const
 
 LogicalResult GoStructType::setFields(FieldsTy members)
 {
-  return this->mutate(members);
+  return this->mutate(canonicalFields(this->getContext(), members));
 }
 
 GoStructType::IdTy GoStructType::getId() const
@@ -70,98 +91,98 @@ bool GoStructType::isLiteral() const
   return this->getImpl()->m_id.empty();
 }
 
+// The printed form is <"id" {("name" type "tags"), ...}> for a named struct
+// and <{...}> for a literal one. The id, names and tags are escaped strings,
+// left out when empty: Go package paths, and the control bytes that encode
+// embedded and unexported fields in tags, are not keywords. A named struct
+// referenced from inside its own body prints as <"id">.
 mlir::Type GoStructType::parse(mlir::AsmParser& p)
 {
-  std::string id;
-
+  MLIRContext* context = p.getContext();
   if (p.parseLess().failed())
   {
-    p.emitError(p.getCurrentLocation()) << "expected `<`";
     return {};
   }
 
-  // Parse the id if present.
-  if (auto result = p.parseOptionalKeywordOrString(&id); result.succeeded())
+  // A named struct: reading its body completes it. The cyclic parse guard
+  // lives until the body has been read.
+  GoStructType named;
+  std::optional<FailureOr<AsmParser::CyclicParseReset>> cyclicParse;
+  const llvm::SMLoc idLoc = p.getCurrentLocation();
+  if (std::string id; p.parseOptionalString(&id).succeeded())
   {
-    GoStructType structType = GoStructType::get(p.getContext(), id);
-    FailureOr<::mlir::AsmParser::CyclicParseReset> cyclicParse = p.tryStartCyclicParse(structType);
-    if (failed(cyclicParse))
+    if (id.empty())
     {
-      // Don't parse any further.
-      if (p.parseGreater().failed())
+      p.emitError(idLoc) << "struct identifier must not be empty";
+      return {};
+    }
+    named = GoStructType::get(context, id);
+    cyclicParse.emplace(p.tryStartCyclicParse(named));
+    if (failed(*cyclicParse) || p.parseOptionalGreater().succeeded())
+    {
+      // A reference to the struct, from inside its own body or without one.
+      if (failed(*cyclicParse) && p.parseGreater().failed())
       {
-        p.emitError(p.getCurrentLocation()) << "expected `>`";
         return {};
       }
-      return structType;
+      return named;
     }
   }
 
-  // Parse the struct members;
-  if (p.parseLBrace().failed())
-  {
-    p.emitError(p.getCurrentLocation()) << "expected `{`";
-    return {};
-  }
-
-  SmallVector<FieldTy> members;
-  if (const auto result = p.parseCommaSeparatedList(
-        mlir::AsmParser::Delimiter::Paren,
-        [&]() -> ParseResult
-        {
-          std::string name;
-          std::string tags;
-          Type type;
-
-          if (p.parseKeywordOrString(&name).failed())
-          {
-            return p.emitError(p.getCurrentLocation()) << "expected struct field name";
-          }
-
-          if (p.parseType((type)).failed())
-          {
-            return p.emitError(p.getCurrentLocation()) << "expected struct field type";
-          }
-
-          (void)p.parseOptionalKeywordOrString(&tags);
-
-          // Create the tuple representing the struct field member.
-          const mlir::StringAttr nameAttr = mlir::StringAttr::get(type.getContext(), name);
-          mlir::StringAttr tagsAttr;
-          if (!tags.empty())
-          {
-            tagsAttr = mlir::StringAttr::get(type.getContext(), tags);
-          }
-          members.emplace_back(nameAttr, type, tagsAttr);
-          return success();
-        });
-      result.failed())
+  SmallVector<FieldTy> fields;
+  const llvm::SMLoc bodyLoc = p.getCurrentLocation();
+  if (p.parseCommaSeparatedList(
+         AsmParser::Delimiter::Braces,
+         [&]() -> ParseResult
+         {
+           std::string name;
+           std::string tags;
+           Type type;
+           if (p.parseLParen().failed())
+           {
+             return failure();
+           }
+           (void)p.parseOptionalString(&name);
+           if (p.parseType(type).failed())
+           {
+             return failure();
+           }
+           (void)p.parseOptionalString(&tags);
+           if (p.parseRParen().failed())
+           {
+             return failure();
+           }
+           fields.emplace_back(StringAttr::get(context, name), type, StringAttr::get(context, tags));
+           return success();
+         })
+        .failed() ||
+      p.parseGreater().failed())
   {
     return {};
   }
 
-  if (p.parseRBrace().failed())
+  if (!named)
   {
-    p.emitError(p.getCurrentLocation()) << "expected `}`";
-    return {};
+    return GoStructType::getLiteral(context, fields);
   }
 
-  if (p.parseGreater().failed())
+  // The body of a named struct is printed wherever the struct is used, so
+  // all but its first reading find it complete already.
+  if (named.getImpl()->m_complete)
   {
-    p.emitError(p.getCurrentLocation()) << "expected `>`";
-    return {};
-  }
-
-  if (!id.empty())
-  {
-    auto structType = GoStructType::get(p.getContext(), id);
-    if (structType.setFields(members).failed())
+    if (named.getFields() != ArrayRef<FieldTy>(fields))
     {
-      p.emitError(p.getCurrentLocation()) << "failed to complete struct type";
+      p.emitError(bodyLoc) << "struct " << named.getId() << " redefined with a different body";
+      return {};
     }
-    return structType;
+    return named;
   }
-  return GoStructType::getLiteral(p.getContext(), members);
+  if (named.setFields(fields).failed())
+  {
+    p.emitError(bodyLoc) << "failed to complete struct " << named.getId();
+    return {};
+  }
+  return named;
 }
 
 void GoStructType::print(mlir::AsmPrinter& p) const
@@ -171,47 +192,39 @@ void GoStructType::print(mlir::AsmPrinter& p) const
   auto cyclicPrint = p.tryStartCyclicPrint(*this);
 
   p << "<";
-
-  // Print the id.
   if (!id.empty())
   {
-    p << id;
+    p.printString(id);
   }
 
-  // Print the members.
+  // Print the members, unless this is a reference from inside them.
   if (succeeded(cyclicPrint))
   {
+    if (!id.empty())
+    {
+      p << " ";
+    }
     p << "{";
     for (size_t i = 0; i < members.size(); i++)
     {
-      const auto name = std::get<0>(members[i]);
-      const auto type = std::get<1>(members[i]);
-      const auto tags = std::get<2>(members[i]);
-
-      p << "(";
-
-      if (name && !name.empty())
-      {
-        p << name.str() << " ";
-      }
-      else
-      {
-        p << "_ ";
-      }
-
-      p << type;
-
-      if (tags && !tags.empty())
-      {
-        p << " " << tags.str();
-      }
-
-      p << ")";
-
-      if (i != members.size() - 1)
+      const auto& [name, type, tags] = members[i];
+      if (i != 0)
       {
         p << ", ";
       }
+      p << "(";
+      if (name && !name.getValue().empty())
+      {
+        p.printString(name.getValue());
+        p << " ";
+      }
+      p << type;
+      if (tags && !tags.getValue().empty())
+      {
+        p << " ";
+        p.printString(tags.getValue());
+      }
+      p << ")";
     }
     p << "}";
   }

@@ -50,7 +50,7 @@ def ConstantOp : Go_Op<"constant", [Pure, NoMemoryEffect]> {
     let results = (outs Go_Type:$result);
     let regions = (region MaxSizedRegion<1>:$body);
     let assemblyFormat = [{
-        ( ` ` `(` $value^ `)` )? ( $sym_ref^ )? attr-dict `:` type($result) ( $body^ )?
+        ( ` ` `(` $value^ `)` )? custom<OptionalSymbol>($sym_ref) attr-dict `:` type($result) ( $body^ )?
     }];
 }
 
@@ -61,7 +61,7 @@ def GlobalConstantOp : Go_Op<"constant_global", [Symbol]> {
         OptionalAttr<Go_CanBeConstant>:$value);
     let regions = (region MaxSizedRegion<1>:$body);
     let assemblyFormat = [{
-        $sym_name ( `(` $value^ `)` )? ( $body^ )? attr-dict
+        $sym_name ( `(` $value^ `)` )? ( $body^ )? attr-dict-with-keyword
     }];
 }
 
@@ -73,7 +73,7 @@ def ConstantDeclOp : Go_Op<"constant_decl", [IsolatedFromAbove]> {
         OptionalAttr<Go_CanBeConstant>:$value);
     let regions = (region MaxSizedRegion<1>:$body);
     let assemblyFormat = [{
-        $name ( `(` $value^ `)` )? `:` $const_type ( $body^ )? attr-dict
+        $name ( `(` $value^ `)` )? `:` $const_type ( $body^ )? attr-dict-with-keyword
     }];
 }
 

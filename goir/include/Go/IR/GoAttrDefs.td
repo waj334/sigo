@@ -108,7 +108,8 @@ def AsmConstraintDirectionAttr : GoDialect_Attr<"AsmConstraintDirection", "asm_c
         OptionalParameter<"UnitAttr">:$input,
         OptionalParameter<"UnitAttr">:$output
     );
-    let assemblyFormat = "`<` (`in` $input^)? (`out` $output^)? `>`";
+    // <in>, <out> or <in out>.
+    let hasCustomAssemblyFormat = 1;
 }
 
 //===----------------------------------------------------------------------===//
@@ -123,7 +124,9 @@ def AsmConstraintAttr : GoDialect_Attr<"AsmConstraint", "asm_constraint"> {
         OptionalParameter<"IntegerAttr">:$operand_index,
         OptionalParameter<"UnitAttr">:$reserve
     );
-    let assemblyFormat = "`<` $registerClass ` ` $direction (` ` $alias^)? (` ` $operand_index^)? (` ` $reserve^ `reserve`)? `>`";
+    // <"r" in out alias "ptr" index 0 reserve>: the register class, the
+    // direction, then the optional alias, operand index and reserve flag.
+    let hasCustomAssemblyFormat = 1;
 }
 
 //===----------------------------------------------------------------------===//

@@ -3,12 +3,12 @@
 package main
 
 // Functions are emitted sorted by symbol name; the checks follow that order.
-// CHECK-LABEL: go.func @main.typeSwitch () {
+// CHECK-LABEL: go.func @main.typeSwitch()
 // CHECK: bitcast %[[#]] : !go.interface<any> to !runtime2E_interface
 // CHECK: %result, %ok = go.type.assert(%[[#]] : !go.interface<any>) {assertedType = !go.si} : !go.si, !go.bool
 // CHECK: %result_0, %ok_1 = go.type.assert(%[[#]] : !go.interface<any>) {assertedType = f32} : f32, !go.bool
 // CHECK: %result_2, %ok_3 = go.type.assert(%[[#]] : !go.interface<any>) {assertedType = f64} : f64, !go.bool
-// CHECK-LABEL: go.func @main.typeSwitchAssign (!go.interface<any>) {
+// CHECK-LABEL: go.func @main.typeSwitchAssign(%arg[[#]]: !go.interface<any>)
 // CHECK: bitcast %[[#]] : !go.interface<any> to !runtime2E_interface
 // CHECK: %result, %ok = go.type.assert(%[[#]] : !go.interface<any>) {assertedType = !go.si} : !go.si, !go.bool
 // CHECK: extract 0 from (%[[#]] : !runtime2E_interface) : !go.ptr
@@ -16,7 +16,7 @@ package main
 // CHECK: bitcast %[[#]] : !runtime2E_interface to !go.interface<any>
 // CHECK: %result_2, %ok_3 = go.type.assert(%[[#]] : !go.interface<any>) {assertedType = f64} : f64, !go.bool
 // CHECK: %result_4, %ok_5 = go.type.assert(%[[#]] : !go.interface<any>) {assertedType = !go.ui8} : !go.ui8, !go.bool
-// CHECK-LABEL: go.func @main.typeSwitchNoDefault () {
+// CHECK-LABEL: go.func @main.typeSwitchNoDefault()
 // CHECK: bitcast %[[#]] : !go.interface<any> to !runtime2E_interface
 // CHECK: %result, %ok = go.type.assert(%[[#]] : !go.interface<any>) {assertedType = !go.si} : !go.si, !go.bool
 // CHECK: %result_0, %ok_1 = go.type.assert(%[[#]] : !go.interface<any>) {assertedType = f32} : f32, !go.bool

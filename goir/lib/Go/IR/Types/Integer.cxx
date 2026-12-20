@@ -7,48 +7,61 @@ namespace mlir::go
 // NOTE: the get methods are in GoDialect.cxx since those can't compile here without including the
 //       implementation.
 
-mlir::Type IntegerType::parse(::mlir::AsmParser& p)
+IntegerType IntegerType::fromKeyword(MLIRContext* context, StringRef keyword)
 {
-  StringRef mnemonic;
-  std::optional<unsigned> width;
+  if (keyword == "uiptr")
+  {
+    return get(context, SignednessSemantics::Uintptr);
+  }
+
   SignednessSemantics semantics;
-
-  if (p.parseKeyword(&mnemonic))
-  {
-    p.emitError(p.getNameLoc(), "invalid integer type");
-    return {};
-  }
-
-  unsigned widthValue;
-  OptionalParseResult widthParseResult = p.parseOptionalInteger(widthValue);
-  if (widthParseResult.has_value())
-  {
-    if (failed(*widthParseResult))
-    {
-      return {};
-    }
-    width = widthValue;
-  }
-
-  if (mnemonic == "si")
+  if (keyword.consume_front("si"))
   {
     semantics = SignednessSemantics::Signed;
   }
-  else if (mnemonic == "ui")
+  else if (keyword.consume_front("ui"))
   {
     semantics = SignednessSemantics::Unsigned;
   }
-  else if (mnemonic == "uiptr")
-  {
-    semantics = SignednessSemantics::Uintptr;
-  }
   else
   {
-    p.emitError(p.getNameLoc(), "unknown integer type mnemonic");
     return {};
   }
 
-  return get(p.getContext(), semantics, width);
+  // No width: the target's int or uint.
+  if (keyword.empty())
+  {
+    return get(context, semantics);
+  }
+  unsigned width;
+  if (keyword.getAsInteger(10, width) || width == 0)
+  {
+    return {};
+  }
+  return get(context, semantics, width);
+}
+
+// The type prints as the single keyword fromKeyword reads; this reads it after
+// the integer mnemonic: !go.integer<si32>.
+mlir::Type IntegerType::parse(::mlir::AsmParser& p)
+{
+  StringRef keyword;
+  const llvm::SMLoc loc = p.getCurrentLocation();
+  if (p.parseLess() || p.parseKeyword(&keyword))
+  {
+    return {};
+  }
+  const IntegerType type = fromKeyword(p.getContext(), keyword);
+  if (!type)
+  {
+    p.emitError(loc) << "unknown integer type `" << keyword << "`";
+    return {};
+  }
+  if (p.parseGreater())
+  {
+    return {};
+  }
+  return type;
 }
 
 void IntegerType::print(::mlir::AsmPrinter& p) const
