@@ -722,6 +722,36 @@ func TestQEMUDAPServerExit(t *testing.T) {
 	}
 }
 
+// dapReturnMain returns from main, which ends QEMU through semihosting.
+const dapReturnMain = `package main
+
+import (
+	_ "pkg.si-go.dev/chip/arm/cortexm/platform/qemu/mps2an500"
+)
+
+func main() {
+	println("returning")
+}
+`
+
+// TestQEMUDAPProgramExit checks that a program's end, which ends QEMU too,
+// ends the session without blaming the GDB server.
+func TestQEMUDAPProgramExit(t *testing.T) {
+	sigoc, dir, env := qemuFirmware(t, dapReturnMain)
+	c := startDAP(t, sigoc, dir, env)
+	c.request("initialize", map[string]any{"adapterID": "sigo", "linesStartAt1": true, "columnsStartAt1": true}, nil)
+	launch := c.send("launch", map[string]any{"args": []string{"target.yaml"}})
+	c.await("initialized", 9*time.Minute, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "initialized" })
+	c.request("configurationDone", nil, nil)
+	if r := c.response(launch, 3*time.Minute); r.Success == nil || !*r.Success {
+		t.Fatalf("launch failed: %s\n%s", r.Message, c.output.String())
+	}
+	c.await("terminated", 90*time.Second, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "terminated" })
+	if strings.Contains(c.output.String(), "The GDB server exited") {
+		t.Errorf("the console blames the GDB server for the program's end:\n%s", c.output.String())
+	}
+}
+
 // childProcess returns the pid of parent's child whose command starts with name.
 func childProcess(t *testing.T, parent int, name string) int {
 	t.Helper()

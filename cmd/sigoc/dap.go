@@ -165,15 +165,17 @@ func dapLaunch(ctx context.Context, command string, args dap.LaunchArguments, ou
 
 	ok = true
 	return &dap.Backend{
-		GDB:                 gdbBin,
-		GDBArgs:             gdbArgs,
-		ELF:                 sess.elfPath,
-		Target:              srv.ClientConnectAddr(),
-		ServerDone:          srv.ChildDone(),
-		ServerLogs:          srv.ChildLogs,
-		MainPrefix:          dap.MainPrefix(sess.elfPath),
-		ResetCommand:        gdbResetCommand(sess.backend),
-		HardwareBreakpoints: hardwareBreakpointLimit(sess.backend, sess.targetMeta, sess.env),
+		GDB:        gdbBin,
+		GDBArgs:    gdbArgs,
+		ELF:        sess.elfPath,
+		Target:     srv.ClientConnectAddr(),
+		ServerDone: srv.ChildDone(),
+		ServerLogs: srv.ChildLogs,
+		// QEMU ends with a semihosting program.
+		ServerEndsWithProgram: normalizeGDBBackendName(sess.backend) == "qemu",
+		MainPrefix:            dap.MainPrefix(sess.elfPath),
+		ResetCommand:          gdbResetCommand(sess.backend),
+		HardwareBreakpoints:   hardwareBreakpointLimit(sess.backend, sess.targetMeta, sess.env),
 		Peripherals: sync.OnceValues(func() (any, error) {
 			if sess.cpu == "" {
 				return nil, errors.New("the target CPU is unknown")

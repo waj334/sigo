@@ -52,6 +52,11 @@ type Backend struct {
 	// returns its output. The proxy ends the session when it exits early.
 	ServerDone <-chan error
 	ServerLogs func() string
+	// ServerEndsWithProgram: the GDB server exits when the program ends
+	// (QEMU with semihosting), which is no failure, unless a signal ended
+	// it. GDB reports both alike, as the program's exit: it sees only the
+	// connection close.
+	ServerEndsWithProgram bool
 	// HardwareBreakpoints, if not 0, is how many breakpoints the target can
 	// have, each one a hardware breakpoint: an ESP32's two per core, when
 	// its OpenOCD can't place software breakpoints in flash. Exception
@@ -129,9 +134,10 @@ type Proxy struct {
 	// resume waits for it (attachThread, when one is waiting).
 	configured   bool
 	attachThread *int
-	// exited: GDB reported that the program exited, which can end the GDB
-	// server too (QEMU with semihosting).
-	exited bool
+	// With a server to watch: closed once it has exited, with serverErr
+	// set to how.
+	serverGone chan struct{}
+	serverErr  error
 	// Whether the IDE asked for a pause that hasn't stopped yet.
 	pausing bool
 	// Whether the target was last resumed and hasn't stopped since.
@@ -386,7 +392,11 @@ func (p *Proxy) launch(ctx context.Context, m *Message) {
 	}
 
 	if backend.ServerDone != nil {
-		go p.watchServer(backend)
+		gone := make(chan struct{})
+		p.mu.Lock()
+		p.serverGone = gone
+		p.mu.Unlock()
+		go p.watchServer(backend, gone)
 	}
 
 	init := gdbInitArgs(p.initArgs)
@@ -412,22 +422,23 @@ func (p *Proxy) launch(ctx context.Context, m *Message) {
 // watchServer ends the session when the GDB server exits before the
 // session does, showing why in the debug console: GDB itself would sit
 // there with no target, and the IDE would show nothing.
-func (p *Proxy) watchServer(b *Backend) {
+func (p *Proxy) watchServer(b *Backend, gone chan struct{}) {
 	var err error
 	select {
 	case <-p.done:
 		return
 	case err = <-b.ServerDone:
 	}
+	p.mu.Lock()
+	p.serverErr = err
+	p.mu.Unlock()
+	close(gone)
 	select {
 	case <-p.done:
 		return // the session is ending and stopped it
 	default:
 	}
-	p.mu.Lock()
-	exited := p.exited
-	p.mu.Unlock()
-	if exited {
+	if !p.serverFailed(b) {
 		return // the program ended, and the server with it
 	}
 	text := "The GDB server exited"
@@ -443,6 +454,41 @@ func (p *Proxy) watchServer(b *Backend) {
 	p.Output("stderr", text)
 	p.shutdown()
 	p.sendEvent("terminated", nil)
+}
+
+// serverFailed reports whether the GDB server, which has exited, ended the
+// session rather than the program's end ending it: watchServer then says
+// so.
+func (p *Proxy) serverFailed(b *Backend) bool {
+	if !b.ServerEndsWithProgram {
+		return true
+	}
+	p.mu.Lock()
+	err := p.serverErr
+	p.mu.Unlock()
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == -1 // a signal
+}
+
+// serverEndsSession reports whether watchServer ends the session, when GDB
+// reports its end: losing the server's connection, GDB reports that before
+// the server's exit is seen. It waits a while to see whether the server
+// has exited too.
+func (p *Proxy) serverEndsSession() bool {
+	p.mu.Lock()
+	gone, b := p.serverGone, p.backend
+	p.mu.Unlock()
+	if gone == nil || b == nil {
+		return false
+	}
+	select {
+	case <-gone:
+		return p.serverFailed(b)
+	case <-p.done:
+		return false
+	case <-time.After(3 * time.Second):
+		return false // the server is still running
+	}
 }
 
 // lastLines returns the last n lines of s.
@@ -632,7 +678,9 @@ func (p *Proxy) readGDB(r io.Reader) {
 			select {
 			case <-p.done:
 			default:
-				p.sendEvent("terminated", nil)
+				if !p.serverEndsSession() {
+					p.sendEvent("terminated", nil)
+				}
 			}
 			return
 		}
@@ -668,10 +716,8 @@ func (p *Proxy) gdbEvent(m *Message) {
 		p.setRunning(true)
 	case "exited", "terminated":
 		p.setRunning(false)
-		if m.Event == "exited" {
-			p.mu.Lock()
-			p.exited = true
-			p.mu.Unlock()
+		if p.serverEndsSession() {
+			return // watchServer says why and ends it
 		}
 	}
 	if m.Event == "stopped" {
