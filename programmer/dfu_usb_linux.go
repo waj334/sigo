@@ -125,9 +125,16 @@ func openPlatformDFUDevice(info dfuDeviceInfo) (dfuUSBHandle, error) {
 	if info.Path == "" {
 		return nil, errors.New("empty Linux USB device path")
 	}
+	// A device that has just enumerated (a board that was reset into its
+	// bootloader a moment ago) can exist before udev has applied the rules
+	// that grant access to it: retry a permission error for a little while.
 	fd, err := unix.Open(info.Path, unix.O_RDWR|unix.O_CLOEXEC, 0)
+	for deadline := time.Now().Add(dfuPermissionWait); err != nil && isPermissionError(err) && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+		fd, err = unix.Open(info.Path, unix.O_RDWR|unix.O_CLOEXEC, 0)
+	}
 	if err != nil {
-		if errors.Is(err, unix.EACCES) || os.IsPermission(err) {
+		if isPermissionError(err) {
 			return nil, fmt.Errorf(
 				"opening USB DFU device %s (%s): %w (install udev rules granting access to %04x:%04x)",
 				info.Path, info.VIDPID(), err, info.VID, info.PID,
@@ -140,6 +147,14 @@ func openPlatformDFUDevice(info dfuDeviceInfo) (dfuUSBHandle, error) {
 		info:    info,
 		claimed: map[uint8]bool{},
 	}, nil
+}
+
+// dfuPermissionWait bounds how long openPlatformDFUDevice waits for udev
+// to grant access to a newly enumerated device.
+const dfuPermissionWait = 3 * time.Second
+
+func isPermissionError(err error) bool {
+	return errors.Is(err, unix.EACCES) || os.IsPermission(err)
 }
 
 func (h *linuxDFUUSBHandle) Info() dfuDeviceInfo { return h.info }
