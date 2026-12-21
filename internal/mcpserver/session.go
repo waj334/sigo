@@ -378,6 +378,9 @@ type Session struct {
 	// owners maps GDB's breakpoint ids to the clients' breakpoints, for
 	// breakpoint events.
 	owners map[int]*Breakpoint
+
+	periphs peripheralCache
+	syms    symbolCache
 }
 
 type stopInfo struct {
@@ -1199,30 +1202,4 @@ func (s *Session) Console(n int) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return tail(s.console, n)
-}
-
-// ExceptionInfo describes the exception the target stopped on.
-type ExceptionInfo struct {
-	ID          string `json:"id,omitempty"`
-	Description string `json:"description,omitempty"`
-	Details     string `json:"details,omitempty"`
-}
-
-func (s *Session) exceptionInfo(ctx context.Context, thread int) *ExceptionInfo {
-	var body struct {
-		ExceptionID string `json:"exceptionId"`
-		Description string `json:"description"`
-		Details     *struct {
-			Message    string `json:"message"`
-			StackTrace string `json:"stackTrace"`
-		} `json:"details"`
-	}
-	if err := s.conn.call(ctx, "exceptionInfo", map[string]any{"threadId": thread}, &body); err != nil {
-		return nil
-	}
-	e := &ExceptionInfo{ID: body.ExceptionID, Description: body.Description}
-	if body.Details != nil {
-		e.Details = body.Details.Message
-	}
-	return e
 }

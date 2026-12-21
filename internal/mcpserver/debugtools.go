@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"pkg.si-go.dev/sigo/debugger/dap"
 )
 
 // Debug tool defaults, each capped by Options.MaxTimeout.
@@ -43,7 +45,7 @@ Without stop_on_entry the target runs: use debug_continue, debug_pause or a brea
 	mcp.AddTool(server, &mcp.Tool{
 		Name:  "debug_state",
 		Title: "Where the target is",
-		Description: `The debug session's state and, when stopped, the stopped goroutine's stack and the exception it stopped on (panic, hard fault). Every debug tool returns the session's state; this one adds the stack.
+		Description: `The debug session's state and, when stopped, the stopped goroutine's stack and the decoded exception it stopped on (a panic's value, a hard fault's cause). Every debug tool returns the session's state; this one adds the stack.
 After a session ends, the state says why (program exit, GDB server exit) with the end of the debugger's console.`,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, s.debugState)
@@ -258,10 +260,12 @@ type debugStateIn struct {
 }
 
 type debugStateOut struct {
-	Session   SessionInfo    `json:"session"`
-	Stack     []Frame        `json:"stack,omitempty" jsonschema:"the stopped goroutine's stack, innermost first"`
-	Truncated bool           `json:"truncated,omitempty" jsonschema:"the stack has more frames"`
-	Exception *ExceptionInfo `json:"exception,omitempty"`
+	Session   SessionInfo `json:"session"`
+	Stack     []Frame     `json:"stack,omitempty" jsonschema:"the stopped goroutine's stack, innermost first"`
+	Truncated bool        `json:"truncated,omitempty" jsonschema:"the stack has more frames"`
+	// Fault is the exception the target stopped on, decoded (debug_fault
+	// adds its registers).
+	Fault *dap.Fault `json:"fault,omitempty"`
 }
 
 func (s *Server) debugState(ctx context.Context, _ *mcp.CallToolRequest, in debugStateIn) (*mcp.CallToolResult, debugStateOut, error) {
@@ -289,7 +293,10 @@ func (s *Server) debugState(ctx context.Context, _ *mcp.CallToolRequest, in debu
 	}
 	out.Stack = frames
 	if out.Session.Reason == "exception" {
-		out.Exception = sess.exceptionInfo(ctx, out.Session.ThreadID)
+		if f, err := sess.fault(ctx); err == nil {
+			f.Registers = nil
+			out.Fault = f
+		}
 	}
 	return nil, out, nil
 }

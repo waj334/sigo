@@ -147,6 +147,11 @@ func call(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any,
 		}
 		return strings.Join(texts, "\n")
 	}
+	if os.Getenv("SIGO_MCP_SIZES") != "" {
+		// Result sizes, for the token budget (plan Phase 3).
+		b, _ := json.Marshal(res.StructuredContent)
+		t.Logf("size %s %s: %d bytes", name, args, len(b))
+	}
 	if out != nil {
 		b, _ := json.Marshal(res.StructuredContent)
 		if err := json.Unmarshal(b, out); err != nil {
@@ -203,8 +208,9 @@ func TestToolsList(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	want := []string{"build", "debug_breakpoints", "debug_continue", "debug_pause", "debug_start", "debug_state",
-		"debug_step", "debug_stop", "devices_list", "flash", "project_info", "size", "target_reset", "targets_list", "test"}
+	want := []string{"build", "debug_breakpoints", "debug_continue", "debug_evaluate", "debug_fault", "debug_goroutines",
+		"debug_memory", "debug_pause", "debug_start", "debug_state", "debug_step", "debug_stop", "debug_variables",
+		"devices_list", "flash", "heap_stats", "peripherals_read", "project_info", "size", "target_reset", "targets_list", "test"}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools %v, want %v", names, want)
 	}

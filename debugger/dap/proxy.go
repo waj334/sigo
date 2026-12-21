@@ -118,6 +118,9 @@ type Proxy struct {
 
 	// Exception breakpoint numbers, to their filter.
 	exceptionBPs map[int]string
+	// exception is the exception breakpoint the target is stopped at, if
+	// it is (fault.go).
+	exception *exceptionStop
 	// With Backend.HardwareBreakpoints: the IDE's breakpoints GDB placed,
 	// by request ("function", "instruction" or "source:" and its path);
 	// the exception breakpoints disabled to make room for them; and the
@@ -229,7 +232,7 @@ func (p *Proxy) handleIDERequest(ctx context.Context, m *Message) (stop bool) {
 		p.respond(m, false, "not attached yet: send launch or attach first", nil)
 		return false
 	}
-	if p.handleRegisterRequest(m) || p.handleELFRequest(m) || p.handleRuntimeRequest(m) || p.handleSizesRequest(m) {
+	if p.handleRegisterRequest(m) || p.handleELFRequest(m) || p.handleRuntimeRequest(m) || p.handleSizesRequest(m) || p.handleFaultRequest(m) {
 		return false
 	}
 	if m.Command == "sigo/reset" {
@@ -316,6 +319,7 @@ func capabilities() map[string]any {
 	}
 	return map[string]any{
 		"supportsConfigurationDoneRequest":      true,
+		"supportsExceptionInfoRequest":          true,
 		"supportsFunctionBreakpoints":           true,
 		"supportsConditionalBreakpoints":        true,
 		"supportsHitConditionalBreakpoints":     true,
@@ -598,6 +602,9 @@ func (p *Proxy) whileStopped(change func()) {
 func (p *Proxy) setRunning(running bool) {
 	p.mu.Lock()
 	p.running = running
+	if running {
+		p.exception = nil
+	}
 	p.mu.Unlock()
 	if running {
 		// GDB's variable references end when the target runs; so do the
@@ -993,6 +1000,7 @@ func (p *Proxy) describeStop(raw json.RawMessage) json.RawMessage {
 	ids, _ := body["hitBreakpointIds"].([]any)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.exception = nil
 	for _, v := range ids {
 		n, _ := v.(float64)
 		filter, ok := p.exceptionBPs[int(n)]
@@ -1004,6 +1012,8 @@ func (p *Proxy) describeStop(raw json.RawMessage) json.RawMessage {
 				body["reason"] = "exception"
 				body["description"] = f.Label
 				body["text"] = f.Label
+				thread, _ := body["threadId"].(float64)
+				p.exception = &exceptionStop{filter: filter, thread: int(thread)}
 			}
 		}
 	}

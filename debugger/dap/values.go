@@ -348,27 +348,45 @@ func (v *values) variables(m *Message) {
 func (v *values) evaluate(m *Message) {
 	var args map[string]any
 	_ = json.Unmarshal(m.Arguments, &args)
-	expr, _ := args["expression"].(string)
-	out, err := v.translate(expr, args["frameId"])
+	body, err := v.evaluateArgs(args)
 	if err != nil {
 		v.p.respond(m, false, err.Error(), nil)
 		return
+	}
+	v.p.respond(m, true, "", body)
+}
+
+// evaluateRendered evaluates a Go expression in a frame and returns its
+// value as the IDE shows it.
+func (v *values) evaluateRendered(expr string, frameID int) (string, error) {
+	body, err := v.evaluateArgs(map[string]any{"expression": expr, "frameId": frameID, "context": "watch"})
+	if err != nil {
+		return "", err
+	}
+	s, _ := body["result"].(string)
+	return s, nil
+}
+
+// evaluateArgs serves an evaluate request's arguments: the expression in
+// Go, translated for GDB, and its result rendered as Go.
+func (v *values) evaluateArgs(args map[string]any) (variable, error) {
+	expr, _ := args["expression"].(string)
+	out, err := v.translate(expr, args["frameId"])
+	if err != nil {
+		return nil, err
 	}
 	args["expression"] = out
 	raw, _ := json.Marshal(args)
 	r := v.p.call("evaluate", v.p.rewriteExpression(raw), 30*time.Second)
 	if r == nil {
-		v.p.respond(m, false, "GDB didn't answer", nil)
-		return
+		return nil, errors.New("GDB didn't answer")
 	}
 	if r.Success == nil || !*r.Success {
-		v.p.respond(m, false, r.Message, nil)
-		return
+		return nil, errors.New(r.Message)
 	}
 	var body variable
 	if json.Unmarshal(r.Body, &body) != nil {
-		v.p.respond(m, false, "GDB's answer didn't parse", nil)
-		return
+		return nil, errors.New("GDB's answer didn't parse")
 	}
 	if isBoolExpr(expr) {
 		// C's 0 or 1.
@@ -383,7 +401,7 @@ func (v *values) evaluate(m *Message) {
 	ctype, _ := body["type"].(string)
 	v.setExpr(intValue(body["variablesReference"]), exprInfo{expr: out, ctype: ctype, frame: args["frameId"]})
 	v.render(body, "result", args["frameId"])
-	v.p.respond(m, true, "", body)
+	return body, nil
 }
 
 // gdbVariables asks GDB for a reference's variables.

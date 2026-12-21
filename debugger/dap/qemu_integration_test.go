@@ -792,3 +792,116 @@ func gdbMajor(t *testing.T) int {
 	}
 	return 0
 }
+
+const dapPanicMain = `package main
+
+import (
+	_ "pkg.si-go.dev/chip/arm/cortexm/platform/qemu/mps2an500"
+)
+
+//go:noinline
+func explode(n int) {
+	if n > 2 {
+		panic("too many widgets")
+	}
+}
+
+func main() {
+	explode(3)
+}
+`
+
+// dapBusFaultMain writes to an address nothing answers at: QEMU raises a
+// precise bus fault, escalated to a hard fault.
+const dapBusFaultMain = `package main
+
+import (
+	"unsafe"
+
+	_ "pkg.si-go.dev/chip/arm/cortexm/platform/qemu/mps2an500"
+)
+
+//go:noinline
+func poke(addr uintptr) {
+	*(*uint32)(unsafe.Pointer(addr)) = 1
+}
+
+func main() {
+	poke(0xf0000000)
+}
+`
+
+// faultStop launches firmware with the exception breakpoints on and returns
+// the client stopped at its exception.
+func faultStop(t *testing.T, main string) (*dapClient, string) {
+	t.Helper()
+	sigoc, dir, env := qemuFirmware(t, main)
+	c := startDAP(t, sigoc, dir, env)
+	var caps map[string]any
+	c.request("initialize", map[string]any{"adapterID": "sigo", "linesStartAt1": true, "columnsStartAt1": true}, &caps)
+	if caps["supportsExceptionInfoRequest"] != true {
+		t.Error("exceptionInfo not offered")
+	}
+	launch := c.send("launch", map[string]any{"args": []string{"target.yaml"}})
+	c.await("initialized", 9*time.Minute, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "initialized" })
+	c.request("setExceptionBreakpoints", map[string]any{"filters": []string{"panic", "hardfault"}}, nil)
+	c.request("configurationDone", nil, nil)
+	if r := c.response(launch, 3*time.Minute); r.Success == nil || !*r.Success {
+		t.Fatalf("launch failed: %s\n%s", r.Message, c.output.String())
+	}
+	st := c.stopped(3 * time.Minute)
+	if st.Reason != "exception" {
+		t.Fatalf("stop %+v, want an exception", st)
+	}
+	return c, dir
+}
+
+func TestQEMUDAPPanicFault(t *testing.T) {
+	c, dir := faultStop(t, dapPanicMain)
+	var f dap.Fault
+	c.request("sigo/fault", nil, &f)
+	if f.Kind != "panic" || f.Value != `string("too many widgets")` || f.Summary != "panic: too many widgets" {
+		t.Errorf("fault %+v", f)
+	}
+	if l := f.Location; l == nil || !strings.HasSuffix(l.Function, "explode") || l.File != filepath.Join(dir, "main.go") || l.Line != 10 {
+		t.Errorf("location %+v, want explode at main.go:10", f.Location)
+	}
+	var info struct {
+		ExceptionID string `json:"exceptionId"`
+		Description string `json:"description"`
+		Details     struct {
+			Message string `json:"message"`
+		} `json:"details"`
+	}
+	c.request("exceptionInfo", map[string]any{"threadId": 1}, &info)
+	if info.ExceptionID != "panic" || info.Description != f.Summary || !strings.Contains(info.Details.Message, "main.go:10") {
+		t.Errorf("exceptionInfo %+v", info)
+	}
+	c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
+}
+
+func TestQEMUDAPBusFault(t *testing.T) {
+	c, dir := faultStop(t, dapBusFaultMain)
+	var f dap.Fault
+	c.request("sigo/fault", nil, &f)
+	t.Logf("fault: %+v location %+v caller %+v", f, f.Location, f.Caller)
+	if f.Arch != "cortex-m" || f.Kind != "busfault" || f.Address != "0xf0000000" || f.Summary != "precise data bus error at 0xf0000000" {
+		t.Errorf("fault %+v", f)
+	}
+	if l := f.Location; l == nil || !strings.HasSuffix(l.Function, "poke") || l.File != filepath.Join(dir, "main.go") || l.Line != 11 {
+		t.Errorf("location %+v, want poke at main.go:11", f.Location)
+	}
+	if l := f.Caller; l == nil || !strings.HasSuffix(l.Function, "main") || l.Line != 15 {
+		t.Errorf("caller %+v, want main at main.go:15", f.Caller)
+	}
+	if f.Registers["pc"] == "" || f.Registers["CFSR"] == "" {
+		t.Errorf("registers %v", f.Registers)
+	}
+	// Running on forgets the exception.
+	c.request("continue", map[string]any{"threadId": 1}, nil)
+	r := c.response(c.send("sigo/fault", nil), 30*time.Second)
+	if r.Success != nil && *r.Success {
+		t.Error("sigo/fault answered after the target ran on")
+	}
+	c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
+}

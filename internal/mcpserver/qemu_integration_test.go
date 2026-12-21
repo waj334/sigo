@@ -3,6 +3,7 @@
 package mcpserver
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -56,7 +57,7 @@ func main() {
 
 // qemuServer writes the firmware project and returns an MCP session on a
 // server for it.
-func qemuServer(t *testing.T) (*mcp.ClientSession, string) {
+func qemuServer(t *testing.T, mainSrc string) (*mcp.ClientSession, string) {
 	t.Helper()
 	sigoRoot, err := filepath.Abs("../..")
 	if err != nil {
@@ -87,7 +88,7 @@ func qemuServer(t *testing.T) (*mcp.ClientSession, string) {
 	dir := t.TempDir()
 	for name, text := range map[string]string{
 		"go.mod":      qemuGoMod + fmt.Sprintf("\nreplace pkg.si-go.dev/chip => %s\n", filepath.ToSlash(chipDir)),
-		"main.go":     qemuMain,
+		"main.go":     mainSrc,
 		"target.yaml": qemuTarget,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
@@ -133,7 +134,7 @@ func qemuFor(dir string) []int {
 }
 
 func TestQEMUDebugTools(t *testing.T) {
-	cs, dir := qemuServer(t)
+	cs, dir := qemuServer(t, qemuMain)
 
 	// n++ in tick, set before the session.
 	var bps debugBreakpointsOut
@@ -161,6 +162,8 @@ func TestQEMUDebugTools(t *testing.T) {
 	if st.Session.Reason != "breakpoint" || loc == nil || loc.Line != 9 || !strings.HasSuffix(loc.Function, "tick") || loc.File != filepath.Join(dir, "main.go") {
 		t.Fatalf("after continue: %+v %+v", st.Session, loc)
 	}
+	inspectAtTick(t, cs)
+
 	if e := call(t, cs, "debug_step", nil, &st); e != "" {
 		t.Fatal(e)
 	}
@@ -215,7 +218,7 @@ func TestQEMUDebugTools(t *testing.T) {
 
 // TestQEMUDebugServerExit: QEMU dying mid-session ends it, saying so.
 func TestQEMUDebugServerExit(t *testing.T) {
-	cs, dir := qemuServer(t)
+	cs, dir := qemuServer(t, qemuMain)
 	if e := call(t, cs, "debug_start", map[string]any{"timeout_seconds": 540}, nil); e != "" {
 		t.Fatal(e)
 	}
@@ -238,4 +241,101 @@ func TestQEMUDebugServerExit(t *testing.T) {
 	if state.Session.State != stateEnded || state.Session.Reason != "the GDB server exited" {
 		t.Errorf("after QEMU died: %+v", state.Session)
 	}
+}
+
+// inspectAtTick runs the inspection tools at the breakpoint in tick.
+func inspectAtTick(t *testing.T, cs *mcp.ClientSession) {
+	t.Helper()
+	var ev debugEvaluateOut
+	if e := call(t, cs, "debug_evaluate", map[string]any{"expression": "main.n"}, &ev); e != "" {
+		t.Error(e)
+	} else if _, err := strconv.Atoi(ev.Value.Value); err != nil || ev.Value.Type != "int" {
+		t.Errorf("main.n = %+v", ev.Value)
+	}
+	var vars VariablesResult
+	if e := call(t, cs, "debug_variables", map[string]any{"frame": 1}, &vars); e != "" {
+		t.Error(e)
+	} else if len(vars.Scopes) == 0 {
+		t.Errorf("main's variables %+v", vars)
+	}
+	var g debugGoroutinesOut
+	if e := call(t, cs, "debug_goroutines", map[string]any{"frames": 3}, &g); e != "" {
+		t.Error(e)
+	} else if len(g.Goroutines) == 0 || g.Goroutines[0].Function == "" {
+		t.Errorf("goroutines %+v", g)
+	}
+	t.Logf("goroutines: %+v", g.Goroutines)
+	var h map[string]any
+	if e := call(t, cs, "heap_stats", nil, &h); e != "" || h["total"] == nil {
+		t.Errorf("heap %v %s", h, e)
+	}
+	var pr peripheralsReadOut
+	if e := call(t, cs, "peripherals_read", map[string]any{"peripheral": "SCB", "registers": []string{"CPUID"}}, &pr); e != "" {
+		t.Error(e)
+	} else if len(pr.Registers) != 1 || !strings.HasPrefix(pr.Registers[0].Value, "0x41") {
+		t.Errorf("SCB.CPUID %+v: want ARM's implementer code 0x41", pr.Registers)
+	}
+	var mem debugMemoryOut
+	if e := call(t, cs, "debug_memory", map[string]any{"symbol": "main.n"}, &mem); e != "" {
+		t.Error(e)
+	} else if mem.Length != 4 || len(mem.Rows) != 1 {
+		t.Errorf("memory of main.n %+v", mem)
+	}
+	if e := call(t, cs, "debug_fault", nil, nil); !strings.Contains(e, "isn't stopped at an exception") {
+		t.Errorf("debug_fault at a breakpoint: %q", e)
+	}
+}
+
+const qemuBusFaultMain = `package main
+
+import (
+	"unsafe"
+
+	_ "pkg.si-go.dev/chip/arm/cortexm/platform/qemu/mps2an500"
+)
+
+//go:noinline
+func poke(addr uintptr) {
+	*(*uint32)(unsafe.Pointer(addr)) = 1
+}
+
+func main() {
+	poke(0xf0000000)
+}
+`
+
+// TestQEMUDebugFault: a hard fault stops the session as an exception that
+// debug_state and debug_fault explain.
+func TestQEMUDebugFault(t *testing.T) {
+	cs, dir := qemuServer(t, qemuBusFaultMain)
+	if e := call(t, cs, "debug_start", map[string]any{"timeout_seconds": 540, "stop_on_entry": true}, nil); e != "" {
+		t.Fatal(e)
+	}
+	var st sessionOut
+	if e := call(t, cs, "debug_continue", map[string]any{"timeout_ms": 60000}, &st); e != "" {
+		t.Fatal(e)
+	}
+	if st.Session.Reason != "exception" {
+		t.Fatalf("after continue: %+v", st.Session)
+	}
+	var state debugStateOut
+	if e := call(t, cs, "debug_state", nil, &state); e != "" {
+		t.Fatal(e)
+	}
+	if state.Fault == nil || state.Fault.Summary != "precise data bus error at 0xf0000000" || state.Fault.Registers != nil {
+		t.Errorf("debug_state's fault %+v", state.Fault)
+	}
+	var f debugFaultOut
+	if e := call(t, cs, "debug_fault", nil, &f); e != "" {
+		t.Fatal(e)
+	}
+	if l := f.Fault.Location; l == nil || !strings.HasSuffix(l.Function, "poke") || l.File != filepath.Join(dir, "main.go") || l.Line != 11 {
+		t.Errorf("fault location %+v", f.Fault.Location)
+	}
+	if f.Fault.Registers["BFAR"] != "0xf0000000" {
+		t.Errorf("registers %v", f.Fault.Registers)
+	}
+	raw, _ := json.Marshal(f)
+	t.Logf("debug_fault: %d bytes", len(raw))
+	call(t, cs, "debug_stop", nil, nil)
 }

@@ -1,7 +1,9 @@
 package mcpserver
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"sort"
 	"sync"
@@ -244,6 +246,102 @@ func (f *fakeDAP) handle(m *dap.Message) bool {
 		}
 	case "exceptionInfo":
 		f.respond(m, true, "", map[string]any{"exceptionId": "panic", "description": "panic: boom", "breakMode": "always"})
+	case "evaluate":
+		var args struct {
+			Expression string `json:"expression"`
+		}
+		_ = json.Unmarshal(m.Arguments, &args)
+		switch args.Expression {
+		case "p":
+			f.respond(m, true, "", map[string]any{"result": "main.point{...}", "type": "main.point", "variablesReference": 100})
+		case "nums":
+			f.respond(m, true, "", map[string]any{"result": "[]int len 30", "type": "[]int", "variablesReference": 200, "indexedVariables": 30})
+		case "n":
+			f.respond(m, true, "", map[string]any{"result": "5", "type": "int"})
+		default:
+			f.respond(m, false, fmt.Sprintf("No symbol \"%s\" in current context.", args.Expression), nil)
+		}
+	case "scopes":
+		f.respond(m, true, "", map[string]any{"scopes": []map[string]any{
+			{"name": "Locals", "presentationHint": "locals", "variablesReference": 300},
+			{"name": "Registers", "presentationHint": "registers", "variablesReference": 301},
+		}})
+	case "variables":
+		var args struct {
+			Ref   int `json:"variablesReference"`
+			Start int `json:"start"`
+			Count int `json:"count"`
+		}
+		_ = json.Unmarshal(m.Arguments, &args)
+		var vars []map[string]any
+		switch args.Ref {
+		case 100:
+			vars = []map[string]any{{"name": "x", "value": "1", "type": "int"}, {"name": "y", "value": "2", "type": "int"},
+				{"name": "next", "value": "*main.point", "type": "*main.point", "variablesReference": 101}}
+		case 101:
+			vars = []map[string]any{{"name": "x", "value": "3", "type": "int"}, {"name": "next", "value": "nil", "type": "*main.point", "variablesReference": 102}}
+		case 102:
+			vars = []map[string]any{}
+		case 200:
+			n := 30
+			if args.Count > 0 {
+				n = args.Count
+			}
+			for i := args.Start; i < args.Start+n && i < 30; i++ {
+				vars = append(vars, map[string]any{"name": fmt.Sprintf("[%d]", i), "value": fmt.Sprint(i * i), "type": "int"})
+			}
+		case 300:
+			vars = []map[string]any{{"name": "n", "value": "5", "type": "int"}, {"name": "p", "value": "main.point{...}", "type": "main.point", "variablesReference": 100}}
+		case 301:
+			vars = []map[string]any{{"name": "pc", "value": "0x100"}}
+		default:
+			f.respond(m, false, "no such variables reference", nil)
+			return true
+		}
+		f.respond(m, true, "", map[string]any{"variables": vars})
+	case "sigo/goroutines":
+		f.respond(m, true, "", map[string]any{"goroutines": []map[string]any{
+			{"id": 1, "threadId": 1, "function": "main.main", "state": "running", "current": true, "stackSize": 2048, "stackUsed": 300, "stackPeak": 512, "address": 536870912},
+			{"id": 2, "threadId": 2, "function": "main.worker", "state": "blocked", "stackSize": 1024, "stackPeak": 128},
+		}, "peaks": true})
+	case "sigo/heap":
+		f.respond(m, true, "", map[string]any{"regionStart": 0x20001000, "regionEnd": 0x20002000, "total": 4096, "used": 100, "free": 3996, "freeBlocks": 2})
+	case "sigo/peripherals":
+		f.respond(m, true, "", fakePeripherals)
+	case "sigo/readRegisters":
+		var args struct {
+			Registers []struct {
+				Address uint64 `json:"address"`
+			} `json:"registers"`
+		}
+		_ = json.Unmarshal(m.Arguments, &args)
+		var vals []map[string]any
+		for _, r := range args.Registers {
+			vals = append(vals, map[string]any{"address": r.Address, "value": r.Address&0xff + 1})
+		}
+		f.respond(m, true, "", map[string]any{"values": vals})
+	case "sigo/symbols":
+		f.respond(m, true, "", map[string]any{"symbols": []map[string]any{
+			{"name": "example.com/app.counter", "address": 0x20000010, "size": 8, "kind": "object"},
+			{"name": "example.com/app.table", "address": 0x20000100, "size": 40, "kind": "object"},
+			{"name": "example.com/other.table", "address": 0x20000200, "size": 4, "kind": "object"},
+		}})
+	case "readMemory":
+		var args struct {
+			Ref   string `json:"memoryReference"`
+			Count int    `json:"count"`
+		}
+		_ = json.Unmarshal(m.Arguments, &args)
+		data := make([]byte, args.Count)
+		for i := range data {
+			data[i] = byte('A' + i%26)
+		}
+		data[0] = 0x01
+		f.respond(m, true, "", map[string]any{"address": args.Ref, "data": base64.StdEncoding.EncodeToString(data)})
+	case "sigo/fault":
+		f.respond(m, true, "", map[string]any{"kind": "busfault", "arch": "cortex-m", "summary": "precise data bus error at 0xf0000000",
+			"address": "0xf0000000", "pc": "0x71e", "location": map[string]any{"function": "main.poke", "file": "/p/main.go", "line": 11},
+			"registers": map[string]any{"CFSR": "0x00008200"}})
 	case "disconnect":
 		f.respond(m, true, "", nil)
 		f.event("terminated", nil)
@@ -253,3 +351,16 @@ func (f *fakeDAP) handle(m *dap.Message) bool {
 	}
 	return true
 }
+
+var fakePeripherals = map[string]any{"cpu": "fake", "peripherals": []map[string]any{
+	{"name": "GPIOA", "type": "GPIO", "base": 0x40000000, "description": "General-purpose I/O. Port A of the chip.", "registers": []map[string]any{
+		{"name": "MODER", "address": 0x40000000, "size": 32, "access": "RW", "fields": []map[string]any{
+			{"name": "MODE0", "offset": 0, "width": 2, "access": "RW", "enums": []map[string]any{{"name": "Input", "value": 0}, {"name": "Output", "value": 1}}},
+			{"name": "MODE1", "offset": 2, "width": 2, "access": "RW"},
+		}},
+		{"name": "IDR", "address": 0x40000004, "size": 32, "access": "R", "fields": []map[string]any{{"name": "ID0", "offset": 0, "width": 1, "access": "R"}}},
+		{"name": "ISR", "address": 0x40000008, "size": 32, "access": "R", "fields": []map[string]any{{"name": "FLAG", "offset": 0, "width": 1, "access": "RC"}}},
+		{"name": "BSRR", "address": 0x4000000c, "size": 32, "access": "W", "fields": []map[string]any{}},
+	}},
+	{"name": "SCB", "type": "SCB", "base": 0xe000ed00, "core": true, "registers": []map[string]any{}},
+}}

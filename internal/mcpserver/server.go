@@ -68,6 +68,7 @@ func New(opts Options) (*Server, error) {
 	})
 	s.addTools(s.mcp)
 	s.addDebugTools(s.mcp)
+	s.addInspectTools(s.mcp)
 	return s, nil
 }
 
@@ -89,7 +90,7 @@ func Run(ctx context.Context, opts Options) error {
 }
 
 // instructions is what a client tells its model about the server.
-const instructions = `SiGo is a Go compiler and runtime for bare-metal microcontrollers. These tools run sigoc, the SiGo toolchain, in the user's project: inspect the project and its target (project_info), list supported CPUs and boards (targets_list) and attached probes and boards (devices_list), build firmware with structured compiler diagnostics (build), report memory use (size), program a board (flash), run Go tests in QEMU or on a board (test), and debug the firmware on the board or in QEMU (debug_start, debug_breakpoints, debug_continue, debug_step, debug_state, debug_pause, target_reset, debug_stop).
+const instructions = `SiGo is a Go compiler and runtime for bare-metal microcontrollers. These tools run sigoc, the SiGo toolchain, in the user's project: inspect the project and its target (project_info), list supported CPUs and boards (targets_list) and attached probes and boards (devices_list), build firmware with structured compiler diagnostics (build), report memory use (size), program a board (flash), run Go tests in QEMU or on a board (test), and debug the firmware on the board or in QEMU (debug_start, debug_breakpoints, debug_continue, debug_step, debug_state, debug_pause, target_reset, debug_stop) and inspect it while stopped (debug_evaluate, debug_variables, debug_goroutines, heap_stats, peripherals_read, debug_memory, debug_fault).
 
 A project's target is described by target.yaml (CPU, build tags, programmer, cores). Paths are relative to the project directory; dir selects a subdirectory to run in. Build, flash and test results report ok=false with diagnostics and the end of the log rather than failing the call; a call fails only when its arguments are wrong.`
 
