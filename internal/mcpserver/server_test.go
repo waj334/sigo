@@ -38,6 +38,16 @@ func fakeSigoc(args []string) {
 		f.Close()
 	}
 	mode := os.Getenv("FAKE_SIGOC_MODE")
+	if args[0] == "dap" {
+		log := os.Getenv("FAKE_SIGOC_LOG")
+		serveFakeDAP(os.Stdin, os.Stdout, mode, func(command string, raw json.RawMessage) {
+			f, _ := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+			b, _ := json.Marshal(map[string]any{"dap": command, "dapArgs": raw})
+			fmt.Fprintf(f, "%s\n", b)
+			f.Close()
+		})
+		return
+	}
 	switch {
 	case args[0] == "ide":
 		fmt.Println(`{"ideInterface":1,"activeTags":["mps2an500"],"cores":[{"cpu":"mps2an500"}]}`)
@@ -99,7 +109,8 @@ func newFake(t *testing.T, mode string, allowFlash bool) *fakeEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &fakeEnv{t: t, root: root, log: log, session: connect(t, server)}
+	t.Cleanup(server.Close)
+	return &fakeEnv{t: t, root: root, log: log, session: connect(t, server.MCP())}
 }
 
 func connect(t *testing.T, server *mcp.Server) *mcp.ClientSession {
@@ -148,6 +159,9 @@ func call(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any,
 type fakeCall struct {
 	Args []string `json:"args"`
 	Dir  string   `json:"dir"`
+	// A request the fake adapter got.
+	DAP     string          `json:"dap"`
+	DAPArgs json.RawMessage `json:"dapArgs"`
 }
 
 func (f *fakeEnv) calls() []fakeCall {
@@ -168,7 +182,7 @@ func (f *fakeEnv) calls() []fakeCall {
 
 func (f *fakeEnv) lastCall() fakeCall {
 	f.t.Helper()
-	c := f.calls()
+	c := slices.DeleteFunc(f.calls(), func(c fakeCall) bool { return c.DAP != "" })
 	if len(c) == 0 {
 		f.t.Fatal("sigoc was not run")
 	}
@@ -189,7 +203,8 @@ func TestToolsList(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	want := []string{"build", "devices_list", "flash", "project_info", "size", "targets_list", "test"}
+	want := []string{"build", "debug_breakpoints", "debug_continue", "debug_pause", "debug_start", "debug_state",
+		"debug_step", "debug_stop", "devices_list", "flash", "project_info", "size", "target_reset", "targets_list", "test"}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools %v, want %v", names, want)
 	}

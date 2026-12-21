@@ -37,10 +37,14 @@ type Server struct {
 	opts    Options
 	project *project
 	run     *runner
+	mgr     *Manager
+	// agent is the MCP client's place in the session core.
+	agent *Client
+	mcp   *mcp.Server
 }
 
-// New returns the MCP server with its tools.
-func New(opts Options) (*mcp.Server, error) {
+// New returns the server with its tools.
+func New(opts Options) (*Server, error) {
 	if opts.Sigoc == "" {
 		return nil, errors.New("no sigoc executable")
 	}
@@ -57,26 +61,35 @@ func New(opts Options) (*mcp.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{opts: opts, project: proj, run: &runner{sigoc: opts.Sigoc, env: opts.Env}}
-	server := mcp.NewServer(&mcp.Implementation{Name: "sigoc", Title: "SiGo", Version: opts.Version}, &mcp.ServerOptions{
+	s := &Server{opts: opts, project: proj, run: &runner{sigoc: opts.Sigoc, env: opts.Env}, mgr: newManager()}
+	s.agent = s.mgr.AddClient("agent", nil)
+	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "sigoc", Title: "SiGo", Version: opts.Version}, &mcp.ServerOptions{
 		Instructions: instructions,
 	})
-	s.addTools(server)
-	return server, nil
+	s.addTools(s.mcp)
+	s.addDebugTools(s.mcp)
+	return s, nil
 }
 
+// MCP returns the MCP server, to connect transports to.
+func (s *Server) MCP() *mcp.Server { return s.mcp }
+
+// Close ends the debug session, if any.
+func (s *Server) Close() { s.mgr.Shutdown() }
+
 // Run serves MCP on stdin and stdout until the client disconnects or ctx
-// ends.
+// ends, then ends the debug session.
 func Run(ctx context.Context, opts Options) error {
-	server, err := New(opts)
+	s, err := New(opts)
 	if err != nil {
 		return err
 	}
-	return server.Run(ctx, &mcp.StdioTransport{})
+	defer s.Close()
+	return s.mcp.Run(ctx, &mcp.StdioTransport{})
 }
 
 // instructions is what a client tells its model about the server.
-const instructions = `SiGo is a Go compiler and runtime for bare-metal microcontrollers. These tools run sigoc, the SiGo toolchain, in the user's project: inspect the project and its target (project_info), list supported CPUs and boards (targets_list) and attached probes and boards (devices_list), build firmware with structured compiler diagnostics (build), report memory use (size), program a board (flash), and run Go tests in QEMU or on a board (test).
+const instructions = `SiGo is a Go compiler and runtime for bare-metal microcontrollers. These tools run sigoc, the SiGo toolchain, in the user's project: inspect the project and its target (project_info), list supported CPUs and boards (targets_list) and attached probes and boards (devices_list), build firmware with structured compiler diagnostics (build), report memory use (size), program a board (flash), run Go tests in QEMU or on a board (test), and debug the firmware on the board or in QEMU (debug_start, debug_breakpoints, debug_continue, debug_step, debug_state, debug_pause, target_reset, debug_stop).
 
 A project's target is described by target.yaml (CPU, build tags, programmer, cores). Paths are relative to the project directory; dir selects a subdirectory to run in. Build, flash and test results report ok=false with diagnostics and the end of the log rather than failing the call; a call fails only when its arguments are wrong.`
 

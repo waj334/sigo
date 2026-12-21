@@ -16,17 +16,21 @@ import (
 // after that its group ID may be reused).
 func setProcessGroup(cmd *exec.Cmd, exited <-chan struct{}) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		pgid := -cmd.Process.Pid
-		err := syscall.Kill(pgid, syscall.SIGTERM)
-		go func() {
-			select {
-			case <-exited:
-			case <-time.After(3 * time.Second):
-				_ = syscall.Kill(pgid, syscall.SIGKILL)
-			}
-		}()
-		return err
-	}
+	cmd.Cancel = func() error { return killGroup(cmd, exited) }
 	cmd.WaitDelay = 10 * time.Second
+}
+
+// killGroup sends cmd's process group SIGTERM, then SIGKILL if cmd hasn't
+// exited 3 seconds later.
+func killGroup(cmd *exec.Cmd, exited <-chan struct{}) error {
+	pgid := -cmd.Process.Pid
+	err := syscall.Kill(pgid, syscall.SIGTERM)
+	go func() {
+		select {
+		case <-exited:
+		case <-time.After(3 * time.Second):
+			_ = syscall.Kill(pgid, syscall.SIGKILL)
+		}
+	}()
+	return err
 }
