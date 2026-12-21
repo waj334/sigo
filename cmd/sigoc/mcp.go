@@ -19,6 +19,7 @@ var mcpOpts struct {
 	allowFlash  bool
 	allowWrites bool
 	maxTimeout  time.Duration
+	connect     bool
 }
 
 var mcpCmd = &cobra.Command{
@@ -39,7 +40,12 @@ RAM) is refused unless --allow-writes is given: the person configuring the
 server decides, not the agent.
 
 Register it with an agent, for example:
-  claude mcp add sigo -- sigoc mcp --project .`,
+  claude mcp add sigo -- sigoc mcp --project .
+
+With --connect, the tools are served by the project's 'sigoc daemon'
+(started if none runs), so the agent shares the debug session with the IDE
+debugging through 'sigoc dap --connect'. The flags then configure the daemon
+it starts; a running daemon keeps its own.`,
 	Args: cobra.NoArgs,
 	Run: func(cmd *cobra.Command, args []string) {
 		if err := runMCP(); err != nil {
@@ -54,10 +60,18 @@ func init() {
 	mcpCmd.Flags().BoolVar(&mcpOpts.allowFlash, "allow-flash", true, "allow tools that program a board (flash, test on hardware)")
 	mcpCmd.Flags().BoolVar(&mcpOpts.allowWrites, "allow-writes", false, "allow tools that write target memory while debugging (peripheral registers, variables, RAM)")
 	mcpCmd.Flags().DurationVar(&mcpOpts.maxTimeout, "max-timeout", 30*time.Minute, "longest any tool call may run")
+	mcpCmd.Flags().BoolVar(&mcpOpts.connect, "connect", false, "serve through the project's sigoc daemon, sharing its debug session with the IDE")
 	sigoCmd.AddCommand(mcpCmd)
 }
 
 func runMCP() error {
+	if mcpOpts.connect {
+		return connectDaemon(mcpOpts.project, "mcp", []string{
+			fmt.Sprintf("--allow-flash=%t", mcpOpts.allowFlash),
+			fmt.Sprintf("--allow-writes=%t", mcpOpts.allowWrites),
+			"--max-timeout", mcpOpts.maxTimeout.String(),
+		})
+	}
 	sigoc, err := os.Executable()
 	if err != nil {
 		return err

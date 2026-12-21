@@ -34,3 +34,9 @@ func killGroup(cmd *exec.Cmd, exited <-chan struct{}) error {
 	}()
 	return err
 }
+
+// detach starts cmd in its own session, so it outlives the terminal and the
+// process that started it.
+func detach(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+}

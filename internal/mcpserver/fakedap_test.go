@@ -371,6 +371,8 @@ func (f *fakeDAP) handle(m *dap.Message) bool {
 			}}}}})
 	case "disconnect":
 		f.respond(m, true, "", nil)
+		// As GDB's DAP does.
+		f.event("exited", map[string]any{"exitCode": 0})
 		f.event("terminated", nil)
 		return false
 	default:

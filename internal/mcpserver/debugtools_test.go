@@ -124,8 +124,13 @@ func TestDebugStartFlashGate(t *testing.T) {
 	if len(attach) != 1 || !strings.Contains(string(attach[0]), `"--flash=false"`) || len(f.dapRequests("launch")) != 0 {
 		t.Errorf("attach requests %s", attach)
 	}
-	if e := call(t, f.session, "debug_start", map[string]any{"flash": false}, nil); !strings.Contains(e, "already active") {
-		t.Errorf("a second session: %q", e)
+	// A second start joins the open session, without starting another.
+	var again debugStartOut
+	if e := call(t, f.session, "debug_start", map[string]any{"flash": false}, &again); e != "" || !again.Joined || again.Session.ID != start.Session.ID {
+		t.Errorf("a second start: %q %+v", e, again)
+	}
+	if n := len(f.dapRequests("attach")); n != 1 {
+		t.Errorf("%d attach requests after joining", n)
 	}
 }
 

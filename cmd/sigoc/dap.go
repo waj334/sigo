@@ -39,7 +39,11 @@ Beyond GDB's own DAP support: main.<name> in function breakpoints and
 expressions names the main package's symbols, steps stay on their goroutine,
 and exception breakpoints stop on runtime panics and hard faults. Output of
 the build and flash goes to the debug console. Requires GDB 14 or later with
-Python.`,
+Python.
+
+With --connect, the session is the project's 'sigoc daemon''s (started if
+none runs), shared with AI agents connected to it: launch or attach joins
+it when one is open. See 'sigoc daemon'.`,
 	Args: cobra.NoArgs,
 	Run: func(cmd *cobra.Command, args []string) {
 		if err := runDAP(); err != nil {
@@ -49,11 +53,21 @@ Python.`,
 	},
 }
 
+var dapOpts struct {
+	connect bool
+	project string
+}
+
 func init() {
+	dapCmd.Flags().BoolVar(&dapOpts.connect, "connect", false, "debug through the project's sigoc daemon (started if none runs), sharing the session with AI agents")
+	dapCmd.Flags().StringVar(&dapOpts.project, "project", ".", "the daemon's project, with --connect")
 	sigoCmd.AddCommand(dapCmd)
 }
 
 func runDAP() error {
+	if dapOpts.connect {
+		return connectDaemon(dapOpts.project, "dap", nil)
+	}
 	noTUIFlag = true
 	// The protocol owns stdout. Whatever else is printed there (build
 	// progress, programmer output) goes to the IDE's debug console.

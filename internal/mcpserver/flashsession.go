@@ -34,9 +34,23 @@ func (s *Server) sessionFlash(ctx context.Context, sess *Session, in flashIn, di
 	sess.mu.Unlock()
 	qemu := sess.Backend() == "qemu"
 
+	// Restarting the session is run control: refused while the user holds
+	// it in the IDE. An IDE stays connected and rejoins the new session.
+	if err := sess.claim(s.agent, "flash"); err != nil {
+		return flashOut{OpResult: OpResult{Error: err.Error()}}
+	}
+	s.mgr.setRestarting(true)
+	defer func() {
+		s.mgr.setRestarting(false)
+		if s.mgr.Active() == nil {
+			// Not restarted: the clients hear the session is over.
+			s.mgr.broadcast(Event{Kind: "ended", Info: s.noSessionInfo()})
+		}
+	}()
 	s.logs.line(sourceSigoc, "sigoc mcp: ending the debug session to program the board")
+	sess.setEndReason("ended by agent to program the board; it restarts on the new firmware")
 	stopCtx, cancel := s.timeout(ctx, 0, debugCallTimeout)
-	err := sess.Stop(stopCtx, s.agent, false)
+	err := sess.Stop(stopCtx, nil, false)
 	cancel()
 	if err != nil {
 		return flashOut{OpResult: OpResult{Error: "ending the debug session before programming: " + err.Error()}}

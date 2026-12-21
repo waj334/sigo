@@ -31,7 +31,8 @@ func (s *Server) addDebugTools(server *mcp.Server) {
 		Description: `Start a debug session on the project's target: build the firmware with debug info, program it to the board (or start it in QEMU), and attach GDB through sigoc's debug proxy, which knows goroutines. One session at a time.
 flash (default true) programs the board first. flash: false attaches to the firmware already on the board without programming it; the firmware is still built for its debug symbols (unless image is given), so it must be what the board runs.
 Breakpoints set with debug_breakpoints before starting are placed before the target runs. By default the session stops on Go panics and hard faults (see debug_breakpoints' exceptions).
-Without stop_on_entry the target runs: use debug_continue, debug_pause or a breakpoint to stop it.`,
+Without stop_on_entry the target runs: use debug_continue, debug_pause or a breakpoint to stop it.
+If a session is already open (the user's, debugging in the IDE, or one started earlier), debug_start joins it as it is (joined: true).`,
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true)},
 	}, s.debugStart)
 
@@ -119,18 +120,24 @@ type debugStartIn struct {
 
 type debugStartOut struct {
 	Session SessionInfo `json:"session"`
+	// Joined: a session was already open (the user's, in the IDE, or an
+	// earlier one): this call joined it instead of starting one.
+	Joined bool `json:"joined,omitempty" jsonschema:"a session was already open (started in the IDE or earlier) and this call joined it: arguments were not applied; debug_stop and debug_start to start over"`
 	// Console is the start of the debugger's console: the backend, what
 	// was built and programmed.
 	Console []string `json:"console,omitempty"`
 }
 
 func (s *Server) debugStart(ctx context.Context, _ *mcp.CallToolRequest, in debugStartIn) (*mcp.CallToolResult, debugStartOut, error) {
+	if sess := s.mgr.Active(); sess != nil {
+		// Shared with an IDE or started earlier: join it as it is.
+		ctx, cancel := s.timeout(ctx, 0, debugCallTimeout)
+		defer cancel()
+		return nil, debugStartOut{Session: sess.Describe(ctx), Joined: true, Console: sess.Console(20)}, nil
+	}
 	flash := in.Flash == nil || *in.Flash
 	if flash && !s.opts.AllowFlash {
 		return nil, debugStartOut{}, fmt.Errorf("%w; flash: false attaches without programming", errFlashDisabled)
-	}
-	if sess := s.mgr.Active(); sess != nil {
-		return nil, debugStartOut{}, fmt.Errorf("a debug session is already active (state %s): end it with debug_stop first", sess.State())
 	}
 	dir, err := s.project.dir(in.Dir)
 	if err != nil {
@@ -176,9 +183,14 @@ func (s *Server) debugStart(ctx context.Context, _ *mcp.CallToolRequest, in debu
 		command = "attach"
 	}
 
-	sess, err := s.startSession(dir)
+	sess, existing, err := s.openSession(dir)
 	if err != nil {
 		return nil, debugStartOut{}, err
+	}
+	if existing != nil {
+		ctx, cancel := s.timeout(ctx, 0, debugCallTimeout)
+		defer cancel()
+		return nil, debugStartOut{Session: existing.Describe(ctx), Joined: true, Console: existing.Console(20)}, nil
 	}
 	ctx, cancel := s.timeout(ctx, in.TimeoutSeconds, debugStartTimeout)
 	defer cancel()
@@ -205,6 +217,18 @@ func (s *Server) debugStart(ctx context.Context, _ *mcp.CallToolRequest, in debu
 		sess.waitConsole(ctx, "Debugger attached", 3*time.Second)
 	}
 	return nil, debugStartOut{Session: sess.Describe(ctx), Console: sess.Console(20)}, nil
+}
+
+// openSession starts a session in dir, unless one is open: then it
+// returns that one as existing.
+func (s *Server) openSession(dir string) (sess, existing *Session, err error) {
+	s.mgr.startMu.Lock()
+	defer s.mgr.startMu.Unlock()
+	if a := s.mgr.Active(); a != nil {
+		return nil, a, nil
+	}
+	sess, err = s.startSession(dir)
+	return sess, nil, err
 }
 
 // startSession starts a 'sigoc dap' child in dir as the manager's session.
@@ -261,6 +285,7 @@ func (s *Server) debugStop(ctx context.Context, _ *mcp.CallToolRequest, in debug
 
 type debugStateIn struct {
 	Frames int `json:"frames,omitempty" jsonschema:"stack frames to return (default 10, at most 100)"`
+	WaitMs int `json:"wait_ms,omitempty" jsonschema:"wait up to this long (at most 30000) for the session to change (a stop, a resume, the user handing back control) before answering"`
 }
 
 type debugStateOut struct {
@@ -276,6 +301,9 @@ func (s *Server) debugState(ctx context.Context, _ *mcp.CallToolRequest, in debu
 	sess := s.mgr.Active()
 	if sess == nil {
 		return nil, debugStateOut{Session: s.noSessionInfo()}, nil
+	}
+	if in.WaitMs > 0 {
+		sess.waitChange(ctx, min(time.Duration(in.WaitMs)*time.Millisecond, maxStateWait))
 	}
 	ctx, cancel := s.timeout(ctx, 0, debugCallTimeout)
 	defer cancel()
@@ -409,7 +437,12 @@ type debugBreakpointsIn struct {
 type debugBreakpointsOut struct {
 	Breakpoints []Breakpoint `json:"breakpoints"`
 	Exceptions  []string     `json:"exceptions"`
-	Session     SessionInfo  `json:"session"`
+	// Others are other clients' breakpoints (the user's, in the IDE): GDB
+	// stops at them too.
+	Others []OwnedBreakpoint `json:"others,omitempty" jsonschema:"other clients' breakpoints (the user's in the IDE), where the target stops too"`
+	// RemovedByIDE: breakpoints of yours the user removed in the IDE.
+	RemovedByIDE []Breakpoint `json:"removed_by_ide,omitempty" jsonschema:"your breakpoints the user removed in the IDE since the last call"`
+	Session      SessionInfo  `json:"session"`
 }
 
 func (s *Server) breakpoint(spec breakpointSpec, forClear bool) (Breakpoint, error) {
@@ -474,7 +507,7 @@ func (s *Server) debugBreakpoints(ctx context.Context, _ *mcp.CallToolRequest, i
 	if bps == nil {
 		bps = []Breakpoint{}
 	}
-	out := debugBreakpointsOut{Breakpoints: bps, Exceptions: exc, Session: s.noSessionInfo()}
+	out := debugBreakpointsOut{Breakpoints: bps, Exceptions: exc, Others: s.agent.Others(), RemovedByIDE: s.agent.TakeRemovedByIDE(), Session: s.noSessionInfo()}
 	if sess := s.mgr.Active(); sess != nil {
 		out.Session = sess.Info()
 	}

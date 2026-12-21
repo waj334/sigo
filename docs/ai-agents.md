@@ -9,7 +9,8 @@
 - [4. Tools](#4-tools)
 - [5. Logs](#5-logs)
 - [6. A typical session](#6-a-typical-session)
-- [7. Troubleshooting](#7-troubleshooting)
+- [7. Sharing a session with the IDE](#7-sharing-a-session-with-the-ide)
+- [8. Troubleshooting](#8-troubleshooting)
 <!-- /toc -->
 
 `sigoc mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server for SiGo projects. It lets AI coding agents such as Claude Code, Cursor, Codex, and JetBrains AI Assistant work on firmware through tool calls instead of parsing terminal output:
@@ -61,7 +62,9 @@ command = "sigoc"
 args = ["mcp", "--project", "/path/to/project"]
 ```
 
-**JetBrains AI Assistant and Junie**: in the IDE's MCP settings, add a stdio server with the command `sigoc` and the arguments `mcp --project <project directory>`. The SiGo plugin doesn't register the server for you yet.
+**JetBrains AI Assistant and Junie**: in the IDE's MCP settings, add a stdio server with the command `sigoc` and the arguments `mcp --project <project directory>`.
+
+To share debug sessions with the IDE, use `sigoc mcp --connect` instead (see [Sharing a session with the IDE](#7-sharing-a-session-with-the-ide)). In GoLand, **Tools | Share SiGo Debugging with AI Agents** writes that into `.mcp.json` for you.
 
 The server runs in the directory the agent starts it in. `--project` names the project explicitly, which is needed when the agent starts servers elsewhere (Codex starts them in its own directory).
 
@@ -131,9 +134,42 @@ An agent fixing a bug on a board might:
 6. `debug_continue` to confirm the fix, and `logs_read` on `serial` to see the firmware's output;
 7. `debug_stop`.
 
-## 7. Troubleshooting
+## 7. Sharing a session with the IDE
+
+On its own, `sigoc mcp` runs its own debug sessions. To debug together with the person at the IDE, both go through `sigoc daemon`: one long-lived process per project that holds the debug session, the logs and the probe.
+
+```
+GoLand ── sigoc dap --connect ──┐
+                                ├── sigoc daemon ── sigoc dap ── GDB ── probe or QEMU
+agent ─── sigoc mcp --connect ──┘
+```
+
+- **Setup in GoLand.** **Tools | Share SiGo Debugging with AI Agents** turns on **Settings | Languages & Frameworks | SiGo | Share debug sessions with AI agents** and adds a `sigo` server running `sigoc mcp --connect` to the project's `.mcp.json`. Restart the agent to pick it up.
+- **Setup by hand.** Register the agent's server as `sigoc mcp --connect` (with `--project` if needed), and have the IDE's debug adapter run `sigoc dap --connect`. Either one starts the daemon when none is running.
+- **Agents that take a URL.** The daemon also serves MCP over Streamable HTTP on 127.0.0.1. `sigoc daemon status` shows the URL and the bearer token to send in the `Authorization` header. Requests from web pages (with an `Origin` header) are refused. The token changes with each daemon, so the `--connect` bridge is the easier choice.
+
+What sharing does:
+
+- **One session.** A debug launch in the IDE, or `debug_start` from the agent, starts the session, or joins it if one is already open (`joined: true`). Both see every stop: the IDE shows where the agent's `debug_continue` stopped, and `debug_state` shows where the user stopped.
+- **Breakpoints are combined.** The agent's line breakpoints appear in the IDE with a violet breakpoint icon. Changing one's condition changes the agent's breakpoint (reported as `changedBy: "ide"`). Removing one removes it from the agent too (reported in `debug_breakpoints` as `removed_by_ide`). `debug_breakpoints` lists the user's breakpoints under `others`.
+- **The IDE always wins.** When the user pauses, steps or resets, an agent call waiting on the target returns at once with `preempted: "ide"`. Until the user continues, agent run control (`debug_continue`, `debug_step`, `debug_pause`, `target_reset`, `flash`) is refused with `busy: ide-has-control`. Reading the target still works, and `debug_state` with `wait_ms` waits for the user to continue. `session.controller` says who is driving. The agent can't end a session the user is debugging: the user stops it in the IDE.
+- **Flashing restarts it for both.** When the agent flashes, the IDE stays connected and continues on the new firmware.
+
+`sigoc daemon` flags: `--allow-flash`, `--allow-writes` and `--max-timeout` work as in [Options and safety](#3-options-and-safety), for every agent connected; `--idle-timeout` (default `2m`) ends the daemon once it has had no clients and no session that long. A `--connect` bridge that starts the daemon passes its own flags; a running daemon keeps its own.
+
+| Command | Does |
+| --- | --- |
+| `sigoc daemon start` | Start the project's daemon in the background. |
+| `sigoc daemon status` | Show its URL, token, socket and log. |
+| `sigoc daemon stop` | End it, and its debug session. |
+| `sigoc daemon` | Run it in the foreground. |
+
+The daemon's files (discovery, socket, log) are in `sigo/daemon` under the user's cache directory, readable by the user only. If the daemon dies, its debug adapter, GDB and QEMU end with it.
+
+## 8. Troubleshooting
 
 - **The agent doesn't list the tools.** Run `sigoc mcp --help` in the agent's environment to check that `sigoc` is on its `PATH`, and check the agent's MCP log for the server's stderr.
-- **`debug_start` fails with the probe in use.** Another debugger (the IDE, a terminal `sigoc gdb`) holds the probe. Only one program can use a probe at a time.
+- **`debug_start` fails with the probe in use.** Another debugger (the IDE, a terminal `sigoc gdb`) holds the probe. Only one program can use a probe at a time. To debug alongside the IDE, share the session through `sigoc daemon` (section 7).
+- **Agent calls fail with `busy: ide-has-control`.** The user is stepping in the IDE. Continuing there hands control back.
 - **Serial output is missing.** Another program, such as the IDE's console or a terminal `sigoc monitor`, may hold the port. `serial_monitor` with `action: status` shows the monitor's last status line.
 - **A session ended.** `debug_state` gives the reason, such as the program exited, the GDB server exited, or GDB exited, along with the end of the debugger's console.

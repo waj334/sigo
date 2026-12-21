@@ -193,6 +193,32 @@ func (c *dapClient) await(what string, timeout time.Duration, match func(*dap.Me
 	}
 }
 
+// waitOutput waits up to timeout for text in the console output, holding
+// the responses that come meanwhile.
+func (c *dapClient) waitOutput(text string, timeout time.Duration) bool {
+	c.t.Helper()
+	deadline := time.After(timeout)
+	for !strings.Contains(c.output.String(), text) {
+		select {
+		case m, ok := <-c.msgs:
+			if !ok {
+				return false
+			}
+			switch {
+			case m.Type == "event" && m.Event == "output":
+				var body struct{ Output string }
+				_ = json.Unmarshal(m.Body, &body)
+				c.output.WriteString(body.Output)
+			case m.Type == "response":
+				c.held = append(c.held, m)
+			}
+		case <-deadline:
+			return false
+		}
+	}
+	return true
+}
+
 func (c *dapClient) response(seq int, timeout time.Duration) *dap.Message {
 	c.t.Helper()
 	return c.await(fmt.Sprintf("response to %d", seq), timeout, func(m *dap.Message) bool {
@@ -716,9 +742,9 @@ func TestQEMUDAPServerExit(t *testing.T) {
 	if r := c.response(launch, 3*time.Minute); r.Success == nil || !*r.Success {
 		t.Fatalf("launch failed: %s\n%s", r.Message, c.output.String())
 	}
-	// Any answer will do: it comes after the console output before it.
-	c.response(c.send("threads", nil), 90*time.Second)
-	if !strings.Contains(c.output.String(), "Debugger attached: the program is running.") {
+	// The message follows the image check at the attach stop, which may
+	// come after the launch's answer.
+	if !c.waitOutput("Debugger attached: the program is running.", 30*time.Second) {
 		t.Errorf("no attached message in the console:\n%s", c.output.String())
 	}
 

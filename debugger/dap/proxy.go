@@ -1360,3 +1360,7 @@ func (p *Proxy) countHits(raw json.RawMessage) bool {
 	}
 	return report
 }
+
+// Capabilities are the capabilities sigoc dap answers initialize with, for
+// a front end serving IDEs on its behalf (sigoc daemon).
+func Capabilities() map[string]any { return capabilities() }

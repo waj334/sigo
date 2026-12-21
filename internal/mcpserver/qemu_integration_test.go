@@ -4,6 +4,7 @@ package mcpserver
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -59,11 +60,39 @@ func main() {
 // server for it.
 func qemuServer(t *testing.T, mainSrc string) (*mcp.ClientSession, string) {
 	t.Helper()
+	sigoc, dir, env := qemuProject(t, mainSrc)
+	server, err := New(Options{Sigoc: sigoc, Project: dir, AllowFlash: true, AllowWrites: true, Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		server.Close()
+		killQEMUFor(t, dir)
+	})
+	return connect(t, server.MCP()), dir
+}
+
+// killQEMUFor fails the test if QEMU still runs firmware from dir, and
+// stops it.
+func killQEMUFor(t *testing.T, dir string) {
+	if pids := qemuFor(dir); len(pids) > 0 {
+		t.Errorf("QEMU still running after the session: %v", pids)
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+}
+
+// qemuProject writes the firmware project, skipping the test when sigoc,
+// QEMU, GDB or the chip repo is missing; it returns sigoc, the project
+// and the environment to run sigoc in.
+func qemuProject(t *testing.T, mainSrc string) (sigoc, dir string, env []string) {
+	t.Helper()
 	sigoRoot, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	sigoc := os.Getenv("SIGOC")
+	sigoc = os.Getenv("SIGOC")
 	if sigoc == "" {
 		sigoc = filepath.Join(sigoRoot, "bin", "sigoc")
 	}
@@ -85,7 +114,7 @@ func qemuServer(t *testing.T, mainSrc string) (*mcp.ClientSession, string) {
 	if _, err := os.Stat(filepath.Join(chipDir, "arm", "cortexm", "platform", "qemu", "mps2an500")); err != nil {
 		t.Skipf("chip repo not found at %s", chipDir)
 	}
-	dir := t.TempDir()
+	dir = t.TempDir()
 	for name, text := range map[string]string{
 		"go.mod":      qemuGoMod + fmt.Sprintf("\nreplace pkg.si-go.dev/chip => %s\n", filepath.ToSlash(chipDir)),
 		"main.go":     mainSrc,
@@ -95,24 +124,11 @@ func qemuServer(t *testing.T, mainSrc string) (*mcp.ClientSession, string) {
 			t.Fatal(err)
 		}
 	}
-	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+	env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		return strings.HasPrefix(kv, "CC=") || strings.HasPrefix(kv, "LD=") || strings.HasPrefix(kv, "GOWORK=")
 	})
 	env = append(env, "GOWORK=off", "SIGOROOT="+sigoRoot)
-	server, err := New(Options{Sigoc: sigoc, Project: dir, AllowFlash: true, AllowWrites: true, Env: env})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		server.Close()
-		if pids := qemuFor(dir); len(pids) > 0 {
-			t.Errorf("QEMU still running after the session: %v", pids)
-			for _, pid := range pids {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-			}
-		}
-	})
-	return connect(t, server.MCP()), dir
+	return sigoc, dir, env
 }
 
 // qemuFor returns the QEMU processes running firmware from dir.
@@ -525,5 +541,121 @@ func TestQEMUHungServer(t *testing.T) {
 	}
 	if left := qemuFor(dir); len(left) > 0 {
 		t.Errorf("QEMU still running after debug_stop: %v", left)
+	}
+}
+
+// TestQEMUDaemon: the IDE (sigoc dap --connect) and an agent (sigoc mcp
+// --connect) share one QEMU session through a daemon the IDE's bridge
+// started; killing the daemon leaves no QEMU, GDB or adapter behind.
+func TestQEMUDaemon(t *testing.T) {
+	sigoc, dir, env := qemuProject(t, qemuMain)
+	stateDir, err := os.MkdirTemp("", "sd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(stateDir) })
+	env = append(env, "SIGO_DAEMON_DIR="+stateDir)
+	t.Cleanup(func() {
+		_, _ = StopDaemon(dir, stateDir)
+		killQEMUFor(t, dir)
+	})
+
+	// The IDE's debug adapter: a bridge to the daemon it starts.
+	ideCmd := exec.Command(sigoc, "dap", "--connect", "--project", dir)
+	ideCmd.Dir, ideCmd.Env = dir, env
+	ideIn, _ := ideCmd.StdinPipe()
+	ideOut, _ := ideCmd.StdoutPipe()
+	ideCmd.Stderr = os.Stderr
+	if err := ideCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ideExited := make(chan struct{})
+	go func() { _ = ideCmd.Wait(); close(ideExited) }()
+	t.Cleanup(func() { ideIn.Close(); _ = ideCmd.Process.Kill() })
+	ide := newIDEConn(t, ideOut, ideIn)
+
+	if r := ide.request("initialize", map[string]any{"adapterID": "sigo"}, nil); !ok(r) {
+		t.Fatalf("initialize: %s", r.Message)
+	}
+	src := filepath.Join(dir, "main.go")
+	launch := ide.send("launch", map[string]any{"args": []string{}, "cwd": dir, "stopOnEntry": true})
+	ide.wait = 5 * time.Minute // building
+	ide.waitEvent("initialized", 0, nil)
+	ide.wait = 20 * time.Second
+	ide.request("setBreakpoints", map[string]any{"source": map[string]any{"path": src}, "breakpoints": []map[string]any{{"line": 9}}}, nil)
+	ide.request("configurationDone", nil, nil)
+	select {
+	case r := <-launch:
+		if !ok(r) {
+			t.Fatalf("launch: %s", r.Message)
+		}
+	case <-time.After(5 * time.Minute):
+		t.Fatal("launch didn't answer")
+	}
+	ide.waitEvent("stopped", 0, func(b map[string]any) bool { return b["reason"] == "entry" })
+
+	// The agent joins through its own bridge.
+	agentCmd := exec.Command(sigoc, "mcp", "--connect", "--project", dir)
+	agentCmd.Dir, agentCmd.Env = dir, env
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	agent, err := client.Connect(t.Context(), &mcp.CommandTransport{Command: agentCmd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	var start debugStartOut
+	if e := call(t, agent, "debug_start", nil, &start); e != "" || !start.Joined {
+		t.Fatalf("debug_start: %q %+v", e, start)
+	}
+	mark := ide.eventCount()
+	var cont sessionOut
+	if e := timedCall(t, agent, "debug_continue", map[string]any{"timeout_ms": 20000}, &cont, 25*time.Second); e != "" || cont.Session.Location == nil || cont.Session.Location.Line != 9 {
+		t.Fatalf("agent continue: %q %+v", e, cont.Session)
+	}
+	stop, _ := ide.waitEvent("stopped", mark, func(b map[string]any) bool { return b["reason"] == "breakpoint" })
+	// The IDE reads the stop the agent caused, through the shared adapter.
+	var stack struct {
+		StackFrames []struct {
+			Name string `json:"name"`
+			Line int    `json:"line"`
+		} `json:"stackFrames"`
+	}
+	if r := ide.request("stackTrace", map[string]any{"threadId": stop["threadId"], "levels": 5}, &stack); !ok(r) || len(stack.StackFrames) == 0 || stack.StackFrames[0].Line != 9 {
+		t.Errorf("IDE stack at the agent's stop: %s %+v", r.Message, stack.StackFrames)
+	}
+
+	// The user steps: the agent is refused until they continue.
+	if r := ide.request("next", map[string]any{"threadId": stop["threadId"]}, nil); !ok(r) {
+		t.Fatalf("next: %s", r.Message)
+	}
+	if e := call(t, agent, "debug_continue", map[string]any{"timeout_ms": 1000}, nil); !strings.Contains(e, "ide-has-control") {
+		t.Errorf("agent continue while the user steps: %q", e)
+	}
+
+	// Kill the daemon: its session's QEMU, GDB and adapter go with it.
+	d, err := FindDaemon(dir, stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(qemuFor(dir)) == 0 {
+		t.Fatal("no QEMU while debugging")
+	}
+	if err := syscall.Kill(d.PID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) && (len(qemuFor(dir)) > 0 || len(procsIn(dir, "gdb")) > 0 || len(procsIn(dir, "sigoc")) > 0) {
+		time.Sleep(200 * time.Millisecond)
+	}
+	if q, g, s := qemuFor(dir), procsIn(dir, "gdb"), procsIn(dir, "sigoc"); len(q)+len(g)+len(s) > 0 {
+		t.Errorf("left after the daemon died: qemu %v gdb %v sigoc %v", q, g, s)
+	}
+	select {
+	case <-ideExited:
+	case <-time.After(10 * time.Second):
+		t.Error("the IDE's bridge outlived the daemon")
+	}
+	if _, err := FindDaemon(dir, stateDir); !errors.Is(err, ErrNoDaemon) {
+		t.Errorf("after the daemon died: %v", err)
 	}
 }

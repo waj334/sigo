@@ -231,7 +231,8 @@ func TestCoreEventsAndInvalidation(t *testing.T) {
 		t.Errorf("location %+v thread %q", info.Location, info.Thread)
 	}
 	// Both hear the stops; only the other client hears the invalidation.
-	if k := bEvents.kinds(); !slices.Equal(k, []string{"stopped", "invalidated", "stopped"}) {
+	k := slices.DeleteFunc(bEvents.kinds(), func(k string) bool { return k == "breakpoints" || k == "started" })
+	if !slices.Equal(k, []string{"stopped", "invalidated", "stopped"}) {
 		t.Errorf("ide events %v, want the entry stop, invalidated, the breakpoint stop", k)
 	}
 	if k := aEvents.kinds(); slices.Contains(k, "invalidated") || !slices.Contains(k, "stopped") {
@@ -250,23 +251,72 @@ func TestCorePolicy(t *testing.T) {
 	ctx := context.Background()
 	m := newManager()
 	a := m.AddClient("agent", nil)
-	ide := m.AddClient("ide", nil)
-	m.policy = func(c *Client, op string) error {
-		if c.Name == "agent" && op != "pause" {
-			return errors.New("the IDE has control")
-		}
-		return nil
-	}
+	ide := m.addClient(&Client{Name: "ide", ide: true})
 	s, _, _ := newCoreSession(t, m, "")
 	startCore(t, s, ide, true)
-	if _, err := s.Continue(ctx, a, time.Second); err == nil || !strings.Contains(err.Error(), "IDE has control") {
+	// The IDE's step takes control: the agent waits until it continues.
+	if info, err := s.Step(ctx, ide, "over", 1, time.Second); err != nil || info.Reason != "step" || info.LastActor != "ide" || info.Controller != "ide" {
+		t.Errorf("ide step: %+v %v", info, err)
+	}
+	if _, err := s.Continue(ctx, a, time.Second); !errors.Is(err, errIDEHasControl) {
 		t.Errorf("agent continue: %v", err)
 	}
-	if _, err := s.Step(ctx, a, "over", 1, time.Second); err == nil {
-		t.Error("agent step allowed")
+	if _, err := s.Step(ctx, a, "over", 1, time.Second); !errors.Is(err, errIDEHasControl) {
+		t.Errorf("agent step: %v", err)
 	}
-	if info, err := s.Step(ctx, ide, "over", 1, time.Second); err != nil || info.Reason != "step" || info.LastActor != "ide" {
-		t.Errorf("ide step: %+v %v", info, err)
+	if err := s.Stop(ctx, a, false); !errors.Is(err, errIDEHasControl) {
+		t.Errorf("agent stop: %v", err)
+	}
+	// The IDE continues: control is handed back, but the agent still can't
+	// end the IDE's session.
+	if err := s.claim(ide, "continue"); err != nil {
+		t.Fatal(err)
+	}
+	if info := s.Info(); info.Controller != "" {
+		t.Errorf("controller %q after the IDE continued", info.Controller)
+	}
+	if info, err := s.Step(ctx, a, "over", 1, time.Second); err != nil || info.LastActor != "agent" || info.Controller != "" {
+		t.Errorf("agent step after the IDE continued: %+v %v", info, err)
+	}
+	if err := s.Stop(ctx, a, false); !errors.Is(err, errIDEDebugging) {
+		t.Errorf("agent stop with an IDE attached: %v", err)
+	}
+}
+
+// An IDE command cuts short an agent's continue waiting for a stop.
+func TestCorePreempt(t *testing.T) {
+	ctx := context.Background()
+	m := newManager()
+	a := m.AddClient("agent", nil)
+	ide := m.addClient(&Client{Name: "ide", ide: true})
+	s, _, _ := newCoreSession(t, m, "")
+	startCore(t, s, a, false)
+	done := make(chan SessionInfo, 1)
+	go func() {
+		info, err := s.Continue(ctx, a, 30*time.Second)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- info
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if c := s.Info().Controller; c != "agent" {
+		t.Errorf("controller %q during the agent's continue", c)
+	}
+	start := time.Now()
+	if err := s.claim(ide, "pause"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case info := <-done:
+		if info.Preempted != "ide" || info.Controller != "ide" {
+			t.Errorf("preempted continue: %+v", info)
+		}
+		if d := time.Since(start); d > 2*time.Second {
+			t.Errorf("the continue returned after %v", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the agent's continue wasn't preempted")
 	}
 }
 

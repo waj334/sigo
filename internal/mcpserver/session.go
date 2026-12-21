@@ -17,10 +17,10 @@ import (
 )
 
 // The session core (plan 4.8): a debug session's run state and GDB's
-// breakpoints, shared by the clients attached to it. Phase 2 has one
-// client, the agent's MCP tools; Phase 6 adds an IDE's DAP connection as
-// another. Clients and their breakpoints belong to the manager and outlive
-// sessions, as an IDE's do.
+// breakpoints, shared by the clients attached to it: the agent's MCP tools
+// and, under 'sigoc daemon', IDEs connected over DAP (dapfront.go). Clients
+// and their breakpoints belong to the manager and outlive sessions, as an
+// IDE's do. Run control between them is in control.go.
 
 // Session states.
 const (
@@ -41,16 +41,11 @@ var defaultExceptions = []string{"panic", "hardfault"}
 
 // Event is what a client hears about the session.
 type Event struct {
-	Kind string // stopped, continued, ended, invalidated, breakpoints
+	Kind string // started, stopped, continued, ended, invalidated, breakpoints
 	// Actor is the client that caused it, when one did.
 	Actor string
 	Info  SessionInfo
 }
-
-// RunControlPolicy decides whether client may run op ("continue", "pause",
-// "step", "reset", "stop") now. Phase 6's policy lets the IDE preempt the
-// agent; nil allows everything.
-type RunControlPolicy func(client *Client, op string) error
 
 // Manager owns the clients and the sessions.
 type Manager struct {
@@ -58,9 +53,14 @@ type Manager struct {
 	clients []*Client
 	session *Session
 	nextID  int
-	policy  RunControlPolicy
 	// output, if set, gets every whole line of the sessions' consoles.
 	output func(line string)
+	// restarting: a flash ended the session and starts it again; IDEs
+	// stay connected across it.
+	restarting bool
+	// startMu makes finding no session and starting one atomic, so an IDE
+	// and an agent starting together share one session.
+	startMu sync.Mutex
 }
 
 func newManager() *Manager { return &Manager{} }
@@ -70,6 +70,10 @@ type Client struct {
 	Name    string
 	mgr     *Manager
 	onEvent func(Event)
+	// ide: a person's debugger, which wins over agents (control.go).
+	ide bool
+	// onRaw, if set, gets the adapter's events as they are.
+	onRaw func(*dap.Message)
 
 	// Guarded by mgr.mu.
 	sources      map[string][]*Breakpoint // by absolute file
@@ -77,16 +81,56 @@ type Client struct {
 	instructions []*Breakpoint
 	exceptions   []string
 	exceptionSet bool
+	// removedByIDE: breakpoints of this client the user removed in an IDE,
+	// not yet reported.
+	removedByIDE []Breakpoint
 }
 
 // AddClient registers a client; onEvent, if not nil, hears every event, on
 // the adapter's reading goroutine: it must not block or call the session.
 func (m *Manager) AddClient(name string, onEvent func(Event)) *Client {
-	c := &Client{Name: name, mgr: m, onEvent: onEvent, sources: map[string][]*Breakpoint{}}
+	return m.addClient(&Client{Name: name, onEvent: onEvent})
+}
+
+func (m *Manager) addClient(c *Client) *Client {
+	c.mgr = m
+	c.sources = map[string][]*Breakpoint{}
 	m.mu.Lock()
 	m.clients = append(m.clients, c)
 	m.mu.Unlock()
 	return c
+}
+
+// hasIDE reports whether an IDE is connected.
+func (m *Manager) hasIDE() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.ContainsFunc(m.clients, func(c *Client) bool { return c.ide })
+}
+
+// setRestarting marks a flash's restart of the session.
+func (m *Manager) setRestarting(v bool) {
+	m.mu.Lock()
+	m.restarting = v
+	m.mu.Unlock()
+}
+
+func (m *Manager) isRestarting() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.restarting
+}
+
+// forwardRaw gives the adapter's event m to the clients that take them.
+func (m *Manager) forwardRaw(msg *dap.Message) {
+	m.mu.Lock()
+	clients := slices.Clone(m.clients)
+	m.mu.Unlock()
+	for _, c := range clients {
+		if c.onRaw != nil {
+			c.onRaw(msg)
+		}
+	}
 }
 
 // RemoveClient unregisters c; its breakpoints leave GDB.
@@ -119,16 +163,6 @@ func (m *Manager) Last() *Session {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.session
-}
-
-func (m *Manager) allow(c *Client, op string) error {
-	m.mu.Lock()
-	p := m.policy
-	m.mu.Unlock()
-	if p == nil || c == nil {
-		return nil
-	}
-	return p(c, op)
 }
 
 func (m *Manager) broadcast(e Event) {
@@ -178,6 +212,8 @@ type Breakpoint struct {
 	Verified   bool   `json:"verified"`
 	ActualLine int    `json:"actualLine,omitempty" jsonschema:"the line GDB placed it on, when not the one asked for"`
 	Message    string `json:"message,omitempty"`
+	// ChangedBy: the user changed this breakpoint in the IDE.
+	ChangedBy string `json:"changedBy,omitempty" jsonschema:"ide when the user changed it in the IDE"`
 }
 
 func (b *Breakpoint) key() string {
@@ -265,6 +301,7 @@ func (c *Client) SetBreakpoints(ctx context.Context, set, clear []Breakpoint, cl
 	}
 	s := m.session
 	m.mu.Unlock()
+	defer m.broadcast(Event{Kind: "breakpoints", Actor: c.Name})
 	if s == nil {
 		return nil
 	}
@@ -285,6 +322,43 @@ func (c *Client) SetBreakpoints(ctx context.Context, set, clear []Breakpoint, cl
 		fileList = append(fileList, f)
 	}
 	return s.syncBreakpoints(ctx, fileList, fn, ins, exc)
+}
+
+// TakeRemovedByIDE returns the breakpoints of c the user removed in an IDE
+// since the last call.
+func (c *Client) TakeRemovedByIDE() []Breakpoint {
+	c.mgr.mu.Lock()
+	defer c.mgr.mu.Unlock()
+	out := c.removedByIDE
+	c.removedByIDE = nil
+	return out
+}
+
+// OwnedBreakpoint is another client's breakpoint.
+type OwnedBreakpoint struct {
+	Owner string `json:"owner"`
+	Breakpoint
+}
+
+// Others returns the other clients' breakpoints.
+func (c *Client) Others() []OwnedBreakpoint {
+	var out []OwnedBreakpoint
+	for _, o := range c.mgr.clientList() {
+		if o == c {
+			continue
+		}
+		bps, _ := o.Breakpoints()
+		for _, b := range bps {
+			out = append(out, OwnedBreakpoint{Owner: o.Name, Breakpoint: b})
+		}
+	}
+	return out
+}
+
+func (m *Manager) clientList() []*Client {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.clients)
 }
 
 // Breakpoints returns copies of c's breakpoints and its exception filters.
@@ -341,7 +415,12 @@ type SessionInfo struct {
 	Thread      string    `json:"thread,omitempty" jsonschema:"the stopped goroutine"`
 	Location    *Location `json:"location,omitempty"`
 	LastActor   string    `json:"lastActor,omitempty" jsonschema:"the client that last ran, stopped or reset the target"`
-	ExitCode    *int      `json:"exitCode,omitempty"`
+	// Controller: who is driving the target: the IDE (agents wait until
+	// the user continues) or an agent's call in progress.
+	Controller string `json:"controller,omitempty" jsonschema:"ide while the user holds run control in the IDE (agent run control is refused until they continue), agent during an agent's call"`
+	// Preempted: the IDE took over while this call waited.
+	Preempted string `json:"preempted,omitempty" jsonschema:"ide when the user took over in the IDE while this call waited"`
+	ExitCode  *int   `json:"exitCode,omitempty"`
 	// Unresponsive: a pause after a timeout got no stop; the target may
 	// still be running.
 	Unresponsive bool `json:"unresponsive,omitempty"`
@@ -389,6 +468,10 @@ type Session struct {
 
 	periphs peripheralCache
 	syms    symbolCache
+
+	// controller and preempts: run control between clients (control.go).
+	controller string
+	preempts   int
 
 	// launch is how the session started, for starting it again after a
 	// flash; backend is the debug backend its console named.
@@ -440,6 +523,7 @@ func (s *Session) notify() {
 }
 
 func (s *Session) handleEvent(m *dap.Message) {
+	defer s.mgr.forwardRaw(m)
 	switch m.Event {
 	case "initialized":
 		s.initOnce.Do(func() { close(s.initialized) })
@@ -517,6 +601,7 @@ func (s *Session) handleEvent(m *dap.Message) {
 			}
 		}
 		s.mgr.mu.Unlock()
+		s.mgr.broadcast(Event{Kind: "breakpoints"})
 	}
 }
 
@@ -620,6 +705,9 @@ func (s *Session) Info() SessionInfo {
 
 func (s *Session) infoLocked() SessionInfo {
 	info := SessionInfo{ID: s.ID, State: s.state, LastActor: s.lastActor, ExitCode: s.exitCode, Warning: s.warning}
+	if s.state != stateEnded {
+		info.Controller = s.controller
+	}
 	switch s.state {
 	case stateStopped:
 		info.Reason, info.Description, info.ThreadID = s.stop.reason, s.stop.description, s.stop.threadID
@@ -748,6 +836,10 @@ type launchConfig struct {
 	Command     string // launch or attach
 	Args        []string
 	StopOnEntry bool
+	// configure, if set, runs once GDB is attached, before the breakpoints
+	// are placed and the target runs: an IDE configures its breakpoints
+	// then, as with sigoc dap. Not kept for restarts.
+	configure func(context.Context)
 }
 
 // start runs the DAP start-up: initialize, launch or attach, every
@@ -759,6 +851,7 @@ func (s *Session) start(ctx context.Context, actor *Client, cfg launchConfig) er
 	s.mu.Lock()
 	s.lastActor = actor.Name
 	s.launch = cfg
+	s.launch.configure = nil
 	s.mu.Unlock()
 	if err := s.conn.call(ctx, "initialize", map[string]any{
 		"clientID": "sigoc-mcp", "adapterID": "sigo", "linesStartAt1": true, "columnsStartAt1": true,
@@ -784,6 +877,9 @@ func (s *Session) start(ctx context.Context, actor *Client, cfg launchConfig) er
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	if cfg.configure != nil {
+		cfg.configure(ctx)
+	}
 	s.mu.Lock()
 	s.bpDirty = false
 	s.mu.Unlock()
@@ -808,8 +904,11 @@ func (s *Session) start(ctx context.Context, actor *Client, cfg launchConfig) er
 	s.mu.Unlock()
 	if dirty {
 		// Breakpoints set after the first sync.
-		return s.syncAll(ctx)
+		if err := s.syncAll(ctx); err != nil {
+			return err
+		}
 	}
+	s.mgr.broadcast(Event{Kind: "started", Actor: actor.Name, Info: s.Info()})
 	return nil
 }
 
@@ -895,6 +994,7 @@ func (s *Session) syncBreakpointsLocked(ctx context.Context, files []string, fun
 			errs = append(errs, err)
 		}
 	}
+	defer s.mgr.broadcast(Event{Kind: "breakpoints"})
 	condWire := func(b *Breakpoint, w map[string]any) map[string]any {
 		if b.Condition != "" {
 			w["condition"] = b.Condition
@@ -976,11 +1076,9 @@ var (
 )
 
 // resume runs command (continue, next, stepIn, stepOut) for actor and
-// returns the stop count before it, for waitStop.
-func (s *Session) resume(ctx context.Context, actor *Client, op, command string, args map[string]any) (int, error) {
-	if err := s.mgr.allow(actor, op); err != nil {
-		return 0, err
-	}
+// returns the stop count before it, for waitFor. The caller has claimed op
+// and holds opMu. A threadId in args is kept (an IDE's step).
+func (s *Session) resume(ctx context.Context, actor *Client, command string, args map[string]any) (int, error) {
 	s.mu.Lock()
 	switch s.state {
 	case stateEnded:
@@ -1004,16 +1102,18 @@ func (s *Session) resume(ctx context.Context, actor *Client, op, command string,
 	before := s.stops
 	prev := s.state
 	s.mu.Unlock()
-	if thread == 0 {
-		var err error
-		if thread, err = s.firstThread(ctx); err != nil {
-			return 0, err
-		}
-	}
 	if args == nil {
 		args = map[string]any{}
 	}
-	args["threadId"] = thread
+	if args["threadId"] == nil {
+		if thread == 0 {
+			var err error
+			if thread, err = s.firstThread(ctx); err != nil {
+				return 0, err
+			}
+		}
+		args["threadId"] = thread
+	}
 
 	s.mu.Lock()
 	s.state = stateRunning
@@ -1039,24 +1139,8 @@ func (s *Session) resume(ctx context.Context, actor *Client, op, command string,
 // waitStop waits until the session stops after the stop count before, or
 // ends; it reports false if timeout passed first.
 func (s *Session) waitStop(ctx context.Context, before int, timeout time.Duration) bool {
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	for {
-		s.mu.Lock()
-		done := s.state == stateEnded || (s.state == stateStopped && s.stops > before)
-		ch := s.changed
-		s.mu.Unlock()
-		if done {
-			return true
-		}
-		select {
-		case <-ch:
-		case <-deadline.C:
-			return false
-		case <-ctx.Done():
-			return false
-		}
-	}
+	stopped, _ := s.waitFor(ctx, before, noPreempt, timeout)
+	return stopped
 }
 
 // pauseGrace is how long a pause may take to stop the target.
@@ -1064,26 +1148,36 @@ const pauseGrace = 5 * time.Second
 
 // Continue resumes the target and waits up to timeout for it to stop; if
 // it doesn't, it pauses it and reports reason "timeout".
-func (s *Session) Continue(ctx context.Context, actor *Client, timeout time.Duration) (SessionInfo, error) {
+func (s *Session) Continue(ctx context.Context, actor *Client, timeout time.Duration) (info SessionInfo, err error) {
+	mark, err := s.begin(actor, "continue")
+	if err != nil {
+		return s.Info(), err
+	}
+	defer s.finish(actor, &info)
 	s.opMu.Lock()
-	defer s.opMu.Unlock()
-	before, err := s.resume(ctx, actor, "continue", "continue", nil)
+	before, err := s.resume(ctx, actor, "continue", nil)
+	s.opMu.Unlock()
 	if err != nil {
 		return SessionInfo{}, err
 	}
-	return s.settle(ctx, actor, before, timeout, "continue")
+	return s.settle(ctx, actor, mark, before, timeout, "continue")
 }
 
 // settle waits for the stop after before; on timeout it pauses the target.
-func (s *Session) settle(ctx context.Context, actor *Client, before int, timeout time.Duration, what string) (SessionInfo, error) {
-	if s.waitStop(ctx, before, timeout) {
+func (s *Session) settle(ctx context.Context, actor *Client, mark, before int, timeout time.Duration, what string) (SessionInfo, error) {
+	stopped, preempted := s.waitFor(ctx, before, mark, timeout)
+	switch {
+	case preempted:
+		return s.preemptedInfo(), nil
+	case stopped:
 		return s.Describe(ctx), ctx.Err()
-	}
-	if ctx.Err() != nil {
+	case ctx.Err() != nil:
 		return s.Info(), ctx.Err()
 	}
-	info, err := s.pauseLocked(ctx, actor)
-	if err != nil {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	info, err := s.pauseLocked(ctx, actor, mark)
+	if err != nil || info.Preempted != "" {
 		return info, err
 	}
 	if info.State == stateStopped {
@@ -1094,16 +1188,21 @@ func (s *Session) settle(ctx context.Context, actor *Client, before int, timeout
 }
 
 // Pause stops the running target.
-func (s *Session) Pause(ctx context.Context, actor *Client) (SessionInfo, error) {
+func (s *Session) Pause(ctx context.Context, actor *Client) (info SessionInfo, err error) {
+	mark, err := s.begin(actor, "pause")
+	if err != nil {
+		return s.Info(), err
+	}
+	defer s.finish(actor, &info)
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
-	if err := s.mgr.allow(actor, "pause"); err != nil {
-		return SessionInfo{}, err
-	}
-	return s.pauseLocked(ctx, actor)
+	return s.pauseLocked(ctx, actor, mark)
 }
 
-func (s *Session) pauseLocked(ctx context.Context, actor *Client) (SessionInfo, error) {
+func (s *Session) pauseLocked(ctx context.Context, actor *Client, mark int) (SessionInfo, error) {
+	if s.preempted(mark) {
+		return s.preemptedInfo(), nil
+	}
 	s.mu.Lock()
 	state, thread, before := s.state, s.stop.threadID, s.stops
 	s.mu.Unlock()
@@ -1124,7 +1223,11 @@ func (s *Session) pauseLocked(ctx context.Context, actor *Client) (SessionInfo, 
 	if err := s.conn.call(ctx, "pause", map[string]any{"threadId": thread}, nil); err != nil {
 		return s.Info(), err
 	}
-	if !s.waitStop(ctx, before, pauseGrace) {
+	stopped, preempted := s.waitFor(ctx, before, mark, pauseGrace)
+	if preempted {
+		return s.preemptedInfo(), nil
+	}
+	if !stopped {
 		info := s.Info()
 		info.Unresponsive = true
 		return info, nil
@@ -1135,7 +1238,7 @@ func (s *Session) pauseLocked(ctx context.Context, actor *Client) (SessionInfo, 
 // Step steps count times in mode (over, into, out, instruction); it stops
 // early when a stop isn't the step's own (a breakpoint, an exception), and
 // pauses a step that doesn't finish within timeout.
-func (s *Session) Step(ctx context.Context, actor *Client, mode string, count int, timeout time.Duration) (SessionInfo, error) {
+func (s *Session) Step(ctx context.Context, actor *Client, mode string, count int, timeout time.Duration) (info SessionInfo, err error) {
 	command := map[string]string{"over": "next", "into": "stepIn", "out": "stepOut", "instruction": "next"}[mode]
 	if command == "" {
 		return SessionInfo{}, fmt.Errorf("mode %q: want over, into, out or instruction", mode)
@@ -1143,22 +1246,29 @@ func (s *Session) Step(ctx context.Context, actor *Client, mode string, count in
 	if count <= 0 {
 		count = 1
 	}
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
-	var info SessionInfo
+	mark, err := s.begin(actor, "step")
+	if err != nil {
+		return s.Info(), err
+	}
+	defer s.finish(actor, &info)
 	for i := 0; i < count; i++ {
 		var args map[string]any
 		if mode == "instruction" {
 			args = map[string]any{"granularity": "instruction"}
 		}
-		before, err := s.resume(ctx, actor, "step", command, args)
+		if s.preempted(mark) {
+			return s.preemptedInfo(), nil
+		}
+		s.opMu.Lock()
+		before, err := s.resume(ctx, actor, command, args)
+		s.opMu.Unlock()
 		if err != nil {
 			return s.Info(), err
 		}
-		if info, err = s.settle(ctx, actor, before, timeout, "the step"); err != nil {
+		if info, err = s.settle(ctx, actor, mark, before, timeout, "the step"); err != nil {
 			return info, err
 		}
-		if info.State != stateStopped || info.Reason != "step" {
+		if info.Preempted != "" || info.State != stateStopped || info.Reason != "step" {
 			break
 		}
 	}
@@ -1166,12 +1276,14 @@ func (s *Session) Step(ctx context.Context, actor *Client, mode string, count in
 }
 
 // Reset resets the target through its GDB server, halted or running.
-func (s *Session) Reset(ctx context.Context, actor *Client, halt bool) (SessionInfo, error) {
+func (s *Session) Reset(ctx context.Context, actor *Client, halt bool) (info SessionInfo, err error) {
+	mark, err := s.begin(actor, "reset")
+	if err != nil {
+		return s.Info(), err
+	}
+	defer s.finish(actor, &info)
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
-	if err := s.mgr.allow(actor, "reset"); err != nil {
-		return SessionInfo{}, err
-	}
 	s.mu.Lock()
 	state, before := s.state, s.stops
 	s.lastActor = actor.Name
@@ -1189,7 +1301,11 @@ func (s *Session) Reset(ctx context.Context, actor *Client, halt bool) (SessionI
 		return s.Info(), err
 	}
 	if halt {
-		if !s.waitStop(ctx, before, pauseGrace) {
+		stopped, preempted := s.waitFor(ctx, before, mark, pauseGrace)
+		if preempted {
+			return s.preemptedInfo(), nil
+		}
+		if !stopped {
 			info := s.Info()
 			info.Unresponsive = true
 			return info, nil
@@ -1208,10 +1324,8 @@ func (s *Session) Reset(ctx context.Context, actor *Client, halt bool) (SessionI
 // Stop ends the session: GDB disconnects and the target is left running
 // (detach) or stopped with its server, then the adapter exits.
 func (s *Session) Stop(ctx context.Context, actor *Client, detach bool) error {
-	if actor != nil {
-		if err := s.mgr.allow(actor, "stop"); err != nil {
-			return err
-		}
+	if err := s.claim(actor, "stop"); err != nil {
+		return err
 	}
 	reason := "stopped"
 	if actor != nil {
