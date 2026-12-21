@@ -756,6 +756,23 @@ func formatQXferSlice(data []byte, off, length int) []byte {
 	return out
 }
 
+// ensureHardwareThreads learns the upstream's thread ids, the cores of a
+// multi-core server, and learns them again when stopReply names a thread
+// they lack: OpenOCD lists only the cores it has examined, and an ESP32-S3's
+// second core can join after attach. Call it only while the target is halted.
+func (h *Handler) ensureHardwareThreads(ctx context.Context, stopReply string) {
+	if !h.hwTIDsQueried {
+		h.hwTIDsQueried = true
+		h.discoverUpstreamHardwareThreads(ctx)
+		return
+	}
+	if len(stopReply) > 0 && stopReply[0] == 'T' {
+		if tid := extractStopThreadField(stopReply); tid != "" && h.hwCoreOf(tid) < 0 {
+			h.discoverUpstreamHardwareThreads(ctx)
+		}
+	}
+}
+
 func (h *Handler) discoverUpstreamHardwareThreads(ctx context.Context) {
 	var tids []string
 	rep, err := h.callUpstreamString(ctx, "qfThreadInfo")
@@ -810,6 +827,7 @@ func (h *Handler) onTargetStopReply(ctx context.Context, pkt string) (string, er
 	}
 
 	// Detect which hardware core stopped if upstream reported `thread:<hwTid>;`.
+	h.ensureHardwareThreads(ctx, pkt)
 	stoppedCore := 0
 	if pkt[0] == 'T' {
 		if hwTid := extractStopThreadField(pkt); hwTid != "" {
@@ -928,7 +946,19 @@ func (h *Handler) refreshSnapshot(ctx context.Context, stoppedCore int) error {
 	}
 
 	ptrSize := h.syms.PtrSize
+
+	// A multi-core upstream (OpenOCD's hwthread view) reads memory and
+	// registers through its current core. That is the core its stop reply
+	// named, which need not be one that runs Go code: an ESP32-S3 built
+	// without SMP parks its second core in ROM with the flash cache off, so
+	// reads through it return zeros. Read through a core that runs goroutines.
+	h.ensureHardwareThreads(ctx, "")
+	_ = h.selectUpstreamCore(ctx, stoppedCore)
 	numCores := h.coreCount(ctx)
+	if stoppedCore >= numCores {
+		stoppedCore = 0
+		_ = h.selectUpstreamCore(ctx, stoppedCore)
+	}
 
 	var defaultStack uint64 = defaultStackSize
 	if h.syms.GoroutineStackSize != 0 {
@@ -964,11 +994,6 @@ func (h *Handler) refreshSnapshot(ctx context.Context, stoppedCore int) error {
 	if !anyCoreActive {
 		h.setFallbackBootSnapshot()
 		return nil
-	}
-
-	if numCores > 1 && !h.hwTIDsQueried {
-		h.hwTIDsQueried = true
-		h.discoverUpstreamHardwareThreads(ctx)
 	}
 
 	headAddr, err := h.readUintPtr(ctx, h.syms.HeadGoroutine)
@@ -1452,7 +1477,11 @@ func (h *Handler) translateVCont(pkt string) string {
 				stepAction = verb
 			} else if tid, err := parseTID(tidPart); err == nil {
 				if g := h.byTID[tid]; g != nil && g.IsLive {
-					if len(h.hwTIDs) > 1 && g.LiveCore >= 0 && g.LiveCore < len(h.hwTIDs) {
+					// Name the core even when the upstream lists just one:
+					// OpenOCD steps a bare s on its current thread, which
+					// after attach can be none (thread 0), and the PC
+					// then never moves.
+					if g.LiveCore >= 0 && g.LiveCore < len(h.hwTIDs) {
 						stepAction = verb + ":" + h.hwTIDs[g.LiveCore]
 					} else {
 						stepAction = verb

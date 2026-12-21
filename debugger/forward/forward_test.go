@@ -238,3 +238,50 @@ func TestCloseLetsChildSeeDisconnect(t *testing.T) {
 		})
 	}
 }
+
+// A second Close, as the deferred one after Serve returned on a cancel,
+// returns only once the first has stopped the child: the process would
+// otherwise exit and leave the server running.
+func TestCloseWaitsForChildStop(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	child := &slowStopChild{done: make(chan error), stopped: stopped}
+	s := &Server{listener: ln, child: child, active: map[io.Closer]struct{}{}}
+	first := make(chan struct{})
+	go func() { _ = s.Close(); close(first) }()
+	for {
+		s.mu.Lock()
+		closed := s.closed
+		s.mu.Unlock()
+		if closed {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	_ = s.Close()
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("the second Close returned before the child was stopped")
+	}
+	<-first
+}
+
+// slowStopChild takes a while to stop.
+type slowStopChild struct {
+	done    chan error
+	stopped chan struct{}
+}
+
+func (c *slowStopChild) Addr() string        { return "" }
+func (c *slowStopChild) CommandLine() string { return "" }
+func (c *slowStopChild) Logs() string        { return "" }
+func (c *slowStopChild) Done() <-chan error  { return c.done }
+func (c *slowStopChild) Stop() error {
+	time.Sleep(100 * time.Millisecond)
+	close(c.stopped)
+	return nil
+}
