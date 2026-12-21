@@ -70,7 +70,8 @@ A multi-core target builds every core and the combined image unless core names o
 		Name:  "flash",
 		Title: "Program a board",
 		Description: `Build the firmware (unless image is given) and program it to the attached board with the target's programmer, then reset it to run. Returns ok, diagnostics if the build failed, and the end of the programmer's log.
-If several devices match, the result has ambiguousDevice with the candidates: retry with probe set to one of them (see devices_list).`,
+If several devices match, the result has ambiguousDevice with the candidates: retry with probe set to one of them (see devices_list).
+With a debug session open, flash ends it, programs the board and starts it again attached to the new firmware, with the same breakpoints, reset so they catch from the start (under QEMU: rebuilds and restarts the session); session is the restarted session. The serial monitor is closed while programming and reopened after.`,
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true)},
 	}, s.flash)
 
@@ -223,6 +224,8 @@ func (s *Server) runOp(ctx context.Context, a opArgs, def time.Duration, dir str
 	defer cancel()
 	start := time.Now()
 	f := newEventFolder(a.MaxDiagnostics, a.LogLines)
+	f.onLog = func(l string) { s.logs.line(sourceSigoc, l) }
+	s.logs.line(sourceSigoc, "$ sigoc "+strings.Join(args, " "))
 	stderr, err := s.run.run(ctx, dir, args, f.add)
 	r := f.result(err, stderr)
 	switch {
@@ -307,19 +310,19 @@ type flashIn struct {
 	Reset    *bool  `json:"reset,omitempty" jsonschema:"reset the board to run after programming (default: target.yaml's, else true)"`
 }
 
-func (s *Server) flash(ctx context.Context, _ *mcp.CallToolRequest, in flashIn) (*mcp.CallToolResult, OpResult, error) {
+func (s *Server) flash(ctx context.Context, _ *mcp.CallToolRequest, in flashIn) (*mcp.CallToolResult, flashOut, error) {
 	if !s.opts.AllowFlash {
-		return nil, OpResult{}, errFlashDisabled
+		return nil, flashOut{}, errFlashDisabled
 	}
 	dir, targetArgs, err := s.opDirAndTarget(in.opArgs)
 	if err != nil {
-		return nil, OpResult{}, err
+		return nil, flashOut{}, err
 	}
 	args := append([]string{"flash", "--json"}, targetArgs...)
 	if in.Image != "" {
 		image, err := s.project.file(dir, in.Image)
 		if err != nil {
-			return nil, OpResult{}, err
+			return nil, flashOut{}, err
 		}
 		args = append(args, "--image", image)
 	}
@@ -336,7 +339,12 @@ func (s *Server) flash(ctx context.Context, _ *mcp.CallToolRequest, in flashIn) 
 	if in.Reset != nil {
 		args = append(args, "--reset="+strconv.FormatBool(*in.Reset))
 	}
-	return nil, s.runOp(ctx, in.opArgs, flashTimeout, dir, args), nil
+	if sess := s.mgr.Active(); sess != nil {
+		return nil, s.sessionFlash(ctx, sess, in, dir, args), nil
+	}
+	resume := s.pauseSerial()
+	defer resume()
+	return nil, flashOut{OpResult: s.runOp(ctx, in.opArgs, flashTimeout, dir, args)}, nil
 }
 
 type testIn struct {
@@ -352,6 +360,9 @@ type testIn struct {
 func (s *Server) test(ctx context.Context, _ *mcp.CallToolRequest, in testIn) (*mcp.CallToolResult, OpResult, error) {
 	if in.OnHardware && !s.opts.AllowFlash {
 		return nil, OpResult{}, errFlashDisabled
+	}
+	if in.OnHardware && s.mgr.Active() != nil {
+		return nil, OpResult{}, errors.New("a debug session holds the board: end it with debug_stop before testing on hardware")
 	}
 	if !in.OnHardware && in.Probe != "" {
 		return nil, OpResult{}, errors.New("probe applies only with on_hardware")
@@ -381,6 +392,10 @@ func (s *Server) test(ctx context.Context, _ *mcp.CallToolRequest, in testIn) (*
 		return nil, OpResult{}, err
 	}
 	args = append(args, pkgs...)
+	if in.OnHardware {
+		resume := s.pauseSerial()
+		defer resume()
+	}
 	return nil, s.runOp(ctx, in.opArgs, testTimeout, dir, args), nil
 }
 

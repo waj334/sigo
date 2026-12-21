@@ -2,7 +2,7 @@
 // lets AI agents build, flash and test SiGo firmware through structured tool
 // calls. Each tool runs sigoc itself as a child process, in the project.
 //
-// Plan: .local/sigoc_mcp_server_plan.md (Phase 1: stateless tools).
+// Plan: .local/sigoc_mcp_server_plan.md.
 package mcpserver
 
 import (
@@ -23,6 +23,9 @@ type Options struct {
 	// AllowFlash allows tools that program a board: flash, and test on
 	// hardware.
 	AllowFlash bool
+	// AllowWrites allows writing target memory: peripheral registers,
+	// variables and RAM.
+	AllowWrites bool
 	// MaxTimeout caps every tool's timeout; 0 means 30 minutes.
 	MaxTimeout time.Duration
 	// Env is the environment of the sigoc processes; nil means this
@@ -38,6 +41,8 @@ type Server struct {
 	project *project
 	run     *runner
 	mgr     *Manager
+	logs    *Logs
+	serial  serialMonitor
 	// agent is the MCP client's place in the session core.
 	agent *Client
 	mcp   *mcp.Server
@@ -61,7 +66,8 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{opts: opts, project: proj, run: &runner{sigoc: opts.Sigoc, env: opts.Env}, mgr: newManager()}
+	s := &Server{opts: opts, project: proj, run: &runner{sigoc: opts.Sigoc, env: opts.Env}, mgr: newManager(), logs: newLogs()}
+	s.mgr.output = func(l string) { s.logs.line(sourceConsole, l) }
 	s.agent = s.mgr.AddClient("agent", nil)
 	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "sigoc", Title: "SiGo", Version: opts.Version}, &mcp.ServerOptions{
 		Instructions: instructions,
@@ -69,14 +75,19 @@ func New(opts Options) (*Server, error) {
 	s.addTools(s.mcp)
 	s.addDebugTools(s.mcp)
 	s.addInspectTools(s.mcp)
+	s.addLogTools(s.mcp)
+	s.addWriteTools(s.mcp)
 	return s, nil
 }
 
 // MCP returns the MCP server, to connect transports to.
 func (s *Server) MCP() *mcp.Server { return s.mcp }
 
-// Close ends the debug session, if any.
-func (s *Server) Close() { s.mgr.Shutdown() }
+// Close ends the debug session, if any, and the serial monitor.
+func (s *Server) Close() {
+	s.mgr.Shutdown()
+	s.stopSerial()
+}
 
 // Run serves MCP on stdin and stdout until the client disconnects or ctx
 // ends, then ends the debug session.
@@ -90,7 +101,7 @@ func Run(ctx context.Context, opts Options) error {
 }
 
 // instructions is what a client tells its model about the server.
-const instructions = `SiGo is a Go compiler and runtime for bare-metal microcontrollers. These tools run sigoc, the SiGo toolchain, in the user's project: inspect the project and its target (project_info), list supported CPUs and boards (targets_list) and attached probes and boards (devices_list), build firmware with structured compiler diagnostics (build), report memory use (size), program a board (flash), run Go tests in QEMU or on a board (test), and debug the firmware on the board or in QEMU (debug_start, debug_breakpoints, debug_continue, debug_step, debug_state, debug_pause, target_reset, debug_stop) and inspect it while stopped (debug_evaluate, debug_variables, debug_goroutines, heap_stats, peripherals_read, debug_memory, debug_fault).
+const instructions = `SiGo is a Go compiler and runtime for bare-metal microcontrollers. These tools run sigoc, the SiGo toolchain, in the user's project: inspect the project and its target (project_info), list supported CPUs and boards (targets_list) and attached probes and boards (devices_list), build firmware with structured compiler diagnostics (build), report memory use (size), program a board (flash), run Go tests in QEMU or on a board (test), and debug the firmware on the board or in QEMU (debug_start, debug_breakpoints, debug_continue, debug_step, debug_state, debug_pause, target_reset, debug_stop) inspect it while stopped (debug_evaluate, debug_variables, debug_goroutines, heap_stats, peripherals_read, debug_memory, debug_fault) and, if the user allowed writes, change it (peripherals_write, debug_set_variable, debug_memory_write). Output is read by cursor with logs_read: the board's serial port (serial_monitor), the debugger's console, and sigoc's build and flash log.
 
 A project's target is described by target.yaml (CPU, build tags, programmer, cores). Paths are relative to the project directory; dir selects a subdirectory to run in. Build, flash and test results report ok=false with diagnostics and the end of the log rather than failing the call; a call fails only when its arguments are wrong.`
 

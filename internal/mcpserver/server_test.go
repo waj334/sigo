@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,6 +50,16 @@ func fakeSigoc(args []string) {
 		return
 	}
 	switch {
+	case args[0] == "monitor" && mode == "nomonitor":
+		fmt.Fprintln(os.Stderr, "sigoc monitor: no USB serial port found")
+		os.Exit(1)
+	case args[0] == "monitor":
+		// Copies "the port" until stdin ends, as the real monitor does.
+		fmt.Fprintln(os.Stderr, "sigoc monitor: opened /dev/ttyFAKE at 115200 baud")
+		fmt.Print("boot ok\r\ntick 1\r\npartial")
+		time.Sleep(50 * time.Millisecond)
+		fmt.Print(" line\n")
+		_, _ = io.Copy(io.Discard, os.Stdin)
 	case args[0] == "ide":
 		fmt.Println(`{"ideInterface":1,"activeTags":["mps2an500"],"cores":[{"cpu":"mps2an500"}]}`)
 	case args[0] == "targets":
@@ -95,6 +106,13 @@ type fakeEnv struct {
 
 func newFake(t *testing.T, mode string, allowFlash bool) *fakeEnv {
 	t.Helper()
+	return newFakeWith(t, mode, func(o *Options) { o.AllowFlash = allowFlash })
+}
+
+// newFakeWith starts a server over the fake sigoc with options set by
+// opts.
+func newFakeWith(t *testing.T, mode string, opts func(*Options)) *fakeEnv {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +123,9 @@ func newFake(t *testing.T, mode string, allowFlash bool) *fakeEnv {
 	}
 	log := filepath.Join(t.TempDir(), "calls")
 	env := append(os.Environ(), "FAKE_SIGOC=1", "FAKE_SIGOC_LOG="+log, "FAKE_SIGOC_MODE="+mode)
-	server, err := New(Options{Sigoc: exe, Project: root, AllowFlash: allowFlash, Env: env, Version: "test"})
+	o := Options{Sigoc: exe, Project: root, Env: env, Version: "test"}
+	opts(&o)
+	server, err := New(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,8 +229,9 @@ func TestToolsList(t *testing.T) {
 	}
 	slices.Sort(names)
 	want := []string{"build", "debug_breakpoints", "debug_continue", "debug_evaluate", "debug_fault", "debug_goroutines",
-		"debug_memory", "debug_pause", "debug_start", "debug_state", "debug_step", "debug_stop", "debug_variables",
-		"devices_list", "flash", "heap_stats", "peripherals_read", "project_info", "size", "target_reset", "targets_list", "test"}
+		"debug_memory", "debug_memory_write", "debug_pause", "debug_set_variable", "debug_start", "debug_state", "debug_step",
+		"debug_stop", "debug_variables", "devices_list", "flash", "heap_stats", "logs_read", "peripherals_read",
+		"peripherals_write", "project_info", "serial_monitor", "size", "target_reset", "targets_list", "test"}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools %v, want %v", names, want)
 	}

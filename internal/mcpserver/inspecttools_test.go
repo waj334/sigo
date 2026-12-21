@@ -135,7 +135,7 @@ func TestPeripheralsRead(t *testing.T) {
 	if e := call(t, f.session, "peripherals_read", map[string]any{"peripheral": "gpioa"}, &out); e != "" {
 		t.Fatal(e)
 	}
-	if len(out.Registers) != 2 || out.Registers[0].Name != "MODER" || out.Registers[0].Value != "0x00000001" {
+	if len(out.Registers) != 3 || out.Registers[0].Name != "MODER" || out.Registers[0].Value != "0x00000001" {
 		t.Fatalf("registers %+v", out.Registers)
 	}
 	if fl := out.Registers[0].Fields; !slices.Equal(fl, []string{"MODE0[1:0]=1 (Output)", "MODE1[3:2]=0"}) {

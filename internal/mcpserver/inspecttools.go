@@ -383,25 +383,32 @@ func (s *Server) peripheralsRead(ctx context.Context, _ *mcp.CallToolRequest, in
 		if v := vals[k]; v != nil {
 			rv.Value = fmt.Sprintf("0x%0*x", r.Size/4, *v)
 			if decode {
-				for _, f := range r.Fields {
-					if f.Width <= 0 || f.Offset < 0 || f.Offset+f.Width > 64 {
-						continue // a broken definition
-					}
-					value := (*v >> f.Offset) & (1<<f.Width - 1)
-					enum := ""
-					for _, e := range f.Enums {
-						if uint64(e.Value) == value {
-							enum = e.Name
-							break
-						}
-					}
-					rv.Fields = append(rv.Fields, fieldText(f.Name, f.Offset, f.Width, value, enum))
-				}
+				rv.Fields = decodeFields(&r, *v)
 			}
 		}
 		out.Registers = append(out.Registers, rv)
 	}
 	return nil, out, nil
+}
+
+// decodeFields formats r's fields in value.
+func decodeFields(r *registerEntry, v uint64) []string {
+	var out []string
+	for _, f := range r.Fields {
+		if f.Width <= 0 || f.Offset < 0 || f.Offset+f.Width > 64 {
+			continue // a broken definition
+		}
+		value := (v >> f.Offset) & (1<<f.Width - 1)
+		enum := ""
+		for _, e := range f.Enums {
+			if uint64(e.Value) == value {
+				enum = e.Name
+				break
+			}
+		}
+		out = append(out, fieldText(f.Name, f.Offset, f.Width, value, enum))
+	}
+	return out
 }
 
 // --- debug_memory ---

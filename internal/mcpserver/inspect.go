@@ -340,31 +340,37 @@ func (s *Session) raw(ctx context.Context, command string, args any) (map[string
 
 // peripheralMap mirrors builder.PeripheralMap (sigo/peripherals).
 type peripheralMap struct {
-	CPU         string `json:"cpu"`
-	Peripherals []struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		Type        string `json:"type"`
-		Base        uint64 `json:"base"`
-		Core        bool   `json:"core"`
-		Registers   []struct {
-			Name        string `json:"name"`
-			Description string `json:"description"`
-			Address     uint64 `json:"address"`
-			Size        int    `json:"size"`
-			Access      string `json:"access"`
-			Fields      []struct {
-				Name   string `json:"name"`
-				Offset int    `json:"offset"`
-				Width  int    `json:"width"`
-				Access string `json:"access"`
-				Enums  []struct {
-					Name  string `json:"name"`
-					Value int64  `json:"value"`
-				} `json:"enums"`
-			} `json:"fields"`
-		} `json:"registers"`
-	} `json:"peripherals"`
+	CPU         string            `json:"cpu"`
+	Peripherals []peripheralEntry `json:"peripherals"`
+}
+
+type peripheralEntry struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Type        string          `json:"type"`
+	Base        uint64          `json:"base"`
+	Core        bool            `json:"core"`
+	Registers   []registerEntry `json:"registers"`
+}
+
+type registerEntry struct {
+	Name        string       `json:"name"`
+	Description string       `json:"description"`
+	Address     uint64       `json:"address"`
+	Size        int          `json:"size"`
+	Access      string       `json:"access"`
+	Fields      []fieldEntry `json:"fields"`
+}
+
+type fieldEntry struct {
+	Name   string `json:"name"`
+	Offset int    `json:"offset"`
+	Width  int    `json:"width"`
+	Access string `json:"access"`
+	Enums  []struct {
+		Name  string `json:"name"`
+		Value int64  `json:"value"`
+	} `json:"enums"`
 }
 
 // peripheralCache is the session's peripheral map, kept once loaded.

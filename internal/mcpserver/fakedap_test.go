@@ -126,6 +126,11 @@ func (f *fakeDAP) handle(m *dap.Message) bool {
 		}
 		_ = json.Unmarshal(m.Arguments, &args)
 		f.launch, f.stopEntry = m, args.StopOnEntry
+		backend := "jlink"
+		if f.mode == "qemu" {
+			backend = "qemu"
+		}
+		f.event("output", map[string]any{"category": "console", "output": "Debugging firmware.elf with " + backend + " on 127.0.0.1:2331\n"})
 		f.event("output", map[string]any{"category": "console", "output": "Building firmware...\nDebugger attached"})
 		f.event("output", map[string]any{"category": "console", "output": ": the program is running.\n"})
 		f.event("initialized", nil)
@@ -342,6 +347,25 @@ func (f *fakeDAP) handle(m *dap.Message) bool {
 		f.respond(m, true, "", map[string]any{"kind": "busfault", "arch": "cortex-m", "summary": "precise data bus error at 0xf0000000",
 			"address": "0xf0000000", "pc": "0x71e", "location": map[string]any{"function": "main.poke", "file": "/p/main.go", "line": 11},
 			"registers": map[string]any{"CFSR": "0x00008200"}})
+	case "setExpression":
+		var args struct {
+			Expression string `json:"expression"`
+			Value      string `json:"value"`
+		}
+		_ = json.Unmarshal(m.Arguments, &args)
+		if args.Expression == "c" {
+			f.respond(m, false, "cannot assign to a constant", nil)
+			return true
+		}
+		f.respond(m, true, "", map[string]any{"value": args.Value, "type": "int"})
+	case "sigo/writeRegister", "writeMemory":
+		f.respond(m, true, "", nil)
+	case "sigo/sizes":
+		f.respond(m, true, "", map[string]any{"images": []map[string]any{{"path": "/p/firmware.elf", "primary": true, "report": map[string]any{
+			"regions": []map[string]any{
+				{"name": "FLASH", "origin": 0x08000000, "size": 0x10000, "nonVolatile": true},
+				{"name": "RAM", "origin": 0x20000000, "size": 0x2000},
+			}}}}})
 	case "disconnect":
 		f.respond(m, true, "", nil)
 		f.event("terminated", nil)
@@ -361,6 +385,12 @@ var fakePeripherals = map[string]any{"cpu": "fake", "peripherals": []map[string]
 		{"name": "IDR", "address": 0x40000004, "size": 32, "access": "R", "fields": []map[string]any{{"name": "ID0", "offset": 0, "width": 1, "access": "R"}}},
 		{"name": "ISR", "address": 0x40000008, "size": 32, "access": "R", "fields": []map[string]any{{"name": "FLAG", "offset": 0, "width": 1, "access": "RC"}}},
 		{"name": "BSRR", "address": 0x4000000c, "size": 32, "access": "W", "fields": []map[string]any{}},
+		{"name": "SR", "address": 0x40000010, "size": 32, "access": "RW", "fields": []map[string]any{
+			{"name": "EN", "offset": 0, "width": 1, "access": "RW"},
+			{"name": "PRESC", "offset": 1, "width": 3, "access": "RW"},
+			{"name": "OVR", "offset": 4, "width": 1, "access": "RW1C"},
+			{"name": "CLR", "offset": 8, "width": 1, "access": "RW0C"},
+		}},
 	}},
 	{"name": "SCB", "type": "SCB", "base": 0xe000ed00, "core": true, "registers": []map[string]any{}},
 }}

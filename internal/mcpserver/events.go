@@ -114,6 +114,8 @@ type eventFolder struct {
 	testPkgs       map[string]*testPkgState
 	pkgOrder       []string
 	sawDone        bool
+	// onLog, if set, gets every log line (the sigoc log source).
+	onLog func(string)
 }
 
 type testPkgState struct {
@@ -219,6 +221,9 @@ func (f *eventFolder) add(line []byte) {
 func (f *eventFolder) appendLog(line string) {
 	if strings.TrimSpace(line) == "" {
 		return
+	}
+	if f.onLog != nil {
+		f.onLog(line)
 	}
 	f.log = append(f.log, line)
 	if len(f.log) > f.logLines {

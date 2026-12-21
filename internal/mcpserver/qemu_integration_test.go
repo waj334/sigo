@@ -99,7 +99,7 @@ func qemuServer(t *testing.T, mainSrc string) (*mcp.ClientSession, string) {
 		return strings.HasPrefix(kv, "CC=") || strings.HasPrefix(kv, "LD=") || strings.HasPrefix(kv, "GOWORK=")
 	})
 	env = append(env, "GOWORK=off", "SIGOROOT="+sigoRoot)
-	server, err := New(Options{Sigoc: sigoc, Project: dir, AllowFlash: true, Env: env})
+	server, err := New(Options{Sigoc: sigoc, Project: dir, AllowFlash: true, AllowWrites: true, Env: env})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,5 +337,89 @@ func TestQEMUDebugFault(t *testing.T) {
 	}
 	raw, _ := json.Marshal(f)
 	t.Logf("debug_fault: %d bytes", len(raw))
+	call(t, cs, "debug_stop", nil, nil)
+}
+
+// TestQEMUWritesAndFlash: the write tools change the stopped program, and
+// flash with the session open rebuilds and restarts it with the same
+// breakpoints.
+func TestQEMUWritesAndFlash(t *testing.T) {
+	cs, dir := qemuServer(t, qemuMain)
+	if e := call(t, cs, "debug_breakpoints", map[string]any{"set": []map[string]any{{"file": "main.go", "line": 9}}}, nil); e != "" {
+		t.Fatal(e)
+	}
+	if e := call(t, cs, "debug_start", map[string]any{"timeout_seconds": 540}, nil); e != "" {
+		t.Fatal(e)
+	}
+	var st sessionOut
+	if e := call(t, cs, "debug_continue", map[string]any{"timeout_ms": 60000}, &st); e != "" || st.Session.Reason != "breakpoint" {
+		t.Fatalf("continue: %+v %s", st.Session, e)
+	}
+	evalN := func() string {
+		t.Helper()
+		var ev debugEvaluateOut
+		if e := call(t, cs, "debug_evaluate", map[string]any{"expression": "main.n"}, &ev); e != "" {
+			t.Fatal(e)
+		}
+		return ev.Value.Value
+	}
+	var set debugSetVariableOut
+	if e := call(t, cs, "debug_set_variable", map[string]any{"expression": "main.n", "value": "100"}, &set); e != "" {
+		t.Fatal(e)
+	}
+	if set.Value != "100" || evalN() != "100" {
+		t.Errorf("set main.n: %+v, now %s", set, evalN())
+	}
+	var mw debugMemoryWriteOut
+	if e := call(t, cs, "debug_memory_write", map[string]any{"symbol": "main.n", "hex": "07000000"}, &mw); e != "" {
+		t.Fatal(e)
+	}
+	if evalN() != "7" {
+		t.Errorf("after writing main.n's memory (%+v): %s", mw, evalN())
+	}
+	if e := call(t, cs, "debug_memory_write", map[string]any{"address": "0x0", "hex": "00"}, nil); !strings.Contains(e, "only RAM") {
+		t.Errorf("writing flash: %q", e)
+	}
+	var pw peripheralsWriteOut
+	if e := call(t, cs, "peripherals_write", map[string]any{"peripheral": "SCB", "register": "SHPR3", "fields": map[string]any{"PRI_14": 0xc0}}, &pw); e != "" {
+		t.Fatal(e)
+	}
+	if pw.Register == nil || !slices.Contains(pw.Register.Fields, "PRI_14[23:16]=0xc0") {
+		t.Errorf("SHPR3 after writing PRI_14: %+v", pw)
+	}
+
+	// Rebuild with a change and flash: the session starts again.
+	changed := strings.Replace(qemuMain, "n += 2", "n += 5", 1)
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(changed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var fl flashOut
+	if e := call(t, cs, "flash", map[string]any{"timeout_seconds": 540}, &fl); e != "" {
+		t.Fatal(e)
+	}
+	if !fl.OK || fl.Session == nil || fl.Session.ID != 2 || fl.SessionError != "" {
+		t.Fatalf("flash in the session: %+v", fl)
+	}
+	st = sessionOut{}
+	if e := call(t, cs, "debug_continue", map[string]any{"timeout_ms": 60000}, &st); e != "" || st.Session.Reason != "breakpoint" {
+		t.Fatalf("continue after flash: %+v %s", st.Session, e)
+	}
+	if e := call(t, cs, "debug_step", nil, nil); e != "" {
+		t.Fatal(e)
+	}
+	if e := call(t, cs, "debug_step", nil, nil); e != "" {
+		t.Fatal(e)
+	}
+	if n := evalN(); n != "6" {
+		t.Errorf("main.n after one tick of the new firmware: %s, want 6", n)
+	}
+	var logs logsReadOut
+	if e := call(t, cs, "logs_read", map[string]any{"source": "sigoc"}, &logs); e != "" || !slices.ContainsFunc(logs.Lines, func(l string) bool { return strings.HasPrefix(l, "$ sigoc build") }) {
+		t.Errorf("sigoc log %+v %s", logs, e)
+	}
+	logs = logsReadOut{}
+	if e := call(t, cs, "logs_read", map[string]any{"cursor": 0, "max_lines": 1000}, &logs); e != "" || !slices.ContainsFunc(logs.Lines, func(l string) bool { return strings.HasPrefix(l, "Debugging firmware") }) {
+		t.Errorf("console log %+v %s", logs.Lines, e)
+	}
 	call(t, cs, "debug_stop", nil, nil)
 }

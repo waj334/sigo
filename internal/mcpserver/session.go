@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -58,6 +59,8 @@ type Manager struct {
 	session *Session
 	nextID  int
 	policy  RunControlPolicy
+	// output, if set, gets every whole line of the sessions' consoles.
+	output func(line string)
 }
 
 func newManager() *Manager { return &Manager{} }
@@ -381,6 +384,11 @@ type Session struct {
 
 	periphs peripheralCache
 	syms    symbolCache
+
+	// launch is how the session started, for starting it again after a
+	// flash; backend is the debug backend its console named.
+	launch  launchConfig
+	backend string
 }
 
 type stopInfo struct {
@@ -507,6 +515,17 @@ func (s *Session) handleEvent(m *dap.Message) {
 	}
 }
 
+// debuggingLine is sigoc dap's console line naming the backend:
+// "Debugging firmware.elf with qemu on 127.0.0.1:40123".
+var debuggingLine = regexp.MustCompile(`^Debugging \S+ with (\S+) on `)
+
+// Backend returns the session's debug backend (qemu, jlink, ...), or "".
+func (s *Session) Backend() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.backend
+}
+
 func (s *Session) appendConsole(text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -517,6 +536,12 @@ func (s *Session) appendConsole(text string) {
 		l = strings.TrimRight(l, "\r")
 		if strings.Contains(l, "The GDB server exited") {
 			s.serverGone = true
+		}
+		if m := debuggingLine.FindStringSubmatch(l); m != nil && s.backend == "" {
+			s.backend = m[1]
+		}
+		if s.mgr.output != nil {
+			s.mgr.output(l)
 		}
 		if strings.TrimSpace(l) == "" {
 			continue
@@ -705,6 +730,7 @@ func (s *Session) start(ctx context.Context, actor *Client, cfg launchConfig) er
 	defer s.opMu.Unlock()
 	s.mu.Lock()
 	s.lastActor = actor.Name
+	s.launch = cfg
 	s.mu.Unlock()
 	if err := s.conn.call(ctx, "initialize", map[string]any{
 		"clientID": "sigoc-mcp", "adapterID": "sigo", "linesStartAt1": true, "columnsStartAt1": true,
