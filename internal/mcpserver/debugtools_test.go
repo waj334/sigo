@@ -176,3 +176,20 @@ func TestDebugArgumentChecks(t *testing.T) {
 		t.Error("sigoc ran for refused calls")
 	}
 }
+
+func TestImageMismatchWarning(t *testing.T) {
+	f := newFake(t, "mismatch", true)
+	var start debugStartOut
+	if e := call(t, f.session, "debug_start", map[string]any{"flash": false}, &start); e != "" {
+		t.Fatal(e)
+	}
+	if !strings.HasPrefix(start.Session.Warning, "the target isn't running firmware.elf") {
+		t.Errorf("warning %q", start.Session.Warning)
+	}
+	g := newFake(t, "", true)
+	start = debugStartOut{}
+	_ = call(t, g.session, "debug_start", nil, &start)
+	if start.Session.Warning != "" {
+		t.Errorf("warning without a mismatch: %q", start.Session.Warning)
+	}
+}

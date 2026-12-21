@@ -397,7 +397,7 @@ func TestQEMUWritesAndFlash(t *testing.T) {
 	if e := call(t, cs, "flash", map[string]any{"timeout_seconds": 540}, &fl); e != "" {
 		t.Fatal(e)
 	}
-	if !fl.OK || fl.Session == nil || fl.Session.ID != 2 || fl.SessionError != "" {
+	if !fl.OK || fl.Session == nil || fl.Session.ID != 2 || fl.SessionError != "" || fl.Session.Warning != "" {
 		t.Fatalf("flash in the session: %+v", fl)
 	}
 	st = sessionOut{}
@@ -422,4 +422,108 @@ func TestQEMUWritesAndFlash(t *testing.T) {
 		t.Errorf("console log %+v %s", logs.Lines, e)
 	}
 	call(t, cs, "debug_stop", nil, nil)
+}
+
+// procsIn returns the processes whose command name contains name and
+// whose working directory is dir.
+func procsIn(dir, name string) []int {
+	var pids []int
+	comms, _ := filepath.Glob("/proc/[0-9]*/comm")
+	for _, c := range comms {
+		comm, err := os.ReadFile(c)
+		if err != nil || !strings.Contains(string(comm), name) {
+			continue
+		}
+		pdir := filepath.Dir(c)
+		if cwd, err := os.Readlink(filepath.Join(pdir, "cwd")); err == nil && cwd == dir {
+			pid, _ := strconv.Atoi(filepath.Base(pdir))
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+// timedCall calls a tool and fails the test if it takes longer than max.
+func timedCall(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any, out any, max time.Duration) string {
+	t.Helper()
+	start := time.Now()
+	e := call(t, cs, name, args, out)
+	if d := time.Since(start); d > max {
+		t.Errorf("%s took %v (limit %v)", name, d.Round(time.Millisecond), max)
+	}
+	return e
+}
+
+// TestQEMUGDBCrash: GDB dying mid-session ends the session promptly, every
+// tool still answers, and a new session can start.
+func TestQEMUGDBCrash(t *testing.T) {
+	cs, dir := qemuServer(t, qemuMain)
+	if e := call(t, cs, "debug_start", map[string]any{"timeout_seconds": 540, "stop_on_entry": true}, nil); e != "" {
+		t.Fatal(e)
+	}
+	real, _ := filepath.EvalSymlinks(dir)
+	gdbs := procsIn(real, "gdb")
+	if len(gdbs) != 1 {
+		t.Fatalf("GDB processes in %s: %v", real, gdbs)
+	}
+	if err := syscall.Kill(gdbs[0], syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	limit := 15 * time.Second
+	timedCall(t, cs, "debug_evaluate", map[string]any{"expression": "main.n"}, nil, limit)
+	timedCall(t, cs, "debug_goroutines", nil, nil, limit)
+	timedCall(t, cs, "debug_continue", map[string]any{"timeout_ms": 2000}, nil, limit)
+	var state debugStateOut
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		timedCall(t, cs, "debug_state", nil, &state, limit)
+		if state.Session.State == stateEnded || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Logf("after GDB died: %+v", state.Session)
+	if state.Session.State != stateEnded || state.Session.Reason != "GDB exited" {
+		t.Fatalf("after GDB died: %+v", state.Session)
+	}
+	if pids := qemuFor(dir); len(pids) > 0 {
+		t.Errorf("QEMU left running after the session ended: %v", pids)
+	}
+	if e := call(t, cs, "debug_start", map[string]any{"timeout_seconds": 540, "stop_on_entry": true}, nil); e != "" {
+		t.Fatalf("starting again: %s", e)
+	}
+	call(t, cs, "debug_stop", nil, nil)
+}
+
+// TestQEMUHungServer: a GDB server that stops answering (a wedged probe;
+// here QEMU stopped with SIGSTOP) doesn't hang the tools: pause gives up,
+// and debug_stop ends the session and its processes.
+func TestQEMUHungServer(t *testing.T) {
+	cs, dir := qemuServer(t, qemuMain)
+	if e := call(t, cs, "debug_start", map[string]any{"timeout_seconds": 540}, nil); e != "" {
+		t.Fatal(e)
+	}
+	pids := qemuFor(dir)
+	if len(pids) != 1 {
+		t.Fatalf("QEMU processes %v", pids)
+	}
+	if err := syscall.Kill(pids[0], syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Kill(pids[0], syscall.SIGCONT)
+	var st sessionOut
+	e := timedCall(t, cs, "debug_pause", nil, &st, 30*time.Second)
+	t.Logf("pause of a hung target: %q %+v", e, st.Session)
+	if e == "" && !st.Session.Unresponsive {
+		t.Errorf("pause of a hung target reported %+v", st.Session)
+	}
+	timedCall(t, cs, "debug_state", nil, nil, 15*time.Second)
+	timedCall(t, cs, "debug_stop", nil, &st, 30*time.Second)
+	deadline := time.Now().Add(15 * time.Second)
+	for len(qemuFor(dir)) > 0 && time.Now().Before(deadline) {
+		time.Sleep(200 * time.Millisecond)
+	}
+	if left := qemuFor(dir); len(left) > 0 {
+		t.Errorf("QEMU still running after debug_stop: %v", left)
+	}
 }

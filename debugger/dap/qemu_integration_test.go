@@ -1,3 +1,5 @@
+//go:build unix
+
 package dap_test
 
 import (
@@ -12,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -111,6 +114,9 @@ func startDAP(t *testing.T, sigoc, dir string, env []string) *dapClient {
 		t.Fatal(err)
 	}
 	cmd.Stderr = os.Stderr
+	// Its own process group, so a cleanup that has to kill it also kills
+	// the QEMU and GDB it started.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +139,8 @@ func startDAP(t *testing.T, sigoc, dir string, env []string) *dapClient {
 		select {
 		case <-done:
 		case <-time.After(30 * time.Second):
-			_ = cmd.Process.Kill()
+			t.Errorf("sigoc dap didn't exit: killing its process group")
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			<-done
 		}
 	})
@@ -252,6 +259,13 @@ func (c *dapClient) topFrame(thread int) (id int, name string, line int) {
 // is missing.
 func qemuFirmware(t *testing.T, mainSrc string) (sigoc, dir string, env []string) {
 	t.Helper()
+	return qemuFirmwareFor(t, mainSrc, dapFirmwareTarget, "qemu-system-arm", "arm/cortexm/platform/qemu/mps2an500")
+}
+
+// qemuFirmwareFor writes firmware for target, which runs in qemu and
+// needs the chip package at platform.
+func qemuFirmwareFor(t *testing.T, mainSrc, target, qemu, platform string) (sigoc, dir string, env []string) {
+	t.Helper()
 	sigoRoot, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -263,19 +277,19 @@ func qemuFirmware(t *testing.T, mainSrc string) (sigoc, dir string, env []string
 	if _, err := os.Stat(sigoc); err != nil {
 		t.Skipf("sigoc not built at %s", sigoc)
 	}
-	if _, err := exec.LookPath("qemu-system-arm"); err != nil {
-		t.Skip("qemu-system-arm not on PATH")
+	if _, err := exec.LookPath(qemu); err != nil {
+		t.Skip(qemu + " not on PATH")
 	}
 	if _, err := exec.LookPath("gdb-multiarch"); err != nil {
-		if _, err := exec.LookPath("arm-none-eabi-gdb"); err != nil {
-			t.Skip("no GDB for ARM on PATH")
+		if _, err := exec.LookPath("arm-none-eabi-gdb"); err != nil || qemu != "qemu-system-arm" {
+			t.Skip("no GDB for the target on PATH")
 		}
 	}
 	chipDir := os.Getenv("SIGO_CHIP_DIR")
 	if chipDir == "" {
 		chipDir = filepath.Join(filepath.Dir(sigoRoot), "chip")
 	}
-	if _, err := os.Stat(filepath.Join(chipDir, "arm", "cortexm", "platform", "qemu", "mps2an500")); err != nil {
+	if _, err := os.Stat(filepath.Join(chipDir, filepath.FromSlash(platform))); err != nil {
 		t.Skipf("chip repo not found at %s", chipDir)
 	}
 
@@ -283,7 +297,7 @@ func qemuFirmware(t *testing.T, mainSrc string) (sigoc, dir string, env []string
 	files := map[string]string{
 		"go.mod":      dapFirmwareGoMod + fmt.Sprintf("\nreplace pkg.si-go.dev/chip => %s\n", filepath.ToSlash(chipDir)),
 		"main.go":     mainSrc,
-		"target.yaml": dapFirmwareTarget,
+		"target.yaml": target,
 	}
 	for name, text := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
@@ -836,6 +850,11 @@ func main() {
 func faultStop(t *testing.T, main string) (*dapClient, string) {
 	t.Helper()
 	sigoc, dir, env := qemuFirmware(t, main)
+	return faultStopIn(t, sigoc, dir, env)
+}
+
+func faultStopIn(t *testing.T, sigoc, dir string, env []string) (*dapClient, string) {
+	t.Helper()
 	c := startDAP(t, sigoc, dir, env)
 	var caps map[string]any
 	c.request("initialize", map[string]any{"adapterID": "sigo", "linesStartAt1": true, "columnsStartAt1": true}, &caps)
@@ -902,6 +921,109 @@ func TestQEMUDAPBusFault(t *testing.T) {
 	r := c.response(c.send("sigo/fault", nil), 30*time.Second)
 	if r.Success != nil && *r.Success {
 		t.Error("sigo/fault answered after the target ran on")
+	}
+	c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
+}
+
+const rv32FaultTarget = `cpu: rv32virt
+opt: "0"
+output: firmware.elf
+flash:
+  programmer: qemu
+`
+
+// dapStoreFaultRV32 stores to an address nothing answers on QEMU's virt
+// machine: a store access fault.
+const dapStoreFaultRV32 = `package main
+
+import (
+	"unsafe"
+
+	_ "pkg.si-go.dev/chip/riscv/platform/qemu/rv32virt"
+)
+
+//go:noinline
+func poke(addr uintptr) {
+	*(*uint32)(unsafe.Pointer(addr)) = 1
+}
+
+func main() {
+	poke(0xf0000000)
+}
+`
+
+func TestQEMUDAPRISCVFault(t *testing.T) {
+	sigoc, dir, env := qemuFirmwareFor(t, dapStoreFaultRV32, rv32FaultTarget, "qemu-system-riscv32", "riscv/platform/qemu/rv32virt")
+	c, _ := faultStopIn(t, sigoc, dir, env)
+	var f dap.Fault
+	c.request("sigo/fault", nil, &f)
+	t.Logf("fault: %+v location %+v caller %+v", f, f.Location, f.Caller)
+	if f.Arch != "riscv" || f.Address != "0xf0000000" || f.Summary != "store access fault at 0xf0000000" || f.Registers["mtval"] != "0xf0000000" {
+		t.Errorf("fault %+v", f)
+	}
+	if l := f.Location; l == nil || !strings.HasSuffix(l.Function, "poke") || l.File != filepath.Join(dir, "main.go") || l.Line != 11 {
+		t.Errorf("location %+v, want poke at main.go:11", f.Location)
+	}
+	if l := f.Caller; l == nil || !strings.HasSuffix(l.Function, "main") || l.Line != 15 {
+		t.Errorf("caller %+v, want main at main.go:15", f.Caller)
+	}
+	c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
+}
+
+const xtensaFaultTarget = `cpu: esp32s3sim
+opt: "0"
+output: firmware.elf
+flash:
+  programmer: qemu
+`
+
+// dapStoreFaultXtensa stores to an address nothing answers on the sim
+// machine: a load/store PIF address error (EXCCAUSE 15).
+const dapStoreFaultXtensa = `package main
+
+import (
+	"unsafe"
+
+	_ "pkg.si-go.dev/chip/xtensa/platform/qemu/esp32s3sim"
+)
+
+//go:noinline
+func poke(addr uintptr) {
+	*(*uint32)(unsafe.Pointer(addr)) = 1
+}
+
+func main() {
+	poke(0x10)
+}
+`
+
+func TestQEMUDAPXtensaFault(t *testing.T) {
+	qemu := os.Getenv("QEMU_SYSTEM_XTENSA")
+	if qemu == "" {
+		matches, _ := filepath.Glob("../../build/qemu-esp/*/bin/qemu-system-xtensa")
+		if len(matches) == 0 {
+			t.Skip("no Espressif QEMU: set QEMU_SYSTEM_XTENSA or run make qemu-esp")
+		}
+		qemu, _ = filepath.Abs(matches[len(matches)-1])
+	}
+	if _, err := exec.LookPath("xtensa-esp32s3-elf-gdb"); err != nil {
+		t.Skip("no xtensa-esp32s3-elf-gdb on PATH")
+	}
+	sigoc, dir, env := qemuFirmwareFor(t, dapStoreFaultXtensa, xtensaFaultTarget, qemu, "xtensa/platform/qemu/esp32s3sim")
+	env = append(env, "QEMU_SYSTEM_XTENSA="+qemu)
+	c, _ := faultStopIn(t, sigoc, dir, env)
+	var f dap.Fault
+	c.request("sigo/fault", nil, &f)
+	t.Logf("fault: %+v location %+v caller %+v", f, f.Location, f.Caller)
+	if f.Arch != "xtensa" || f.Kind != "load_store_pif_address_error" || f.Address != "0x10" ||
+		f.Summary != "load/store PIF address error at 0x10" || f.Registers["exccause"] != "0x0000000f" {
+		t.Errorf("fault %+v", f)
+	}
+	if l := f.Location; l == nil || !strings.HasSuffix(l.Function, "poke") || l.File != filepath.Join(dir, "main.go") || l.Line != 11 {
+		t.Errorf("location %+v, want poke at main.go:11", f.Location)
+	}
+	if l := f.Caller; l == nil || !strings.HasSuffix(l.Function, "main") || l.Line != 15 {
+		t.Errorf("caller %+v, want main at main.go:15", f.Caller)
 	}
 	c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
 }

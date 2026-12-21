@@ -131,6 +131,9 @@ func (f *fakeDAP) handle(m *dap.Message) bool {
 			backend = "qemu"
 		}
 		f.event("output", map[string]any{"category": "console", "output": "Debugging firmware.elf with " + backend + " on 127.0.0.1:2331\n"})
+		if f.mode == "mismatch" {
+			f.event("output", map[string]any{"category": "stderr", "output": dap.ImageMismatchWarning + "firmware.elf: its code at 0x8000000 differs from the image's.\n"})
+		}
 		f.event("output", map[string]any{"category": "console", "output": "Building firmware...\nDebugger attached"})
 		f.event("output", map[string]any{"category": "console", "output": ": the program is running.\n"})
 		f.event("initialized", nil)

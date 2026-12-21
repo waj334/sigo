@@ -199,6 +199,10 @@ func (s *Server) debugStart(ctx context.Context, _ *mcp.CallToolRequest, in debu
 	}
 	if in.StopOnEntry {
 		sess.waitStop(ctx, 0, pauseGrace)
+	} else {
+		// The attach stop, where the adapter checks the image, can come
+		// after the launch's answer: wait for it, briefly.
+		sess.waitConsole(ctx, "Debugger attached", 3*time.Second)
 	}
 	return nil, debugStartOut{Session: sess.Describe(ctx), Console: sess.Console(20)}, nil
 }

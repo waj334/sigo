@@ -61,7 +61,7 @@ func TestDecodeRISCV(t *testing.T) {
 func TestDecodeXtensa(t *testing.T) {
 	var f Fault
 	decodeXtensa(&f, 29, 0)
-	if f.Summary != "store to a prohibited region (a nil or wild pointer?) at 0x0" || f.Address != "0x0" {
+	if f.Summary != "store to a prohibited region (a nil or wild pointer?) at 0x0" || f.Address != "0x0" || f.Kind != "store_to_a_prohibited_region" {
 		t.Errorf("store prohibited: %+v", f)
 	}
 	f = Fault{}
@@ -71,18 +71,23 @@ func TestDecodeXtensa(t *testing.T) {
 	}
 	f = Fault{}
 	decodeXtensa(&f, 34, 0)
-	if f.Summary != "coprocessor 2 disabled" {
+	if f.Summary != "coprocessor 2 disabled" || f.Kind != "coprocessor_2_disabled" {
 		t.Errorf("coprocessor: %+v", f)
 	}
 }
 
 func TestNumberText(t *testing.T) {
 	for in, want := range map[string]string{
-		"536870912": "536870912", "0x20000000": "0x20000000", "(exceptionFrame *) 0x20001fe0": "0x20001fe0",
+		"536870912": "536870912", "0x20000000": "0x20000000", "-268435456": "-268435456", "(exceptionFrame *) 0x20001fe0": "0x20001fe0",
 	} {
 		m := numberText.FindStringSubmatch(in)
 		if m == nil || m[1] != want {
 			t.Errorf("%q: %v", in, m)
+		}
+	}
+	for in, want := range map[string]uint64{"-268435456": 0xf0000000, "-1": 0xffffffff, "0x10": 16, "7": 7} {
+		if got, err := parseNumber(in); err != nil || got != want {
+			t.Errorf("parseNumber(%s) = %#x, %v; want %#x", in, got, err, want)
 		}
 	}
 }

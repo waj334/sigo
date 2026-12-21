@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -225,7 +226,9 @@ func decodeXtensa(f *Fault, cause uint32, excvaddr uint32) {
 	if !ok {
 		name = fmt.Sprintf("exception cause %d", cause)
 	}
-	f.Kind = "fault"
+	// The kind is the cause's name: load_store_pif_address_error.
+	kind, _, _ := strings.Cut(name, " (")
+	f.Kind = strings.ToLower(strings.NewReplacer(" ", "_", "/", "_", "-", "_").Replace(kind))
 	f.Summary = name
 	if xtensaHasAddress(cause) {
 		f.Address = fmt.Sprintf("%#x", excvaddr)
@@ -451,7 +454,7 @@ func (p *Proxy) xtensaFault(f *Fault, top faultFrame) {
 	f.Registers["ps"] = fmt.Sprintf("%#08x", words[1])
 	f.Registers["a0"] = fmt.Sprintf("%#08x", a0)
 	f.Registers["a1"] = fmt.Sprintf("%#08x", words[3])
-	f.Registers["exccause"] = fmt.Sprintf("%d", words[19])
+	f.Registers["exccause"] = fmt.Sprintf("%#08x", words[19])
 	f.Registers["excvaddr"] = fmt.Sprintf("%#08x", words[20])
 	decodeXtensa(f, words[19], words[20])
 	// a0 is a windowed return address: its top two bits are the window
@@ -487,8 +490,25 @@ func locationOf(info *elfInfo, addr uint64) *FaultLocation {
 }
 
 // numberText finds the number in a GDB evaluate result: "536870912",
-// "0x20000000", or "(T *) 0x20000000".
-var numberText = regexp.MustCompile(`(0x[0-9a-fA-F]+|\d+)\s*$`)
+// "-268435456" (a register GDB types as signed), "0x20000000", or
+// "(T *) 0x20000000".
+var numberText = regexp.MustCompile(`(0x[0-9a-fA-F]+|-?\d+)\s*$`)
+
+// parseNumber parses numberText's match. A negative number is a signed
+// 32-bit register's value: its bits are returned.
+func parseNumber(text string) (uint64, error) {
+	if strings.HasPrefix(text, "-") {
+		n, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			return 0, err
+		}
+		if n >= math.MinInt32 {
+			return uint64(uint32(int32(n))), nil
+		}
+		return uint64(n), nil
+	}
+	return strconv.ParseUint(text, 0, 64)
+}
 
 // evalNumber evaluates a C expression in a frame as an unsigned number.
 func (p *Proxy) evalNumber(expr string, frameID int) (uint64, error) {
@@ -505,7 +525,7 @@ func (p *Proxy) evalNumber(expr string, frameID int) (uint64, error) {
 	if m == nil {
 		return 0, fmt.Errorf("%s = %q: not a number", expr, body.Result)
 	}
-	return strconv.ParseUint(m[1], 0, 64)
+	return parseNumber(m[1])
 }
 
 // readWords reads n little-endian 32-bit words at addr.

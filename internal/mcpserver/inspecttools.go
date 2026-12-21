@@ -44,7 +44,7 @@ Children not expanded have a ref for debug_variables; refs last until the target
 		Name:  "debug_goroutines",
 		Title: "Goroutines",
 		Description: `List the goroutines of the stopped target: id, state, function and location, the core running it, and stack size, use and peak (the deepest the stack has been). frames adds that many stack frames to each.
-Use a goroutine's threadId as the thread argument of debug_evaluate, debug_variables and debug_state-like inspection.`,
+Use a goroutine's threadId as the thread argument of debug_evaluate, debug_variables and debug_set_variable to look at its frames.`,
 		Annotations: readOnly,
 	}, s.debugGoroutines)
 
@@ -147,7 +147,7 @@ func (s *Server) debugEvaluate(ctx context.Context, _ *mcp.CallToolRequest, in d
 
 type debugVariablesIn struct {
 	Ref    string `json:"ref,omitempty" jsonschema:"list this ref's children instead of a scope"`
-	Scope  string `json:"scope,omitempty" jsonschema:"scope name, such as locals (default) or args"`
+	Scope  string `json:"scope,omitempty" jsonschema:"scope name: Locals (default) or Registers"`
 	Frame  int    `json:"frame,omitempty" jsonschema:"stack frame, 0 (default) is innermost"`
 	Thread int    `json:"thread,omitempty" jsonschema:"goroutine's thread id (default: the stopped one)"`
 	Depth  int    `json:"depth,omitempty" jsonschema:"levels of children to expand (default 0)"`

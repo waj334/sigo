@@ -686,7 +686,7 @@ func (p *Proxy) readGDB(r io.Reader) {
 			case <-p.done:
 			default:
 				if !p.serverEndsSession() {
-					p.sendEvent("terminated", nil)
+					p.gdbExited()
 				}
 			}
 			return
@@ -711,6 +711,53 @@ func (p *Proxy) readGDB(r io.Reader) {
 			// Events are handled on their own goroutine: handling a stop may
 			// call GDB, whose responses this loop has to keep reading.
 			go p.gdbEvent(m)
+		}
+	}
+}
+
+// gdbExited ends the session when GDB exits on its own (it crashed or
+// was killed): it fails the requests GDB will never answer, stops the GDB
+// server and says why.
+func (p *Proxy) gdbExited() {
+	// This takes GDB's process from shutdown, which would kill and wait
+	// for it: GDB has closed its output, and its exit status follows.
+	p.mu.Lock()
+	cmd := p.gdbCmd
+	p.gdbCmd = nil
+	p.mu.Unlock()
+	status := ""
+	if cmd != nil {
+		waited := make(chan error, 1)
+		go func() { waited <- cmd.Wait() }()
+		select {
+		case err := <-waited:
+			if err != nil {
+				status = " (" + err.Error() + ")"
+			}
+		case <-time.After(2 * time.Second):
+			_ = cmd.Process.Kill()
+		}
+	}
+	p.Output("stderr", "GDB exited"+status+", ending the debug session.\n")
+	p.failPending("GDB exited")
+	p.shutdown()
+	p.sendEvent("terminated", nil)
+}
+
+// failPending answers every request waiting on GDB with an error.
+func (p *Proxy) failPending(message string) {
+	p.mu.Lock()
+	pending := p.pending
+	p.pending = map[int]*pendingRequest{}
+	p.mu.Unlock()
+	for _, req := range pending {
+		m := &Message{Type: "response", Command: req.command, Success: Bool(false), Message: message}
+		if req.reply != nil {
+			req.reply <- m
+			continue
+		}
+		if req.ideSeq != 0 {
+			p.toIDE(m, req.ideSeq, req.command)
 		}
 	}
 }
@@ -744,6 +791,7 @@ func (p *Proxy) gdbEvent(m *Message) {
 		}
 		_ = json.Unmarshal(m.Body, &stop)
 		if stop.Reason == "attach" {
+			p.checkImage()
 			if !p.stopOnEntry {
 				p.mu.Lock()
 				configured := p.configured
@@ -1269,9 +1317,16 @@ func (p *Proxy) fitExceptionBreakpoints() {
 func (p *Proxy) forwardEdited(m *Message, edit func(*Message)) {
 	seq := int(p.gdbSeq.Add(1))
 	p.mu.Lock()
-	p.pending[seq] = &pendingRequest{ideSeq: m.Seq, edit: edit}
+	p.pending[seq] = &pendingRequest{ideSeq: m.Seq, command: m.Command, edit: edit}
 	w := p.gdb
 	p.mu.Unlock()
+	if w == nil {
+		p.mu.Lock()
+		delete(p.pending, seq)
+		p.mu.Unlock()
+		p.respond(m, false, "GDB is gone", nil)
+		return
+	}
 	out := *m
 	out.Seq = seq
 	if err := w.Write(&out); err != nil {

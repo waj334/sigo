@@ -345,6 +345,9 @@ type SessionInfo struct {
 	// Unresponsive: a pause after a timeout got no stop; the target may
 	// still be running.
 	Unresponsive bool `json:"unresponsive,omitempty"`
+	// Warning: the target isn't running the debugged image (attached
+	// without flashing to other firmware).
+	Warning string `json:"warning,omitempty"`
 	// Console is the end of the debugger's console output, when the
 	// session ended or failed to start.
 	Console []string `json:"console,omitempty"`
@@ -372,6 +375,8 @@ type Session struct {
 	console     []string
 	partialLine string
 	serverGone  bool
+	gdbGone     bool
+	warning     string
 	bpDirty     bool // breakpoints changed while launching
 	initialized chan struct{}
 	initOnce    sync.Once
@@ -519,6 +524,21 @@ func (s *Session) handleEvent(m *dap.Message) {
 // "Debugging firmware.elf with qemu on 127.0.0.1:40123".
 var debuggingLine = regexp.MustCompile(`^Debugging \S+ with (\S+) on `)
 
+// waitConsole waits up to d for a console line starting with prefix.
+func (s *Session) waitConsole(ctx context.Context, prefix string, d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for {
+		s.mu.Lock()
+		found := slices.ContainsFunc(s.console, func(l string) bool { return strings.HasPrefix(l, prefix) })
+		ended := s.state == stateEnded
+		s.mu.Unlock()
+		if found || ended || time.Now().After(deadline) || ctx.Err() != nil {
+			return found
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
 // Backend returns the session's debug backend (qemu, jlink, ...), or "".
 func (s *Session) Backend() string {
 	s.mu.Lock()
@@ -536,6 +556,12 @@ func (s *Session) appendConsole(text string) {
 		l = strings.TrimRight(l, "\r")
 		if strings.Contains(l, "The GDB server exited") {
 			s.serverGone = true
+		}
+		if strings.HasPrefix(l, "GDB exited") {
+			s.gdbGone = true
+		}
+		if strings.HasPrefix(l, dap.ImageMismatchWarning) {
+			s.warning = strings.TrimPrefix(l, "Warning: ")
 		}
 		if m := debuggingLine.FindStringSubmatch(l); m != nil && s.backend == "" {
 			s.backend = m[1]
@@ -567,6 +593,8 @@ func (s *Session) end(reason string, actor *Client) {
 		case reason != "":
 		case s.serverGone:
 			reason = "the GDB server exited"
+		case s.gdbGone:
+			reason = "GDB exited"
 		case s.exitCode != nil:
 			reason = fmt.Sprintf("the program exited with code %d", *s.exitCode)
 		default:
@@ -591,7 +619,7 @@ func (s *Session) Info() SessionInfo {
 }
 
 func (s *Session) infoLocked() SessionInfo {
-	info := SessionInfo{ID: s.ID, State: s.state, LastActor: s.lastActor, ExitCode: s.exitCode}
+	info := SessionInfo{ID: s.ID, State: s.state, LastActor: s.lastActor, ExitCode: s.exitCode, Warning: s.warning}
 	switch s.state {
 	case stateStopped:
 		info.Reason, info.Description, info.ThreadID = s.stop.reason, s.stop.description, s.stop.threadID

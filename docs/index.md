@@ -18,6 +18,7 @@ SiGo compiles Go to bare-metal firmware for microcontrollers. Start with the qui
 | [Device Programming](flashing.md) | `sigoc flash`: building and flashing in one step or flashing prebuilt `.elf`/`.bin`/`.hex`/`.uf2` images, the `target.yaml` schema, external QSPI flash loaders, and the programmer backends (J-Link, probe-rs, OpenOCD, UF2, DFU, QEMU, …) |
 | [Language, Directives & Packages](language-and-directives.md) | `//sigo:*` and `//go:*` directives, inline `asm`, `volatile` and other embedded packages, stack sizing and custom linker scripts, and the supported standard library |
 | [Debugging](debugging.md) | `sigoc gdb` for one-command GDB sessions on hardware or QEMU, the `gdb.py` pretty-printer, and goroutine-aware debugging in SEGGER Ozone (`rtos.js`) |
+| [AI Coding Agents](ai-agents.md) | `sigoc mcp`: registering the MCP server with Claude Code, Cursor, Codex and JetBrains agents, the tools it offers for building, flashing, testing, debugging and reading serial output, and its safety flags |
 
 ## Examples
 
