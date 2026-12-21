@@ -1,0 +1,69 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"pkg.si-go.dev/sigo/internal/mcpserver"
+	"pkg.si-go.dev/sigo/internal/version"
+)
+
+var mcpOpts struct {
+	project    string
+	allowFlash bool
+	maxTimeout time.Duration
+}
+
+var mcpCmd = &cobra.Command{
+	Use:   "mcp",
+	Short: "Model Context Protocol server on stdin/stdout, for AI agents",
+	Long: `Serve the Model Context Protocol on stdin and stdout, so AI coding agents
+(Claude Code, Cursor, Codex, JetBrains AI Assistant, ...) can build, flash and
+test SiGo firmware through tool calls: project_info, targets_list,
+devices_list, build, size, flash and test. Each tool runs sigoc in the
+project, as a separate process.
+
+Every path a tool is given must stay inside --project (default: the
+directory sigoc mcp starts in).
+
+Register it with an agent, for example:
+  claude mcp add sigo -- sigoc mcp --project .`,
+	Args: cobra.NoArgs,
+	Run: func(cmd *cobra.Command, args []string) {
+		if err := runMCP(); err != nil {
+			fmt.Fprintf(os.Stderr, "sigoc mcp: %v\n", err)
+			os.Exit(1)
+		}
+	},
+}
+
+func init() {
+	mcpCmd.Flags().StringVar(&mcpOpts.project, "project", ".", "project directory: tools run in it and paths may not leave it")
+	mcpCmd.Flags().BoolVar(&mcpOpts.allowFlash, "allow-flash", true, "allow tools that program a board (flash, test on hardware)")
+	mcpCmd.Flags().DurationVar(&mcpOpts.maxTimeout, "max-timeout", 30*time.Minute, "longest any tool call may run")
+	sigoCmd.AddCommand(mcpCmd)
+}
+
+func runMCP() error {
+	sigoc, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	// The protocol owns stdout: nothing else may write to it. The server
+	// only runs sigoc as child processes, which get their own pipes.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return mcpserver.Run(ctx, mcpserver.Options{
+		Sigoc:      sigoc,
+		Project:    mcpOpts.project,
+		AllowFlash: mcpOpts.allowFlash,
+		MaxTimeout: mcpOpts.maxTimeout,
+		Version:    version.Short(),
+	})
+}

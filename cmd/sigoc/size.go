@@ -107,6 +107,14 @@ func isELFFileArg(arg string) bool {
 func runSizeCommand(cmd *cobra.Command, args []string) error {
 	ctx := context.Background()
 
+	// With --json, stdout carries only the report: what building prints
+	// goes to stderr.
+	jsonOut := os.Stdout
+	if sizeOpts.jsonOut {
+		os.Stdout = os.Stderr
+		defer func() { os.Stdout = jsonOut }()
+	}
+
 	yamlPath, remainingArgs, err := extractYAMLArg(&sizeOpts.buildFlagValues, args)
 	if err != nil {
 		return err
@@ -173,7 +181,7 @@ func runSizeCommand(cmd *cobra.Command, args []string) error {
 		}
 
 		if sizeOpts.jsonOut {
-			enc := json.NewEncoder(os.Stdout)
+			enc := json.NewEncoder(jsonOut)
 			enc.SetIndent("", "  ")
 			if len(reports) == 1 {
 				return enc.Encode(reports[0])
@@ -273,7 +281,7 @@ func runSizeCommand(cmd *cobra.Command, args []string) error {
 	report.Path = displayPath
 
 	if sizeOpts.jsonOut {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(jsonOut)
 		enc.SetIndent("", "  ")
 		return enc.Encode(report)
 	}
