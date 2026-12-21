@@ -499,7 +499,7 @@ func TestDaemonFlashKeepsIDE(t *testing.T) {
 	ide := launchIDE(t, e)
 	agent := agentOn(t, e)
 	var out flashOut
-	if msg := call(t, agent, "flash", map[string]any{"target": "target.yaml"}, &out); msg != "" || !out.OK || out.Session == nil || out.Session.ID != 2 {
+	if msg := call(t, agent, "flash", map[string]any{"target": "target.yaml"}, &out); msg != "" || !out.OK || out.Session == nil || out.Session.ID != 1 || out.Session.Restarts != 1 {
 		t.Fatalf("flash: %q %+v", msg, out)
 	}
 	ide.mu.Lock()
@@ -533,13 +533,15 @@ func TestDaemonFlashKeepsIDE(t *testing.T) {
 // ids it was given, for its own breakpoints and for an agent's.
 func TestIDEBreakpointIDs(t *testing.T) {
 	m := newManager()
-	mine := &Breakpoint{File: "/p/main.go", Line: 14, ID: 3}
-	theirs := &Breakpoint{File: "/p/main.go", Line: 22, ID: 7}
+	mine := &Breakpoint{File: "/p/main.go", Line: 14}
+	mine.setPlaced(1, Placement{ID: 3, Verified: true})
+	theirs := &Breakpoint{File: "/p/main.go", Line: 22}
+	theirs.setPlaced(1, Placement{ID: 7, Verified: true})
 	ide := m.addClient(&Client{Name: "ide", ide: true})
 	ide.sources = map[string][]*Breakpoint{"/p/main.go": {mine}}
 	agent := m.addClient(&Client{Name: "agent"})
 	agent.sources = map[string][]*Breakpoint{"/p/main.go": {theirs}}
-	f := &ideFront{srv: &Server{mgr: m}, c: ide,
+	f := &ideFront{srv: &Server{mgr: m}, c: ide, sessID: 1,
 		own:     map[*Breakpoint]bpSent{mine: {id: 1}},
 		foreign: map[string]bpSent{"agent|" + theirs.key(): {id: 2, owner: "agent"}}}
 	for in, want := range map[string]string{

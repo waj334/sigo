@@ -302,6 +302,7 @@ func (s *Server) packages(dir string, pkgs []string) ([]string, error) {
 
 type flashIn struct {
 	opArgs
+	sessionArg
 	Image    string `json:"image,omitempty" jsonschema:"prebuilt image (.elf, .bin, .hex, .uf2) to program instead of building"`
 	Core     string `json:"core,omitempty" jsonschema:"program only this core of a multi-core target"`
 	Probe    string `json:"probe,omitempty" jsonschema:"probe or device to use: serial number, VID:PID, serial port or UF2 mount (see devices_list)"`
@@ -339,7 +340,11 @@ func (s *Server) flash(ctx context.Context, _ *mcp.CallToolRequest, in flashIn) 
 	if in.Reset != nil {
 		args = append(args, "--reset="+strconv.FormatBool(*in.Reset))
 	}
-	if sess := s.mgr.Active(); sess != nil {
+	sess, err := s.flashSession(in)
+	if err != nil {
+		return nil, flashOut{}, err
+	}
+	if sess != nil {
 		return nil, s.sessionFlash(ctx, sess, in, dir, args), nil
 	}
 	resume := s.pauseSerial()
@@ -361,8 +366,12 @@ func (s *Server) test(ctx context.Context, _ *mcp.CallToolRequest, in testIn) (*
 	if in.OnHardware && !s.opts.AllowFlash {
 		return nil, OpResult{}, errFlashDisabled
 	}
-	if in.OnHardware && s.mgr.Active() != nil {
-		return nil, OpResult{}, errors.New("a debug session holds the board: end it with debug_stop before testing on hardware")
+	if in.OnHardware {
+		for _, sess := range s.mgr.Live() {
+			if p := sess.Info().Probe; p == "" || in.Probe == "" || strings.EqualFold(p, in.Probe) {
+				return nil, OpResult{}, fmt.Errorf("%s may hold the board: end it with debug_stop before testing on hardware, or name another board's probe", sess.label())
+			}
+		}
 	}
 	if !in.OnHardware && in.Probe != "" {
 		return nil, OpResult{}, errors.New("probe applies only with on_hardware")

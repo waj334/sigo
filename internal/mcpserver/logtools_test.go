@@ -13,12 +13,12 @@ func TestRing(t *testing.T) {
 	r := newRing()
 	ctx := context.Background()
 	r.write("one\r\ntwo\nthr")
-	got := r.read(ctx, 0, 10, 0)
+	got := r.read(ctx, 0, 10, 0, 0)
 	if !slices.Equal(got.Lines, []string{"one", "two"}) || got.Next != 2 || got.More {
 		t.Fatalf("first read %+v", got)
 	}
 	// The unfinished line waits for its end.
-	if got := r.read(ctx, 2, 10, 0); len(got.Lines) != 0 || got.Next != 2 {
+	if got := r.read(ctx, 2, 10, 0, 0); len(got.Lines) != 0 || got.Next != 2 {
 		t.Fatalf("partial line read %+v", got)
 	}
 	go func() {
@@ -26,17 +26,17 @@ func TestRing(t *testing.T) {
 		r.write("ee\n")
 	}()
 	start := time.Now()
-	if got := r.read(ctx, 2, 10, 2*time.Second); !slices.Equal(got.Lines, []string{"three"}) || time.Since(start) > time.Second {
+	if got := r.read(ctx, 2, 10, 2*time.Second, 0); !slices.Equal(got.Lines, []string{"three"}) || time.Since(start) > time.Second {
 		t.Fatalf("waited read %+v after %v", got, time.Since(start))
 	}
-	if got := r.read(ctx, 3, 10, 20*time.Millisecond); len(got.Lines) != 0 || got.Next != 3 {
+	if got := r.read(ctx, 3, 10, 20*time.Millisecond, 0); len(got.Lines) != 0 || got.Next != 3 {
 		t.Fatalf("read with nothing new %+v", got)
 	}
 	// The last n lines, and paging.
-	if got := r.read(ctx, -1, 2, 0); !slices.Equal(got.Lines, []string{"two", "three"}) {
+	if got := r.read(ctx, -1, 2, 0, 0); !slices.Equal(got.Lines, []string{"two", "three"}) {
 		t.Fatalf("tail %+v", got)
 	}
-	if got := r.read(ctx, 0, 1, 0); got.Next != 1 || !got.More {
+	if got := r.read(ctx, 0, 1, 0, 0); got.Next != 1 || !got.More {
 		t.Fatalf("page %+v", got)
 	}
 
@@ -44,13 +44,13 @@ func TestRing(t *testing.T) {
 	for i := range ringLines + ringLines/10 + 5 {
 		r.line(strings.Repeat("x", i%3))
 	}
-	got = r.read(ctx, 0, 1, 0)
+	got = r.read(ctx, 0, 1, 0, 0)
 	if got.Dropped < ringLines/10 || got.Next != got.Dropped+1 {
 		t.Fatalf("behind the ring %+v", got)
 	}
 	// Long lines are cut.
 	r.line(strings.Repeat("y", maxLineBytes+10))
-	if got := r.read(ctx, -1, 1, 0); len(got.Lines[0]) > maxLineBytes+4 {
+	if got := r.read(ctx, -1, 1, 0, 0); len(got.Lines[0]) > maxLineBytes+4 {
 		t.Fatalf("long line kept whole: %d bytes", len(got.Lines[0]))
 	}
 }
@@ -173,7 +173,7 @@ func TestFlashInSession(t *testing.T) {
 	if e := call(t, cs, "flash", map[string]any{"target": "target.yaml"}, &out); e != "" {
 		t.Fatal(e)
 	}
-	if !out.OK || out.Session == nil || out.Session.ID != 2 || out.SessionError != "" {
+	if !out.OK || out.Session == nil || out.Session.ID != 1 || out.Session.Restarts != 1 || out.SessionError != "" {
 		t.Fatalf("flash in a session: %+v", out)
 	}
 	// The order: the first session, the flash, the session again.
@@ -213,7 +213,7 @@ func TestFlashInQEMUSession(t *testing.T) {
 	if e := call(t, f.session, "flash", nil, &out); e != "" {
 		t.Fatal(e)
 	}
-	if !out.OK || out.Session == nil || out.Session.ID != 2 {
+	if !out.OK || out.Session == nil || out.Session.ID != 1 || out.Session.Restarts != 1 {
 		t.Fatalf("flash in a QEMU session: %+v", out)
 	}
 	for _, c := range f.calls() {

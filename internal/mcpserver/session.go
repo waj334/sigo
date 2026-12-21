@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -47,23 +48,27 @@ type Event struct {
 	Info  SessionInfo
 }
 
-// Manager owns the clients and the sessions.
+// Manager owns the clients and the sessions: one per board (plan 14), by
+// id. A session started again after a flash keeps its id.
 type Manager struct {
-	mu      sync.Mutex
-	clients []*Client
-	session *Session
-	nextID  int
+	mu       sync.Mutex
+	clients  []*Client
+	sessions map[int]*Session // the latest run of each id
+	last     *Session         // the latest session started or ended
+	nextID   int
 	// output, if set, gets every whole line of the sessions' consoles.
-	output func(line string)
-	// restarting: a flash ended the session and starts it again; IDEs
-	// stay connected across it.
-	restarting bool
+	output func(sess int, line string)
+	// restarting: a flash ended these sessions and starts them again;
+	// IDEs stay connected across it.
+	restarting map[int]bool
 	// startMu makes finding no session and starting one atomic, so an IDE
 	// and an agent starting together share one session.
 	startMu sync.Mutex
 }
 
-func newManager() *Manager { return &Manager{} }
+func newManager() *Manager {
+	return &Manager{sessions: map[int]*Session{}, restarting: map[int]bool{}}
+}
 
 // Client is something that debugs through the core: the agent, an IDE.
 type Client struct {
@@ -72,8 +77,11 @@ type Client struct {
 	onEvent func(Event)
 	// ide: a person's debugger, which wins over agents (control.go).
 	ide bool
-	// onRaw, if set, gets the adapter's events as they are.
-	onRaw func(*dap.Message)
+	// onRaw, if set, gets the adapters' events as they are.
+	onRaw func(*Session, *dap.Message)
+	// scope: the session an IDE debugs; its breakpoints apply there only.
+	// Guarded by mgr.mu.
+	scope int
 
 	// Guarded by mgr.mu.
 	sources      map[string][]*Breakpoint // by absolute file
@@ -101,34 +109,39 @@ func (m *Manager) addClient(c *Client) *Client {
 	return c
 }
 
-// hasIDE reports whether an IDE is connected.
-func (m *Manager) hasIDE() bool {
+// hasIDEIn reports whether an IDE debugs session id.
+func (m *Manager) hasIDEIn(id int) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return slices.ContainsFunc(m.clients, func(c *Client) bool { return c.ide })
+	return slices.ContainsFunc(m.clients, func(c *Client) bool { return c.ide && c.scope == id })
 }
 
-// setRestarting marks a flash's restart of the session.
-func (m *Manager) setRestarting(v bool) {
+// setRestarting marks a flash's restart of session id.
+func (m *Manager) setRestarting(id int, v bool) {
 	m.mu.Lock()
-	m.restarting = v
+	if v {
+		m.restarting[id] = true
+	} else {
+		delete(m.restarting, id)
+	}
 	m.mu.Unlock()
 }
 
-func (m *Manager) isRestarting() bool {
+func (m *Manager) isRestarting(id int) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.restarting
+	return m.restarting[id]
 }
 
-// forwardRaw gives the adapter's event m to the clients that take them.
-func (m *Manager) forwardRaw(msg *dap.Message) {
+// forwardRaw gives session s's adapter event to the clients that take
+// them.
+func (m *Manager) forwardRaw(s *Session, msg *dap.Message) {
 	m.mu.Lock()
 	clients := slices.Clone(m.clients)
 	m.mu.Unlock()
 	for _, c := range clients {
 		if c.onRaw != nil {
-			c.onRaw(msg)
+			c.onRaw(s, msg)
 		}
 	}
 }
@@ -141,28 +154,84 @@ func (m *Manager) RemoveClient(ctx context.Context, c *Client) {
 	for f := range c.sources {
 		files = append(files, f)
 	}
-	s := m.session
 	m.mu.Unlock()
-	if s != nil {
+	for _, s := range m.Live() {
 		_ = s.syncBreakpoints(ctx, files, true, true, true)
 	}
 }
 
-// Active returns the session that hasn't ended, or nil.
-func (m *Manager) Active() *Session {
+// Live returns the sessions that haven't ended, by id.
+func (m *Manager) Live() []*Session {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.session != nil && m.session.State() == stateEnded {
-		return nil
-	}
-	return m.session
+	return m.liveLocked()
 }
 
-// Last returns the latest session, ended or not, or nil.
+func (m *Manager) liveLocked() []*Session {
+	var out []*Session
+	for _, s := range m.sessions {
+		if s.State() != stateEnded {
+			out = append(out, s)
+		}
+	}
+	slices.SortFunc(out, func(a, b *Session) int { return a.ID - b.ID })
+	return out
+}
+
+// liveIDs returns the ids of the sessions that haven't ended; the lock is
+// held.
+func (m *Manager) liveIDsLocked() []int {
+	var ids []int
+	for _, s := range m.liveLocked() {
+		ids = append(ids, s.ID)
+	}
+	return ids
+}
+
+// Get returns session id's latest run, ended or not, or nil.
+func (m *Manager) Get(id int) *Session {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sessions[id]
+}
+
+// Last returns the latest session started or ended, or nil.
 func (m *Manager) Last() *Session {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.session
+	return m.last
+}
+
+// Pick returns session id, or with id 0 the only open session. With
+// several open and no id, it says which are open.
+func (m *Manager) Pick(id int) (*Session, error) {
+	if id != 0 {
+		if s := m.Get(id); s != nil {
+			return s, nil
+		}
+		return nil, fmt.Errorf("no debug session %d%s", id, m.openList())
+	}
+	live := m.Live()
+	switch len(live) {
+	case 0:
+		return nil, errNoSession
+	case 1:
+		return live[0], nil
+	}
+	return nil, fmt.Errorf("several debug sessions are open: give session%s", m.openList())
+}
+
+// openList names the open sessions, for errors.
+func (m *Manager) openList() string {
+	live := m.Live()
+	if len(live) == 0 {
+		return " (none is open)"
+	}
+	parts := make([]string, 0, len(live))
+	for _, s := range live {
+		parts = append(parts, s.label())
+	}
+	return " (open: " + strings.Join(parts, "; ") + ")"
 }
 
 func (m *Manager) broadcast(e Event) {
@@ -188,13 +257,19 @@ func (m *Manager) broadcastExcept(actor *Client, e Event) {
 	}
 }
 
-// Shutdown stops the active session.
+// Shutdown stops the open sessions.
 func (m *Manager) Shutdown() {
-	if s := m.Active(); s != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		_ = s.Stop(ctx, nil, false)
+	var wg sync.WaitGroup
+	for _, s := range m.Live() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			_ = s.Stop(ctx, nil, false)
+		}()
 	}
+	wg.Wait()
 }
 
 // Breakpoint is a client's breakpoint: a source line, a function or an
@@ -208,42 +283,146 @@ type Breakpoint struct {
 	HitCondition string `json:"hit_condition,omitempty"`
 	LogMessage   string `json:"log_message,omitempty"`
 
+	// Session scopes it to one debug session; 0 is every session.
+	Session int `json:"session,omitempty" jsonschema:"the debug session it applies to (0 or omitted: every session)"`
+
+	// Its status, in the open session it applies to; see Placements.
 	ID         int    `json:"id,omitempty"`
 	Verified   bool   `json:"verified"`
 	ActualLine int    `json:"actualLine,omitempty" jsonschema:"the line GDB placed it on, when not the one asked for"`
 	Message    string `json:"message,omitempty"`
+	// Placements: its status in each open session, when it applies to
+	// several.
+	Placements []Placement `json:"placements,omitempty" jsonschema:"its status in each open session, when it applies to several (verified is then true only if placed in all)"`
 	// ChangedBy: the user changed this breakpoint in the IDE.
 	ChangedBy string `json:"changedBy,omitempty" jsonschema:"ide when the user changed it in the IDE"`
+
+	// placed is GDB's answer in each session, by session id; note is a
+	// status no session gave (removed in the IDE). Guarded by the
+	// manager's lock.
+	placed map[int]Placement
+	note   string
+}
+
+// Placement is a breakpoint's status in one session.
+type Placement struct {
+	Session    int    `json:"session"`
+	ID         int    `json:"id,omitempty"`
+	Verified   bool   `json:"verified"`
+	ActualLine int    `json:"actualLine,omitempty"`
+	Message    string `json:"message,omitempty"`
 }
 
 func (b *Breakpoint) key() string {
+	var k string
 	switch {
 	case b.Function != "":
-		return "f:" + b.Function
+		k = "f:" + b.Function
 	case b.Address != "":
-		return "a:" + strings.ToLower(b.Address)
+		k = "a:" + strings.ToLower(b.Address)
 	default:
-		return fmt.Sprintf("s:%s:%d", b.File, b.Line)
+		k = fmt.Sprintf("s:%s:%d", b.File, b.Line)
+	}
+	if b.Session != 0 {
+		k = fmt.Sprintf("%d|%s", b.Session, k)
+	}
+	return k
+}
+
+// appliesTo reports whether b is placed in session id.
+func (b *Breakpoint) appliesTo(id int) bool { return b.Session == 0 || b.Session == id }
+
+// in returns b's status in session id; the manager's lock is held.
+func (b *Breakpoint) in(id int) Placement {
+	if p, ok := b.placed[id]; ok {
+		return p
+	}
+	msg := pendingMessage
+	if b.note != "" {
+		msg = b.note
+	}
+	return Placement{Session: id, Message: msg}
+}
+
+// setPlaced records GDB's answer in session id; the manager's lock is
+// held.
+func (b *Breakpoint) setPlaced(id int, p Placement) {
+	if b.placed == nil {
+		b.placed = map[int]Placement{}
+	}
+	p.Session = id
+	b.placed[id] = p
+	b.note = ""
+}
+
+// resetStatus forgets every placement, with msg as the status.
+func (b *Breakpoint) resetStatus(msg string) {
+	b.placed = nil
+	b.note = msg
+	if msg == pendingMessage {
+		b.note = ""
 	}
 }
 
-func (b *Breakpoint) resetStatus(msg string) {
-	b.ID, b.Verified, b.ActualLine, b.Message = 0, false, 0, msg
+// view is a copy of b for a client, with its status in the open sessions
+// it applies to; the manager's lock is held.
+func (b *Breakpoint) view(live []int) Breakpoint {
+	cp := *b
+	cp.placed, cp.note = nil, ""
+	cp.ID, cp.Verified, cp.ActualLine, cp.Message, cp.Placements = 0, false, 0, "", nil
+	var ids []int
+	for _, id := range live {
+		if b.appliesTo(id) {
+			ids = append(ids, id)
+		}
+	}
+	switch len(ids) {
+	case 0:
+		cp.Message = pendingMessage
+		if b.note != "" {
+			cp.Message = b.note
+		} else if b.Session != 0 {
+			cp.Message = fmt.Sprintf("pending: placed when debug session %d is open", b.Session)
+		}
+	case 1:
+		p := b.in(ids[0])
+		cp.ID, cp.Verified, cp.ActualLine, cp.Message = p.ID, p.Verified, p.ActualLine, p.Message
+	default:
+		cp.Verified = true
+		for _, id := range ids {
+			p := b.in(id)
+			cp.Placements = append(cp.Placements, p)
+			cp.Verified = cp.Verified && p.Verified
+		}
+	}
+	return cp
 }
 
 // pendingMessage is the status of a breakpoint no session has placed.
 const pendingMessage = "pending: placed when a debug session starts"
 
-// SetBreakpoints adds or replaces (by file and line, function or address)
-// c's breakpoints, removes those in clear, and sets its exception filters
-// when exceptions isn't nil; the active session's GDB gets the union of
-// every client's.
+// SetBreakpoints adds or replaces (by session, file and line, function or
+// address) c's breakpoints, removes those in clear (one without a session
+// in every session), and sets its exception filters when exceptions isn't
+// nil; each open session's GDB gets the union of every client's that apply
+// to it. An IDE's breakpoints apply to its session.
 func (c *Client) SetBreakpoints(ctx context.Context, set, clear []Breakpoint, clearAll bool, exceptions []string) error {
 	m := c.mgr
 	m.mu.Lock()
 	files := map[string]bool{}
 	var fn, ins bool
+	// scopes: the sessions the changes apply to; 0 is all of them.
+	scopes := map[int]bool{}
+	if c.scope != 0 {
+		for i := range set {
+			set[i].Session = c.scope
+		}
+		for i := range clear {
+			clear[i].Session = c.scope
+		}
+	}
 	if clearAll {
+		scopes[0] = true
 		for f := range c.sources {
 			files[f] = true
 		}
@@ -251,10 +430,31 @@ func (c *Client) SetBreakpoints(ctx context.Context, set, clear []Breakpoint, cl
 		fn, ins = len(c.functions) > 0, len(c.instructions) > 0
 		c.functions, c.instructions = nil, nil
 	}
-	remove := func(k string) {
+	// remove deletes the breakpoints matching want: its key, or with no
+	// session, its location in any session.
+	remove := func(want Breakpoint, anySession bool) {
+		k := want.key()
+		match := func(b *Breakpoint) bool {
+			if b.key() == k {
+				return true
+			}
+			if !anySession || want.Session != 0 {
+				return false
+			}
+			cp := *b
+			cp.Session = 0
+			return cp.key() == k
+		}
+		del := func(b *Breakpoint) bool {
+			if match(b) {
+				scopes[b.Session] = true
+				return true
+			}
+			return false
+		}
 		for f, list := range c.sources {
 			if n := len(list); n > 0 {
-				list = slices.DeleteFunc(list, func(b *Breakpoint) bool { return b.key() == k })
+				list = slices.DeleteFunc(list, del)
 				if len(list) != n {
 					files[f] = true
 					c.sources[f] = list
@@ -262,20 +462,22 @@ func (c *Client) SetBreakpoints(ctx context.Context, set, clear []Breakpoint, cl
 			}
 		}
 		if n := len(c.functions); n > 0 {
-			c.functions = slices.DeleteFunc(c.functions, func(b *Breakpoint) bool { return b.key() == k })
+			c.functions = slices.DeleteFunc(c.functions, del)
 			fn = fn || len(c.functions) != n
 		}
 		if n := len(c.instructions); n > 0 {
-			c.instructions = slices.DeleteFunc(c.instructions, func(b *Breakpoint) bool { return b.key() == k })
+			c.instructions = slices.DeleteFunc(c.instructions, del)
 			ins = ins || len(c.instructions) != n
 		}
 	}
 	for _, b := range clear {
-		remove(b.key())
+		remove(b, true)
 	}
 	for _, b := range set {
 		b := b
-		remove(b.key())
+		remove(b, false)
+		scopes[b.Session] = true
+		b.placed, b.note, b.Placements = nil, "", nil
 		b.resetStatus(pendingMessage)
 		switch {
 		case b.Function != "":
@@ -293,35 +495,43 @@ func (c *Client) SetBreakpoints(ctx context.Context, set, clear []Breakpoint, cl
 	if exc {
 		c.exceptions = slices.Clone(exceptions)
 		c.exceptionSet = true
+		scopes[0] = true
 	}
 	for f, list := range c.sources {
 		if len(list) == 0 {
 			delete(c.sources, f)
 		}
 	}
-	s := m.session
+	live := m.liveLocked()
 	m.mu.Unlock()
 	defer m.broadcast(Event{Kind: "breakpoints", Actor: c.Name})
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	switch s.state {
-	case stateEnded:
-		s.mu.Unlock()
-		return nil
-	case stateLaunching:
-		// start places every breakpoint before the target runs.
-		s.bpDirty = true
-		s.mu.Unlock()
-		return nil
-	}
-	s.mu.Unlock()
 	fileList := make([]string, 0, len(files))
 	for f := range files {
 		fileList = append(fileList, f)
 	}
-	return s.syncBreakpoints(ctx, fileList, fn, ins, exc)
+	sort.Strings(fileList)
+	var errs []error
+	for _, s := range live {
+		if !scopes[0] && !scopes[s.ID] {
+			continue
+		}
+		s.mu.Lock()
+		switch s.state {
+		case stateEnded:
+			s.mu.Unlock()
+			continue
+		case stateLaunching:
+			// start places every breakpoint before the target runs.
+			s.bpDirty = true
+			s.mu.Unlock()
+			continue
+		}
+		s.mu.Unlock()
+		if err := s.syncBreakpoints(ctx, fileList, fn, ins, exc); err != nil {
+			errs = append(errs, fmt.Errorf("session %d: %w", s.ID, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // TakeRemovedByIDE returns the breakpoints of c the user removed in an IDE
@@ -329,7 +539,10 @@ func (c *Client) SetBreakpoints(ctx context.Context, set, clear []Breakpoint, cl
 func (c *Client) TakeRemovedByIDE() []Breakpoint {
 	c.mgr.mu.Lock()
 	defer c.mgr.mu.Unlock()
-	out := c.removedByIDE
+	var out []Breakpoint
+	for _, b := range c.removedByIDE {
+		out = append(out, b.view(nil))
+	}
 	c.removedByIDE = nil
 	return out
 }
@@ -361,11 +574,13 @@ func (m *Manager) clientList() []*Client {
 	return slices.Clone(m.clients)
 }
 
-// Breakpoints returns copies of c's breakpoints and its exception filters.
+// Breakpoints returns copies of c's breakpoints, with their status in the
+// open sessions, and its exception filters.
 func (c *Client) Breakpoints() ([]Breakpoint, []string) {
 	m := c.mgr
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	live := m.liveIDsLocked()
 	var out []Breakpoint
 	files := make([]string, 0, len(c.sources))
 	for f := range c.sources {
@@ -374,16 +589,21 @@ func (c *Client) Breakpoints() ([]Breakpoint, []string) {
 	sort.Strings(files)
 	for _, f := range files {
 		list := slices.Clone(c.sources[f])
-		sort.Slice(list, func(i, j int) bool { return list[i].Line < list[j].Line })
+		sort.SliceStable(list, func(i, j int) bool {
+			if list[i].Line != list[j].Line {
+				return list[i].Line < list[j].Line
+			}
+			return list[i].Session < list[j].Session
+		})
 		for _, b := range list {
-			out = append(out, *b)
+			out = append(out, b.view(live))
 		}
 	}
 	for _, b := range c.functions {
-		out = append(out, *b)
+		out = append(out, b.view(live))
 	}
 	for _, b := range c.instructions {
-		out = append(out, *b)
+		out = append(out, b.view(live))
 	}
 	return out, c.exceptionFilters()
 }
@@ -407,6 +627,14 @@ type Location struct {
 type SessionInfo struct {
 	ID    int    `json:"id,omitempty"`
 	State string `json:"state" jsonschema:"none, launching, stopped, running or ended"`
+	// Target and Probe tell sessions apart: the target file (and core)
+	// and the probe it was started with.
+	Target string `json:"target,omitempty" jsonschema:"the target.yaml (and core) the session debugs"`
+	Probe  string `json:"probe,omitempty" jsonschema:"the probe or device the session was started with"`
+	// Restarts counts flashes that started the session again.
+	Restarts int `json:"restarts,omitempty" jsonschema:"times flash started this session again on new firmware"`
+	// Error: a call on several sessions failed on this one.
+	Error string `json:"error,omitempty" jsonschema:"why a call on several sessions failed on this one"`
 	// Reason and Description: why it stopped (breakpoint, step, pause,
 	// exception, entry, timeout) or ended.
 	Reason      string    `json:"reason,omitempty"`
@@ -477,6 +705,9 @@ type Session struct {
 	// flash; backend is the debug backend its console named.
 	launch  launchConfig
 	backend string
+	// target and probe: from the launch arguments, to tell sessions apart.
+	target, probe string
+	restarts      int
 }
 
 type stopInfo struct {
@@ -485,12 +716,24 @@ type stopInfo struct {
 	hitIDs              []int
 }
 
-func newSession(m *Manager, r io.Reader, w io.Writer, proc *adapterProc, dir string) *Session {
+// newSession starts a session on the adapter at r and w. A restart passes
+// the session it replaces, whose id it keeps.
+func newSession(m *Manager, r io.Reader, w io.Writer, proc *adapterProc, dir string, restarts *Session) *Session {
 	m.mu.Lock()
-	m.nextID++
-	s := &Session{ID: m.nextID, mgr: m, proc: proc, dir: dir, state: stateLaunching,
+	s := &Session{mgr: m, proc: proc, dir: dir, state: stateLaunching,
 		changed: make(chan struct{}), initialized: make(chan struct{}), owners: map[int]*Breakpoint{}}
-	m.session = s
+	if restarts != nil {
+		s.ID = restarts.ID
+		restarts.mu.Lock()
+		s.restarts = restarts.restarts + 1
+		s.target, s.probe = restarts.target, restarts.probe
+		restarts.mu.Unlock()
+	} else {
+		m.nextID++
+		s.ID = m.nextID
+	}
+	m.sessions[s.ID] = s
+	m.last = s
 	m.mu.Unlock()
 	s.conn = newDAPConn(r, w, s.handleEvent)
 	go func() {
@@ -523,7 +766,7 @@ func (s *Session) notify() {
 }
 
 func (s *Session) handleEvent(m *dap.Message) {
-	defer s.mgr.forwardRaw(m)
+	defer s.mgr.forwardRaw(s, m)
 	switch m.Event {
 	case "initialized":
 		s.initOnce.Do(func() { close(s.initialized) })
@@ -594,11 +837,14 @@ func (s *Session) handleEvent(m *dap.Message) {
 		_ = json.Unmarshal(m.Body, &b)
 		s.mgr.mu.Lock()
 		if bp := s.owners[b.Breakpoint.ID]; bp != nil {
-			bp.Verified = b.Breakpoint.Verified
-			bp.Message = b.Breakpoint.Message
+			p := bp.in(s.ID)
+			p.ID = b.Breakpoint.ID
+			p.Verified = b.Breakpoint.Verified
+			p.Message = b.Breakpoint.Message
 			if b.Breakpoint.Line != 0 && b.Breakpoint.Line != bp.Line {
-				bp.ActualLine = b.Breakpoint.Line
+				p.ActualLine = b.Breakpoint.Line
 			}
+			bp.setPlaced(s.ID, p)
 		}
 		s.mgr.mu.Unlock()
 		s.mgr.broadcast(Event{Kind: "breakpoints"})
@@ -652,7 +898,7 @@ func (s *Session) appendConsole(text string) {
 			s.backend = m[1]
 		}
 		if s.mgr.output != nil {
-			s.mgr.output(l)
+			s.mgr.output(s.ID, l)
 		}
 		if strings.TrimSpace(l) == "" {
 			continue
@@ -693,7 +939,51 @@ func (s *Session) end(reason string, actor *Client) {
 	}
 	s.notify()
 	s.mu.Unlock()
-	s.mgr.broadcast(Event{Kind: "ended", Info: s.Info()})
+	m := s.mgr
+	m.mu.Lock()
+	if m.sessions[s.ID] == s {
+		// Its placements are gone with its GDB; a restart places them again.
+		for _, c := range m.clients {
+			c.eachBreakpoint(func(b *Breakpoint) { delete(b.placed, s.ID) })
+		}
+		m.last = s
+	}
+	m.mu.Unlock()
+	m.broadcast(Event{Kind: "ended", Info: s.Info()})
+}
+
+// eachBreakpoint calls fn on each of c's breakpoints; the manager's lock is
+// held.
+func (c *Client) eachBreakpoint(fn func(*Breakpoint)) {
+	for _, list := range c.sources {
+		for _, b := range list {
+			fn(b)
+		}
+	}
+	for _, b := range c.functions {
+		fn(b)
+	}
+	for _, b := range c.instructions {
+		fn(b)
+	}
+}
+
+// label names the session in messages: its id, target and probe.
+func (s *Session) label() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := fmt.Sprintf("session %d", s.ID)
+	var extra []string
+	if s.target != "" {
+		extra = append(extra, s.target)
+	}
+	if s.probe != "" {
+		extra = append(extra, "probe "+s.probe)
+	}
+	if len(extra) > 0 {
+		l += " (" + strings.Join(extra, ", ") + ")"
+	}
+	return l
 }
 
 // Info returns the session's state, without a location: see Describe.
@@ -704,7 +994,8 @@ func (s *Session) Info() SessionInfo {
 }
 
 func (s *Session) infoLocked() SessionInfo {
-	info := SessionInfo{ID: s.ID, State: s.state, LastActor: s.lastActor, ExitCode: s.exitCode, Warning: s.warning}
+	info := SessionInfo{ID: s.ID, State: s.state, Target: s.target, Probe: s.probe, Restarts: s.restarts,
+		LastActor: s.lastActor, ExitCode: s.exitCode, Warning: s.warning}
 	if s.state != stateEnded {
 		info.Controller = s.controller
 	}
@@ -852,6 +1143,9 @@ func (s *Session) start(ctx context.Context, actor *Client, cfg launchConfig) er
 	s.lastActor = actor.Name
 	s.launch = cfg
 	s.launch.configure = nil
+	if s.restarts == 0 {
+		s.target, s.probe = launchLabel(s.dir, cfg.Args)
+	}
 	s.mu.Unlock()
 	if err := s.conn.call(ctx, "initialize", map[string]any{
 		"clientID": "sigoc-mcp", "adapterID": "sigo", "linesStartAt1": true, "columnsStartAt1": true,
@@ -910,6 +1204,51 @@ func (s *Session) start(ctx context.Context, actor *Client, cfg launchConfig) er
 	}
 	s.mgr.broadcast(Event{Kind: "started", Actor: actor.Name, Info: s.Info()})
 	return nil
+}
+
+// launchLabel returns the target file (with its core) and the probe in
+// sigoc dap's launch arguments.
+func launchLabel(dir string, args []string) (target, probe string) {
+	var core string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		name, value, hasValue := strings.Cut(a, "=")
+		switch name {
+		case "--probe", "--device-id", "--core":
+			if !hasValue && i+1 < len(args) {
+				value = args[i+1]
+				i++
+			}
+			if name == "--core" {
+				core = value
+			} else if probe == "" {
+				probe = value
+			}
+			continue
+		}
+		if ext := filepath.Ext(a); !strings.HasPrefix(a, "-") && (ext == ".yaml" || ext == ".yml") {
+			target = a
+			if rel, err := filepath.Rel(dir, a); err == nil && !strings.HasPrefix(rel, "..") {
+				target = rel
+			}
+		}
+	}
+	if core != "" {
+		if target == "" {
+			target = "target.yaml"
+		}
+		target += " core " + core
+	}
+	// The directory's name tells apart sessions of several projects, or of
+	// the default target.
+	if base := filepath.Base(dir); dir != "" && base != "." && base != string(filepath.Separator) {
+		if target == "" {
+			target = base
+		} else {
+			target = base + "/" + target
+		}
+	}
+	return target, probe
 }
 
 // syncAll places every client's breakpoints and exception filters.
@@ -975,19 +1314,19 @@ func (s *Session) syncBreakpointsLocked(ctx context.Context, files []string, fun
 			j := index[i]
 			switch {
 			case err != nil:
-				b.resetStatus(err.Error())
+				b.setPlaced(s.ID, Placement{Message: err.Error()})
 			case j < len(body.Breakpoints):
 				r := body.Breakpoints[j]
-				b.ID, b.Verified, b.Message = r.ID, r.Verified, r.Message
-				b.ActualLine = 0
+				p := Placement{ID: r.ID, Verified: r.Verified, Message: r.Message}
 				if r.Line != 0 && b.Line != 0 && r.Line != b.Line {
-					b.ActualLine = r.Line
+					p.ActualLine = r.Line
 				}
+				b.setPlaced(s.ID, p)
 				if r.ID != 0 {
 					s.owners[r.ID] = b
 				}
 			default:
-				b.resetStatus("no answer for this breakpoint")
+				b.setPlaced(s.ID, Placement{Message: "no answer for this breakpoint"})
 			}
 		}
 		if err != nil {
@@ -1014,6 +1353,9 @@ func (s *Session) syncBreakpointsLocked(ctx context.Context, files []string, fun
 		var wire []map[string]any
 		for _, c := range s.mgr.clients {
 			for _, b := range c.sources[f] {
+				if !b.appliesTo(s.ID) {
+					continue
+				}
 				bps = append(bps, b)
 				wire = append(wire, condWire(b, map[string]any{"line": b.Line}))
 			}
@@ -1027,6 +1369,9 @@ func (s *Session) syncBreakpointsLocked(ctx context.Context, files []string, fun
 		var wire []map[string]any
 		for _, c := range s.mgr.clients {
 			for _, b := range c.functions {
+				if !b.appliesTo(s.ID) {
+					continue
+				}
 				bps = append(bps, b)
 				wire = append(wire, condWire(b, map[string]any{"name": b.Function}))
 			}
@@ -1040,6 +1385,9 @@ func (s *Session) syncBreakpointsLocked(ctx context.Context, files []string, fun
 		var wire []map[string]any
 		for _, c := range s.mgr.clients {
 			for _, b := range c.instructions {
+				if !b.appliesTo(s.ID) {
+					continue
+				}
 				bps = append(bps, b)
 				wire = append(wire, condWire(b, map[string]any{"instructionReference": b.Address}))
 			}

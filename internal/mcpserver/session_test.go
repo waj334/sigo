@@ -118,7 +118,7 @@ func newCoreSession(t *testing.T, m *Manager, mode string) (*Session, *adapterLo
 		serveFakeDAP(toAdapterR, fromAdapterW, mode, log.record)
 		fromAdapterW.Close()
 	}()
-	s := newSession(m, fromAdapterR, toAdapterW, nil, "/p")
+	s := newSession(m, fromAdapterR, toAdapterW, nil, "/p", nil)
 	crash := func() { fromAdapterW.Close(); toAdapterR.Close() }
 	t.Cleanup(func() { toAdapterW.Close(); crash() })
 	return s, log, crash
@@ -253,6 +253,7 @@ func TestCorePolicy(t *testing.T) {
 	a := m.AddClient("agent", nil)
 	ide := m.addClient(&Client{Name: "ide", ide: true})
 	s, _, _ := newCoreSession(t, m, "")
+	ide.scope = s.ID
 	startCore(t, s, ide, true)
 	// The IDE's step takes control: the agent waits until it continues.
 	if info, err := s.Step(ctx, ide, "over", 1, time.Second); err != nil || info.Reason != "step" || info.LastActor != "ide" || info.Controller != "ide" {
@@ -385,7 +386,7 @@ func TestCoreProgramExit(t *testing.T) {
 	if info.State != stateEnded || info.Reason != "the program exited with code 0" || info.ExitCode == nil {
 		t.Errorf("after the program ends: %+v", info)
 	}
-	if m.Active() != nil {
+	if len(m.Live()) != 0 {
 		t.Error("an ended session is still active")
 	}
 	if _, err := s.Continue(ctx, a, time.Second); !errors.Is(err, errEnded) {

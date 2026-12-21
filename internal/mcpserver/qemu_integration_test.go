@@ -141,7 +141,11 @@ func qemuFor(dir string) []int {
 			continue
 		}
 		cmdline := strings.ReplaceAll(string(data), "\x00", " ")
-		if strings.Contains(cmdline, "qemu-system") && strings.Contains(cmdline, dir) {
+		// sigoc dap gives QEMU a copy of the image, outside dir: QEMU runs
+		// in the project, though.
+		cwd, _ := os.Readlink(filepath.Join(filepath.Dir(p), "cwd"))
+		inDir := strings.Contains(cmdline, dir) || cwd == dir || strings.HasPrefix(cwd, dir+string(filepath.Separator))
+		if strings.Contains(cmdline, "qemu-system") && inDir {
 			pid, _ := strconv.Atoi(filepath.Base(filepath.Dir(p)))
 			pids = append(pids, pid)
 		}
@@ -413,7 +417,7 @@ func TestQEMUWritesAndFlash(t *testing.T) {
 	if e := call(t, cs, "flash", map[string]any{"timeout_seconds": 540}, &fl); e != "" {
 		t.Fatal(e)
 	}
-	if !fl.OK || fl.Session == nil || fl.Session.ID != 2 || fl.SessionError != "" || fl.Session.Warning != "" {
+	if !fl.OK || fl.Session == nil || fl.Session.ID != 1 || fl.Session.Restarts != 1 || fl.SessionError != "" || fl.Session.Warning != "" {
 		t.Fatalf("flash in the session: %+v", fl)
 	}
 	st = sessionOut{}
@@ -657,5 +661,89 @@ func TestQEMUDaemon(t *testing.T) {
 	}
 	if _, err := FindDaemon(dir, stateDir); !errors.Is(err, ErrNoDaemon) {
 		t.Errorf("after the daemon died: %v", err)
+	}
+}
+
+// Two QEMU sessions at once (two boards): each its own firmware, built to
+// the same output path (the module root's firmware.elf: each session
+// debugs its own copy), one
+// stopped by a breakpoint scoped to it with the other halted alongside,
+// each inspected by its session id, and their console lines told apart.
+func TestQEMUTwoSessions(t *testing.T) {
+	cs, dir := qemuServer(t, qemuMain)
+	other := strings.ReplaceAll(qemuMain, "var n int", "var m int")
+	other = strings.ReplaceAll(other, "n++\n\tn += 2", "m++\n\tm += 2")
+	if err := os.MkdirAll(filepath.Join(dir, "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"main.go": other, "target.yaml": qemuTarget} {
+		if err := os.WriteFile(filepath.Join(dir, "b", name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var one, two debugStartOut
+	if e := call(t, cs, "debug_start", map[string]any{"timeout_seconds": 540}, &one); e != "" {
+		t.Fatal(e)
+	}
+	if e := call(t, cs, "debug_start", map[string]any{"dir": "b", "new_session": true, "timeout_seconds": 540}, &two); e != "" {
+		t.Fatal(e)
+	}
+	if one.Session.ID != 1 || two.Session.ID != 2 || two.Joined || two.Session.State != stateRunning {
+		t.Fatalf("sessions %+v and %+v", one.Session, two.Session)
+	}
+	if pids := qemuFor(dir); len(pids) != 2 {
+		t.Errorf("QEMU instances %v, want 2", pids)
+	}
+
+	var bps debugBreakpointsOut
+	if e := call(t, cs, "debug_breakpoints", map[string]any{"set": []map[string]any{{"file": "b/main.go", "line": 9, "session": 2}}}, &bps); e != "" {
+		t.Fatal(e)
+	}
+	if len(bps.Breakpoints) != 1 || !bps.Breakpoints[0].Verified {
+		t.Fatalf("breakpoint %+v", bps.Breakpoints)
+	}
+	var run runOut
+	if e := call(t, cs, "debug_continue", map[string]any{"all": true, "halt_others_on_stop": true, "timeout_ms": 20000}, &run); e != "" {
+		t.Fatal(e)
+	}
+	if run.Session.ID != 2 || run.Session.Reason != "breakpoint" || len(run.Sessions) != 2 || run.Sessions[0].State != stateStopped || run.Sessions[0].Reason != "halted" {
+		t.Fatalf("continue all: %+v", run)
+	}
+	var ev debugEvaluateOut
+	if e := call(t, cs, "debug_evaluate", map[string]any{"session": 2, "expression": "main.m"}, &ev); e != "" || ev.Value.Type != "int" {
+		t.Errorf("main.m in session 2: %q %+v", e, ev.Value)
+	}
+	if e := call(t, cs, "debug_evaluate", map[string]any{"session": 1, "expression": "main.n"}, &ev); e != "" || ev.Value.Type != "int" {
+		t.Errorf("main.n in session 1: %q %+v", e, ev.Value)
+	}
+	if e := call(t, cs, "debug_evaluate", map[string]any{"expression": "main.n"}, nil); !strings.Contains(e, "several debug sessions") {
+		t.Errorf("evaluate without a session: %q", e)
+	}
+
+	var logs logsReadOut
+	if e := call(t, cs, "logs_read", map[string]any{"max_lines": 1000}, &logs); e != "" || len(logs.Sessions) != len(logs.Lines) || !slices.Contains(logs.Sessions, 1) || !slices.Contains(logs.Sessions, 2) {
+		t.Errorf("console: %q %+v", e, logs.LogRead)
+	}
+	var logs2 logsReadOut
+	if e := call(t, cs, "logs_read", map[string]any{"session": 2, "max_lines": 1000}, &logs2); e != "" || len(logs2.Lines) == 0 || logs2.Sessions != nil {
+		t.Errorf("session 2's console: %q %+v", e, logs2.LogRead)
+	}
+
+	var pause runOut
+	if e := call(t, cs, "debug_continue", map[string]any{"sessions": []int{1}, "timeout_ms": 300}, &pause); e != "" || pause.Session.Reason != "timeout" {
+		t.Errorf("continue session 1 alone: %q %+v", e, pause)
+	}
+	for _, id := range []int{2, 1} {
+		var stop sessionOut
+		if e := call(t, cs, "debug_stop", map[string]any{"session": id}, &stop); e != "" || stop.Session.State != stateEnded {
+			t.Errorf("stop %d: %q %+v", id, e, stop)
+		}
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for len(qemuFor(dir)) > 0 && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if pids := qemuFor(dir); len(pids) > 0 {
+		t.Errorf("QEMU %v still running after debug_stop", pids)
 	}
 }

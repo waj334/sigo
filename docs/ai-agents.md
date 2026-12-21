@@ -27,7 +27,7 @@
 
 The server speaks MCP over stdin and stdout. Each tool runs `sigoc` itself as a child process in the project directory (`sigoc build --json`, `sigoc flash --json`, `sigoc dap`, `sigoc monitor`, …). The results are the same as on the command line, and a compiler crash ends one tool call, not the server.
 
-A debug session is a `sigoc dap` child: the same debug adapter the IDEs use, with goroutine-aware stacks and the fault decoding described in [Debugging](debugging.md). The server holds one debug session at a time.
+A debug session is a `sigoc dap` child: the same debug adapter the IDEs use, with goroutine-aware stacks and the fault decoding described in [Debugging](debugging.md). Each board debugged is its own debug session, and several can be open at once (see [Several boards](#several-boards)).
 
 ## 2. Registering the server
 
@@ -92,7 +92,7 @@ The server has no tool that runs arbitrary GDB or monitor commands.
 | --- | --- |
 | Project | `project_info` (target, cores, CPU, programmer, SDK), `targets_list` (supported CPUs and boards), `devices_list` (attached probes, boards and serial ports) |
 | Build and run | `build`, `size`, `flash`, `test` (QEMU by default; `on_hardware` for the board) |
-| Debug session | `debug_start`, `debug_stop`, `debug_state`, `debug_breakpoints`, `debug_continue`, `debug_pause`, `debug_step`, `target_reset` |
+| Debug session | `debug_start`, `debug_stop`, `debug_sessions`, `debug_state`, `debug_breakpoints`, `debug_continue`, `debug_pause`, `debug_step`, `target_reset` |
 | Inspection (while stopped) | `debug_evaluate`, `debug_variables`, `debug_goroutines`, `heap_stats`, `peripherals_read`, `debug_memory`, `debug_fault` |
 | Writes (`--allow-writes`) | `peripherals_write`, `debug_set_variable`, `debug_memory_write` |
 | Output | `logs_read`, `serial_monitor` |
@@ -108,7 +108,17 @@ How the tools behave:
   - on RISC-V, `mcause` and `mtval`;
   - on Xtensa, `EXCCAUSE` and `EXCVADDR`;
   - the faulting line and its caller.
-- **`flash` restarts an open debug session.** It ends the session, programs the board, and attaches again with the same breakpoints, then resets the board so early breakpoints are still hit. Under QEMU it rebuilds and restarts the session.
+- **`flash` restarts an open debug session** (the one on the board it programs; with several open, name it with `session` or `probe`). It ends the session, programs the board, and attaches again with the same breakpoints, then resets the board so early breakpoints are still hit. Under QEMU it rebuilds and restarts the session.
+
+### Several boards
+
+To debug firmware that talks across boards, such as a sender and a receiver, open one session per board:
+
+- **Starting.** Call `debug_start` once per board with its `probe` (from `devices_list`); for another QEMU instance, pass `new_session: true`. A start with a probe joins the session already on that probe; a start without one joins the only open session, and fails when several are open. Each session has an id, kept when `flash` restarts it (`restarts` counts the restarts). Two boards may run the same firmware: each session debugs its own copy of the image, so building it again for the second board doesn't disturb the first.
+- **Choosing a session.** `debug_sessions` lists the open sessions with their targets and probes. With more than one open, the debug and inspection tools need `session`, and an error lists the open sessions when it is missing.
+- **Breakpoints.** A breakpoint applies to every session unless it is given `session`. Each breakpoint reports whether it was placed; one that applies to several sessions lists each placement in `placements`. Clearing a location without `session` clears it in every session.
+- **Running them together.** `debug_continue` and `debug_pause` take `sessions` (or `all: true`) and act on those sessions together; the result has each one's state in `sessions`. With `halt_others_on_stop`, the first board to stop pauses the rest (their reason is `halted`). The boards are resumed and paused within milliseconds of each other, not on the same clock edge.
+- **Testing on hardware.** `test` with `on_hardware` is refused while a session may hold the board; name another board's `probe` to test there.
 
 ## 5. Logs
 
@@ -121,6 +131,8 @@ How the tools behave:
 | `sigoc` | Each `build`, `flash` and `test` command and its log lines. |
 
 Each result has a `next` cursor. Passing it back returns only newer lines, and `wait_ms` waits for new output. A reader that falls more than 10,000 lines behind is told how many lines it missed.
+
+With several debug sessions, `console` holds all of their lines in the order they came, and each result tags every line with its session in `sessions`. Pass `session` to read one session's lines only.
 
 ## 6. A typical session
 
@@ -150,7 +162,7 @@ agent ─── sigoc mcp --connect ──┘
 
 What sharing does:
 
-- **One session.** A debug launch in the IDE, or `debug_start` from the agent, starts the session, or joins it if one is already open (`joined: true`). Both see every stop: the IDE shows where the agent's `debug_continue` stopped, and `debug_state` shows where the user stopped.
+- **One session per board.** A debug launch in the IDE, or `debug_start` from the agent, starts the board's session, or joins it if one is already open (`joined: true`). The IDE sees only the session it launched, and only the agent's breakpoints that apply to it. Both see every stop: the IDE shows where the agent's `debug_continue` stopped, and `debug_state` shows where the user stopped.
 - **Breakpoints are combined.** The agent's line breakpoints appear in the IDE with a violet breakpoint icon. Changing one's condition changes the agent's breakpoint (reported as `changedBy: "ide"`). Removing one removes it from the agent too (reported in `debug_breakpoints` as `removed_by_ide`). `debug_breakpoints` lists the user's breakpoints under `others`.
 - **The IDE always wins.** When the user pauses, steps or resets, an agent call waiting on the target returns at once with `preempted: "ide"`. Until the user continues, agent run control (`debug_continue`, `debug_step`, `debug_pause`, `target_reset`, `flash`) is refused with `busy: ide-has-control`. Reading the target still works, and `debug_state` with `wait_ms` waits for the user to continue. `session.controller` says who is driving. The agent can't end a session the user is debugging: the user stops it in the IDE.
 - **Flashing restarts it for both.** When the agent flashes, the IDE stays connected and continues on the new firmware.

@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,7 +21,8 @@ func (s *Server) addLogTools(server *mcp.Server) {
 - serial: the board's serial port (started with serial_monitor, or here with the default port: the only USB serial port).
 - console: the debugger's console: GDB and sigoc messages, and program output that reaches the debugger (QEMU semihosting, println under QEMU).
 - sigoc: build, flash and test log lines.
-Without cursor, returns the last max_lines lines; pass the result's next as cursor to read only what comes after. wait_ms waits for new output when there is none (after debug_continue or flash, say). dropped counts lines lost because the reader fell behind.`,
+Without cursor, returns the last max_lines lines; pass the result's next as cursor to read only what comes after. wait_ms waits for new output when there is none (after debug_continue or flash, say). dropped counts lines lost because the reader fell behind.
+With several debug sessions, console holds every session's lines in arrival order, tagged in sessions; session reads only that session's.`,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, s.logsRead)
 
@@ -37,6 +39,7 @@ type logsReadIn struct {
 	Cursor   *int   `json:"cursor,omitempty" jsonschema:"read from here: a previous result's next (default: the last max_lines lines)"`
 	MaxLines int    `json:"max_lines,omitempty" jsonschema:"lines to return (default 100, at most 1000)"`
 	WaitMs   int    `json:"wait_ms,omitempty" jsonschema:"wait this long for output when there is none (at most 30000)"`
+	Session  int    `json:"session,omitempty" jsonschema:"console: only this debug session's lines"`
 }
 
 type logsReadOut struct {
@@ -66,6 +69,9 @@ func (s *Server) logsRead(ctx context.Context, _ *mcp.CallToolRequest, in logsRe
 		return nil, logsReadOut{}, fmt.Errorf("source %q: want %s", in.Source, strings.Join(logSources, ", "))
 	}
 	var out logsReadOut
+	if in.Session != 0 && source != sourceConsole {
+		return nil, out, errors.New("session applies to the console source only")
+	}
 	if source == sourceSerial {
 		if running, _, _ := s.serialState(); !running {
 			if err := s.startSerial(serialConfig{}); err != nil {
@@ -86,7 +92,7 @@ func (s *Server) logsRead(ctx context.Context, _ *mcp.CallToolRequest, in logsRe
 		cursor = *in.Cursor
 	}
 	wait := min(time.Duration(max(in.WaitMs, 0))*time.Millisecond, maxLogWait)
-	out.LogRead = s.logs.rings[source].read(ctx, cursor, n, wait)
+	out.LogRead = s.logs.rings[source].read(ctx, cursor, n, wait, in.Session)
 	out.Source = source
 	if source == sourceSerial {
 		out.Serial = s.serialStatusNow()

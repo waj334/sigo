@@ -37,6 +37,12 @@ import (
 type gdbFlagValues struct {
 	buildFlagValues
 
+	// privateImages debugs copies of the images, in the session's work
+	// directory: another session's build of the same output (two boards
+	// running the same firmware, under sigoc dap) then can't rewrite the
+	// file GDB, QEMU and the symbol tables read.
+	privateImages bool
+
 	imagePath       string
 	programmerName  string
 	remoteAddr      string
@@ -688,6 +694,17 @@ func prepareGDBSession(ctx context.Context, cmd *cobra.Command, args []string, o
 		}
 	}
 
+	if o.privateImages {
+		if elfPath, err = privateImage(workDir, "debug", elfPath); err != nil {
+			return nil, err
+		}
+		for i, p := range secondaryELFs {
+			if secondaryELFs[i], err = privateImage(workDir, fmt.Sprintf("core%d", i+1), p); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	targetMeta, err := elfimg.ReadTargetMetadata(elfPath)
 	if err != nil {
 		return nil, err
@@ -1065,6 +1082,24 @@ func prepareGDBSession(ctx context.Context, cmd *cobra.Command, args []string, o
 		images:     sessionImages(rawCfg, cfg, elfPath, extraCores, secondaryELFs),
 		cleanup:    cleanup,
 	}, nil
+}
+
+// privateImage copies image into workDir/name/, keeping its file name,
+// and returns the copy.
+func privateImage(workDir, name, image string) (string, error) {
+	dir := filepath.Join(workDir, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(image)
+	if err != nil {
+		return "", err
+	}
+	out := filepath.Join(dir, filepath.Base(image))
+	if err := os.WriteFile(out, data, 0o644); err != nil {
+		return "", err
+	}
+	return out, nil
 }
 
 // sessionCPU is the CPU the image was built for, else the one asked for.

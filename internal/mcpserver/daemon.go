@@ -387,7 +387,7 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 
 // idle: no clients, no debug session, for the idle timeout.
 func (d *daemon) idle() bool {
-	busy := d.conns.Load() > 0 || d.srv.mgr.Active() != nil
+	busy := d.conns.Load() > 0 || len(d.srv.mgr.Live()) > 0
 	if !busy {
 		for range d.srv.mcp.Sessions() {
 			busy = true

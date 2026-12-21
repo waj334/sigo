@@ -112,6 +112,8 @@ func dapLaunch(ctx context.Context, command string, args dap.LaunchArguments, ou
 	if command == "launch" && !c.Flags().Changed("flash") {
 		o.flashBefore = true
 	}
+	// Several sessions may debug the same firmware on several boards.
+	o.privateImages = true
 
 	sess, err := prepareGDBSession(ctx, c, c.Flags().Args(), o)
 	if err != nil {

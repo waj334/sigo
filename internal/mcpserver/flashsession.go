@@ -26,6 +26,46 @@ type flashOut struct {
 	SessionError string `json:"session_error,omitempty"`
 }
 
+// flashSession returns the open session whose board a flash programs: the
+// one named, the one on its probe, or the only one; nil for none (another
+// board, or no session open).
+func (s *Server) flashSession(in flashIn) (*Session, error) {
+	if in.Session != 0 {
+		sess, err := s.mgr.Pick(in.Session)
+		if err != nil {
+			return nil, err
+		}
+		if sess.State() == stateEnded {
+			return nil, fmt.Errorf("debug session %d has ended", in.Session)
+		}
+		return sess, nil
+	}
+	live := s.mgr.Live()
+	probe := in.Probe
+	if probe == "" {
+		probe = in.DeviceID
+	}
+	if probe != "" {
+		for _, sess := range live {
+			if p := sess.Info().Probe; p != "" && strings.EqualFold(p, probe) {
+				return sess, nil
+			}
+		}
+		if len(live) == 1 && live[0].Info().Probe == "" {
+			// Started without naming its probe: assume it's this board.
+			return live[0], nil
+		}
+		return nil, nil
+	}
+	switch len(live) {
+	case 0:
+		return nil, nil
+	case 1:
+		return live[0], nil
+	}
+	return nil, fmt.Errorf("several debug sessions are open: give session (or probe) to say which board to program%s", s.mgr.openList())
+}
+
 // sessionFlash runs flash's command (args, in dir) with sess open.
 func (s *Server) sessionFlash(ctx context.Context, sess *Session, in flashIn, dir string, args []string) flashOut {
 	sess.mu.Lock()
@@ -39,12 +79,12 @@ func (s *Server) sessionFlash(ctx context.Context, sess *Session, in flashIn, di
 	if err := sess.claim(s.agent, "flash"); err != nil {
 		return flashOut{OpResult: OpResult{Error: err.Error()}}
 	}
-	s.mgr.setRestarting(true)
+	s.mgr.setRestarting(sess.ID, true)
 	defer func() {
-		s.mgr.setRestarting(false)
-		if s.mgr.Active() == nil {
+		s.mgr.setRestarting(sess.ID, false)
+		if cur := s.mgr.Get(sess.ID); cur == nil || cur.State() == stateEnded {
 			// Not restarted: the clients hear the session is over.
-			s.mgr.broadcast(Event{Kind: "ended", Info: s.noSessionInfo()})
+			s.mgr.broadcast(Event{Kind: "ended", Info: s.noSessionInfo(sess.ID)})
 		}
 	}()
 	s.logs.line(sourceSigoc, "sigoc mcp: ending the debug session to program the board")
@@ -99,7 +139,7 @@ func (s *Server) sessionFlash(ctx context.Context, sess *Session, in flashIn, di
 	stopOnEntry := launch.StopOnEntry
 	cfg.StopOnEntry = stopOnEntry || restartReset
 
-	next, err := s.startSession(sessDir)
+	next, err := s.startSession(sessDir, sess)
 	if err != nil {
 		out.SessionError = err.Error()
 		return out

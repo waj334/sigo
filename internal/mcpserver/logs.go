@@ -39,13 +39,22 @@ const (
 // ring is one source's lines.
 type ring struct {
 	mu      sync.Mutex
-	lines   []string
+	lines   []logLine
 	first   int // the cursor of lines[0]
 	partial string
 	changed chan struct{}
+	// sessions: the debug sessions whose lines it holds, for tagging
+	// merged reads once there are several.
+	sessions map[int]bool
 }
 
-func newRing() *ring { return &ring{changed: make(chan struct{})} }
+// logLine is a line and the debug session it came from (0: none).
+type logLine struct {
+	text string
+	sess int
+}
+
+func newRing() *ring { return &ring{changed: make(chan struct{}), sessions: map[int]bool{}} }
 
 // write adds text, split into lines; an unfinished line waits for the rest.
 func (r *ring) write(text string) {
@@ -55,6 +64,13 @@ func (r *ring) write(text string) {
 }
 
 func (r *ring) writeLocked(text string) {
+	r.writeTagged(text, 0)
+}
+
+func (r *ring) writeTagged(text string, sess int) {
+	if sess != 0 {
+		r.sessions[sess] = true
+	}
 	text = r.partial + text
 	parts := strings.Split(text, "\n")
 	r.partial = parts[len(parts)-1]
@@ -68,7 +84,7 @@ func (r *ring) writeLocked(text string) {
 		if len(l) > maxLineBytes {
 			l = l[:maxLineBytes] + "…"
 		}
-		r.lines = append(r.lines, l)
+		r.lines = append(r.lines, logLine{text: l, sess: sess})
 		added = true
 	}
 	// Trim in steps, not per line: a full ring would otherwise copy every
@@ -94,10 +110,23 @@ func (r *ring) line(text string) {
 	r.partial = partial
 }
 
+// sessionLine adds a whole line from debug session sess.
+func (r *ring) sessionLine(sess int, text string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	partial := r.partial
+	r.partial = ""
+	r.writeTagged(strings.TrimRight(text, "\n")+"\n", sess)
+	r.partial = partial
+}
+
 // LogRead is a read from a source.
 type LogRead struct {
 	Source string   `json:"source"`
 	Lines  []string `json:"lines"`
+	// Sessions tags each line with its debug session (0: none), in a read
+	// of every session's output once several sessions have written.
+	Sessions []int `json:"sessions,omitempty" jsonschema:"each line's debug session (0: none), when several sessions wrote to this source"`
 	// Next is the cursor to pass to read on from here.
 	Next int `json:"next"`
 	// Dropped lines were lost before this read: the reader fell behind.
@@ -107,16 +136,24 @@ type LogRead struct {
 }
 
 // read returns up to n lines from cursor; a negative cursor means the
-// last n lines. It waits up to wait for a line if there is none.
-func (r *ring) read(ctx context.Context, cursor, n int, wait time.Duration) LogRead {
+// last n lines. With sess, only that debug session's lines count. It waits
+// up to wait for a line if there is none.
+func (r *ring) read(ctx context.Context, cursor, n int, wait time.Duration, sess int) LogRead {
 	deadline := time.Now().Add(wait)
 	for {
 		r.mu.Lock()
 		end := r.first + len(r.lines)
 		start := cursor
-		var out LogRead
+		out := LogRead{Lines: []string{}}
 		if start < 0 {
-			start = max(r.first, end-n)
+			// The last n lines (of sess).
+			start = end
+			for k := 0; start > r.first && k < n; {
+				start--
+				if sess == 0 || r.lines[start-r.first].sess == sess {
+					k++
+				}
+			}
 		}
 		if start < r.first {
 			out.Dropped = r.first - start
@@ -125,17 +162,33 @@ func (r *ring) read(ctx context.Context, cursor, n int, wait time.Duration) LogR
 		if start > end {
 			start = end
 		}
-		stop := min(end, start+n)
-		out.Lines = append([]string{}, r.lines[start-r.first:stop-r.first]...)
+		tag := sess == 0 && len(r.sessions) > 1
+		stop := start
+		for ; stop < end && len(out.Lines) < n; stop++ {
+			l := r.lines[stop-r.first]
+			if sess != 0 && l.sess != sess {
+				continue
+			}
+			out.Lines = append(out.Lines, l.text)
+			if tag {
+				out.Sessions = append(out.Sessions, l.sess)
+			}
+		}
 		out.Next = stop
-		out.More = stop < end
+		out.More = false
+		for k := stop; k < end; k++ {
+			if sess == 0 || r.lines[k-r.first].sess == sess {
+				out.More = true
+				break
+			}
+		}
 		ch := r.changed
 		r.mu.Unlock()
 		left := time.Until(deadline)
 		if len(out.Lines) > 0 || out.Dropped > 0 || left <= 0 {
 			return out
 		}
-		cursor = start
+		cursor = stop
 		timer := time.NewTimer(left)
 		select {
 		case <-ch:
@@ -163,6 +216,11 @@ func newLogs() *Logs {
 
 func (l *Logs) write(source, text string) { l.rings[source].write(text) }
 func (l *Logs) line(source, text string)  { l.rings[source].line(text) }
+
+// sessionLine adds a whole line from debug session sess.
+func (l *Logs) sessionLine(source string, sess int, text string) {
+	l.rings[source].sessionLine(sess, text)
+}
 
 // cursors returns each source's next cursor, for reading only what comes
 // after now.

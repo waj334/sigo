@@ -100,8 +100,8 @@ func valueSchema(properties map[string]any, required ...string) map[string]any {
 	}
 }
 
-func (s *Server) inspectCtx(ctx context.Context) (*Session, context.Context, context.CancelFunc, error) {
-	sess, err := s.activeSession()
+func (s *Server) inspectCtx(ctx context.Context, id int) (*Session, context.Context, context.CancelFunc, error) {
+	sess, err := s.activeSession(id)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -112,6 +112,7 @@ func (s *Server) inspectCtx(ctx context.Context) (*Session, context.Context, con
 // --- debug_evaluate ---
 
 type debugEvaluateIn struct {
+	sessionArg
 	Expression  string `json:"expression" jsonschema:"Go expression"`
 	Frame       int    `json:"frame,omitempty" jsonschema:"stack frame, 0 (default) is innermost"`
 	Thread      int    `json:"thread,omitempty" jsonschema:"goroutine's thread id (default: the stopped one; see debug_goroutines)"`
@@ -127,7 +128,7 @@ func (s *Server) debugEvaluate(ctx context.Context, _ *mcp.CallToolRequest, in d
 	if strings.TrimSpace(in.Expression) == "" {
 		return nil, debugEvaluateOut{}, errors.New("expression is empty")
 	}
-	sess, ctx, cancel, err := s.inspectCtx(ctx)
+	sess, ctx, cancel, err := s.inspectCtx(ctx, in.Session)
 	if err != nil {
 		return nil, debugEvaluateOut{}, err
 	}
@@ -146,6 +147,7 @@ func (s *Server) debugEvaluate(ctx context.Context, _ *mcp.CallToolRequest, in d
 // --- debug_variables ---
 
 type debugVariablesIn struct {
+	sessionArg
 	Ref    string `json:"ref,omitempty" jsonschema:"list this ref's children instead of a scope"`
 	Scope  string `json:"scope,omitempty" jsonschema:"scope name: Locals (default) or Registers"`
 	Frame  int    `json:"frame,omitempty" jsonschema:"stack frame, 0 (default) is innermost"`
@@ -155,7 +157,7 @@ type debugVariablesIn struct {
 }
 
 func (s *Server) debugVariables(ctx context.Context, _ *mcp.CallToolRequest, in debugVariablesIn) (*mcp.CallToolResult, VariablesResult, error) {
-	sess, ctx, cancel, err := s.inspectCtx(ctx)
+	sess, ctx, cancel, err := s.inspectCtx(ctx, in.Session)
 	if err != nil {
 		return nil, VariablesResult{}, err
 	}
@@ -170,6 +172,7 @@ func (s *Server) debugVariables(ctx context.Context, _ *mcp.CallToolRequest, in 
 // --- debug_goroutines ---
 
 type debugGoroutinesIn struct {
+	sessionArg
 	Max    int `json:"max,omitempty" jsonschema:"goroutines to list (default 50)"`
 	Frames int `json:"frames,omitempty" jsonschema:"stack frames to add to each goroutine (default 0, at most 20)"`
 }
@@ -181,7 +184,7 @@ type debugGoroutinesOut struct {
 }
 
 func (s *Server) debugGoroutines(ctx context.Context, _ *mcp.CallToolRequest, in debugGoroutinesIn) (*mcp.CallToolResult, debugGoroutinesOut, error) {
-	sess, ctx, cancel, err := s.inspectCtx(ctx)
+	sess, ctx, cancel, err := s.inspectCtx(ctx, in.Session)
 	if err != nil {
 		return nil, debugGoroutinesOut{}, err
 	}
@@ -202,10 +205,12 @@ func (s *Server) debugGoroutines(ctx context.Context, _ *mcp.CallToolRequest, in
 
 // --- heap_stats ---
 
-type heapStatsIn struct{}
+type heapStatsIn struct {
+	sessionArg
+}
 
-func (s *Server) heapStats(ctx context.Context, _ *mcp.CallToolRequest, _ heapStatsIn) (*mcp.CallToolResult, map[string]any, error) {
-	sess, ctx, cancel, err := s.inspectCtx(ctx)
+func (s *Server) heapStats(ctx context.Context, _ *mcp.CallToolRequest, in heapStatsIn) (*mcp.CallToolResult, map[string]any, error) {
+	sess, ctx, cancel, err := s.inspectCtx(ctx, in.Session)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -220,6 +225,7 @@ func (s *Server) heapStats(ctx context.Context, _ *mcp.CallToolRequest, _ heapSt
 // --- peripherals_read ---
 
 type peripheralsReadIn struct {
+	sessionArg
 	Peripheral string   `json:"peripheral,omitempty" jsonschema:"peripheral to read, such as GPIOA or SCB; omit to list peripherals"`
 	Registers  []string `json:"registers,omitempty" jsonschema:"registers to read (default: all readable ones, without read-to-clear ones)"`
 	Filter     string   `json:"filter,omitempty" jsonschema:"when listing, only peripherals whose name or type contains this"`
@@ -292,7 +298,7 @@ func firstSentence(s string, n int) string {
 }
 
 func (s *Server) peripheralsRead(ctx context.Context, _ *mcp.CallToolRequest, in peripheralsReadIn) (*mcp.CallToolResult, peripheralsReadOut, error) {
-	sess, ctx, cancel, err := s.inspectCtx(ctx)
+	sess, ctx, cancel, err := s.inspectCtx(ctx, in.Session)
 	if err != nil {
 		return nil, peripheralsReadOut{}, err
 	}
@@ -414,6 +420,7 @@ func decodeFields(r *registerEntry, v uint64) []string {
 // --- debug_memory ---
 
 type debugMemoryIn struct {
+	sessionArg
 	Address string `json:"address,omitempty" jsonschema:"address, such as 0x20000000"`
 	Symbol  string `json:"symbol,omitempty" jsonschema:"global variable or function name, instead of address"`
 	Length  int    `json:"length,omitempty" jsonschema:"bytes to read (default: the symbol's size, else 64; at most 4096)"`
@@ -434,7 +441,7 @@ func (s *Server) debugMemory(ctx context.Context, _ *mcp.CallToolRequest, in deb
 	if in.Format != "" && in.Format != "hex" && in.Format != "words" {
 		return nil, debugMemoryOut{}, fmt.Errorf("format %q: want hex or words", in.Format)
 	}
-	sess, ctx, cancel, err := s.inspectCtx(ctx)
+	sess, ctx, cancel, err := s.inspectCtx(ctx, in.Session)
 	if err != nil {
 		return nil, debugMemoryOut{}, err
 	}
@@ -505,6 +512,7 @@ func memoryRows(addr uint64, data []byte, words bool) []string {
 // --- debug_fault ---
 
 type debugFaultIn struct {
+	sessionArg
 	Registers *bool `json:"registers,omitempty" jsonschema:"include the fault and exception frame registers (default true)"`
 }
 
@@ -514,7 +522,7 @@ type debugFaultOut struct {
 }
 
 func (s *Server) debugFault(ctx context.Context, _ *mcp.CallToolRequest, in debugFaultIn) (*mcp.CallToolResult, debugFaultOut, error) {
-	sess, ctx, cancel, err := s.inspectCtx(ctx)
+	sess, ctx, cancel, err := s.inspectCtx(ctx, in.Session)
 	if err != nil {
 		return nil, debugFaultOut{}, err
 	}

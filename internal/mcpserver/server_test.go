@@ -229,7 +229,7 @@ func TestToolsList(t *testing.T) {
 	}
 	slices.Sort(names)
 	want := []string{"build", "debug_breakpoints", "debug_continue", "debug_evaluate", "debug_fault", "debug_goroutines",
-		"debug_memory", "debug_memory_write", "debug_pause", "debug_set_variable", "debug_start", "debug_state", "debug_step",
+		"debug_memory", "debug_memory_write", "debug_pause", "debug_sessions", "debug_set_variable", "debug_start", "debug_state", "debug_step",
 		"debug_stop", "debug_variables", "devices_list", "flash", "heap_stats", "logs_read", "peripherals_read",
 		"peripherals_write", "project_info", "serial_monitor", "size", "target_reset", "targets_list", "test"}
 	if !slices.Equal(names, want) {

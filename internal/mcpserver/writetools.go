@@ -49,6 +49,7 @@ func (s *Server) addWriteTools(server *mcp.Server) {
 // --- peripherals_write ---
 
 type peripheralsWriteIn struct {
+	sessionArg
 	Peripheral string            `json:"peripheral" jsonschema:"peripheral name, as peripherals_read lists it"`
 	Register   string            `json:"register" jsonschema:"register name"`
 	Fields     map[string]uint64 `json:"fields,omitempty" jsonschema:"fields to set, by name, to values (or use value)"`
@@ -81,7 +82,7 @@ func (s *Server) peripheralsWrite(ctx context.Context, _ *mcp.CallToolRequest, i
 	if (len(in.Fields) == 0) == (in.Value == "") {
 		return nil, out, errors.New("give fields or value")
 	}
-	sess, ctx, cancel, err := s.inspectCtx(ctx)
+	sess, ctx, cancel, err := s.inspectCtx(ctx, in.Session)
 	if err != nil {
 		return nil, out, err
 	}
@@ -202,6 +203,7 @@ func (s *Server) peripheralsWrite(ctx context.Context, _ *mcp.CallToolRequest, i
 // --- debug_set_variable ---
 
 type debugSetVariableIn struct {
+	sessionArg
 	Expression string `json:"expression" jsonschema:"what to assign: a variable or other assignable Go expression"`
 	Value      string `json:"value" jsonschema:"the new value, as a Go expression"`
 	Frame      int    `json:"frame,omitempty" jsonschema:"stack frame, 0 (default) is innermost"`
@@ -222,7 +224,7 @@ func (s *Server) debugSetVariable(ctx context.Context, _ *mcp.CallToolRequest, i
 	if strings.TrimSpace(in.Expression) == "" || strings.TrimSpace(in.Value) == "" {
 		return nil, out, errors.New("give expression and value")
 	}
-	sess, ctx, cancel, err := s.inspectCtx(ctx)
+	sess, ctx, cancel, err := s.inspectCtx(ctx, in.Session)
 	if err != nil {
 		return nil, out, err
 	}
@@ -252,6 +254,7 @@ func (s *Server) debugSetVariable(ctx context.Context, _ *mcp.CallToolRequest, i
 // --- debug_memory_write ---
 
 type debugMemoryWriteIn struct {
+	sessionArg
 	Address string `json:"address,omitempty" jsonschema:"start address, such as 0x20000100"`
 	Symbol  string `json:"symbol,omitempty" jsonschema:"a variable's symbol, instead of address: main.buf"`
 	Offset  int    `json:"offset,omitempty" jsonschema:"bytes after address or symbol to start at"`
@@ -325,7 +328,7 @@ func (s *Server) debugMemoryWrite(ctx context.Context, _ *mcp.CallToolRequest, i
 	if len(data) == 0 || len(data) > maxMemoryWrite {
 		return nil, out, fmt.Errorf("%d bytes: write 1 to %d", len(data), maxMemoryWrite)
 	}
-	sess, ctx, cancel, err := s.inspectCtx(ctx)
+	sess, ctx, cancel, err := s.inspectCtx(ctx, in.Session)
 	if err != nil {
 		return nil, out, err
 	}

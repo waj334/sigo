@@ -3,6 +3,9 @@ package mcpserver
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
+	"sync"
 	"time"
 )
 
@@ -32,7 +35,7 @@ func (s *Session) claim(c *Client, op string) error {
 	if c == nil {
 		return nil
 	}
-	ideAttached := !c.ide && op == "stop" && s.mgr.hasIDE()
+	ideAttached := !c.ide && op == "stop" && s.mgr.hasIDEIn(s.ID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c.ide {
@@ -156,4 +159,153 @@ func (s *Session) waitChange(ctx context.Context, d time.Duration) {
 	case <-t.C:
 	case <-ctx.Done():
 	}
+}
+
+// Coordinated run control over several sessions (plan 14.3): commands go
+// out back to back, a few milliseconds apart at best; boards sharing a
+// trigger line are out of scope.
+
+// groupMember is one session in a group call.
+type groupMember struct {
+	s       *Session
+	mark    int
+	before  int
+	begun   bool
+	resumed bool
+	stopped bool
+	pre     bool
+	err     error
+	info    SessionInfo
+}
+
+// together runs fn for each member at once and waits for them.
+func together(ms []*groupMember, fn func(*groupMember)) {
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, m := range ms {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			fn(m)
+		}()
+	}
+	close(start)
+	wg.Wait()
+}
+
+// continueGroup resumes sessions together and waits up to timeout for each
+// to stop; those that don't are paused (reason "timeout"), or with
+// haltOthers, as soon as one stops (reason "halted"). It returns each
+// session's state and the index of the first to stop (0 if none did).
+func continueGroup(ctx context.Context, actor *Client, sessions []*Session, timeout time.Duration, haltOthers bool) ([]SessionInfo, int) {
+	ms := make([]*groupMember, len(sessions))
+	for i, sess := range sessions {
+		m := &groupMember{s: sess}
+		ms[i] = m
+		if m.mark, m.err = sess.begin(actor, "continue"); m.err == nil {
+			m.begun = true
+		}
+	}
+	var begun []*groupMember
+	for _, m := range ms {
+		if m.begun {
+			begun = append(begun, m)
+		}
+	}
+	together(begun, func(m *groupMember) {
+		m.s.opMu.Lock()
+		m.before, m.err = m.s.resume(ctx, actor, "continue", nil)
+		m.s.opMu.Unlock()
+		m.resumed = m.err == nil
+	})
+
+	waitCtx, cancelWait := context.WithCancel(ctx)
+	defer cancelWait()
+	var mu sync.Mutex
+	first, haltedBy := -1, 0
+	var resumed []*groupMember
+	for _, m := range ms {
+		if m.resumed {
+			resumed = append(resumed, m)
+		}
+	}
+	together(resumed, func(m *groupMember) {
+		m.stopped, m.pre = m.s.waitFor(waitCtx, m.before, m.mark, timeout)
+		if !m.stopped {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if first < 0 {
+			first = slices.Index(ms, m)
+			if haltOthers {
+				haltedBy = m.s.ID
+				cancelWait()
+			}
+		}
+	})
+
+	together(resumed, func(m *groupMember) {
+		switch {
+		case m.pre:
+			m.info = m.s.preemptedInfo()
+		case m.stopped:
+			m.info = m.s.Describe(ctx)
+		case ctx.Err() != nil:
+			m.info, m.err = m.s.Info(), ctx.Err()
+		default:
+			m.s.opMu.Lock()
+			m.info, m.err = m.s.pauseLocked(ctx, actor, m.mark)
+			m.s.opMu.Unlock()
+			if m.err == nil && m.info.Preempted == "" && m.info.State == stateStopped {
+				if haltedBy != 0 {
+					m.info.Reason = "halted"
+					m.info.Description = fmt.Sprintf("paused when session %d stopped", haltedBy)
+				} else {
+					m.info.Reason = "timeout"
+					m.info.Description = fmt.Sprintf("continue didn't stop within %v: paused", timeout)
+				}
+			}
+		}
+	})
+	return groupResults(actor, ms), max(first, 0)
+}
+
+// pauseGroup pauses sessions together.
+func pauseGroup(ctx context.Context, actor *Client, sessions []*Session) []SessionInfo {
+	ms := make([]*groupMember, len(sessions))
+	var begun []*groupMember
+	for i, sess := range sessions {
+		m := &groupMember{s: sess}
+		ms[i] = m
+		if m.mark, m.err = sess.begin(actor, "pause"); m.err == nil {
+			m.begun = true
+			begun = append(begun, m)
+		}
+	}
+	together(begun, func(m *groupMember) {
+		m.s.opMu.Lock()
+		m.info, m.err = m.s.pauseLocked(ctx, actor, m.mark)
+		m.s.opMu.Unlock()
+	})
+	return groupResults(actor, ms)
+}
+
+// groupResults ends the members' calls and returns their states, with
+// each failure in its Error.
+func groupResults(actor *Client, ms []*groupMember) []SessionInfo {
+	out := make([]SessionInfo, len(ms))
+	for i, m := range ms {
+		info := m.info
+		if m.err != nil {
+			info = m.s.Info()
+			info.Error = m.err.Error()
+		}
+		if m.begun {
+			m.s.finish(actor, &info)
+		}
+		out[i] = info
+	}
+	return out
 }

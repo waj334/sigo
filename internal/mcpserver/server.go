@@ -67,7 +67,7 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{opts: opts, project: proj, run: &runner{sigoc: opts.Sigoc, env: opts.Env}, mgr: newManager(), logs: newLogs()}
-	s.mgr.output = func(l string) { s.logs.line(sourceConsole, l) }
+	s.mgr.output = func(sess int, l string) { s.logs.sessionLine(sourceConsole, sess, l) }
 	s.agent = s.mgr.AddClient("agent", nil)
 	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "sigoc", Title: "SiGo", Version: opts.Version}, &mcp.ServerOptions{
 		Instructions: instructions,
@@ -106,6 +106,8 @@ const instructions = `SiGo is a Go compiler and runtime for bare-metal microcont
 A project's target is described by target.yaml (CPU, build tags, programmer, cores). Paths are relative to the project directory; dir selects a subdirectory to run in. Build, flash and test results report ok=false with diagnostics and the end of the log rather than failing the call; a call fails only when its arguments are wrong or the user disallowed it.
 
 A typical loop: project_info, then build (fix diagnostics) and test; to see the firmware run, debug_start (flash: false attaches without programming), set breakpoints with debug_breakpoints, debug_continue until a stop, inspect, then fix the code and flash, which restarts the open session on the new firmware. When the target stops with reason "exception", debug_state already holds the decoded panic or fault. Read the board's output with logs_read (source serial) using the next cursor of the previous read.
+
+Several boards (two nodes on a bus, a sender and a receiver) are debugged as several sessions, one per board: debug_start each with its probe (devices_list), or new_session: true for another QEMU instance. debug_sessions lists them. With more than one open, the debug and inspection tools, flash and logs_read's console take session; breakpoints apply to every session unless given one; debug_continue and debug_pause take sessions or all: true to run or stop the boards together, and debug_continue's halt_others_on_stop stops the rest when one stops.
 
 Every call that waits has a limit: debug_continue and debug_step pause a target that doesn't stop in time and say so (reason "timeout"), and build, flash and test stop sigoc after timeout_seconds. Large results are bounded: values have depth and max_children with refs to expand later, lists have max, memory reads at most 4096 bytes.`
 

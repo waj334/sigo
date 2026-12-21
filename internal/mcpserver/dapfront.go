@@ -36,6 +36,9 @@ type ideFront struct {
 	configOnce sync.Once
 
 	mu sync.Mutex
+	// sessID: the session the IDE debugs, once it launched or attached;
+	// other sessions' events don't reach it.
+	sessID int
 	// inSession: launch or attach was answered; events go to the IDE.
 	inSession  bool
 	owns       bool // the IDE started the session
@@ -96,7 +99,7 @@ func (f *ideFront) close() {
 	f.mu.Lock()
 	owns, done := f.owns, f.terminated
 	f.mu.Unlock()
-	if sess := f.srv.mgr.Active(); sess != nil {
+	if sess, err := f.session(); err == nil {
 		sess.releaseIDE()
 		if owns && !done {
 			_ = sess.Stop(ctx, f.c, false)
@@ -171,11 +174,28 @@ func (f *ideFront) handle(m *dap.Message) bool {
 	return false
 }
 
+// session returns the IDE's session, while it is open.
 func (f *ideFront) session() (*Session, error) {
-	if s := f.srv.mgr.Active(); s != nil {
-		return s, nil
+	f.mu.Lock()
+	id := f.sessID
+	f.mu.Unlock()
+	if id != 0 {
+		if s := f.srv.mgr.Get(id); s != nil && s.State() != stateEnded {
+			return s, nil
+		}
 	}
 	return nil, errors.New("no debug session: launch or attach first")
+}
+
+// debugs records that the IDE debugs session id: its breakpoints apply
+// there, and that session's events reach it.
+func (f *ideFront) debugs(id int) {
+	f.mu.Lock()
+	f.sessID = id
+	f.mu.Unlock()
+	f.srv.mgr.mu.Lock()
+	f.c.scope = id
+	f.srv.mgr.mu.Unlock()
 }
 
 // launch starts the session with the IDE's arguments, or joins the open one.
@@ -192,15 +212,18 @@ func (f *ideFront) launch(m *dap.Message) {
 		f.respond(m, nil, fmt.Errorf("cwd: %w (sigoc daemon serves %s)", err, f.srv.project.root))
 		return
 	}
-	sess, existing, err := f.srv.openSession(dir)
+	_, probe := launchLabel(dir, args.Args)
+	sess, existing, err := f.srv.openSession(dir, probe, false)
 	if err != nil {
 		f.respond(m, nil, err)
 		return
 	}
 	if existing != nil {
+		f.debugs(existing.ID)
 		f.join(m, existing)
 		return
 	}
+	f.debugs(sess.ID)
 	f.mu.Lock()
 	f.owns, f.inSession = true, true
 	f.mu.Unlock()
@@ -274,7 +297,7 @@ func (f *ideFront) disconnect(m *dap.Message) bool {
 	owns := f.owns
 	f.terminated = true
 	f.mu.Unlock()
-	sess := f.srv.mgr.Active()
+	sess, _ := f.session()
 	if sess != nil && (owns || m.Command == "terminate") {
 		detach := args.TerminateDebuggee != nil && !*args.TerminateDebuggee
 		ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
@@ -379,16 +402,22 @@ func (f *ideFront) forwardTo(sess *Session, m *dap.Message) {
 
 // --- events ---
 
-// onRaw gets the adapter's events: the IDE hears them as from sigoc dap,
-// but for those the front end makes itself.
-func (f *ideFront) onRaw(m *dap.Message) {
+// onRaw gets the adapters' events: the IDE hears its session's as from
+// sigoc dap, but for those the front end makes itself.
+func (f *ideFront) onRaw(sess *Session, m *dap.Message) {
+	f.mu.Lock()
+	mine := sess.ID == f.sessID
+	f.mu.Unlock()
+	if !mine {
+		return
+	}
 	switch m.Event {
 	case "initialized", "breakpoint", "terminated":
 		return
 	case "exited":
 		// The old session's end while an agent's flash restarts it: the
 		// IDE stays (an IDE ends its session on exited).
-		if f.srv.mgr.isRestarting() {
+		if f.srv.mgr.isRestarting(sess.ID) {
 			return
 		}
 	}
@@ -417,13 +446,13 @@ func (f *ideFront) ideBreakpointIDs(body json.RawMessage) json.RawMessage {
 	byCore := map[int]int{}
 	f.srv.mgr.mu.Lock()
 	for b, sent := range f.own {
-		byCore[b.ID] = sent.id
+		byCore[b.in(f.sessID).ID] = sent.id
 	}
 	for _, c := range f.srv.mgr.clients {
 		for _, list := range c.sources {
 			for _, b := range list {
 				if sent, ok := f.foreign[c.Name+"|"+b.key()]; ok {
-					byCore[b.ID] = sent.id
+					byCore[b.in(f.sessID).ID] = sent.id
 				}
 			}
 		}
@@ -450,7 +479,8 @@ func (f *ideFront) ideBreakpointIDs(body json.RawMessage) json.RawMessage {
 // onEvent gets the core's events.
 func (f *ideFront) onEvent(e Event) {
 	f.mu.Lock()
-	in := f.inSession
+	// Another session's events aren't the IDE's.
+	in := f.inSession && e.Info.ID == f.sessID
 	f.mu.Unlock()
 	switch e.Kind {
 	case "breakpoints":
@@ -473,7 +503,7 @@ func (f *ideFront) onEvent(e Event) {
 		if !in {
 			return
 		}
-		if f.srv.mgr.isRestarting() {
+		if f.srv.mgr.isRestarting(e.Info.ID) {
 			f.output("The agent is programming the board; the debug session starts again on the new firmware.")
 			return
 		}
@@ -698,7 +728,8 @@ func (f *ideFront) sentOwn(b *Breakpoint) bpSent {
 		sent.id = f.nextID
 	}
 	sent.file, sent.line = b.File, b.Line
-	sent.verified, sent.actual, sent.message = b.Verified, b.ActualLine, b.Message
+	p := b.in(f.sessID)
+	sent.verified, sent.actual, sent.message = p.Verified, p.ActualLine, p.Message
 	f.own[b] = sent
 	return sent
 }
@@ -764,12 +795,16 @@ func (f *ideFront) diffBreakpoints() {
 		}
 		for file, list := range c.sources {
 			for _, b := range list {
+				if !b.appliesTo(f.sessID) {
+					continue
+				}
 				if ownLines[fmt.Sprintf("%s:%d", file, b.Line)] {
 					continue
 				}
 				key := c.Name + "|" + b.key()
 				seenForeign[key] = true
-				now := bpSent{owner: c.Name, file: file, line: b.Line, verified: b.Verified, actual: b.ActualLine, message: b.Message}
+				p := b.in(f.sessID)
+				now := bpSent{owner: c.Name, file: file, line: b.Line, verified: p.Verified, actual: p.ActualLine, message: p.Message}
 				sent, ok := f.foreign[key]
 				if !ok {
 					f.nextID++
@@ -823,7 +858,8 @@ func (f *ideFront) diffOwn(b *Breakpoint, seen map[*Breakpoint]bool, changed fun
 	}
 	seen[b] = true
 	now := sent
-	now.verified, now.actual, now.message = b.Verified, b.ActualLine, b.Message
+	p := b.in(f.sessID)
+	now.verified, now.actual, now.message = p.Verified, p.ActualLine, p.Message
 	if now != sent {
 		f.own[b] = now
 		changed(now)
