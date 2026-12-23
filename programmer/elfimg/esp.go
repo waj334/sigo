@@ -13,7 +13,7 @@ import (
 
 // ESPImageOptions describes the target of an ESP app image.
 type ESPImageOptions struct {
-	ChipID uint16 // esp_chip_id_t: 2 for the ESP32-S2, 5 for the C3, 9 for the S3, 13 for the C6
+	ChipID uint16 // esp_chip_id_t: 0 for the ESP32, 2 for the S2, 5 for the C3, 9 for the S3, 13 for the C6
 
 	// FlashMode, FlashFreq and FlashSize are the header's SPI settings (see
 	// esp_image_header_t); the bootloader reads them for its own image, and
@@ -26,6 +26,20 @@ type ESPImageOptions struct {
 	// and data buses); segments there are mapped in 64 KB pages rather
 	// than copied.
 	FlashWindows []ExternalRange
+}
+
+// ESP32ImageOptions are the image settings for the original ESP32 (Xtensa LX6).
+// Its DROM0 window is 4 MB at 0x3F40_0000 and its IROM0 window is 0x0033_0000
+// bytes starting at 0x400D_0000.
+var ESP32ImageOptions = ESPImageOptions{
+	ChipID:    0,
+	FlashMode: 2,
+	FlashFreq: 0x0,
+	FlashSize: 2,
+	FlashWindows: []ExternalRange{
+		{Name: "DROM", Origin: 0x3F40_0000, Size: 4 << 20},
+		{Name: "IROM", Origin: 0x400D_0000, Size: 0x0033_0000},
+	},
 }
 
 // ESP32C3ImageOptions are the image settings for the ESP32-C3.

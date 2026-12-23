@@ -1,0 +1,4 @@
+cpu: esp32
+opt: z
+stackSize: 8192
+output: build/blinky.elf

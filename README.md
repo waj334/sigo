@@ -14,7 +14,7 @@ A Go compiler and language implementation for embedded systems.
 - **RISC-V RV32IMC** (`rv32imc_zicsr_zifencei`)
 - **RISC-V RV32IMAC** (`rv32imac_zicsr_zifencei`)
 - **RISC-V Hazard3** (`rp2350-hazard3`)
-- **Xtensa LX7** (`esp32s2`, `esp32s3`)
+- **Xtensa LX6 / LX7** (`esp32`, `esp32s2`, `esp32s3`)
 
 ## Prerequisites
 
@@ -79,8 +79,9 @@ make clean-toolchain        # remove the symlinks and build/toolchain/
 `make toolchain` builds them without touching `./bin/`. They live in their own tree (`build/toolchain/<os>-<arch>/`); the LLVM/MLIR build that `sigoc` links against is unchanged.
 
 The bundled toolchain uses Espressif's LLVM 23 fork with upstream 23.1.7 fixes.
-ESP32-S3 vendor radio archives are normalized in the drivers repository with
-`make patch-esp32s3-blobs`, so they work with the fork's unmodified LLD.
+ESP32, ESP32-S2, and ESP32-S3 vendor radio archives are normalized in the
+drivers repository with `make patch-xtensa-blobs`, so they work with the fork's
+unmodified LLD.
 
 ### 3. Verify
 

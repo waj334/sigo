@@ -34,18 +34,20 @@ func TestSLIPFramingRoundTrip(t *testing.T) {
 }
 
 type mockESPRomPort struct {
-	flash       []byte
-	rx          bytes.Buffer
-	tx          bytes.Buffer
-	usbJTAG     bool
-	baud        int
-	dtrHistory  [][2]bool
-	inflateBuf  bytes.Buffer
-	inflateOff  uint32
-	inflateSize uint32
-	spiW0       uint32
-	spiUsr      uint32
-	spiUsr2     uint32
+	flash         []byte
+	rx            bytes.Buffer
+	tx            bytes.Buffer
+	usbJTAG       bool
+	baud          int
+	dtrHistory    [][2]bool
+	inflateBuf    bytes.Buffer
+	inflateOff    uint32
+	inflateSize   uint32
+	spiW0         uint32
+	spiUsr        uint32
+	spiUsr2       uint32
+	noEraseOnDefl bool
+	eraseCount    int
 }
 
 func newMockESPRomPort(flashSize int, usbJTAG bool) *mockESPRomPort {
@@ -181,18 +183,35 @@ func (m *mockESPRomPort) handleCommand(pkt []byte) {
 		sz := binary.LittleEndian.Uint32(body[4:8])
 		m.sendROMReply(cmd, 0, m.flash[off:off+sz], 0, 0)
 	case espCmdFlashBegin:
+		m.eraseCount++
 		eraseSz := binary.LittleEndian.Uint32(body[0:4])
-		off := binary.LittleEndian.Uint32(body[12:16])
-		for i := off; i < off+eraseSz; i++ {
+		m.inflateSize = eraseSz
+		m.inflateOff = binary.LittleEndian.Uint32(body[12:16])
+		aligned := ((eraseSz + espSectorSize - 1) / espSectorSize) * espSectorSize
+		for i := m.inflateOff; i < m.inflateOff+aligned; i++ {
 			m.flash[i] = 0xFF
+		}
+		m.sendROMReply(cmd, 0, nil, 0, 0)
+	case espCmdFlashData:
+		seq := binary.LittleEndian.Uint32(body[4:8])
+		chunk := body[16:]
+		if espChecksum(chunk) != checksum {
+			m.sendROMReply(cmd, 0, nil, 1, 0x07)
+			return
+		}
+		off := m.inflateOff + seq*espROMFlashBlockSize
+		for i, b := range chunk {
+			m.flash[off+uint32(i)] &= b
 		}
 		m.sendROMReply(cmd, 0, nil, 0, 0)
 	case espCmdFlashDeflBegin:
 		m.inflateSize = binary.LittleEndian.Uint32(body[0:4])
 		m.inflateOff = binary.LittleEndian.Uint32(body[12:16])
 		m.inflateBuf.Reset()
-		for i := m.inflateOff; i < m.inflateOff+m.inflateSize; i++ {
-			m.flash[i] = 0xFF
+		if !m.noEraseOnDefl {
+			for i := m.inflateOff; i < m.inflateOff+m.inflateSize; i++ {
+				m.flash[i] = 0xFF
+			}
 		}
 		m.sendROMReply(cmd, 0, nil, 0, 0)
 	case espCmdFlashDeflData:
@@ -206,8 +225,10 @@ func (m *mockESPRomPort) handleCommand(pkt []byte) {
 		if err == nil {
 			decoded, rErr := io.ReadAll(zr)
 			_ = zr.Close()
-			if rErr == nil && uint32(len(decoded)) == m.inflateSize {
-				copy(m.flash[m.inflateOff:], decoded)
+			if rErr == nil && uint32(len(decoded)) <= m.inflateSize {
+				for i, b := range decoded {
+					m.flash[m.inflateOff+uint32(i)] &= b
+				}
 			}
 		}
 		m.sendROMReply(cmd, 0, nil, 0, 0)
@@ -297,6 +318,27 @@ func TestESPROMLoaderUSBProducts(t *testing.T) {
 		if got := isESPROMLoaderUSB(product); got != want {
 			t.Errorf("isESPROMLoaderUSB(%q) = %v, want %v", product, got, want)
 		}
+	}
+	if _, ok := espTargetSpecs["esp32"]; !ok {
+		t.Fatal("no esp32 target spec")
+	}
+	if _, err := espImageOptions("esp32"); err != nil {
+		t.Fatal(err)
+	}
+	if spec := espTargetSpecs["esp32"]; spec.encryptBeginFlag {
+		t.Fatal("esp32 ROM requires 16-byte FLASH_BEGIN/FLASH_DEFL_BEGIN (encryptBeginFlag must be false)")
+	}
+	if spec := espTargetSpecs["esp32"]; !spec.uncompressedWrite {
+		t.Fatal("esp32 ROM requires uncompressed FLASH_BEGIN + FLASH_DATA writes")
+	}
+	if spec := espTargetSpecs["esp32"]; !spec.ck8mBaudWorkaround {
+		t.Fatal("esp32 ROM requires CK_8M baud compensation")
+	}
+	if isESPChipCompatibleUSB("esp32", "303a", "1001") || isESPChipCompatibleUSB("esp32", "303a", "0002") {
+		t.Fatal("esp32 has no native USB and must reject Espressif 303a ports")
+	}
+	if !isESPChipCompatibleUSB("esp32", "10c4", "ea60") {
+		t.Fatal("esp32 must accept CP2102 UART bridge (10c4:ea60)")
 	}
 	if _, ok := espTargetSpecs["esp32s2"]; !ok {
 		t.Fatal("no esp32s2 target spec")
@@ -389,5 +431,36 @@ func TestUSBSerialJTAGResetStateMachine(t *testing.T) {
 	}
 	if sim.inROMLoader || sim.appResets != 1 {
 		t.Fatalf("after hardReset: inROM=%v appResets=%d, want app boot", sim.inROMLoader, sim.appResets)
+	}
+}
+
+func TestESP32UncompressedWriteAdjacentRegions(t *testing.T) {
+	mock := newMockESPRomPort(4<<20, false)
+	// Pre-fill flash with non-blank bytes as on a factory-programmed ESP32.
+	for i := 0xe000; i < 0x13000; i++ {
+		mock.flash[i] = 0xAA
+	}
+	appPayload := make([]byte, 5000)
+	for i := range appPayload {
+		appPayload[i] = byte(i*31 + 0x55)
+	}
+	otaPayload := elfimg.ESPOTADataSelectingOTA0(0x2000)
+
+	ctx := context.Background()
+	s := &espROMSession{port: mock, spec: espTargetSpecs["esp32"]}
+	if err := s.writeRegion(ctx, 0x10000, appPayload); err != nil {
+		t.Fatalf("writeRegion(app) failed: %v", err)
+	}
+	if err := s.writeRegion(ctx, 0xe000, otaPayload); err != nil {
+		t.Fatalf("writeRegion(otadata) failed: %v", err)
+	}
+	if mock.eraseCount != 2 {
+		t.Fatalf("expected 2 FLASH_BEGIN erases, got %d", mock.eraseCount)
+	}
+	if err := s.verifyMD5(ctx, 0x10000, appPayload); err != nil {
+		t.Fatalf("verifyMD5(app) failed after writing adjacent otadata: %v", err)
+	}
+	if err := s.verifyMD5(ctx, 0xe000, otaPayload); err != nil {
+		t.Fatalf("verifyMD5(otadata) failed: %v", err)
 	}
 }

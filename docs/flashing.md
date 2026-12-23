@@ -171,7 +171,7 @@ When `--programmer=auto` (the default), SiGo uses `Target.Flash.DefaultProgramme
 | `stlink` | `st-flash` | `$ST_FLASH` | `.elf`, `.hex`, `.bin` | Internal STM32 flash only |
 | `dfu` | Built-in USB DFU 1.1 & ST DfuSe 1.1a | `$DFU_UTIL` (optional external `dfu-util` override) | `.elf`, `.bin` | Auto-parses DfuSe sector maps & `dfu.altSettings`; readback verify & `:leave` |
 | `bossac` | `bossac` (PATH, BOSSA install dir, or Arduino packages) | `$BOSSAC` | `.elf`, `.bin` | Internal SAMD/SAMx5x flash via 1200-bps SAM-BA auto-reset |
-| `espserial` | Built-in Espressif ROM serial / USB-Serial-JTAG flasher | — | `.elf` | ESP32-C3, ESP32-C6, ESP32-S2, ESP32-S3 (deflated write + MD5 verify) |
+| `espserial` | Built-in Espressif ROM serial / USB-Serial-JTAG flasher | — | `.elf` | ESP32, ESP32-C3, ESP32-C6, ESP32-S2, ESP32-S3 (deflated write + MD5 verify) |
 | `esptool` | `esptool` / `esptool.py` | `$ESPTOOL` | `.elf` | External Espressif serial flasher alternative |
 | `nrfdfu` | Built-in Nordic / Adafruit Serial DFU | — | `.elf`, `.bin` | nRF52840 SLIP/HCI Serial DFU over USB CDC |
 | `teensy` | Built-in PJRC HalfKay USB HID loader | — | `.elf`, `.hex` | Teensy 4.0 / 4.1 (134-bps CDC auto-reboot into HalfKay HID `16c0:0478`) |

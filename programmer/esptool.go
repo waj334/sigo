@@ -49,6 +49,8 @@ func (d *esptoolDriver) Available(env map[string]string) (string, bool) {
 // espImageOptions returns the image settings for a chip.
 func espImageOptions(chip string) (elfimg.ESPImageOptions, error) {
 	switch chip {
+	case "esp32":
+		return elfimg.ESP32ImageOptions, nil
 	case "esp32c3":
 		return elfimg.ESP32C3ImageOptions, nil
 	case "esp32s2":

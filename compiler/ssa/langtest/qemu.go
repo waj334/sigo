@@ -65,6 +65,32 @@ var qemuTargets = map[string]qemuTarget{
 		platformPkg: "pkg.si-go.dev/chip/riscv/platform/qemu/rv32virt",
 		platformDir: "riscv/platform/qemu/rv32virt",
 	},
+	"esp32sim": {
+		machine:          "sim",
+		system:           "xtensa",
+		cpu:              "esp32sim",
+		qemuFlags:        []string{"-cpu", "esp32", "-smp", "2"},
+		platformPkg:      "pkg.si-go.dev/chip/xtensa/platform/qemu/esp32sim",
+		platformDir:      "xtensa/platform/qemu/esp32sim",
+		bundledToolchain: true,
+		stackSize:        65536,
+		mainStackSize:    18 << 20,
+		timeoutScale:     4,
+	},
+	"esp32": {
+		machine:          "esp32",
+		system:           "xtensa",
+		cpu:              "esp32qemu",
+		buildFlags:       []string{"--tags", "semihosting"},
+		qemuFlags:        []string{"-m", "4M"},
+		platformPkg:      "pkg.si-go.dev/chip/xtensa/platform/espressif/esp32",
+		platformDir:      "xtensa/platform/espressif/esp32",
+		bundledToolchain: true,
+		stackSize:        16384,
+		mainStackSize:    1 << 20,
+		timeoutScale:     4,
+		espFlash:         "esp32",
+	},
 	"esp32s3sim": {
 		machine:          "sim",
 		system:           "xtensa",
@@ -542,6 +568,8 @@ const espFlashSize = 4 << 20
 func writeESPFlash(elf, chip, out string) error {
 	var opts elfimg.ESPImageOptions
 	switch chip {
+	case "esp32":
+		opts = elfimg.ESP32ImageOptions
 	case "esp32s3":
 		opts = elfimg.ESP32S3ImageOptions
 	default:

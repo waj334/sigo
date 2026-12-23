@@ -75,6 +75,15 @@ type espTargetSpec struct {
 	spiMISODLenOff   uint32
 	spiW0Off         uint32
 	encryptBeginFlag bool
+	// uncompressedWrite marks chips (original ESP32 mask ROM) whose ROM
+	// FLASH_DEFL_DATA implementation can overflow past the region end into
+	// adjacent sectors across consecutive writes. Use uncompressed
+	// FLASH_BEGIN + FLASH_DATA (matching esptool --no-stub's default).
+	uncompressedWrite bool
+	// ck8mBaudWorkaround marks chips (original ESP32 mask ROM) whose ROM
+	// CHANGE_BAUDRATE divides by a CK_8M-calibrated XTAL estimate and
+	// requires esptool's frequency-drift scaling before switching baud.
+	ck8mBaudWorkaround bool
 	// forceDownloadReg holds the RTC flag (bit 0) that makes the ROM stay
 	// in the loader across resets; firmware such as Arduino's sets it to
 	// reach the loader. Zero for chips without one.
@@ -89,6 +98,22 @@ type espTargetSpec struct {
 }
 
 var espTargetSpecs = map[string]espTargetSpec{
+	"esp32": {
+		name:               "ESP32",
+		magicValues:        []uint32{0x00F01D83},
+		efuseBase:          0x3FF5A000,
+		spiConfigEfuse:     false,
+		spiBase:            0x3FF42000,
+		spiUsrOff:          0x1C,
+		spiUsr1Off:         0x20,
+		spiUsr2Off:         0x24,
+		spiMOSIDLenOff:     0x28,
+		spiMISODLenOff:     0x2C,
+		spiW0Off:           0x80,
+		encryptBeginFlag:   false,
+		uncompressedWrite:  true,
+		ck8mBaudWorkaround: true,
+	},
 	"esp32c3": {
 		name:             "ESP32-C3",
 		magicValues:      []uint32{0x6921506F, 0x1B31506F, 0x4881606F, 0x4361606F},
@@ -404,7 +429,7 @@ func (d *espserialDriver) Execute(ctx context.Context, req *Request, plan *Plan)
 		if req.Stdout != nil {
 			fmt.Fprintf(req.Stdout, "Writing %d bytes to %s at %#x\n", len(reg.data), reg.label, reg.offset)
 		}
-		if err := session.writeDeflated(ctx, reg.offset, reg.data); err != nil {
+		if err := session.writeRegion(ctx, reg.offset, reg.data); err != nil {
 			return fmt.Errorf("espserial: writing %s at %#x: %w", reg.label, reg.offset, err)
 		}
 		if req.Verify {
@@ -455,6 +480,10 @@ func isESPChipCompatibleUSB(chip, vid, pid string) bool {
 		return true
 	}
 	switch chip {
+	case "esp32":
+		// The original ESP32 has no native USB peripheral; it always uses an
+		// external USB-to-UART bridge rather than Espressif USB VID 303a.
+		return false
 	case "esp32s2":
 		// ESP32-S2 has USB-OTG (ROM 303a:0002 or app CDC) and NO hardware
 		// USB-Serial/JTAG controller (303a:1001).
@@ -1006,8 +1035,30 @@ func (s *espROMSession) writeReg(ctx context.Context, addr, val, mask, delayUs u
 }
 
 func (s *espROMSession) changeBaud(ctx context.Context, newBaud int) error {
+	romBaud := uint32(newBaud)
+	if s.spec.ck8mBaudWorkaround {
+		// Match esptool's ESP32ROM.change_baud workaround for CK_8M drift.
+		const (
+			esp32RTCCaliCfg1 = 0x3FF5F06C
+			esp32EfuseRdata4 = 0x3FF5A010
+		)
+		if caliReg, err := s.readReg(ctx, esp32RTCCaliCfg1); err == nil {
+			if efuse4, err := s.readReg(ctx, esp32EfuseRdata4); err == nil {
+				cali := uint64((caliReg >> 7) & 0x01FFFFFF)
+				ck8m := uint64(efuse4 & 0xFF)
+				romFreq := cali * 15625 * ck8m / 40
+				if romFreq > 0 {
+					validFreq := uint64(26_000_000)
+					if romFreq > 33_000_000 {
+						validFreq = 40_000_000
+					}
+					romBaud = uint32(uint64(newBaud) * romFreq / validFreq)
+				}
+			}
+		}
+	}
 	var payload [8]byte
-	binary.LittleEndian.PutUint32(payload[0:], uint32(newBaud))
+	binary.LittleEndian.PutUint32(payload[0:], romBaud)
 	// Second word is 0 for ROM bootloader (oldBaud is only used by stub).
 	if _, _, err := s.sendCommand(ctx, espCmdChangeBaudrate, payload[:], nil, 0, 0, time.Second); err != nil {
 		return err
@@ -1054,10 +1105,11 @@ func (s *espROMSession) spiAttach(ctx context.Context) error {
 
 func (s *espROMSession) detectFlashSize(ctx context.Context) (uint32, error) {
 	const (
-		spiUsrCmd   = 1 << 31
-		spiUsrMISO  = 1 << 28
-		spiCmdUsr   = 1 << 18
-		cmdLenShift = 28
+		spiUsrCmd     = 1 << 31
+		spiUsrMISO    = 1 << 28
+		spiCSKeepMask = (1 << 6) | (1 << 7) // SPI_CS_SETUP | SPI_CS_HOLD
+		spiCmdUsr     = 1 << 18
+		cmdLenShift   = 28
 	)
 	base := s.spec.spiBase
 	oldUsr, err := s.readReg(ctx, base+s.spec.spiUsrOff)
@@ -1068,9 +1120,19 @@ func (s *espROMSession) detectFlashSize(ctx context.Context) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
+	oldMOSIDLen, err := s.readReg(ctx, base+s.spec.spiMOSIDLenOff)
+	if err != nil {
+		return 0, err
+	}
+	oldMISODLen, err := s.readReg(ctx, base+s.spec.spiMISODLenOff)
+	if err != nil {
+		return 0, err
+	}
 	defer func() {
 		_ = s.writeReg(ctx, base+s.spec.spiUsrOff, oldUsr, 0xFFFFFFFF, 0)
 		_ = s.writeReg(ctx, base+s.spec.spiUsr2Off, oldUsr2, 0xFFFFFFFF, 0)
+		_ = s.writeReg(ctx, base+s.spec.spiMOSIDLenOff, oldMOSIDLen, 0xFFFFFFFF, 0)
+		_ = s.writeReg(ctx, base+s.spec.spiMISODLenOff, oldMISODLen, 0xFFFFFFFF, 0)
 	}()
 
 	if err := s.writeReg(ctx, base+s.spec.spiMOSIDLenOff, 0, 0xFFFFFFFF, 0); err != nil {
@@ -1079,7 +1141,7 @@ func (s *espROMSession) detectFlashSize(ctx context.Context) (uint32, error) {
 	if err := s.writeReg(ctx, base+s.spec.spiMISODLenOff, 24-1, 0xFFFFFFFF, 0); err != nil {
 		return 0, err
 	}
-	if err := s.writeReg(ctx, base+s.spec.spiUsrOff, spiUsrCmd|spiUsrMISO, 0xFFFFFFFF, 0); err != nil {
+	if err := s.writeReg(ctx, base+s.spec.spiUsrOff, (oldUsr&spiCSKeepMask)|spiUsrCmd|spiUsrMISO, 0xFFFFFFFF, 0); err != nil {
 		return 0, err
 	}
 	if err := s.writeReg(ctx, base+s.spec.spiUsr2Off, (7<<cmdLenShift)|espSPIReadIDCmd, 0xFFFFFFFF, 0); err != nil {
@@ -1210,9 +1272,73 @@ func (s *espROMSession) eraseRegion(ctx context.Context, offset, size uint32) er
 	if offset%espSectorSize != 0 || size%espSectorSize != 0 {
 		return fmt.Errorf("erase region %#x+%#x is not 4 KB sector aligned", offset, size)
 	}
-	payload := s.flashBeginPayload(size, 0, espROMFlashBlockSize, offset)
+	var numBlocks uint32
+	if s.spec.uncompressedWrite {
+		numBlocks = size / espROMFlashBlockSize
+	}
+	payload := s.flashBeginPayload(size, numBlocks, espROMFlashBlockSize, offset)
 	_, _, err := s.sendCommand(ctx, espCmdFlashBegin, payload, nil, 0, 0, eraseTimeout(size))
 	return err
+}
+
+func (s *espROMSession) writeRegion(ctx context.Context, offset uint32, raw []byte) error {
+	if s.spec.uncompressedWrite {
+		return s.writeUncompressed(ctx, offset, raw)
+	}
+	return s.writeDeflated(ctx, offset, raw)
+}
+
+func (s *espROMSession) writeUncompressed(ctx context.Context, offset uint32, raw []byte) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	if offset%4 != 0 {
+		return fmt.Errorf("flash offset %#x must be 4-byte aligned", offset)
+	}
+
+	size := uint32(len(raw))
+	numBlocks := (size + espROMFlashBlockSize - 1) / espROMFlashBlockSize
+	beginPayload := s.flashBeginPayload(size, numBlocks, espROMFlashBlockSize, offset)
+	if _, _, err := s.sendCommand(ctx, espCmdFlashBegin, beginPayload, nil, 0, 0, eraseTimeout(size)); err != nil {
+		return err
+	}
+
+	var block [espROMFlashBlockSize]byte
+	for seq := uint32(0); seq < numBlocks; seq++ {
+		start := int(seq) * espROMFlashBlockSize
+		end := min(start+espROMFlashBlockSize, len(raw))
+		n := copy(block[:], raw[start:end])
+		for i := n; i < len(block); i++ {
+			block[i] = 0xFF
+		}
+
+		var dataHdr [16]byte
+		binary.LittleEndian.PutUint32(dataHdr[0:], espROMFlashBlockSize)
+		binary.LittleEndian.PutUint32(dataHdr[4:], seq)
+
+		var sendErr error
+		for attempt := range 3 {
+			if attempt > 0 {
+				time.Sleep(25 * time.Millisecond)
+			}
+			_, _, sendErr = s.sendCommand(
+				ctx,
+				espCmdFlashData,
+				dataHdr[:],
+				block[:],
+				espChecksum(block[:]),
+				0,
+				5*time.Second,
+			)
+			if sendErr == nil {
+				break
+			}
+		}
+		if sendErr != nil {
+			return fmt.Errorf("flash block %d/%d: %w", seq+1, numBlocks, sendErr)
+		}
+	}
+	return nil
 }
 
 func compressZlib(data []byte) ([]byte, error) {
@@ -1246,7 +1372,8 @@ func (s *espROMSession) writeDeflated(ctx context.Context, offset uint32, raw []
 	uncompressedSize := uint32(len(raw))
 	numBlocks := (uint32(len(compressed)) + espROMFlashBlockSize - 1) / espROMFlashBlockSize
 
-	beginPayload := s.flashBeginPayload(uncompressedSize, numBlocks, espROMFlashBlockSize, offset)
+	writeSize := ((uncompressedSize + espROMFlashBlockSize - 1) / espROMFlashBlockSize) * espROMFlashBlockSize
+	beginPayload := s.flashBeginPayload(writeSize, numBlocks, espROMFlashBlockSize, offset)
 	if _, _, err := s.sendCommand(ctx, espCmdFlashDeflBegin, beginPayload, nil, 0, 0, eraseTimeout(uncompressedSize)); err != nil {
 		return err
 	}

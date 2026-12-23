@@ -370,6 +370,8 @@ endef
         test-lang test-lang-typecheck test-lang-ssa test-lang-lower test-lang-run \
         test-lang-update test-lang-run-update test-lang-run-rv32 test-lang-run-rv32-update \
         test-lang-run-xtensa test-lang-run-xtensa-update \
+        test-lang-run-esp32sim test-lang-run-esp32sim-update \
+        test-lang-run-esp32 test-lang-run-esp32-update \
         test-lang-run-esp32s2 test-lang-run-esp32s2-update \
         test-lang-run-esp32s3 test-lang-run-esp32s3-update build-examples \
         qemu-esp qemu-esp-version clean-qemu-esp
@@ -653,6 +655,22 @@ test-lang-run-rv32: build-tests sigo
 
 test-lang-run-rv32-update: build-tests sigo
 	export SIGO_LANGTEST_TARGET=rv32virt; $(call run-lang,run,-lang-baseline-dir=langtest/rv32virt -lang-update)
+
+# The run stage on the ESP32's Xtensa LX6 core (Espressif's QEMU, sim machine).
+test-lang-run-esp32sim: build-tests sigo qemu-esp
+	export SIGO_LANGTEST_TARGET=esp32sim QEMU_SYSTEM_XTENSA=$(QEMU_ESP_XTENSA); $(call run-lang,run,-lang-baseline-dir=langtest/esp32sim)
+
+test-lang-run-esp32sim-update: build-tests sigo qemu-esp
+	export SIGO_LANGTEST_TARGET=esp32sim QEMU_SYSTEM_XTENSA=$(QEMU_ESP_XTENSA); $(call run-lang,run,-lang-baseline-dir=langtest/esp32sim -lang-update)
+
+# The run stage on Espressif's whole-chip ESP32 machine: the ESP32QEMU
+# platform booted from a flash image, both cores with the cross-core
+# interrupt, the heap in 4 MB PSRAM.
+test-lang-run-esp32: build-tests sigo qemu-esp
+	export SIGO_LANGTEST_TARGET=esp32 QEMU_SYSTEM_XTENSA=$(QEMU_ESP_XTENSA); $(call run-lang,run,-lang-baseline-dir=langtest/esp32)
+
+test-lang-run-esp32-update: build-tests sigo qemu-esp
+	export SIGO_LANGTEST_TARGET=esp32 QEMU_SYSTEM_XTENSA=$(QEMU_ESP_XTENSA); $(call run-lang,run,-lang-baseline-dir=langtest/esp32 -lang-update)
 
 # The run stage on the ESP32-S3's Xtensa core (Espressif's QEMU, sim
 # machine), against its own baseline. Needs the bundled toolchain (make
