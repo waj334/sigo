@@ -62,6 +62,7 @@ After a session ends, the state says why (program exit, GDB server exit) with th
 		Name:  "debug_continue",
 		Title: "Continue",
 		Description: `Resume the target and wait for it to stop (breakpoint, exception, exit) for up to timeout_ms. If it doesn't stop in time, it is paused and the result's reason is "timeout", with where it was.
+wait: false resumes and answers at once, leaving the target running: use it when the user wants to use the device (and a breakpoint may take a while to hit), then debug_state with wait_ms to see whether it stopped.
 sessions (or all: true) resumes several sessions' targets together, milliseconds apart, and reports each one's state in sessions; halt_others_on_stop pauses the rest as soon as one stops.`,
 	}, s.debugContinue)
 
@@ -101,7 +102,11 @@ type sessionArg struct {
 
 // activeSession returns session id, or with 0 the only open one.
 func (s *Server) activeSession(id int) (*Session, error) {
-	return s.mgr.Pick(id)
+	sess, err := s.mgr.Pick(id)
+	if err == nil && id != 0 && sess.State() == stateEnded {
+		return nil, s.mgr.endedError(sess)
+	}
+	return sess, err
 }
 
 // noSessionInfo is the state reported when session id (0: any) isn't
@@ -186,7 +191,7 @@ func (s *Server) debugStart(ctx context.Context, _ *mcp.CallToolRequest, in debu
 		return nil, debugStartOut{Session: sess.Describe(ctx), Joined: true, Console: sess.Console(20)}, nil
 	}
 	flash := in.Flash == nil || *in.Flash
-	if flash && !s.opts.AllowFlash {
+	if flash && !s.allowFlash() {
 		return nil, debugStartOut{}, fmt.Errorf("%w; flash: false attaches without programming", errFlashDisabled)
 	}
 	dir, err := s.project.dir(in.Dir)
@@ -244,7 +249,8 @@ func (s *Server) debugStart(ctx context.Context, _ *mcp.CallToolRequest, in debu
 	}
 	ctx, cancel := s.timeout(ctx, in.TimeoutSeconds, debugStartTimeout)
 	defer cancel()
-	if err := sess.start(ctx, s.agent, launchConfig{Command: command, Args: args, StopOnEntry: in.StopOnEntry}); err != nil {
+	cfg := s.keptConfig(ctx, sess.ID, dir, launchConfig{Command: command, Args: args, StopOnEntry: in.StopOnEntry})
+	if err := sess.start(ctx, s.agent, cfg); err != nil {
 		// The adapter's console says what went wrong (a build error, no
 		// probe): return it with the error.
 		console := sess.Console(30)
@@ -397,6 +403,11 @@ func (s *Server) debugState(ctx context.Context, _ *mcp.CallToolRequest, in debu
 	ctx, cancel := s.timeout(ctx, 0, debugCallTimeout)
 	defer cancel()
 	out := debugStateOut{Session: sess.Describe(ctx)}
+	if out.Session.State == stateEnded {
+		if next := s.mgr.successor(sess); next != nil {
+			out.Session.ReplacedBy = next.ID
+		}
+	}
 	if out.Session.State != stateStopped {
 		return nil, out, nil
 	}
@@ -480,8 +491,9 @@ type runOut struct {
 
 type debugContinueIn struct {
 	groupArg
-	TimeoutMs        int  `json:"timeout_ms,omitempty" jsonschema:"how long to wait for a stop before pausing (default 10000)"`
-	HaltOthersOnStop bool `json:"halt_others_on_stop,omitempty" jsonschema:"with several sessions: pause the others as soon as one stops"`
+	TimeoutMs        int   `json:"timeout_ms,omitempty" jsonschema:"how long to wait for a stop before pausing (default 10000)"`
+	HaltOthersOnStop bool  `json:"halt_others_on_stop,omitempty" jsonschema:"with several sessions: pause the others as soon as one stops"`
+	Wait             *bool `json:"wait,omitempty" jsonschema:"false: resume and answer at once, leaving the target running (default true)"`
 }
 
 func (s *Server) waitFor(ms int, def time.Duration) time.Duration {
@@ -498,6 +510,18 @@ func (s *Server) debugContinue(ctx context.Context, _ *mcp.CallToolRequest, in d
 		return nil, runOut{}, err
 	}
 	timeout := s.waitFor(in.TimeoutMs, debugContinueTimeout)
+	if in.Wait != nil && !*in.Wait {
+		infos := make([]SessionInfo, len(sessions))
+		for i, sess := range sessions {
+			if infos[i], err = sess.Continue(ctx, s.agent, 0); err != nil {
+				return nil, runOut{}, err
+			}
+		}
+		if !several {
+			return nil, runOut{Session: infos[0]}, nil
+		}
+		return nil, runOut{Session: infos[0], Sessions: infos}, nil
+	}
 	if !several {
 		info, err := sessions[0].Continue(ctx, s.agent, timeout)
 		if err != nil {

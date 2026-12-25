@@ -278,8 +278,13 @@ func runSingleCoreFlash(
 	env builder.Env,
 	secondaryImages []programmer.Image,
 	forceReset *bool,
-) error {
-	var err error
+) (err error) {
+	var programmed string
+	defer func() {
+		if err == nil && programmed != "" {
+			rememberProgrammed(cfg, programmed)
+		}
+	}()
 
 	// Determine whether we are flashing a prebuilt image or building first.
 	prebuiltImage := flashOpts.imagePath
@@ -404,6 +409,9 @@ func runSingleCoreFlash(
 	}
 
 	// Build Request by merging target.yaml -> CLI flags.
+	if !flashOpts.dryRun {
+		programmed = imagePath
+	}
 	req := &programmer.Request{
 		Programmer: flashOpts.programmerName,
 		Image: programmer.Image{
@@ -599,7 +607,7 @@ func runSingleCoreFlash(
 				Status: "started",
 				Detail: req.Programmer,
 			})
-			plan, pErr := programmer.PrepareAndProgram(fCtx, req)
+			plan, pErr := programHeld(fCtx, req)
 			lw.Flush()
 			if pErr != nil {
 				sink.Stage(tui.StageUpdate{
@@ -622,7 +630,7 @@ func runSingleCoreFlash(
 	if !req.DryRun && !isQEMU {
 		fmt.Printf("Programming device (%s)...\n", filepath.Base(imagePath))
 	}
-	if _, err := programmer.PrepareAndProgram(ctx, req); err != nil {
+	if _, err := programHeld(ctx, req); err != nil {
 		return err
 	}
 	return nil
@@ -650,7 +658,7 @@ func programWithEvents(ctx context.Context, ev *eventStream, core string, req *p
 	req.Stderr = lw
 	start := time.Now()
 	ev.progress(core, "Programming device", "started", 0, req.Programmer)
-	plan, err := programmer.PrepareAndProgram(ctx, req)
+	plan, err := programHeld(ctx, req)
 	lw.Flush()
 	if err != nil {
 		ev.progress(core, "Programming device", "failed", time.Since(start), "")

@@ -3,6 +3,7 @@
 package dap_test
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1052,4 +1053,67 @@ func TestQEMUDAPXtensaFault(t *testing.T) {
 		t.Errorf("caller %+v, want main at main.go:15", f.Caller)
 	}
 	c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
+}
+
+// TestQEMUDAPLoadThroughServer launches against a GDB server that's
+// already running (--remote), as sigoc daemon's kept servers are: the
+// launch programs the image through it, with GDB's load, then debugs. QEMU
+// stands in for the server, named openocd so the session programs
+// through it. Like J-Link's, QEMU's stub refuses GDB's flash packets for
+// the memory map's flash: the load is retried as plain memory writes. Its
+// monitor has no reset command, and load starts the image at its entry
+// point anyway.
+func TestQEMUDAPLoadThroughServer(t *testing.T) {
+	sigoc, dir, env := qemuFirmware(t, dapForeverMain)
+	server := exec.Command(sigoc, "gdb", "--server-only", "--no-goroutines", "-p", "qemu", "--listen", "127.0.0.1:0", "target.yaml")
+	server.Dir = dir
+	server.Env = env
+	server.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	out, err := server.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Stderr = os.Stderr
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(-server.Process.Pid, syscall.SIGKILL)
+		_ = server.Wait()
+	})
+	addr := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(out)
+		for sc.Scan() {
+			if rest, ok := strings.CutPrefix(sc.Text(), "SiGo GDB RSP server listening on "); ok {
+				addr <- strings.Fields(rest)[0]
+			}
+		}
+	}()
+	var remote string
+	select {
+	case remote = <-addr:
+	case <-time.After(9 * time.Minute):
+		t.Fatal("the GDB server didn't start")
+	}
+
+	c := startDAP(t, sigoc, dir, env)
+	c.request("initialize", map[string]any{"adapterID": "sigo", "linesStartAt1": true, "columnsStartAt1": true}, nil)
+	launch := c.send("launch", map[string]any{"args": []string{"--remote", remote, "-p", "openocd", "target.yaml"}})
+	c.await("initialized", 9*time.Minute, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "initialized" })
+	c.request("setFunctionBreakpoints", map[string]any{"breakpoints": []map[string]any{{"name": "main.tick"}}}, nil)
+	c.request("configurationDone", nil, nil)
+	if r := c.response(launch, 3*time.Minute); r.Success == nil || !*r.Success {
+		t.Fatalf("launch failed: %s\n%s", r.Message, c.output.String())
+	}
+	st := c.stopped(2 * time.Minute)
+	if st.Reason != "function breakpoint" && st.Reason != "breakpoint" {
+		t.Errorf("stop %+v, want the breakpoint in tick", st)
+	}
+	for _, want := range []string{"through the debugger's connection", "Programmed in"} {
+		if !strings.Contains(c.output.String(), want) {
+			t.Errorf("console lacks %q:\n%s", want, c.output.String())
+		}
+	}
+	c.request("disconnect", map[string]any{"terminateDebuggee": false}, nil)
 }

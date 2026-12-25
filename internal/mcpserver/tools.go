@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -24,7 +26,7 @@ const (
 
 // errFlashDisabled is returned by tools that program a board when the
 // server was started with --allow-flash=false.
-var errFlashDisabled = errors.New("programming boards is disabled for this server (sigoc mcp --allow-flash=false): ask the user")
+var errFlashDisabled = errors.New("programming boards is disabled for agents (sigoc mcp --allow-flash=false, or the IDE's SiGo settings): ask the user")
 
 func (s *Server) addTools(server *mcp.Server) {
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)}
@@ -70,6 +72,7 @@ A multi-core target builds every core and the combined image unless core names o
 		Name:  "flash",
 		Title: "Program a board",
 		Description: `Build the firmware (unless image is given) and program it to the attached board with the target's programmer, then reset it to run. Returns ok, diagnostics if the build failed, and the end of the programmer's log.
+To program again without compiling, pass build: false: it programs the image the target's last build or flash wrote. To build without programming, use build. output names the image file (build and flash), to keep earlier builds or variants side by side; image then programs any of them.
 If several devices match, the result has ambiguousDevice with the candidates: retry with probe set to one of them (see devices_list).
 With a debug session open, flash ends it, programs the board and starts it again attached to the new firmware, with the same breakpoints, reset so they catch from the start (under QEMU: rebuilds and restarts the session); session is the restarted session. The serial monitor is closed while programming and reopened after.`,
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true)},
@@ -263,6 +266,7 @@ type buildIn struct {
 	Core     string   `json:"core,omitempty" jsonschema:"build only this core of a multi-core target"`
 	Opt      string   `json:"opt,omitempty" jsonschema:"optimization level: 0, 1, 2, 3, s or z (default: target.yaml's, else 0)"`
 	Debug    *bool    `json:"debug,omitempty" jsonschema:"generate debug information (default: target.yaml's, else false)"`
+	Output   string   `json:"output,omitempty" jsonschema:"file to write the built image to, relative to dir (default: target.yaml's output): a name per build keeps earlier builds or variants side by side"`
 }
 
 func (s *Server) build(ctx context.Context, _ *mcp.CallToolRequest, in buildIn) (*mcp.CallToolResult, OpResult, error) {
@@ -280,12 +284,38 @@ func (s *Server) build(ctx context.Context, _ *mcp.CallToolRequest, in buildIn) 
 	if in.Debug != nil {
 		args = append(args, "--debug="+strconv.FormatBool(*in.Debug))
 	}
+	if args, err = s.outputArg(dir, in.Output, args); err != nil {
+		return nil, OpResult{}, err
+	}
 	pkgs, err := s.packages(dir, in.Packages)
 	if err != nil {
 		return nil, OpResult{}, err
 	}
 	args = append(args, pkgs...)
-	return nil, s.runOp(ctx, in.opArgs, buildTimeout, dir, args), nil
+	res := s.runOp(ctx, in.opArgs, buildTimeout, dir, args)
+	if res.OK && len(pkgs) == 0 {
+		s.built.remember(builtKey(dir, targetArgs, in.Core), builtImage(res, in.Core))
+	}
+	return nil, res, nil
+}
+
+// outputArg adds --output to args for output, a file in the project,
+// creating its directory.
+func (s *Server) outputArg(dir, output string, args []string) ([]string, error) {
+	if output == "" {
+		return args, nil
+	}
+	path, err := s.project.resolve(dir, output)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return nil, fmt.Errorf("output %q is a directory: name the image file", output)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	return append(args, "--output", path), nil
 }
 
 func (s *Server) packages(dir string, pkgs []string) ([]string, error) {
@@ -304,6 +334,8 @@ type flashIn struct {
 	opArgs
 	sessionArg
 	Image    string `json:"image,omitempty" jsonschema:"prebuilt image (.elf, .bin, .hex, .uf2) to program instead of building"`
+	Output   string `json:"output,omitempty" jsonschema:"file to write the built image to, relative to dir (default: target.yaml's output): a name per build keeps earlier builds or variants side by side"`
+	Build    *bool  `json:"build,omitempty" jsonschema:"false: program the image the target's last build (or flash) wrote, without compiling again (default true: build first)"`
 	Core     string `json:"core,omitempty" jsonschema:"program only this core of a multi-core target"`
 	Probe    string `json:"probe,omitempty" jsonschema:"probe or device to use: serial number, VID:PID, serial port or UF2 mount (see devices_list)"`
 	DeviceID string `json:"device_id,omitempty" jsonschema:"target device identifier when several are connected (serial port, USB serial number)"`
@@ -312,7 +344,7 @@ type flashIn struct {
 }
 
 func (s *Server) flash(ctx context.Context, _ *mcp.CallToolRequest, in flashIn) (*mcp.CallToolResult, flashOut, error) {
-	if !s.opts.AllowFlash {
+	if !s.allowFlash() {
 		return nil, flashOut{}, errFlashDisabled
 	}
 	dir, targetArgs, err := s.opDirAndTarget(in.opArgs)
@@ -320,6 +352,12 @@ func (s *Server) flash(ctx context.Context, _ *mcp.CallToolRequest, in flashIn) 
 		return nil, flashOut{}, err
 	}
 	args := append([]string{"flash", "--json"}, targetArgs...)
+	key := builtKey(dir, targetArgs, in.Core)
+	if in.Build != nil && !*in.Build && in.Image == "" {
+		if in.Image = s.built.last(key); in.Image == "" {
+			return nil, flashOut{}, errors.New("build: false needs an image this target's last build or flash wrote, and none is known (or it's gone): build first, or flash with build")
+		}
+	}
 	if in.Image != "" {
 		image, err := s.project.file(dir, in.Image)
 		if err != nil {
@@ -334,6 +372,11 @@ func (s *Server) flash(ctx context.Context, _ *mcp.CallToolRequest, in flashIn) 
 			args = append(args, f.name, f.value)
 		}
 	}
+	if in.Image == "" {
+		if args, err = s.outputArg(dir, in.Output, args); err != nil {
+			return nil, flashOut{}, err
+		}
+	}
 	if in.Verify != nil {
 		args = append(args, "--verify="+strconv.FormatBool(*in.Verify))
 	}
@@ -345,11 +388,19 @@ func (s *Server) flash(ctx context.Context, _ *mcp.CallToolRequest, in flashIn) 
 		return nil, flashOut{}, err
 	}
 	if sess != nil {
-		return nil, s.sessionFlash(ctx, sess, in, dir, args), nil
+		out := s.sessionFlash(ctx, sess, in, dir, args)
+		if out.OK && in.Image == "" {
+			s.built.remember(key, builtImage(out.OpResult, in.Core))
+		}
+		return nil, out, nil
 	}
 	resume := s.pauseSerial()
 	defer resume()
-	return nil, flashOut{OpResult: s.runOp(ctx, in.opArgs, flashTimeout, dir, args)}, nil
+	res := s.runOp(ctx, in.opArgs, flashTimeout, dir, args)
+	if res.OK && in.Image == "" {
+		s.built.remember(key, builtImage(res, in.Core))
+	}
+	return nil, flashOut{OpResult: res}, nil
 }
 
 type testIn struct {
@@ -363,7 +414,7 @@ type testIn struct {
 }
 
 func (s *Server) test(ctx context.Context, _ *mcp.CallToolRequest, in testIn) (*mcp.CallToolResult, OpResult, error) {
-	if in.OnHardware && !s.opts.AllowFlash {
+	if in.OnHardware && !s.allowFlash() {
 		return nil, OpResult{}, errFlashDisabled
 	}
 	if in.OnHardware {

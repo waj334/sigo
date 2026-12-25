@@ -331,7 +331,7 @@ func TestMiddlewareGoroutinesAndMonitorCommands(t *testing.T) {
 			pkt := ev.String()
 			switch {
 			case strings.HasPrefix(pkt, "qSupported"):
-				_ = up.SendPacketString("PacketSize=4000;multiprocess+;QNonStop+;QStartNoAckMode+;qXfer:threads:read+")
+				_ = up.SendPacketString("PacketSize=4000;multiprocess+;QNonStop+;QStartNoAckMode+;qXfer:threads:read+;binary-upload+")
 			case pkt == "QStartNoAckMode":
 				_ = up.SendPacketString("OK")
 				up.SetNoAck(true)
@@ -422,10 +422,10 @@ func TestMiddlewareGoroutinesAndMonitorCommands(t *testing.T) {
 		return ev.String()
 	}
 
-	// 1. qSupported strips multiprocess+, QNonStop+ and qXfer:threads:read+, and synthesizes memory-map & features.
+	// 1. qSupported strips multiprocess+, QNonStop+, qXfer:threads:read+ and binary-upload+, and synthesizes memory-map & features.
 	qSup := ask("qSupported:multiprocess+;swbreak+")
-	if strings.Contains(qSup, "multiprocess") || strings.Contains(qSup, "QNonStop") || strings.Contains(qSup, "qXfer:threads") {
-		t.Fatalf("qSupported did not strip multiprocess/QNonStop/qXfer:threads: %s", qSup)
+	if strings.Contains(qSup, "multiprocess") || strings.Contains(qSup, "QNonStop") || strings.Contains(qSup, "qXfer:threads") || strings.Contains(qSup, "binary-upload") {
+		t.Fatalf("qSupported did not strip multiprocess/QNonStop/qXfer:threads/binary-upload: %s", qSup)
 	}
 	if !strings.Contains(qSup, "qXfer:memory-map:read+") || !strings.Contains(qSup, "QStartNoAckMode+") {
 		t.Fatalf("qSupported missing features: %s", qSup)

@@ -434,7 +434,8 @@ func TestQEMUWritesAndFlash(t *testing.T) {
 		t.Errorf("main.n after one tick of the new firmware: %s, want 6", n)
 	}
 	var logs logsReadOut
-	if e := call(t, cs, "logs_read", map[string]any{"source": "sigoc"}, &logs); e != "" || !slices.ContainsFunc(logs.Lines, func(l string) bool { return strings.HasPrefix(l, "$ sigoc build") }) {
+	// The restarted session built the new firmware: no separate build.
+	if e := call(t, cs, "logs_read", map[string]any{"source": "sigoc"}, &logs); e != "" || slices.ContainsFunc(logs.Lines, func(l string) bool { return strings.HasPrefix(l, "$ sigoc build") }) {
 		t.Errorf("sigoc log %+v %s", logs, e)
 	}
 	logs = logsReadOut{}

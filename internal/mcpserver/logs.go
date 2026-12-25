@@ -49,9 +49,12 @@ type ring struct {
 }
 
 // logLine is a line and the debug session it came from (0: none).
+// status marks a line about the source rather than from it (the serial
+// monitor's "port closed" and the like).
 type logLine struct {
-	text string
-	sess int
+	text   string
+	sess   int
+	status bool
 }
 
 func newRing() *ring { return &ring{changed: make(chan struct{}), sessions: map[int]bool{}} }
@@ -78,14 +81,15 @@ func (r *ring) writeTagged(text string, sess int) {
 		parts = append(parts[:len(parts)-1], r.partial, "")
 		r.partial = ""
 	}
-	added := false
+	// A change to the unfinished line counts: a console shows a prompt
+	// before its newline.
+	added := text != ""
 	for _, l := range parts[:len(parts)-1] {
 		l = strings.TrimRight(l, "\r")
 		if len(l) > maxLineBytes {
 			l = l[:maxLineBytes] + "…"
 		}
 		r.lines = append(r.lines, logLine{text: l, sess: sess})
-		added = true
 	}
 	// Trim in steps, not per line: a full ring would otherwise copy every
 	// line on every write.
@@ -108,6 +112,31 @@ func (r *ring) line(text string) {
 	r.partial = ""
 	r.writeLocked(strings.TrimRight(text, "\n") + "\n")
 	r.partial = partial
+}
+
+// statusLine adds a whole status line: about the source, not from it.
+func (r *ring) statusLine(text string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	partial := r.partial
+	r.partial = ""
+	r.writeLocked(strings.TrimRight(text, "\n") + "\n")
+	r.lines[len(r.lines)-1].status = true
+	r.partial = partial
+}
+
+// snapshot returns the lines from cursor (from the oldest kept, if cursor
+// is behind), the cursor after them, the unfinished line and the channel
+// closed at the next change.
+func (r *ring) snapshot(cursor int) (lines []logLine, next int, partial string, changed <-chan struct{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cursor = max(cursor, r.first)
+	end := r.first + len(r.lines)
+	if cursor < end {
+		lines = append(lines, r.lines[cursor-r.first:]...)
+	}
+	return lines, end, r.partial, r.changed
 }
 
 // sessionLine adds a whole line from debug session sess.
@@ -216,6 +245,9 @@ func newLogs() *Logs {
 
 func (l *Logs) write(source, text string) { l.rings[source].write(text) }
 func (l *Logs) line(source, text string)  { l.rings[source].line(text) }
+
+// status adds a status line to source.
+func (l *Logs) status(source, text string) { l.rings[source].statusLine(text) }
 
 // sessionLine adds a whole line from debug session sess.
 func (l *Logs) sessionLine(source string, sess int, text string) {

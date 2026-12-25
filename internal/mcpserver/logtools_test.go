@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -138,7 +139,7 @@ func TestSerialMonitor(t *testing.T) {
 	}
 	var out logsReadOut
 	_ = call(t, f.session, "logs_read", map[string]any{"source": "serial", "cursor": cursor}, &out)
-	if !slices.Contains(out.Lines, "[sigoc mcp: closing the port while the board is programmed]") {
+	if !slices.Contains(out.Lines, "[sigoc: closing the port while the board is programmed]") {
 		t.Errorf("after flashing %q", out.Lines)
 	}
 
@@ -195,7 +196,8 @@ func TestFlashInSession(t *testing.T) {
 		StopOnEntry bool     `json:"stopOnEntry"`
 	}
 	_ = json.Unmarshal(attach[0], &a)
-	if !slices.Equal(a.Args, []string{"--flash=false", "target.yaml"}) || !a.StopOnEntry {
+	// It debugs the image just flashed, without building it again.
+	if !slices.Equal(a.Args, []string{"--flash=false", "--image", "/p/firmware.elf", "target.yaml"}) || !a.StopOnEntry {
 		t.Errorf("attach %+v", a)
 	}
 	// The breakpoint went to both sessions.
@@ -243,5 +245,60 @@ func TestFlashFailureInSession(t *testing.T) {
 	_ = call(t, f2.session, "debug_state", nil, &st)
 	if st.Session.State != stateEnded {
 		t.Errorf("after a failed flash: %+v", st.Session)
+	}
+}
+
+// A session that attached to what ran (the IDE's Attach: --last-image) is
+// restarted by a flash on what was just programmed, not on that image.
+func TestFlashInAttachedSession(t *testing.T) {
+	f := newFake(t, "", true)
+	cs := f.session
+	if e := call(t, cs, "debug_start", map[string]any{"target": "target.yaml", "flash": false}, nil); e != "" {
+		t.Fatal(e)
+	}
+	sess := f.server.mgr.Get(1)
+	sess.mu.Lock()
+	sess.launch.Args = append([]string{"--last-image"}, sess.launch.Args...)
+	sess.mu.Unlock()
+	var out flashOut
+	if e := call(t, cs, "flash", map[string]any{"target": "target.yaml"}, &out); e != "" || !out.OK || out.SessionError != "" {
+		t.Fatalf("flash: %q %+v", e, out)
+	}
+	attach := f.dapRequests("attach")
+	var a struct {
+		Args []string `json:"args"`
+	}
+	_ = json.Unmarshal(attach[len(attach)-1], &a)
+	if slices.Contains(a.Args, "--last-image") {
+		t.Errorf("restarted with %q", a.Args)
+	}
+}
+
+// build: false programs what the last build wrote; output names the file.
+func TestFlashWithoutBuilding(t *testing.T) {
+	f := newFake(t, "", true)
+	cs := f.session
+	if e := call(t, cs, "flash", map[string]any{"target": "target.yaml", "build": false}, nil); !strings.Contains(e, "build first") {
+		t.Errorf("build: false before any build: %q", e)
+	}
+	var out OpResult
+	if e := call(t, cs, "build", map[string]any{"target": "target.yaml", "output": "builds/v1.elf"}, &out); e != "" || !out.OK {
+		t.Fatalf("build: %q %+v", e, out)
+	}
+	last := f.calls()[len(f.calls())-1]
+	want := filepath.Join(f.root, "builds", "v1.elf")
+	if i := slices.Index(last.Args, "--output"); i < 0 || i+1 >= len(last.Args) || last.Args[i+1] != want {
+		t.Errorf("build ran as %q", last.Args)
+	}
+	if e := call(t, cs, "build", map[string]any{"output": "../outside.elf"}, nil); !strings.Contains(e, "outside the project") {
+		t.Errorf("output outside the project: %q", e)
+	}
+	// build: false programs builds/v1.elf.
+	if e := call(t, cs, "flash", map[string]any{"target": "target.yaml", "build": false}, &out); e != "" || !out.OK {
+		t.Fatalf("flash without building: %q %+v", e, out)
+	}
+	last = f.calls()[len(f.calls())-1]
+	if i := slices.Index(last.Args, "--image"); i < 0 || i+1 >= len(last.Args) || last.Args[i+1] != want {
+		t.Errorf("flash ran as %q", last.Args)
 	}
 }

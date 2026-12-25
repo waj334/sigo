@@ -12,6 +12,10 @@ import (
 	"pkg.si-go.dev/sigo/debugger/dap"
 )
 
+// fakeFunctionFile is where the fake places function breakpoints, on line
+// 12.
+const fakeFunctionFile = "/src/app/worker.go"
+
 // fakeDAP is a 'sigoc dap' stand-in: a program at a line in /p/main.go
 // that runs until it reaches a breakpoint line after the current one.
 // Modes: "" normal, "exit" (continue ends the program), "stephang" (steps
@@ -187,7 +191,13 @@ func (f *fakeDAP) handle(m *dap.Message) bool {
 			f.nextID++
 			id := 1000 + f.nextID
 			f.mu.Unlock()
-			out = append(out, map[string]any{"id": id, "verified": true})
+			bp := map[string]any{"id": id, "verified": true}
+			if m.Command == "setFunctionBreakpoints" {
+				// GDB says where it placed a function breakpoint.
+				bp["source"] = map[string]any{"path": fakeFunctionFile}
+				bp["line"] = 12
+			}
+			out = append(out, bp)
 		}
 		f.respond(m, true, "", map[string]any{"breakpoints": out})
 	case "setExceptionBreakpoints":

@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -84,6 +85,16 @@ func TestDebugFlow(t *testing.T) {
 		t.Errorf("after reset: %+v", st.Session)
 	}
 
+	// wait: false answers while the target runs; debug_state waits for
+	// the stop without pausing it.
+	if e := call(t, cs, "debug_continue", map[string]any{"wait": false}, &st); e != "" || st.Session.State != stateRunning {
+		t.Fatalf("continue without waiting: %q %+v", e, st.Session)
+	}
+	state = debugStateOut{}
+	if e := call(t, cs, "debug_state", map[string]any{"wait_ms": 2000}, &state); e != "" || state.Session.Reason != "breakpoint" || state.Session.Location == nil || state.Session.Location.Line != 12 {
+		t.Fatalf("waiting for the stop: %q %+v", e, state.Session)
+	}
+
 	// Breakpoints set during the session go to GDB at once.
 	if e := call(t, cs, "debug_breakpoints", map[string]any{
 		"set": []map[string]any{{"function": "main.loop"}}, "exceptions": []string{"panic"},
@@ -105,6 +116,17 @@ func TestDebugFlow(t *testing.T) {
 	}
 	if e := call(t, cs, "debug_continue", nil, nil); !strings.Contains(e, "no debug session") {
 		t.Errorf("continue without a session: %q", e)
+	}
+	// A new session on the same board: the ended one names it.
+	if e := call(t, cs, "debug_start", map[string]any{"dir": "app", "target": "target.yaml", "core": "cm7"}, &start); e != "" {
+		t.Fatal(e)
+	}
+	if e := call(t, cs, "debug_continue", map[string]any{"session": 1}, nil); !strings.Contains(e, "has ended") || !strings.Contains(e, fmt.Sprintf("use session %d", start.Session.ID)) {
+		t.Errorf("continue on the ended session: %q", e)
+	}
+	state = debugStateOut{}
+	if e := call(t, cs, "debug_state", map[string]any{"session": 1}, &state); e != "" || state.Session.ReplacedBy != start.Session.ID {
+		t.Errorf("state of the ended session: %+v %s", state.Session, e)
 	}
 }
 

@@ -221,6 +221,38 @@ func (m *Manager) Pick(id int) (*Session, error) {
 	return nil, fmt.Errorf("several debug sessions are open: give session%s", m.openList())
 }
 
+// successor is the open session debugging ended session s's board: the
+// same probe, or without probes the same target; nil for none.
+func (m *Manager) successor(s *Session) *Session {
+	was := s.Info()
+	for _, l := range m.Live() {
+		now := l.Info()
+		switch {
+		case was.Probe != "" && now.Probe != "":
+			if strings.EqualFold(was.Probe, now.Probe) {
+				return l
+			}
+		case was.Target != "" && was.Target == now.Target:
+			return l
+		}
+	}
+	return nil
+}
+
+// endedError is the error for a call on ended session s: how it ended,
+// and the session to use instead.
+func (m *Manager) endedError(s *Session) error {
+	info := s.Info()
+	msg := fmt.Sprintf("debug session %d has ended", s.ID)
+	if info.Reason != "" {
+		msg += " (" + info.Reason + ")"
+	}
+	if next := m.successor(s); next != nil {
+		return fmt.Errorf("%s: %s debugs the same board now; use session %d", msg, next.label(), next.ID)
+	}
+	return fmt.Errorf("%s%s", msg, m.openList())
+}
+
 // openList names the open sessions, for errors.
 func (m *Manager) openList() string {
 	live := m.Live()
@@ -311,6 +343,8 @@ type Placement struct {
 	Verified   bool   `json:"verified"`
 	ActualLine int    `json:"actualLine,omitempty"`
 	Message    string `json:"message,omitempty"`
+	// File: the source file GDB placed a function breakpoint in.
+	File string `json:"file,omitempty"`
 }
 
 func (b *Breakpoint) key() string {
@@ -631,6 +665,8 @@ type SessionInfo struct {
 	// and the probe it was started with.
 	Target string `json:"target,omitempty" jsonschema:"the target.yaml (and core) the session debugs"`
 	Probe  string `json:"probe,omitempty" jsonschema:"the probe or device the session was started with"`
+	// ReplacedBy: an ended session's successor on the same board.
+	ReplacedBy int `json:"replacedBy,omitempty" jsonschema:"for an ended session: the open session that debugs the same board now"`
 	// Restarts counts flashes that started the session again.
 	Restarts int `json:"restarts,omitempty" jsonschema:"times flash started this session again on new firmware"`
 	// Error: a call on several sessions failed on this one.
@@ -832,6 +868,9 @@ func (s *Session) handleEvent(m *dap.Message) {
 				Verified bool   `json:"verified"`
 				Line     int    `json:"line"`
 				Message  string `json:"message"`
+				Source   struct {
+					Path string `json:"path"`
+				} `json:"source"`
 			} `json:"breakpoint"`
 		}
 		_ = json.Unmarshal(m.Body, &b)
@@ -843,6 +882,9 @@ func (s *Session) handleEvent(m *dap.Message) {
 			p.Message = b.Breakpoint.Message
 			if b.Breakpoint.Line != 0 && b.Breakpoint.Line != bp.Line {
 				p.ActualLine = b.Breakpoint.Line
+			}
+			if bp.Function != "" && b.Breakpoint.Source.Path != "" {
+				p.File = b.Breakpoint.Source.Path
 			}
 			bp.setPlaced(s.ID, p)
 		}
@@ -1305,6 +1347,9 @@ func (s *Session) syncBreakpointsLocked(ctx context.Context, files []string, fun
 				Verified bool   `json:"verified"`
 				Line     int    `json:"line"`
 				Message  string `json:"message"`
+				Source   struct {
+					Path string `json:"path"`
+				} `json:"source"`
 			} `json:"breakpoints"`
 		}
 		err := s.conn.call(ctx, command, args, &body)
@@ -1320,6 +1365,9 @@ func (s *Session) syncBreakpointsLocked(ctx context.Context, files []string, fun
 				p := Placement{ID: r.ID, Verified: r.Verified, Message: r.Message}
 				if r.Line != 0 && b.Line != 0 && r.Line != b.Line {
 					p.ActualLine = r.Line
+				}
+				if b.Function != "" {
+					p.File, p.ActualLine = r.Source.Path, r.Line
 				}
 				b.setPlaced(s.ID, p)
 				if r.ID != 0 {
@@ -1507,6 +1555,10 @@ func (s *Session) Continue(ctx context.Context, actor *Client, timeout time.Dura
 	s.opMu.Unlock()
 	if err != nil {
 		return SessionInfo{}, err
+	}
+	if timeout <= 0 {
+		// Not waiting: the target runs on.
+		return s.Info(), nil
 	}
 	return s.settle(ctx, actor, mark, before, timeout, "continue")
 }

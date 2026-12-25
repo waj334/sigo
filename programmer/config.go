@@ -294,6 +294,7 @@ func (c *TargetConfigFile) ExpandCores(coreFilter string) ([]*TargetConfigFile, 
 			Flash:         mergeFlashYAML(c.Flash, core.Flash),
 			BaseDir:       c.BaseDir,
 			FallbackDir:   c.FallbackDir,
+			Path:          c.Path,
 		}
 		if core.Package != "" {
 			merged.Package = core.Package

@@ -561,6 +561,12 @@ func (h *Handler) handleQSupported(ctx context.Context, pkt string) error {
 		switch {
 		case strings.HasPrefix(p, "multiprocess"), strings.HasPrefix(p, "QNonStop"):
 			continue
+		case strings.HasPrefix(p, "binary-upload"):
+			// GDB 16+ reads memory with binary x packets when offered. J-Link
+			// (V9.58) has answered a read in just-programmed flash with more
+			// bytes than asked, which fails GDB's command ("Received too much
+			// data from the target"): hex m packets it answers right.
+			continue
 		case strings.HasPrefix(p, "qXfer:threads:read"):
 			// The thread list is the goroutines, served from qfThreadInfo.
 			// GDB prefers qXfer:threads:read, which would list the upstream's

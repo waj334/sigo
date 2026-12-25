@@ -62,6 +62,12 @@ type Backend struct {
 	// its OpenOCD can't place software breakpoints in flash. Exception
 	// breakpoints then give way to the IDE's own.
 	HardwareBreakpoints int
+	// Load: program the image through the GDB server (GDB's load) once
+	// attached, before the target runs: a server kept between sessions
+	// holds the probe, so no other programmer can.
+	Load bool
+	// Loaded, if set, is called once the load has programmed the target.
+	Loaded func()
 	// Close stops the server and removes temporary files.
 	Close func()
 }
@@ -157,8 +163,6 @@ type Proxy struct {
 	// values renders GDB's variables as Go values.
 	values *values
 
-	// eventMu keeps GDB's events in order while handling one waits on GDB.
-	eventMu  sync.Mutex
 	done     chan struct{}
 	doneOnce sync.Once
 }
@@ -665,8 +669,13 @@ func (p *Proxy) call(command string, args json.RawMessage, timeout time.Duration
 
 // repl runs a GDB command; it returns its output.
 func (p *Proxy) repl(command string) (string, bool) {
+	return p.replTimeout(command, 10*time.Second)
+}
+
+// replTimeout runs a GDB command, waiting up to timeout.
+func (p *Proxy) replTimeout(command string, timeout time.Duration) (string, bool) {
 	args, _ := json.Marshal(map[string]any{"expression": command, "context": "repl"})
-	r := p.call("evaluate", args, 10*time.Second)
+	r := p.call("evaluate", args, timeout)
 	if r == nil {
 		return "", false
 	}
@@ -674,11 +683,19 @@ func (p *Proxy) repl(command string) (string, bool) {
 		Result string `json:"result"`
 	}
 	_ = json.Unmarshal(r.Body, &body)
-	return body.Result, r.Success != nil && *r.Success
+	ok := r.Success != nil && *r.Success
+	if !ok && body.Result == "" {
+		// GDB says why in the message.
+		return r.Message, false
+	}
+	return body.Result, ok
 }
 
 func (p *Proxy) readGDB(r io.Reader) {
 	reader := NewReader(r)
+	events := newEventQueue()
+	go events.run(p.gdbEvent)
+	defer events.close()
 	for {
 		m, err := reader.ReadMessage()
 		if err != nil {
@@ -708,9 +725,9 @@ func (p *Proxy) readGDB(r io.Reader) {
 				p.toIDE(m, req.ideSeq, req.command)
 			}
 		case "event":
-			// Events are handled on their own goroutine: handling a stop may
-			// call GDB, whose responses this loop has to keep reading.
-			go p.gdbEvent(m)
+			// Handling a stop may call GDB, whose responses this loop has to
+			// keep reading: events go to their own goroutine, in order.
+			events.push(m)
 		}
 	}
 }
@@ -763,8 +780,6 @@ func (p *Proxy) failPending(message string) {
 }
 
 func (p *Proxy) gdbEvent(m *Message) {
-	p.eventMu.Lock()
-	defer p.eventMu.Unlock()
 	switch m.Event {
 	case "continued":
 		p.setRunning(true)
@@ -791,6 +806,21 @@ func (p *Proxy) gdbEvent(m *Message) {
 		}
 		_ = json.Unmarshal(m.Body, &stop)
 		if stop.Reason == "attach" {
+			p.mu.Lock()
+			b := p.backend
+			p.mu.Unlock()
+			if b != nil && b.Load {
+				if !p.loadImage(b) {
+					// The session can't debug what isn't there.
+					p.toIDE(m, 0, "")
+					return
+				}
+				stop.ThreadID = p.firstThread()
+				var body map[string]any
+				_ = json.Unmarshal(m.Body, &body)
+				body["threadId"] = stop.ThreadID
+				m.Body, _ = json.Marshal(body)
+			}
 			p.checkImage()
 			if !p.stopOnEntry {
 				p.mu.Lock()

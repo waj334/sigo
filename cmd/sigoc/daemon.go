@@ -49,6 +49,7 @@ has had no clients and no debug session for --idle-timeout. The write gates
 
   sigoc daemon start     start one in the background
   sigoc daemon status    where it serves, with the token
+  sigoc daemon watch     its sessions and clients, as JSON lines
   sigoc daemon stop      end it and its debug session`,
 	Args: cobra.NoArgs,
 	Run: func(cmd *cobra.Command, args []string) {
@@ -79,6 +80,37 @@ var daemonStatusCmd = &cobra.Command{
 	},
 }
 
+var daemonWatchOnce bool
+
+var daemonWatchCmd = &cobra.Command{
+	Use:   "watch",
+	Short: "Print the project's daemon's status as JSON lines, as it changes",
+	Long: `Print the status of the project's daemon as a JSON line, then another at
+each change: its debug sessions (each board's state, why it stopped, who
+drives it), the agents and IDEs connected, the GDB servers it keeps and its
+serial monitor. While no daemon runs it prints {"running":false} and waits
+for one; it doesn't start one. --once prints the status and exits.`,
+	Args: cobra.NoArgs,
+	Run: func(cmd *cobra.Command, args []string) {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if daemonWatchOnce {
+			ctx2, cancel := context.WithCancel(ctx)
+			defer cancel()
+			ctx = ctx2
+			stop = cancel
+		}
+		enc := json.NewEncoder(os.Stdout)
+		err := mcpserver.WatchDaemon(ctx, daemonOpts.project, daemonOpts.stateDir, func(st mcpserver.DaemonStatus) {
+			_ = enc.Encode(st)
+			if daemonWatchOnce {
+				stop()
+			}
+		})
+		exitOn(err)
+	},
+}
+
 var daemonStopCmd = &cobra.Command{
 	Use:   "stop",
 	Short: "Stop the project's daemon and its debug session",
@@ -105,7 +137,8 @@ func init() {
 	_ = pf.MarkHidden("state-dir")
 	addDaemonServeFlags(daemonCmd)
 	addDaemonServeFlags(daemonStartCmd)
-	daemonCmd.AddCommand(daemonStartCmd, daemonStatusCmd, daemonStopCmd)
+	daemonWatchCmd.Flags().BoolVar(&daemonWatchOnce, "once", false, "print the status once and exit")
+	daemonCmd.AddCommand(daemonStartCmd, daemonStatusCmd, daemonStopCmd, daemonWatchCmd)
 	sigoCmd.AddCommand(daemonCmd)
 }
 
@@ -184,6 +217,33 @@ func printDiscovery(d *mcpserver.Discovery) {
 
 // connectDaemon bridges stdio to project's daemon for kind, starting the
 // daemon with args if none runs.
+// connectDaemonGates bridges an IDE's DAP to the project's daemon: gates
+// (its start flags) when the IDE gave them, then set on the daemon, running
+// or started.
+func connectDaemonGates(project string, gates []string, flash, writes bool, keep *bool) error {
+	sigoc, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	conn, d, err := mcpserver.ConnectDaemon(sigoc, project, "", "dap", gates)
+	if err != nil {
+		return err
+	}
+	if len(gates) > 0 {
+		if err := mcpserver.SetDaemonGates(d, flash, writes); err != nil {
+			conn.Close()
+			return fmt.Errorf("setting the agents' write gates: %w", err)
+		}
+	}
+	if keep != nil {
+		if err := mcpserver.SetDaemonKeep(d, *keep); err != nil {
+			conn.Close()
+			return fmt.Errorf("keeping GDB servers: %w", err)
+		}
+	}
+	return mcpserver.Bridge(conn, os.Stdin, os.Stdout)
+}
+
 func connectDaemon(project, kind string, args []string) error {
 	sigoc, err := os.Executable()
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -54,8 +55,11 @@ type ideFront struct {
 
 // bpSent is a breakpoint as the IDE last heard of it.
 type bpSent struct {
-	id       int
-	owner    string
+	id    int
+	owner string
+	// fn: an agent's function breakpoint, shown in the IDE on the line GDB
+	// placed it on.
+	fn       string
 	file     string
 	line     int
 	verified bool
@@ -168,6 +172,13 @@ func (f *ideFront) handle(m *dap.Message) bool {
 		go f.resume(m)
 	case "pause", "sigo/reset", "restart":
 		go f.forwardControl(m)
+	case "sigo/handControl":
+		// The user hands run control to the agent without resuming.
+		sess, err := f.session()
+		if err == nil {
+			sess.releaseIDE()
+		}
+		f.respond(m, nil, err)
 	default:
 		go f.forward(m)
 	}
@@ -198,7 +209,8 @@ func (f *ideFront) debugs(id int) {
 	f.srv.mgr.mu.Unlock()
 }
 
-// launch starts the session with the IDE's arguments, or joins the open one.
+// launch starts a session with the IDE's arguments, or joins the open one
+// for the same board (see openIDESession).
 func (f *ideFront) launch(m *dap.Message) {
 	var args dap.LaunchArguments
 	if len(m.Arguments) > 0 {
@@ -212,8 +224,7 @@ func (f *ideFront) launch(m *dap.Message) {
 		f.respond(m, nil, fmt.Errorf("cwd: %w (sigoc daemon serves %s)", err, f.srv.project.root))
 		return
 	}
-	_, probe := launchLabel(dir, args.Args)
-	sess, existing, err := f.srv.openSession(dir, probe, false)
+	sess, existing, err := f.srv.openIDESession(dir, args.Args)
 	if err != nil {
 		f.respond(m, nil, err)
 		return
@@ -230,6 +241,7 @@ func (f *ideFront) launch(m *dap.Message) {
 	ctx, cancel := context.WithTimeout(f.ctx, ideStartTimeout)
 	defer cancel()
 	cfg := launchConfig{Command: m.Command, Args: args.Args, StopOnEntry: args.StopOnEntry, configure: f.configure}
+	cfg = f.srv.keptConfig(ctx, sess.ID, dir, cfg)
 	if err := sess.start(ctx, f.c, cfg); err != nil {
 		console := sess.Console(30)
 		sess.setEndReason("failed to start: " + firstLine(err.Error()))
@@ -242,6 +254,7 @@ func (f *ideFront) launch(m *dap.Message) {
 		return
 	}
 	f.respond(m, nil, nil)
+	f.control(sess.Info())
 	f.diffBreakpoints()
 }
 
@@ -274,6 +287,7 @@ func (f *ideFront) join(m *dap.Message, sess *Session) {
 		f.event("stopped", map[string]any{"reason": info.Reason, "description": info.Description,
 			"threadId": info.ThreadID, "allThreadsStopped": true})
 	}
+	f.control(info)
 	f.diffBreakpoints()
 }
 
@@ -486,6 +500,10 @@ func (f *ideFront) onEvent(e Event) {
 	case "breakpoints":
 		// Not on the adapter's goroutine: the diff reads the core.
 		go f.diffBreakpoints()
+	case "control":
+		if in {
+			f.control(e.Info)
+		}
 	case "invalidated":
 		// Another client resumed the target: what the IDE shows is gone.
 		if in && e.Actor != f.c.Name {
@@ -516,6 +534,19 @@ func (f *ideFront) onEvent(e Event) {
 		}
 		f.event("terminated", nil)
 	}
+}
+
+// control tells the IDE who drives the target (sigo/control): "ide" (the
+// user, from a pause, step or reset until they continue), "agent" (an agent
+// call is running the target) or "", with the agents connected.
+func (f *ideFront) control(info SessionInfo) {
+	agents := 0
+	if f.srv.mcp != nil {
+		for range f.srv.mcp.Sessions() {
+			agents++
+		}
+	}
+	f.event("sigo/control", map[string]any{"controller": info.Controller, "lastActor": info.LastActor, "agents": agents})
 }
 
 // --- breakpoints ---
@@ -639,8 +670,17 @@ func (f *ideFront) findForeign(sent bpSent) (*Client, Breakpoint, bool) {
 			continue
 		}
 		f.srv.mgr.mu.Lock()
+		if sent.fn != "" {
+			for _, b := range c.functions {
+				if b.Function == sent.fn {
+					cp := *b
+					f.srv.mgr.mu.Unlock()
+					return c, cp, true
+				}
+			}
+		}
 		for _, b := range c.sources[sent.file] {
-			if b.Line == sent.line {
+			if sent.fn == "" && b.Line == sent.line {
 				cp := *b
 				f.srv.mgr.mu.Unlock()
 				return c, cp, true
@@ -793,31 +833,42 @@ func (f *ideFront) diffBreakpoints() {
 			// Another IDE's breakpoints are its user's own business.
 			continue
 		}
-		for file, list := range c.sources {
-			for _, b := range list {
+		list := func(b *Breakpoint, now bpSent) {
+			if ownLines[fmt.Sprintf("%s:%d", now.file, now.line)] {
+				return
+			}
+			key := c.Name + "|" + b.key()
+			seenForeign[key] = true
+			sent, ok := f.foreign[key]
+			if !ok {
+				f.nextID++
+				now.id = f.nextID
+				f.foreign[key] = now
+				changes = append(changes, change{"new", now})
+				return
+			}
+			now.id = sent.id
+			if now != sent {
+				f.foreign[key] = now
+				changes = append(changes, change{"changed", now})
+			}
+		}
+		for file, bps := range c.sources {
+			for _, b := range bps {
 				if !b.appliesTo(f.sessID) {
 					continue
 				}
-				if ownLines[fmt.Sprintf("%s:%d", file, b.Line)] {
-					continue
-				}
-				key := c.Name + "|" + b.key()
-				seenForeign[key] = true
 				p := b.in(f.sessID)
-				now := bpSent{owner: c.Name, file: file, line: b.Line, verified: p.Verified, actual: p.ActualLine, message: p.Message}
-				sent, ok := f.foreign[key]
-				if !ok {
-					f.nextID++
-					now.id = f.nextID
-					f.foreign[key] = now
-					changes = append(changes, change{"new", now})
-					continue
-				}
-				now.id = sent.id
-				if now != sent {
-					f.foreign[key] = now
-					changes = append(changes, change{"changed", now})
-				}
+				list(b, bpSent{owner: c.Name, file: file, line: b.Line, verified: p.Verified, actual: p.ActualLine, message: p.Message})
+			}
+		}
+		// A function breakpoint shows once GDB has placed it on a line.
+		for _, b := range c.functions {
+			if !b.appliesTo(f.sessID) {
+				continue
+			}
+			if p := b.in(f.sessID); p.Verified && p.File != "" && p.ActualLine != 0 {
+				list(b, bpSent{owner: c.Name, fn: b.Function, file: filepath.Clean(p.File), line: p.ActualLine, verified: true, message: p.Message})
 			}
 		}
 	}
@@ -940,4 +991,27 @@ func (q *outQueue) close() {
 	case <-q.done:
 	case <-time.After(5 * time.Second):
 	}
+}
+
+// openIDESession starts a session for an IDE's launch in dir with args,
+// unless one for the same board is open: then it returns that one as
+// existing. The same board is the same probe or, with no probe named, the
+// same directory and target: a launch of another run configuration (another
+// board) starts its own session, where an agent's debug_start without a
+// probe would join the only one.
+func (s *Server) openIDESession(dir string, args []string) (sess, existing *Session, err error) {
+	target, probe := launchLabel(dir, args)
+	s.mgr.startMu.Lock()
+	defer s.mgr.startMu.Unlock()
+	for _, live := range s.mgr.Live() {
+		info := live.Info()
+		switch {
+		case probe != "" && strings.EqualFold(info.Probe, probe):
+			return nil, live, nil
+		case probe == "" && live.dir == dir && info.Target == target:
+			return nil, live, nil
+		}
+	}
+	sess, err = s.startSession(dir, nil)
+	return sess, nil, err
 }

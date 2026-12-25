@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -107,7 +109,20 @@ func stateDirOr(dir string) (string, error) {
 // --- the handshake on the local socket ---
 
 // A client's first line on the socket is "SIGO1 <token> <kind>"; the
-// daemon answers "OK" or "ERR <why>". Kinds: dap, mcp, ping, stop.
+// daemon answers "OK" or "ERR <why>". Kinds:
+//   - dap, mcp: a debug adapter (the IDE's) or an MCP client (an agent);
+//   - ping, stop;
+//   - "gates <flash> <writes>" (true or false each): the agents' write
+//     gates, the IDE's settings;
+//   - "keep <on>": keep boards' GDB servers between debug sessions;
+//   - hold: programming a board outside the daemon ('sigoc flash'): the
+//     serial port is closed and the probes of kept GDB servers no session
+//     uses are freed, until the connection closes;
+//   - serial: an IDE's serial console (ServeSerialConsole);
+//   - watch: the daemon's status (DaemonStatus), a JSON line at once and
+//     another at each change.
+//
+// hold and watch connections don't keep an idle daemon running.
 const handshakeMagic = "SIGO1"
 
 // DialDaemon connects to d's socket for kind.
@@ -297,6 +312,31 @@ func (d *daemon) touch() {
 
 func (d *daemon) shutdown() { d.stopped.Do(func() { close(d.stop) }) }
 
+// setGates sets the agents' write gates, and says so in the discovery file.
+func (d *daemon) setGates(flash, writes bool) {
+	d.srv.SetGates(flash, writes)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.disc.AllowFlash, d.disc.AllowWrites = flash, writes
+	_ = writePrivate(d.paths.discovery, d.disc)
+}
+
+func fieldAt(fields []string, i int) string {
+	if i < len(fields) {
+		return fields[i]
+	}
+	return ""
+}
+
+// SetDaemonGates sets a running daemon's write gates.
+func SetDaemonGates(d *Discovery, flash, writes bool) error {
+	conn, err := DialDaemon(d, fmt.Sprintf("gates %t %t", flash, writes))
+	if err != nil {
+		return err
+	}
+	return conn.Close()
+}
+
 // RunDaemon serves a project until ctx ends, 'sigoc daemon stop', or it
 // has been idle for IdleTimeout.
 func RunDaemon(ctx context.Context, opts DaemonOptions) error {
@@ -377,6 +417,7 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 		case <-d.stop:
 			return nil
 		case <-tick.C:
+			d.srv.reapKept(false)
 			if d.idle() {
 				fmt.Fprintf(os.Stderr, "sigoc daemon: idle for %v, exiting\n", opts.IdleTimeout)
 				return nil
@@ -450,7 +491,7 @@ func (d *daemon) serveConn(ctx context.Context, conn net.Conn) {
 		return
 	}
 	fields := strings.Fields(line)
-	if len(fields) != 3 || fields[0] != handshakeMagic {
+	if len(fields) < 3 || fields[0] != handshakeMagic || (fields[2] != "gates" && fields[2] != "keep" && len(fields) != 3) {
 		fmt.Fprintf(conn, "ERR bad handshake\n")
 		return
 	}
@@ -467,7 +508,47 @@ func (d *daemon) serveConn(ctx context.Context, conn net.Conn) {
 		fmt.Fprintf(conn, "OK\n")
 		d.shutdown()
 		return
-	case "dap", "mcp":
+	case "gates":
+		flash, err1 := strconv.ParseBool(fieldAt(fields, 3))
+		writes, err2 := strconv.ParseBool(fieldAt(fields, 4))
+		if err1 != nil || err2 != nil || len(fields) != 5 {
+			fmt.Fprintf(conn, "ERR gates: want gates <flash> <writes>\n")
+			return
+		}
+		d.setGates(flash, writes)
+		fmt.Fprintf(conn, "OK\n")
+		return
+	case "keep":
+		on, err := strconv.ParseBool(fieldAt(fields, 3))
+		if err != nil || len(fields) != 4 {
+			fmt.Fprintf(conn, "ERR keep: want keep <on>\n")
+			return
+		}
+		d.srv.SetKeepServers(on)
+		fmt.Fprintf(conn, "OK\n")
+		return
+	case "hold":
+		_ = conn.SetDeadline(time.Time{})
+		release := d.srv.holdBoards()
+		defer release()
+		fmt.Fprintf(conn, "OK\n")
+		// Until the client closes the connection, or the daemon ends.
+		done := make(chan struct{})
+		go func() {
+			_, _ = io.Copy(io.Discard, conn)
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+		return
+	case "watch":
+		_ = conn.SetDeadline(time.Time{})
+		fmt.Fprintf(conn, "OK\n")
+		d.watch(ctx, conn)
+		return
+	case "dap", "mcp", "serial":
 	default:
 		fmt.Fprintf(conn, "ERR unknown kind %q\n", kind)
 		return
@@ -481,10 +562,13 @@ func (d *daemon) serveConn(ctx context.Context, conn net.Conn) {
 	}()
 	switch kind {
 	case "dap":
+		// Numbered only while another IDE connection is open: a restart
+		// is "ide" again.
 		name := "ide"
 		if n := d.ides.Add(1); n > 1 {
 			name = fmt.Sprintf("ide %d", n)
 		}
+		defer d.ides.Add(-1)
 		d.srv.ServeDAP(ctx, conn, conn, name)
 	case "mcp":
 		ss, err := d.srv.mcp.Connect(ctx, &mcp.IOTransport{Reader: conn, Writer: conn}, nil)
@@ -496,6 +580,45 @@ func (d *daemon) serveConn(ctx context.Context, conn net.Conn) {
 			ss.Close()
 		}()
 		_ = ss.Wait()
+	case "serial":
+		_ = d.srv.ServeSerialConsole(ctx, conn)
+	}
+}
+
+// status is the daemon's state.
+func (d *daemon) status() DaemonStatus {
+	st := d.srv.Status()
+	st.PID, st.Log = d.disc.PID, d.disc.Log
+	return st
+}
+
+// watch sends the daemon's status on conn, then again whenever it
+// changes, until the client goes or the daemon ends.
+func (d *daemon) watch(ctx context.Context, conn net.Conn) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		_, _ = io.Copy(io.Discard, conn)
+		cancel()
+	}()
+	enc := json.NewEncoder(conn)
+	var last []byte
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		b, _ := json.Marshal(d.status())
+		if !bytes.Equal(b, last) {
+			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := enc.Encode(json.RawMessage(b)); err != nil {
+				return
+			}
+			last = b
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return
+		}
 	}
 }
 

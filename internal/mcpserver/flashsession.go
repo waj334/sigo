@@ -36,7 +36,7 @@ func (s *Server) flashSession(in flashIn) (*Session, error) {
 			return nil, err
 		}
 		if sess.State() == stateEnded {
-			return nil, fmt.Errorf("debug session %d has ended", in.Session)
+			return nil, s.mgr.endedError(sess)
 		}
 		return sess, nil
 	}
@@ -73,6 +73,10 @@ func (s *Server) sessionFlash(ctx context.Context, sess *Session, in flashIn, di
 	sessDir := sess.dir
 	sess.mu.Unlock()
 	qemu := sess.Backend() == "qemu"
+	// Through a kept GDB server, the restarted session programs the board
+	// (GDB's load) itself: no programmer run, which the server's probe
+	// would refuse.
+	kept := !qemu && s.keptFor(launch.Args) != nil
 
 	// Restarting the session is run control: refused while the user holds
 	// it in the IDE. An IDE stays connected and rejoins the new session.
@@ -97,20 +101,28 @@ func (s *Server) sessionFlash(ctx context.Context, sess *Session, in flashIn, di
 	}
 
 	var out flashOut
-	if qemu {
-		// The session's launch builds and loads the firmware; build first
-		// for the diagnostics.
+	// diagnose builds for the diagnostics, when the restarted session (which
+	// builds itself) didn't start.
+	diagnose := func() {}
+	if qemu || kept {
+		// The session's launch builds, with the session's flags, and
+		// programs the firmware: one compile.
+		out.OK = true
 		build := []string{"build", "--json"}
-		for i := 0; i < len(args); i++ {
-			if args[i] == "--config" && i+1 < len(args) {
-				build = append(build, args[i], args[i+1])
-				i++
+		for _, f := range []string{"--config", "--output"} {
+			if v := flagValue(args, f); v != "" {
+				build = append(build, f, v)
 			}
 		}
-		if in.Image == "" {
+		if in.Image == "" && flagValue(args, "--output") != "" {
+			// A named output: build it there, and the session programs it.
 			out.OpResult = s.runOp(ctx, in.opArgs, buildTimeout, dir, build)
-		} else {
-			out.OK = true
+		} else if in.Image == "" {
+			diagnose = func() {
+				if res := s.runOp(ctx, in.opArgs, buildTimeout, dir, build); !res.OK {
+					out.OpResult = res
+				}
+			}
 		}
 	} else {
 		resume := s.pauseSerial()
@@ -123,12 +135,26 @@ func (s *Server) sessionFlash(ctx context.Context, sess *Session, in flashIn, di
 	}
 
 	cfg := launch
-	cfg.Args = slices.Clone(launch.Args)
+	// A session started by attaching to what ran (--last-image) debugs
+	// what was just programmed from now on.
+	cfg.Args = slices.DeleteFunc(slices.Clone(launch.Args), func(a string) bool {
+		return a == "--last-image" || strings.HasPrefix(a, "--last-image=")
+	})
+	if in.Image == "" {
+		// Built again: not the image an earlier flash or start named.
+		cfg.Args = removeFlag(cfg.Args, "--image")
+	}
 	if in.Image != "" {
 		cfg.Args = replaceFlag(cfg.Args, "--image", imageArg(args))
+	} else if built := builtImage(out.OpResult, in.Core); built != "" && (!(qemu || kept) || flagValue(args, "--output") != "") {
+		// Debug what was just flashed, without compiling it again.
+		cfg.Args = replaceFlag(cfg.Args, "--image", built)
 	}
 	restartReset := false
-	if !qemu {
+	if kept {
+		cfg.Command = "launch"
+		cfg.Args = slices.DeleteFunc(cfg.Args, func(a string) bool { return strings.HasPrefix(a, "--flash") })
+	} else if !qemu {
 		// Attach to what was just programmed, halted, then reset with the
 		// breakpoints in place so none before the first attach are missed.
 		cfg.Command = "attach"
@@ -147,6 +173,7 @@ func (s *Server) sessionFlash(ctx context.Context, sess *Session, in flashIn, di
 	startCtx, cancel := s.timeout(ctx, 0, debugStartTimeout)
 	defer cancel()
 	if err := next.start(startCtx, s.agent, cfg); err != nil {
+		diagnose()
 		console := next.Console(10)
 		next.setEndReason("failed to restart after programming: " + firstLine(err.Error()))
 		_ = next.Stop(context.Background(), nil, false)
@@ -166,17 +193,41 @@ func (s *Server) sessionFlash(ctx context.Context, sess *Session, in flashIn, di
 	}
 	info := next.Describe(startCtx)
 	out.Session = &info
+	// The debugger compares the target's code with the image it debugs.
+	for _, line := range next.Console(50) {
+		if strings.Contains(line, "the target isn't running") {
+			out.SessionError = "restarted, but the board doesn't run what was built: " + line
+		}
+	}
 	return out
 }
 
 // imageArg returns the --image value in a flash command.
-func imageArg(args []string) string {
+func imageArg(args []string) string { return flagValue(args, "--image") }
+
+// flagValue is flag's value in args ("flag value"), or "".
+func flagValue(args []string, flag string) string {
 	for i, a := range args {
-		if a == "--image" && i+1 < len(args) {
+		if a == flag && i+1 < len(args) {
 			return args[i+1]
 		}
 	}
 	return ""
+}
+
+// removeFlag removes flag and its value from args.
+func removeFlag(args []string, flag string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == flag:
+			i++
+		case strings.HasPrefix(args[i], flag+"="):
+		default:
+			out = append(out, args[i])
+		}
+	}
+	return out
 }
 
 // replaceFlag sets flag's value in args (as "flag value"), adding it if

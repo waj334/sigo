@@ -28,7 +28,9 @@ adapter. A launch or attach request's "args" are 'sigoc gdb' arguments
 ([flags] [target.yaml] [package | image.elf]); sigoc builds with debug
 information, flashes (launch only, unless --flash=false), starts the GDB
 server with the goroutine middleware, and relays DAP to 'gdb -i=dap',
-rendering variables as Go values.
+rendering variables as Go values. With --remote (a GDB server already
+running), a launch programs the target through that server with GDB's load
+(OpenOCD and J-Link; not an ESP32 or a multi-core target).
 
 Launch and attach arguments:
   args         'sigoc gdb' arguments
@@ -43,10 +45,15 @@ Python.
 
 With --connect, the session is the project's 'sigoc daemon''s (started if
 none runs), shared with AI agents connected to it: launch or attach joins
-it when one is open. See 'sigoc daemon'.`,
+it when one is open for the same board (probe, or directory and target).
+--allow-flash and --allow-writes, when given, set the agents' write gates
+on the daemon, running or started: the IDE's settings. --keep-servers has
+the daemon keep each board's GDB server (OpenOCD, J-Link) between debug
+sessions: a debug start then programs through it, without starting the
+server or a programmer. See 'sigoc daemon'.`,
 	Args: cobra.NoArgs,
 	Run: func(cmd *cobra.Command, args []string) {
-		if err := runDAP(); err != nil {
+		if err := runDAP(cmd); err != nil {
 			fmt.Fprintf(os.Stderr, "sigoc dap: %v\n", err)
 			os.Exit(1)
 		}
@@ -54,19 +61,34 @@ it when one is open. See 'sigoc daemon'.`,
 }
 
 var dapOpts struct {
-	connect bool
-	project string
+	connect     bool
+	project     string
+	allowFlash  bool
+	allowWrites bool
+	keepServers bool
 }
 
 func init() {
 	dapCmd.Flags().BoolVar(&dapOpts.connect, "connect", false, "debug through the project's sigoc daemon (started if none runs), sharing the session with AI agents")
 	dapCmd.Flags().StringVar(&dapOpts.project, "project", ".", "the daemon's project, with --connect")
+	dapCmd.Flags().BoolVar(&dapOpts.allowFlash, "allow-flash", true, "with --connect: let agents program boards (set on the daemon when given)")
+	dapCmd.Flags().BoolVar(&dapOpts.allowWrites, "allow-writes", false, "with --connect: let agents write target memory (set on the daemon when given)")
+	dapCmd.Flags().BoolVar(&dapOpts.keepServers, "keep-servers", false, "with --connect: keep each board's GDB server (OpenOCD, J-Link) between debug sessions, programming through it (set on the daemon when given)")
 	sigoCmd.AddCommand(dapCmd)
 }
 
-func runDAP() error {
+func runDAP(cmd *cobra.Command) error {
 	if dapOpts.connect {
-		return connectDaemon(dapOpts.project, "dap", nil)
+		var gates []string
+		f := cmd.Flags()
+		if f.Changed("allow-flash") || f.Changed("allow-writes") {
+			gates = []string{fmt.Sprintf("--allow-flash=%t", dapOpts.allowFlash), fmt.Sprintf("--allow-writes=%t", dapOpts.allowWrites)}
+		}
+		var keep *bool
+		if f.Changed("keep-servers") {
+			keep = &dapOpts.keepServers
+		}
+		return connectDaemonGates(dapOpts.project, gates, dapOpts.allowFlash, dapOpts.allowWrites, keep)
 	}
 	noTUIFlag = true
 	// The protocol owns stdout. Whatever else is printed there (build
@@ -191,6 +213,8 @@ func dapLaunch(ctx context.Context, command string, args dap.LaunchArguments, ou
 		ServerEndsWithProgram: normalizeGDBBackendName(sess.backend) == "qemu",
 		MainPrefix:            dap.MainPrefix(sess.elfPath),
 		ResetCommand:          gdbResetCommand(sess.backend),
+		Load:                  sess.load,
+		Loaded:                func() { rememberProgrammed(sess.cfg, sess.elfPath) },
 		HardwareBreakpoints:   hardwareBreakpointLimit(sess.backend, sess.targetMeta, sess.env),
 		Peripherals: sync.OnceValues(func() (any, error) {
 			if sess.cpu == "" {

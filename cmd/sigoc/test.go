@@ -1001,7 +1001,7 @@ func runTestCommand(cmd *cobra.Command, args []string, ev *eventStream) error {
 			parser = newTestOutputParser(ev, label)
 			req.Stdout, req.Stderr = parser, parser
 		}
-		_, runErr := programmer.PrepareAndProgram(runCtx, req)
+		_, runErr := programHeld(runCtx, req)
 		elapsed := time.Since(startRun).Seconds()
 		cancel()
 

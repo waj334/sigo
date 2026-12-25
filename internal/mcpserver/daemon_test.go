@@ -405,6 +405,19 @@ func TestDaemonSharedSession(t *testing.T) {
 	if state.Session.Controller != "ide" {
 		t.Errorf("controller %q", state.Session.Controller)
 	}
+	// The IDE hears it holds control, with one agent connected; handing
+	// control over releases it without resuming.
+	ide.waitEvent("sigo/control", 0, func(b map[string]any) bool { return b["controller"] == "ide" && b["agents"] == float64(1) })
+	mark = ide.eventCount()
+	if r := ide.request("sigo/handControl", nil, nil); !ok(r) {
+		t.Fatalf("sigo/handControl: %s", r.Message)
+	}
+	ide.waitEvent("sigo/control", mark, func(b map[string]any) bool { return b["controller"] == "" })
+	state = debugStateOut{}
+	call(t, agent, "debug_state", nil, &state)
+	if state.Session.Controller != "" || state.Session.State != stateStopped {
+		t.Errorf("after handing control over: %+v", state.Session)
+	}
 	mark = ide.eventCount()
 	if r := ide.request("continue", map[string]any{"threadId": 1}, nil); !ok(r) {
 		t.Fatalf("continue: %s", r.Message)
@@ -414,6 +427,24 @@ func TestDaemonSharedSession(t *testing.T) {
 	call(t, agent, "debug_state", nil, &state)
 	if state.Session.Controller != "" || state.Session.Location == nil || state.Session.Location.Line != 7 {
 		t.Errorf("after the user continued: %+v", state.Session)
+	}
+
+	// The agent's function breakpoint shows in the IDE where GDB placed
+	// it, and removing it there removes it.
+	if msg := call(t, agent, "debug_breakpoints", map[string]any{"set": []map[string]any{{"function": "main.worker"}}}, &abps); msg != "" {
+		t.Fatal(msg)
+	}
+	ide.waitEvent("breakpoint", 0, func(b map[string]any) bool {
+		bp, _ := b["breakpoint"].(map[string]any)
+		src, _ := bp["source"].(map[string]any)
+		return b["reason"] == "new" && bp["line"] == float64(12) && src != nil && src["path"] == fakeFunctionFile
+	})
+	ide.request("setBreakpoints", map[string]any{"source": map[string]any{"path": fakeFunctionFile}, "breakpoints": []map[string]any{}}, &bps)
+	call(t, agent, "debug_breakpoints", nil, &abps)
+	for _, b := range abps.Breakpoints {
+		if b.Function != "" {
+			t.Errorf("the function breakpoint the user removed is still set: %+v", b)
+		}
 	}
 
 	// The user removes the agent's breakpoint in the IDE.
@@ -531,6 +562,53 @@ func TestDaemonFlashKeepsIDE(t *testing.T) {
 
 // A stopped event names breakpoints by the core's ids; the IDE hears the
 // ids it was given, for its own breakpoints and for an agent's.
+// Two IDE run configurations for two boards: each launch starts its own
+// session; a launch of the same configuration joins its session.
+func TestDaemonIDEBoards(t *testing.T) {
+	e := startTestDaemon(t, "", time.Hour)
+	conn, err := DialDaemon(e.disc, "mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), &mcp.IOTransport{Reader: conn, Writer: conn}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	sessions := func() int {
+		var out debugSessionsOut
+		if msg := call(t, agent, "debug_sessions", nil, &out); msg != "" {
+			t.Fatal(msg)
+		}
+		return len(out.Sessions)
+	}
+	launch := func(args []string) (*ideConn, int) {
+		ide := dialIDE(t, e.disc)
+		ide.request("initialize", map[string]any{"adapterID": "sigo"}, nil)
+		ch := ide.send("launch", map[string]any{"args": args, "cwd": e.disc.Project})
+		ide.waitEvent("initialized", 0, nil)
+		ide.request("configurationDone", nil, nil)
+		select {
+		case r := <-ch:
+			if !ok(r) {
+				t.Fatalf("launch %v: %s", args, r.Message)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("launch %v didn't answer", args)
+		}
+		return ide, sessions()
+	}
+	if _, n := launch([]string{"tx.yaml"}); n != 1 {
+		t.Fatalf("sessions after the first launch: %d", n)
+	}
+	if _, n := launch([]string{"rx.yaml"}); n != 2 {
+		t.Errorf("another board's launch: %d sessions, want 2", n)
+	}
+	if _, n := launch([]string{"rx.yaml"}); n != 2 {
+		t.Errorf("the same configuration again: %d sessions, want 2 (joined)", n)
+	}
+}
+
 func TestIDEBreakpointIDs(t *testing.T) {
 	m := newManager()
 	mine := &Breakpoint{File: "/p/main.go", Line: 14}
@@ -554,4 +632,114 @@ func TestIDEBreakpointIDs(t *testing.T) {
 			t.Errorf("%s: got %s, want %s", in, got, want)
 		}
 	}
+}
+
+// The IDE sets the agents' write gates on a running daemon: tools follow,
+// and the discovery file says so.
+func TestDaemonGates(t *testing.T) {
+	e := startTestDaemon(t, "", time.Hour)
+	conn, err := DialDaemon(e.disc, "mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), &mcp.IOTransport{Reader: conn, Writer: conn}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	if msg := call(t, agent, "flash", nil, nil); strings.Contains(msg, "allow-flash") {
+		t.Fatalf("flash refused before the change: %q", msg)
+	}
+	if err := SetDaemonGates(e.disc, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if msg := call(t, agent, "flash", nil, nil); !strings.Contains(msg, "disabled for agents") {
+		t.Errorf("flash after the IDE refused it: %q", msg)
+	}
+	d, err := FindDaemon(e.disc.Project, e.stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.AllowFlash || !d.AllowWrites {
+		t.Errorf("discovery gates flash %v writes %v", d.AllowFlash, d.AllowWrites)
+	}
+	if _, err := DialDaemon(e.disc, "gates maybe true"); err == nil {
+		t.Error("a bad gates line was taken")
+	}
+}
+
+func TestDaemonWatchHoldKeep(t *testing.T) {
+	e := startTestDaemon(t, "", time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	statuses := make(chan DaemonStatus, 100)
+	go func() {
+		_ = WatchDaemon(ctx, e.disc.Project, e.stateDir, func(st DaemonStatus) { statuses <- st })
+	}()
+	next := func(what string, ok func(DaemonStatus) bool) DaemonStatus {
+		t.Helper()
+		timeout := time.After(10 * time.Second)
+		for {
+			select {
+			case st := <-statuses:
+				if ok(st) {
+					return st
+				}
+			case <-timeout:
+				t.Fatalf("no status with %s", what)
+			}
+		}
+	}
+	st := next("the daemon", func(st DaemonStatus) bool { return st.Running })
+	if st.PID != e.disc.PID || st.Agents != 0 || st.KeepServers {
+		t.Errorf("status %+v", st)
+	}
+
+	// An agent connecting shows.
+	conn, err := DialDaemon(e.disc, "mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, &mcp.IOTransport{Reader: conn, Writer: conn}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next("an agent", func(st DaemonStatus) bool { return st.Agents == 1 })
+
+	// keep <on> sets the IDE's choice.
+	if err := SetDaemonKeep(e.disc, true); err != nil {
+		t.Fatal(err)
+	}
+	next("keeping on", func(st DaemonStatus) bool { return st.KeepServers })
+	if _, err := DialDaemon(e.disc, "keep perhaps"); err == nil {
+		t.Error("a bad keep line was taken")
+	}
+
+	// A hold closes the serial port until it's released.
+	if msg := call(t, agent, "serial_monitor", map[string]any{"port": "/dev/ttyFAKE"}, nil); msg != "" {
+		t.Fatal(msg)
+	}
+	next("the monitor", func(st DaemonStatus) bool { return st.Serial != nil && st.Serial.Running })
+	t.Setenv("SIGO_DAEMON_DIR", e.stateDir)
+	release, err := HoldDaemonFor(filepath.Join(e.disc.Project, "app"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next("the port closed", func(st DaemonStatus) bool { return st.Serial != nil && !st.Serial.Running })
+	release()
+	next("the port open again", func(st DaemonStatus) bool { return st.Serial != nil && st.Serial.Running })
+	agent.Close()
+
+	// The daemon's own children don't hold it.
+	t.Setenv(NoHoldEnv, "1")
+	if release, err := HoldDaemonFor(e.disc.Project); err != nil {
+		t.Fatal(err)
+	} else {
+		release()
+	}
+
+	if _, err := StopDaemon(e.disc.Project, e.stateDir); err != nil {
+		t.Fatal(err)
+	}
+	next("no daemon", func(st DaemonStatus) bool { return !st.Running })
 }

@@ -19,7 +19,7 @@ import (
 // server started it with --allow-writes; raw memory writes go only to the
 // target's RAM. Flash and option bytes are only written by flash.
 
-var errWritesDisabled = errors.New("writing target memory is disabled for this server: the user can allow it by starting sigoc mcp with --allow-writes")
+var errWritesDisabled = errors.New("writing target memory is disabled for agents: the user can allow it with sigoc mcp --allow-writes, or in the IDE's SiGo settings")
 
 const maxMemoryWrite = 4096
 
@@ -76,7 +76,7 @@ func writeNeutral(access string) (keep bool, one bool) {
 
 func (s *Server) peripheralsWrite(ctx context.Context, _ *mcp.CallToolRequest, in peripheralsWriteIn) (*mcp.CallToolResult, peripheralsWriteOut, error) {
 	var out peripheralsWriteOut
-	if !s.opts.AllowWrites {
+	if !s.allowWrites() {
 		return nil, out, errWritesDisabled
 	}
 	if (len(in.Fields) == 0) == (in.Value == "") {
@@ -218,7 +218,7 @@ type debugSetVariableOut struct {
 
 func (s *Server) debugSetVariable(ctx context.Context, _ *mcp.CallToolRequest, in debugSetVariableIn) (*mcp.CallToolResult, debugSetVariableOut, error) {
 	var out debugSetVariableOut
-	if !s.opts.AllowWrites {
+	if !s.allowWrites() {
 		return nil, out, errWritesDisabled
 	}
 	if strings.TrimSpace(in.Expression) == "" || strings.TrimSpace(in.Value) == "" {
@@ -312,7 +312,7 @@ func (s *Session) ramRegions(ctx context.Context) ([]memRegion, error) {
 
 func (s *Server) debugMemoryWrite(ctx context.Context, _ *mcp.CallToolRequest, in debugMemoryWriteIn) (*mcp.CallToolResult, debugMemoryWriteOut, error) {
 	var out debugMemoryWriteOut
-	if !s.opts.AllowWrites {
+	if !s.allowWrites() {
 		return nil, out, errWritesDisabled
 	}
 	if (in.Address == "") == (in.Symbol == "") {

@@ -231,7 +231,7 @@ func TestCoreEventsAndInvalidation(t *testing.T) {
 		t.Errorf("location %+v thread %q", info.Location, info.Thread)
 	}
 	// Both hear the stops; only the other client hears the invalidation.
-	k := slices.DeleteFunc(bEvents.kinds(), func(k string) bool { return k == "breakpoints" || k == "started" })
+	k := slices.DeleteFunc(bEvents.kinds(), func(k string) bool { return k == "breakpoints" || k == "started" || k == "control" })
 	if !slices.Equal(k, []string{"stopped", "invalidated", "stopped"}) {
 		t.Errorf("ide events %v, want the entry stop, invalidated, the breakpoint stop", k)
 	}

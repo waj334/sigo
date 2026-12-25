@@ -50,6 +50,15 @@ func fakeSigoc(args []string) {
 		return
 	}
 	switch {
+	case args[0] == "gdb" && slices.Contains(args, "--keep") && mode == "cold":
+		fmt.Println("Building...")
+		fmt.Fprintln(os.Stderr, "Error: not kept between sessions: an ESP32's app image is written by its own programmer")
+		os.Exit(1)
+	case args[0] == "gdb" && slices.Contains(args, "--keep"):
+		fmt.Println("Building...")
+		fmt.Println(`SIGO-KEPT {"addr":"127.0.0.1:4444","backend":"openocd"}`)
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		time.Sleep(time.Hour)
 	case args[0] == "monitor" && mode == "nomonitor":
 		fmt.Fprintln(os.Stderr, "sigoc monitor: no USB serial port found")
 		os.Exit(1)
@@ -59,7 +68,11 @@ func fakeSigoc(args []string) {
 		fmt.Print("boot ok\r\ntick 1\r\npartial")
 		time.Sleep(50 * time.Millisecond)
 		fmt.Print(" line\n")
-		_, _ = io.Copy(io.Discard, os.Stdin)
+		// What's typed comes back, as a shell on the board would echo it.
+		sc := bufio.NewScanner(os.Stdin)
+		for sc.Scan() {
+			fmt.Printf("got %s\n", sc.Text())
+		}
 	case args[0] == "ide":
 		fmt.Println(`{"ideInterface":1,"activeTags":["mps2an500"],"cores":[{"cpu":"mps2an500"}]}`)
 	case args[0] == "targets":
@@ -92,12 +105,18 @@ func fakeSigoc(args []string) {
 		os.Exit(2)
 	default:
 		fmt.Println(`{"event":"start","command":"` + args[0] + `"}`)
-		fmt.Println(`{"event":"artifact","path":"/p/firmware.elf","format":"elf"}`)
+		image := "/p/firmware.elf"
+		if i := slices.Index(args, "--output"); i >= 0 && i+1 < len(args) {
+			image = args[i+1]
+			_ = os.WriteFile(image, []byte("\x7fELF"), 0o644)
+		}
+		fmt.Println(`{"event":"artifact","path":"` + image + `","format":"elf"}`)
 		fmt.Println(`{"event":"done","ok":true}`)
 	}
 }
 
 type fakeEnv struct {
+	server  *Server
 	t       *testing.T
 	root    string
 	log     string
@@ -130,7 +149,7 @@ func newFakeWith(t *testing.T, mode string, opts func(*Options)) *fakeEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(server.Close)
-	return &fakeEnv{t: t, root: root, log: log, session: connect(t, server.MCP())}
+	return &fakeEnv{t: t, root: root, log: log, session: connect(t, server.MCP()), server: server}
 }
 
 func connect(t *testing.T, server *mcp.Server) *mcp.ClientSession {

@@ -37,7 +37,7 @@ func (s *Session) claim(c *Client, op string) error {
 	}
 	ideAttached := !c.ide && op == "stop" && s.mgr.hasIDEIn(s.ID)
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockControl(s.controller)
 	if c.ide {
 		switch op {
 		case "continue", "stop":
@@ -82,21 +82,32 @@ func (s *Session) finish(c *Client, info *SessionInfo) {
 		info.Controller = ""
 	}
 	s.mu.Lock()
+	defer s.unlockControl(s.controller)
 	if s.controller == "agent" {
 		s.controller = ""
 		s.notify()
 	}
-	s.mu.Unlock()
 }
 
-// releaseIDE drops an IDE's control, when it disconnects.
+// releaseIDE drops an IDE's control: when it disconnects, or the user
+// hands control to the agent (sigo/handControl).
 func (s *Session) releaseIDE() {
 	s.mu.Lock()
+	defer s.unlockControl(s.controller)
 	if s.controller == "ide" {
 		s.controller = ""
 		s.notify()
 	}
+}
+
+// unlockControl unlocks s.mu and tells the clients when the controller
+// changed from before (a "control" event).
+func (s *Session) unlockControl(before string) {
+	after := s.controller
 	s.mu.Unlock()
+	if after != before {
+		s.mgr.broadcast(Event{Kind: "control", Info: s.Info()})
+	}
 }
 
 // noPreempt is the mark of a wait no IDE command cuts short.

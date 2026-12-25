@@ -6,6 +6,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -322,5 +323,44 @@ func TestIDEFrontSessionFilter(t *testing.T) {
 	f.mu.Unlock()
 	if !a || b {
 		t.Errorf("foreign breakpoints shown: everywhere %v, session 2's %v", a, b)
+	}
+}
+
+// Control changes reach the clients as "control" events: the user's step
+// takes control, handing it back (or continuing) releases it, and an
+// agent's call holds it only while it runs.
+func TestControlEvents(t *testing.T) {
+	ctx := context.Background()
+	m := newManager()
+	var log eventLog
+	var mu sync.Mutex
+	var controllers []string
+	watch := m.AddClient("watcher", func(e Event) {
+		log.add(e)
+		if e.Kind == "control" {
+			mu.Lock()
+			controllers = append(controllers, e.Info.Controller)
+			mu.Unlock()
+		}
+	})
+	_ = watch
+	a := m.AddClient("agent", nil)
+	ide := m.addClient(&Client{Name: "ide", ide: true})
+	s, _, _ := newCoreSession(t, m, "")
+	ide.scope = s.ID
+	startCore(t, s, ide, true)
+	if _, err := s.Step(ctx, ide, "over", 1, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	s.releaseIDE()
+	s.releaseIDE() // no change: no event
+	if _, err := s.Continue(ctx, a, 200*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	got := slices.Clone(controllers)
+	mu.Unlock()
+	if !slices.Equal(got, []string{"ide", "", "agent", ""}) {
+		t.Errorf("controllers %q", got)
 	}
 }
