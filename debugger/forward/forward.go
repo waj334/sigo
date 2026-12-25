@@ -158,6 +158,9 @@ type Server struct {
 	warmConn net.Conn
 	active   map[io.Closer]struct{}
 	closed   bool
+	// closeDone closes when the first Close has stopped the child: a
+	// later Close waits for it, so the process doesn't exit first.
+	closeDone chan struct{}
 	// When the last client session ended.
 	sessionEnded time.Time
 }
@@ -470,11 +473,17 @@ func (s *Server) trackConn(c io.Closer, add bool) {
 // terminates any locally spawned child GDB server cleanly.
 func (s *Server) Close() error {
 	s.mu.Lock()
+	if s.closeDone == nil {
+		s.closeDone = make(chan struct{})
+	}
+	done := s.closeDone
 	if s.closed {
 		s.mu.Unlock()
+		<-done
 		return nil
 	}
 	s.closed = true
+	defer close(done)
 	warm := s.warmConn
 	s.warmConn = nil
 	child := s.child

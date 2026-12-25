@@ -454,7 +454,7 @@ func programDashboardImage(ctx context.Context, params tui.BuildRequestParams, s
 		req.Reset = false
 	}
 
-	plan, err := programmer.PrepareAndProgram(ctx, req)
+	plan, err := programHeld(ctx, req)
 	lw.Flush()
 	if err != nil {
 		return fail(err)

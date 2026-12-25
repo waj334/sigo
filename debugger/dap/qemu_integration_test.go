@@ -1,6 +1,9 @@
+//go:build unix
+
 package dap_test
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -111,6 +115,9 @@ func startDAP(t *testing.T, sigoc, dir string, env []string) *dapClient {
 		t.Fatal(err)
 	}
 	cmd.Stderr = os.Stderr
+	// Its own process group, so a cleanup that has to kill it also kills
+	// the QEMU and GDB it started.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +140,8 @@ func startDAP(t *testing.T, sigoc, dir string, env []string) *dapClient {
 		select {
 		case <-done:
 		case <-time.After(30 * time.Second):
-			_ = cmd.Process.Kill()
+			t.Errorf("sigoc dap didn't exit: killing its process group")
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			<-done
 		}
 	})
@@ -184,6 +192,32 @@ func (c *dapClient) await(what string, timeout time.Duration, match func(*dap.Me
 			c.t.Fatalf("timed out waiting for %s; output:\n%s", what, c.output.String())
 		}
 	}
+}
+
+// waitOutput waits up to timeout for text in the console output, holding
+// the responses that come meanwhile.
+func (c *dapClient) waitOutput(text string, timeout time.Duration) bool {
+	c.t.Helper()
+	deadline := time.After(timeout)
+	for !strings.Contains(c.output.String(), text) {
+		select {
+		case m, ok := <-c.msgs:
+			if !ok {
+				return false
+			}
+			switch {
+			case m.Type == "event" && m.Event == "output":
+				var body struct{ Output string }
+				_ = json.Unmarshal(m.Body, &body)
+				c.output.WriteString(body.Output)
+			case m.Type == "response":
+				c.held = append(c.held, m)
+			}
+		case <-deadline:
+			return false
+		}
+	}
+	return true
 }
 
 func (c *dapClient) response(seq int, timeout time.Duration) *dap.Message {
@@ -252,6 +286,13 @@ func (c *dapClient) topFrame(thread int) (id int, name string, line int) {
 // is missing.
 func qemuFirmware(t *testing.T, mainSrc string) (sigoc, dir string, env []string) {
 	t.Helper()
+	return qemuFirmwareFor(t, mainSrc, dapFirmwareTarget, "qemu-system-arm", "arm/cortexm/platform/qemu/mps2an500")
+}
+
+// qemuFirmwareFor writes firmware for target, which runs in qemu and
+// needs the chip package at platform.
+func qemuFirmwareFor(t *testing.T, mainSrc, target, qemu, platform string) (sigoc, dir string, env []string) {
+	t.Helper()
 	sigoRoot, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -263,19 +304,19 @@ func qemuFirmware(t *testing.T, mainSrc string) (sigoc, dir string, env []string
 	if _, err := os.Stat(sigoc); err != nil {
 		t.Skipf("sigoc not built at %s", sigoc)
 	}
-	if _, err := exec.LookPath("qemu-system-arm"); err != nil {
-		t.Skip("qemu-system-arm not on PATH")
+	if _, err := exec.LookPath(qemu); err != nil {
+		t.Skip(qemu + " not on PATH")
 	}
 	if _, err := exec.LookPath("gdb-multiarch"); err != nil {
-		if _, err := exec.LookPath("arm-none-eabi-gdb"); err != nil {
-			t.Skip("no GDB for ARM on PATH")
+		if _, err := exec.LookPath("arm-none-eabi-gdb"); err != nil || qemu != "qemu-system-arm" {
+			t.Skip("no GDB for the target on PATH")
 		}
 	}
 	chipDir := os.Getenv("SIGO_CHIP_DIR")
 	if chipDir == "" {
 		chipDir = filepath.Join(filepath.Dir(sigoRoot), "chip")
 	}
-	if _, err := os.Stat(filepath.Join(chipDir, "arm", "cortexm", "platform", "qemu", "mps2an500")); err != nil {
+	if _, err := os.Stat(filepath.Join(chipDir, filepath.FromSlash(platform))); err != nil {
 		t.Skipf("chip repo not found at %s", chipDir)
 	}
 
@@ -283,7 +324,7 @@ func qemuFirmware(t *testing.T, mainSrc string) (sigoc, dir string, env []string
 	files := map[string]string{
 		"go.mod":      dapFirmwareGoMod + fmt.Sprintf("\nreplace pkg.si-go.dev/chip => %s\n", filepath.ToSlash(chipDir)),
 		"main.go":     mainSrc,
-		"target.yaml": dapFirmwareTarget,
+		"target.yaml": target,
 	}
 	for name, text := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
@@ -702,9 +743,9 @@ func TestQEMUDAPServerExit(t *testing.T) {
 	if r := c.response(launch, 3*time.Minute); r.Success == nil || !*r.Success {
 		t.Fatalf("launch failed: %s\n%s", r.Message, c.output.String())
 	}
-	// Any answer will do: it comes after the console output before it.
-	c.response(c.send("threads", nil), 90*time.Second)
-	if !strings.Contains(c.output.String(), "Debugger attached: the program is running.") {
+	// The message follows the image check at the attach stop, which may
+	// come after the launch's answer.
+	if !c.waitOutput("Debugger attached: the program is running.", 30*time.Second) {
 		t.Errorf("no attached message in the console:\n%s", c.output.String())
 	}
 
@@ -791,4 +832,288 @@ func gdbMajor(t *testing.T) int {
 		return n
 	}
 	return 0
+}
+
+const dapPanicMain = `package main
+
+import (
+	_ "pkg.si-go.dev/chip/arm/cortexm/platform/qemu/mps2an500"
+)
+
+//go:noinline
+func explode(n int) {
+	if n > 2 {
+		panic("too many widgets")
+	}
+}
+
+func main() {
+	explode(3)
+}
+`
+
+// dapBusFaultMain writes to an address nothing answers at: QEMU raises a
+// precise bus fault, escalated to a hard fault.
+const dapBusFaultMain = `package main
+
+import (
+	"unsafe"
+
+	_ "pkg.si-go.dev/chip/arm/cortexm/platform/qemu/mps2an500"
+)
+
+//go:noinline
+func poke(addr uintptr) {
+	*(*uint32)(unsafe.Pointer(addr)) = 1
+}
+
+func main() {
+	poke(0xf0000000)
+}
+`
+
+// faultStop launches firmware with the exception breakpoints on and returns
+// the client stopped at its exception.
+func faultStop(t *testing.T, main string) (*dapClient, string) {
+	t.Helper()
+	sigoc, dir, env := qemuFirmware(t, main)
+	return faultStopIn(t, sigoc, dir, env)
+}
+
+func faultStopIn(t *testing.T, sigoc, dir string, env []string) (*dapClient, string) {
+	t.Helper()
+	c := startDAP(t, sigoc, dir, env)
+	var caps map[string]any
+	c.request("initialize", map[string]any{"adapterID": "sigo", "linesStartAt1": true, "columnsStartAt1": true}, &caps)
+	if caps["supportsExceptionInfoRequest"] != true {
+		t.Error("exceptionInfo not offered")
+	}
+	launch := c.send("launch", map[string]any{"args": []string{"target.yaml"}})
+	c.await("initialized", 9*time.Minute, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "initialized" })
+	c.request("setExceptionBreakpoints", map[string]any{"filters": []string{"panic", "hardfault"}}, nil)
+	c.request("configurationDone", nil, nil)
+	if r := c.response(launch, 3*time.Minute); r.Success == nil || !*r.Success {
+		t.Fatalf("launch failed: %s\n%s", r.Message, c.output.String())
+	}
+	st := c.stopped(3 * time.Minute)
+	if st.Reason != "exception" {
+		t.Fatalf("stop %+v, want an exception", st)
+	}
+	return c, dir
+}
+
+func TestQEMUDAPPanicFault(t *testing.T) {
+	c, dir := faultStop(t, dapPanicMain)
+	var f dap.Fault
+	c.request("sigo/fault", nil, &f)
+	if f.Kind != "panic" || f.Value != `string("too many widgets")` || f.Summary != "panic: too many widgets" {
+		t.Errorf("fault %+v", f)
+	}
+	if l := f.Location; l == nil || !strings.HasSuffix(l.Function, "explode") || l.File != filepath.Join(dir, "main.go") || l.Line != 10 {
+		t.Errorf("location %+v, want explode at main.go:10", f.Location)
+	}
+	var info struct {
+		ExceptionID string `json:"exceptionId"`
+		Description string `json:"description"`
+		Details     struct {
+			Message string `json:"message"`
+		} `json:"details"`
+	}
+	c.request("exceptionInfo", map[string]any{"threadId": 1}, &info)
+	if info.ExceptionID != "panic" || info.Description != f.Summary || !strings.Contains(info.Details.Message, "main.go:10") {
+		t.Errorf("exceptionInfo %+v", info)
+	}
+	c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
+}
+
+func TestQEMUDAPBusFault(t *testing.T) {
+	c, dir := faultStop(t, dapBusFaultMain)
+	var f dap.Fault
+	c.request("sigo/fault", nil, &f)
+	t.Logf("fault: %+v location %+v caller %+v", f, f.Location, f.Caller)
+	if f.Arch != "cortex-m" || f.Kind != "busfault" || f.Address != "0xf0000000" || f.Summary != "precise data bus error at 0xf0000000" {
+		t.Errorf("fault %+v", f)
+	}
+	if l := f.Location; l == nil || !strings.HasSuffix(l.Function, "poke") || l.File != filepath.Join(dir, "main.go") || l.Line != 11 {
+		t.Errorf("location %+v, want poke at main.go:11", f.Location)
+	}
+	if l := f.Caller; l == nil || !strings.HasSuffix(l.Function, "main") || l.Line != 15 {
+		t.Errorf("caller %+v, want main at main.go:15", f.Caller)
+	}
+	if f.Registers["pc"] == "" || f.Registers["CFSR"] == "" {
+		t.Errorf("registers %v", f.Registers)
+	}
+	// Running on forgets the exception.
+	c.request("continue", map[string]any{"threadId": 1}, nil)
+	r := c.response(c.send("sigo/fault", nil), 30*time.Second)
+	if r.Success != nil && *r.Success {
+		t.Error("sigo/fault answered after the target ran on")
+	}
+	c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
+}
+
+const rv32FaultTarget = `cpu: rv32virt
+opt: "0"
+output: firmware.elf
+flash:
+  programmer: qemu
+`
+
+// dapStoreFaultRV32 stores to an address nothing answers on QEMU's virt
+// machine: a store access fault.
+const dapStoreFaultRV32 = `package main
+
+import (
+	"unsafe"
+
+	_ "pkg.si-go.dev/chip/riscv/platform/qemu/rv32virt"
+)
+
+//go:noinline
+func poke(addr uintptr) {
+	*(*uint32)(unsafe.Pointer(addr)) = 1
+}
+
+func main() {
+	poke(0xf0000000)
+}
+`
+
+func TestQEMUDAPRISCVFault(t *testing.T) {
+	sigoc, dir, env := qemuFirmwareFor(t, dapStoreFaultRV32, rv32FaultTarget, "qemu-system-riscv32", "riscv/platform/qemu/rv32virt")
+	c, _ := faultStopIn(t, sigoc, dir, env)
+	var f dap.Fault
+	c.request("sigo/fault", nil, &f)
+	t.Logf("fault: %+v location %+v caller %+v", f, f.Location, f.Caller)
+	if f.Arch != "riscv" || f.Address != "0xf0000000" || f.Summary != "store access fault at 0xf0000000" || f.Registers["mtval"] != "0xf0000000" {
+		t.Errorf("fault %+v", f)
+	}
+	if l := f.Location; l == nil || !strings.HasSuffix(l.Function, "poke") || l.File != filepath.Join(dir, "main.go") || l.Line != 11 {
+		t.Errorf("location %+v, want poke at main.go:11", f.Location)
+	}
+	if l := f.Caller; l == nil || !strings.HasSuffix(l.Function, "main") || l.Line != 15 {
+		t.Errorf("caller %+v, want main at main.go:15", f.Caller)
+	}
+	c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
+}
+
+const xtensaFaultTarget = `cpu: esp32s3sim
+opt: "0"
+output: firmware.elf
+flash:
+  programmer: qemu
+`
+
+// dapStoreFaultXtensa stores to an address nothing answers on the sim
+// machine: a load/store PIF address error (EXCCAUSE 15).
+const dapStoreFaultXtensa = `package main
+
+import (
+	"unsafe"
+
+	_ "pkg.si-go.dev/chip/xtensa/platform/qemu/esp32s3sim"
+)
+
+//go:noinline
+func poke(addr uintptr) {
+	*(*uint32)(unsafe.Pointer(addr)) = 1
+}
+
+func main() {
+	poke(0x10)
+}
+`
+
+func TestQEMUDAPXtensaFault(t *testing.T) {
+	qemu := os.Getenv("QEMU_SYSTEM_XTENSA")
+	if qemu == "" {
+		matches, _ := filepath.Glob("../../build/qemu-esp/*/bin/qemu-system-xtensa")
+		if len(matches) == 0 {
+			t.Skip("no Espressif QEMU: set QEMU_SYSTEM_XTENSA or run make qemu-esp")
+		}
+		qemu, _ = filepath.Abs(matches[len(matches)-1])
+	}
+	if _, err := exec.LookPath("xtensa-esp32s3-elf-gdb"); err != nil {
+		t.Skip("no xtensa-esp32s3-elf-gdb on PATH")
+	}
+	sigoc, dir, env := qemuFirmwareFor(t, dapStoreFaultXtensa, xtensaFaultTarget, qemu, "xtensa/platform/qemu/esp32s3sim")
+	env = append(env, "QEMU_SYSTEM_XTENSA="+qemu)
+	c, _ := faultStopIn(t, sigoc, dir, env)
+	var f dap.Fault
+	c.request("sigo/fault", nil, &f)
+	t.Logf("fault: %+v location %+v caller %+v", f, f.Location, f.Caller)
+	if f.Arch != "xtensa" || f.Kind != "load_store_pif_address_error" || f.Address != "0x10" ||
+		f.Summary != "load/store PIF address error at 0x10" || f.Registers["exccause"] != "0x0000000f" {
+		t.Errorf("fault %+v", f)
+	}
+	if l := f.Location; l == nil || !strings.HasSuffix(l.Function, "poke") || l.File != filepath.Join(dir, "main.go") || l.Line != 11 {
+		t.Errorf("location %+v, want poke at main.go:11", f.Location)
+	}
+	if l := f.Caller; l == nil || !strings.HasSuffix(l.Function, "main") || l.Line != 15 {
+		t.Errorf("caller %+v, want main at main.go:15", f.Caller)
+	}
+	c.request("disconnect", map[string]any{"terminateDebuggee": true}, nil)
+}
+
+// TestQEMUDAPLoadThroughServer launches against a GDB server that's
+// already running (--remote), as sigoc daemon's kept servers are: the
+// launch programs the image through it, with GDB's load, then debugs. QEMU
+// stands in for the server, named openocd so the session programs
+// through it. Like J-Link's, QEMU's stub refuses GDB's flash packets for
+// the memory map's flash: the load is retried as plain memory writes. Its
+// monitor has no reset command, and load starts the image at its entry
+// point anyway.
+func TestQEMUDAPLoadThroughServer(t *testing.T) {
+	sigoc, dir, env := qemuFirmware(t, dapForeverMain)
+	server := exec.Command(sigoc, "gdb", "--server-only", "--no-goroutines", "-p", "qemu", "--listen", "127.0.0.1:0", "target.yaml")
+	server.Dir = dir
+	server.Env = env
+	server.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	out, err := server.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Stderr = os.Stderr
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(-server.Process.Pid, syscall.SIGKILL)
+		_ = server.Wait()
+	})
+	addr := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(out)
+		for sc.Scan() {
+			if rest, ok := strings.CutPrefix(sc.Text(), "SiGo GDB RSP server listening on "); ok {
+				addr <- strings.Fields(rest)[0]
+			}
+		}
+	}()
+	var remote string
+	select {
+	case remote = <-addr:
+	case <-time.After(9 * time.Minute):
+		t.Fatal("the GDB server didn't start")
+	}
+
+	c := startDAP(t, sigoc, dir, env)
+	c.request("initialize", map[string]any{"adapterID": "sigo", "linesStartAt1": true, "columnsStartAt1": true}, nil)
+	launch := c.send("launch", map[string]any{"args": []string{"--remote", remote, "-p", "openocd", "target.yaml"}})
+	c.await("initialized", 9*time.Minute, func(m *dap.Message) bool { return m.Type == "event" && m.Event == "initialized" })
+	c.request("setFunctionBreakpoints", map[string]any{"breakpoints": []map[string]any{{"name": "main.tick"}}}, nil)
+	c.request("configurationDone", nil, nil)
+	if r := c.response(launch, 3*time.Minute); r.Success == nil || !*r.Success {
+		t.Fatalf("launch failed: %s\n%s", r.Message, c.output.String())
+	}
+	st := c.stopped(2 * time.Minute)
+	if st.Reason != "function breakpoint" && st.Reason != "breakpoint" {
+		t.Errorf("stop %+v, want the breakpoint in tick", st)
+	}
+	for _, want := range []string{"through the debugger's connection", "Programmed in"} {
+		if !strings.Contains(c.output.String(), want) {
+			t.Errorf("console lacks %q:\n%s", want, c.output.String())
+		}
+	}
+	c.request("disconnect", map[string]any{"terminateDebuggee": false}, nil)
 }

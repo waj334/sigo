@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,6 +38,12 @@ import (
 type gdbFlagValues struct {
 	buildFlagValues
 
+	// privateImages debugs copies of the images, in the session's work
+	// directory: another session's build of the same output (two boards
+	// running the same firmware, under sigoc dap) then can't rewrite the
+	// file GDB, QEMU and the symbol tables read.
+	privateImages bool
+
 	imagePath       string
 	programmerName  string
 	remoteAddr      string
@@ -56,9 +63,16 @@ type gdbFlagValues struct {
 	noGoroutines    bool
 	enableRTT       bool
 	serverOnly      bool
-	halt            bool
-	dryRun          bool
-	extraEx         []string
+	// keep: a server-only session kept between debug sessions (sigoc
+	// daemon): it needs a backend that programs through GDB's load, and
+	// prints its address as a "SIGO-KEPT {json}" line.
+	keep bool
+	// lastImage: debug the image sigoc last programmed to the target,
+	// without building or flashing.
+	lastImage bool
+	halt      bool
+	dryRun    bool
+	extraEx   []string
 }
 
 var (
@@ -109,6 +123,9 @@ func bindGDBFlags(cmd *cobra.Command, o *gdbFlagValues) {
 	cmd.Flags().BoolVar(&o.noGoroutines, "no-goroutines", false, "disable SiGo goroutine thread middleware (raw RSP passthrough)")
 	cmd.Flags().BoolVar(&o.enableRTT, "rtt", false, "stream SEGGER J-Link RTT output to stdout in --server-only mode")
 	cmd.Flags().BoolVar(&o.serverOnly, "server-only", false, "start the GDB RSP server and wait without launching a GDB client")
+	cmd.Flags().BoolVar(&o.keep, "keep", false, "with --server-only: a server sigoc daemon keeps between debug sessions")
+	_ = cmd.Flags().MarkHidden("keep")
+	cmd.Flags().BoolVar(&o.lastImage, "last-image", false, "attach to what the board runs: debug the image sigoc last programmed to the target (flash, or a debug launch), without building or flashing")
 	cmd.Flags().BoolVar(&o.halt, "halt", true, "halt target at entry/attach")
 	cmd.Flags().BoolVar(&o.dryRun, "dry-run", false, "print planned GDB server and client commands without executing")
 	cmd.Flags().StringArrayVar(&o.extraEx, "ex", nil, "additional GDB command to execute on attach (repeatable)")
@@ -577,8 +594,36 @@ type gdbSession struct {
 	// images are the firmware's images: the debugged one first, then the
 	// other cores' of a multi-core target.
 	images []sessionImage
+	// load: the image is programmed through the GDB server (GDB's load)
+	// once attached, as --flash asked with --remote.
+	load bool
+	// loadReason says why the backend can't program the target through
+	// GDB's load; empty if it can.
+	loadReason string
 	// cleanup removes the session's work directory.
 	cleanup func()
+}
+
+// gdbLoadReason says why a session can't program its target through the
+// GDB server (GDB's load), or "" if it can: OpenOCD and J-Link program
+// flash through their servers; an ESP32's app image, every core's image of
+// a multi-core target (debugged without --core), and external flash need
+// the programmer.
+func gdbLoadReason(backend string, meta *elfimg.TargetMetadata, otherCores, loaders int) string {
+	switch normalizeGDBBackendName(backend) {
+	case "openocd", "jlink":
+	default:
+		return fmt.Sprintf("the %s backend doesn't program flash through GDB", backend)
+	}
+	switch {
+	case meta != nil && meta.Flash.ESPChip != "":
+		return "an ESP32's app image is written by its own programmer"
+	case otherCores > 0:
+		return "a multi-core target is programmed with every core's image (debug one core with --core)"
+	case loaders > 0:
+		return "external flash is programmed with flash loaders"
+	}
+	return ""
 }
 
 // prepareGDBSession does what 'sigoc gdb' does before starting its RSP
@@ -642,8 +687,20 @@ func prepareGDBSession(ctx context.Context, cmd *cobra.Command, args []string, o
 		elfPath = cfg.ResolvePath(cfg.Flash.Image)
 	}
 
+	if o.lastImage {
+		o.flashBefore = false
+		if elfPath == "" {
+			if elfPath, err = lastProgrammed(cfg); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	var secondaryELFs []string
-	if elfPath == "" {
+	// A kept server (sigoc daemon) needs only the target, which the CPU
+	// names: building would cost as long as the session's own build.
+	noImage := o.keep && elfPath == "" && cfg != nil && cfg.CPU != ""
+	if elfPath == "" && !noImage {
 		buildOptions, bErr := resolveBuildOptions(cmd, &o.buildFlagValues, remainingArgs, cfg, env)
 		if bErr != nil {
 			return nil, bErr
@@ -688,9 +745,22 @@ func prepareGDBSession(ctx context.Context, cmd *cobra.Command, args []string, o
 		}
 	}
 
-	targetMeta, err := elfimg.ReadTargetMetadata(elfPath)
-	if err != nil {
-		return nil, err
+	if o.privateImages {
+		if elfPath, err = privateImage(workDir, "debug", elfPath); err != nil {
+			return nil, err
+		}
+		for i, p := range secondaryELFs {
+			if secondaryELFs[i], err = privateImage(workDir, fmt.Sprintf("core%d", i+1), p); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	var targetMeta *elfimg.TargetMetadata
+	if !noImage {
+		if targetMeta, err = elfimg.ReadTargetMetadata(elfPath); err != nil {
+			return nil, err
+		}
 	}
 	effectiveCPU := o.cpu
 	if !cmd.Flags().Changed("cpu") && effectiveCPU == "" && cfg != nil && cfg.CPU != "" {
@@ -803,11 +873,25 @@ func prepareGDBSession(ctx context.Context, cmd *cobra.Command, args []string, o
 		}
 	}
 
-	// Optional --flash step prior to starting the GDB server.
-	if o.flashBefore && backend != "qemu" {
-		if remoteAddr != "" {
-			return nil, errors.New("--flash cannot be combined with --remote (use GDB 'load' over the remote connection instead)")
+	loadReason := gdbLoadReason(backend, targetMeta, len(extraCores), len(loaders))
+	if o.keep && (!o.serverOnly || remoteAddr != "") {
+		return nil, errors.New("--keep is for a --server-only session that starts its server")
+	}
+	if o.keep && loadReason != "" {
+		return nil, fmt.Errorf("not kept between sessions: %s", loadReason)
+	}
+	// With --remote, the server holds the probe: --flash programs through
+	// it, with GDB's load once attached.
+	load := false
+	if o.flashBefore && backend != "qemu" && remoteAddr != "" {
+		if loadReason != "" {
+			return nil, fmt.Errorf("--flash with --remote programs through the GDB server, and %s", loadReason)
 		}
+		load = true
+	}
+
+	// Optional --flash step prior to starting the GDB server.
+	if o.flashBefore && backend != "qemu" && remoteAddr == "" {
 		flashProg := backend
 		if backend == "usb-stub" || backend == "esp-usb-jtag" || backend == "cmsis-dap" {
 			flashProg = "auto"
@@ -886,8 +970,16 @@ func prepareGDBSession(ctx context.Context, cmd *cobra.Command, args []string, o
 				fmt.Printf("Programming device (%s)...\n", filepath.Base(elfPath))
 			}
 		}
-		if _, fErr := programmer.PrepareAndProgram(ctx, flashReq); fErr != nil {
+		if _, fErr := programHeld(ctx, flashReq); fErr != nil {
 			return nil, fErr
+		}
+		if !o.dryRun {
+			rememberProgrammed(cfg, elfPath)
+			for i, sec := range secondaryELFs {
+				if i < len(extraCores) {
+					rememberProgrammed(extraCores[i], sec)
+				}
+			}
 		}
 		// Reuse any probe serial resolved during flash so we don't prompt twice
 		// (except for usb-stub, where --flash talks to a DFU/UF2/HalfKay bootloader
@@ -1063,8 +1155,28 @@ func prepareGDBSession(ctx context.Context, cmd *cobra.Command, args []string, o
 		tags:       sessionTags(cmd, o, cfg),
 		cfg:        cfg,
 		images:     sessionImages(rawCfg, cfg, elfPath, extraCores, secondaryELFs),
+		load:       load,
+		loadReason: loadReason,
 		cleanup:    cleanup,
 	}, nil
+}
+
+// privateImage copies image into workDir/name/, keeping its file name,
+// and returns the copy.
+func privateImage(workDir, name, image string) (string, error) {
+	dir := filepath.Join(workDir, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(image)
+	if err != nil {
+		return "", err
+	}
+	out := filepath.Join(dir, filepath.Base(image))
+	if err := os.WriteFile(out, data, 0o644); err != nil {
+		return "", err
+	}
+	return out, nil
 }
 
 // sessionCPU is the CPU the image was built for, else the one asked for.
@@ -1126,6 +1238,10 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 			clientArgs = append(clientArgs, "-ex", fmt.Sprintf("source %s", gdbPy))
 		}
 		clientArgs = append(clientArgs, "-ex", fmt.Sprintf("target extended-remote %s", connectAddr))
+		if sess.load {
+			reset := gdbResetCommand(backend)
+			clientArgs = append(clientArgs, "-ex", reset, "-ex", "load", "-ex", reset)
+		}
 		if gdbOpts.halt && backend == "jlink" {
 			clientArgs = append(clientArgs, "-ex", "monitor halt")
 		}
@@ -1216,6 +1332,11 @@ func runGDBCommand(cmd *cobra.Command, args []string) error {
 	}
 	defer srv.Close()
 
+	if gdbOpts.keep {
+		kept, _ := json.Marshal(map[string]string{"addr": srv.ListenAddr(), "backend": backend})
+		fmt.Printf("SIGO-KEPT %s\n", kept)
+		return srv.Serve(srvCtx)
+	}
 	if gdbOpts.serverOnly {
 		mwDesc := "goroutines enabled"
 		if gdbOpts.noGoroutines {

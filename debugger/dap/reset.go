@@ -31,6 +31,7 @@ func (p *Proxy) reset(m *Message) {
 	p.releaseStep()
 	p.mu.Lock()
 	p.pausing = false
+	p.exception = nil
 	p.mu.Unlock()
 
 	if out, ok := p.repl(command); !ok {

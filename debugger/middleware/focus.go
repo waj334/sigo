@@ -100,6 +100,7 @@ func (h *Handler) skipUnfocusedStop(ctx context.Context, pkt string) (skipped bo
 		len(pkt) < 3 || (pkt[0] != 'T' && pkt[0] != 'S') || pkt[1:3] != "05" {
 		return false, "", nil
 	}
+	h.ensureHardwareThreads(ctx, pkt)
 	stoppedCore := h.stoppedCoreOf(pkt)
 	if err := h.refreshSnapshot(ctx, stoppedCore); err != nil {
 		return false, "", err
@@ -128,7 +129,7 @@ func (h *Handler) skipUnfocusedStop(ctx context.Context, pkt string) (skipped bo
 		return false, "", err
 	}
 	step := "s"
-	if len(h.hwTIDs) > 1 && stoppedCore < len(h.hwTIDs) {
+	if stoppedCore < len(h.hwTIDs) {
 		step = "vCont;s:" + h.hwTIDs[stoppedCore]
 	}
 	reply, err := h.callUpstreamStop(ctx, step)
