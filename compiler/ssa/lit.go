@@ -543,11 +543,15 @@ func (b *Builder) emitFuncLiteral(ctx context.Context, expr *ast.FuncLit, setup 
 				}
 			}
 
-			// Only non-field *types.Var objects are legitimate capture candidates.
-			// Struct field selectors (v.IsField()), package names, types, consts,
-			// labels, etc. must not be captured.
+			// Only non-field, non-package-level *types.Var objects are legitimate
+			// capture candidates. Struct field selectors (v.IsField()), package
+			// variables (globals), package names, types, consts, labels, etc.
+			// must not be captured.
 			v, ok := obj.(*types.Var)
 			if !ok || v.IsField() {
+				return true
+			}
+			if v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
 				return true
 			}
 
