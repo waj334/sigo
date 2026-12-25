@@ -1,0 +1,282 @@
+# Build nightly archives from development for every host platform and publish
+# them to the rolling "nightly" GitHub pre-release. Runs daily on a schedule
+# (skipping when development has not moved since the last nightly) and on
+# manual workflow_dispatch.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even if development has not changed since the last nightly
+        type: boolean
+        default: true
+      linux_amd64:
+        description: linux-amd64
+        type: boolean
+        default: true
+      linux_arm64:
+        description: linux-arm64
+        type: boolean
+        default: true
+      windows_amd64:
+        description: windows-amd64
+        type: boolean
+        default: true
+      windows_arm64:
+        description: windows-arm64
+        type: boolean
+        default: true
+      darwin_arm64:
+        description: darwin-arm64
+        type: boolean
+        default: true
+      darwin_amd64:
+        description: darwin-amd64
+        type: boolean
+        default: true
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.27.4"
+  # Oldest macOS the darwin archives run on; must match llvm.yml, whose
+  # cached macOS LLVM trees are built for it.
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    outputs:
+      should_build: ${{ steps.plan.outputs.should_build }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - id: plan
+        env:
+          INPUTS: ${{ toJSON(inputs) }}
+        run: |
+          all='[
+            {"target": "linux-amd64",   "runner": "ubuntu-24.04",     "cross": false, "make": "CC=clang CXX=clang++ LD=lld release"},
+            {"target": "linux-arm64",   "runner": "ubuntu-24.04-arm", "cross": false, "make": "CC=clang CXX=clang++ LD=lld release"},
+            {"target": "windows-amd64", "runner": "ubuntu-24.04",     "cross": true,  "make": "release-windows-amd64"},
+            {"target": "windows-arm64", "runner": "ubuntu-24.04",     "cross": true,  "make": "release-windows-arm64"},
+            {"target": "darwin-arm64",  "runner": "macos-15",         "cross": false, "make": "CC=clang CXX=clang++ release"},
+            {"target": "darwin-amd64",  "runner": "macos-15-intel",   "cross": false, "make": "CC=clang CXX=clang++ release"}
+          ]'
+
+          force="false"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            force=$(jq -r '.force // true | tostring' <<<"$INPUTS")
+          fi
+
+          existing_sha=$(git ls-remote --tags origin refs/tags/nightly | awk '{print $1}')
+          if [ "$force" != "true" ] && [ -n "$existing_sha" ] && [ "$existing_sha" = "$GITHUB_SHA" ]; then
+            echo "development ($GITHUB_SHA) has not changed since the last nightly; skipping build."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            echo "matrix=[]" >> "$GITHUB_OUTPUT"
+            echo "targets=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            sel=$(jq -cn --argjson all "$all" --argjson in "$INPUTS" \
+              '$all | map(select($in[.target | gsub("-"; "_")] | tostring == "true"))')
+            if [ "$sel" = '[]' ]; then
+              echo "::error::no targets checked"
+              exit 1
+            fi
+          else
+            sel=$(jq -c . <<<"$all")
+          fi
+
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
+          echo "matrix=$sel" >> "$GITHUB_OUTPUT"
+          echo "targets=$(jq -r 'map(.target) | join(",")' <<<"$sel")" >> "$GITHUB_OUTPUT"
+          jq . <<<"$sel"
+
+  llvm:
+    needs: plan
+    if: needs.plan.outputs.should_build == 'true'
+    uses: ./.github/workflows/llvm.yml
+    with:
+      scope: release
+      targets: ${{ needs.plan.outputs.targets }}
+
+  build:
+    name: ${{ matrix.target }}
+    needs: [plan, llvm]
+    if: needs.plan.outputs.should_build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - uses: ./.github/actions/setup-build-host
+        with:
+          free-disk: "true"
+          go-version: ${{ env.GO_VERSION }}
+
+      - id: host-key
+        uses: ./.github/actions/llvm-cache-key
+
+      - name: Restore host LLVM/MLIR
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.host-key.outputs.path }}
+          key: ${{ steps.host-key.outputs.key }}
+          fail-on-cache-miss: true
+
+      - id: cross-key
+        if: matrix.cross
+        uses: ./.github/actions/llvm-cache-key
+        with:
+          kind: cross-llvm
+          target: ${{ matrix.target }}
+
+      - name: Restore ${{ matrix.target }} LLVM/MLIR
+        if: matrix.cross
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.cross-key.outputs.path }}
+          key: ${{ steps.cross-key.outputs.key }}
+          fail-on-cache-miss: true
+
+      - id: toolchain-key
+        uses: ./.github/actions/llvm-cache-key
+        with:
+          kind: toolchain
+          target: ${{ matrix.target }}
+
+      - name: Restore ${{ matrix.target }} toolchain
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.toolchain-key.outputs.path }}
+          key: ${{ steps.toolchain-key.outputs.key }}
+          fail-on-cache-miss: true
+
+      - id: sysroots-key
+        uses: ./.github/actions/llvm-cache-key
+        with:
+          kind: sysroots
+
+      - name: Restore sysroots
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.sysroots-key.outputs.path }}
+          key: ${{ steps.sysroots-key.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Build nightly archive
+        env:
+          SIGO_VERSION: nightly
+        run: >-
+          make LLVM_PREBUILT=1 TOOLCHAIN_PREBUILT=1 SYSROOTS_PREBUILT=1 XTENSA_SYSROOTS=1 ${{ matrix.make }}
+          NUM_JOBS=$(getconf _NPROCESSORS_ONLN) SIGO_VERSION="$SIGO_VERSION"
+
+      - name: Locate release files
+        id: files
+        shell: bash
+        run: |
+          shopt -s nullglob
+          archives=(dist/*.tar.gz dist/*.zip)
+          if [ ${#archives[@]} -ne 1 ]; then
+            echo "::error::expected one archive in dist/, found ${#archives[@]}"
+            ls -l dist
+            exit 1
+          fi
+          if [ ! -f "${archives[0]}.sha256" ]; then
+            echo "::error::missing ${archives[0]}.sha256"
+            exit 1
+          fi
+          echo "archive=${archives[0]}" >> "$GITHUB_OUTPUT"
+          echo "checksum=${archives[0]}.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.files.outputs.archive }}
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload checksum
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.files.outputs.checksum }}
+          archive: false
+          if-no-files-found: error
+
+  publish:
+    name: Publish Nightly Release
+    needs: [plan, build]
+    if: needs.plan.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish rolling nightly pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GO_VER: ${{ env.GO_VERSION }}
+        run: |
+          mapfile -t files < <(find artifacts -type f | sort)
+          ls -l "${files[@]}"
+
+          short_sha="${GITHUB_SHA::7}"
+          build_date=$(date -u +%Y-%m-%d)
+          title="Nightly (${build_date} · ${short_sha})"
+
+          notes_file=$(mktemp)
+          {
+            echo "Automated nightly build from \`development\` (\`${short_sha}\`)."
+            echo ""
+            echo "- **Commit:** \`${GITHUB_SHA}\`"
+            echo "- **Built with:** Go ${GO_VER}"
+            echo "- **Date (UTC):** ${build_date}"
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo '```'
+            for f in "${files[@]}"; do
+              if [[ "$f" == *.sha256 ]]; then
+                cat "$f"
+              fi
+            done
+            echo '```'
+          } > "$notes_file"
+
+          if gh release view nightly --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" \
+              -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release upload nightly "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit nightly --repo "$GITHUB_REPOSITORY" \
+              --prerelease --latest=false \
+              --title "$title" --notes-file "$notes_file"
+          else
+            gh release create nightly "${files[@]}" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --prerelease --latest=false \
+              --title "$title" --notes-file "$notes_file"
+          fi
