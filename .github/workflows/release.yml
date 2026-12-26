@@ -111,7 +111,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 355
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -126,7 +126,7 @@ jobs:
         uses: ./.github/actions/llvm-cache-key
 
       - name: Restore host LLVM/MLIR
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.host-key.outputs.path }}
           key: ${{ steps.host-key.outputs.key }}
@@ -141,7 +141,7 @@ jobs:
 
       - name: Restore ${{ matrix.target }} LLVM/MLIR
         if: matrix.cross
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.cross-key.outputs.path }}
           key: ${{ steps.cross-key.outputs.key }}
@@ -154,7 +154,7 @@ jobs:
           target: ${{ matrix.target }}
 
       - name: Restore ${{ matrix.target }} toolchain
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.toolchain-key.outputs.path }}
           key: ${{ steps.toolchain-key.outputs.key }}
@@ -166,7 +166,7 @@ jobs:
           kind: sysroots
 
       - name: Restore sysroots
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.sysroots-key.outputs.path }}
           key: ${{ steps.sysroots-key.outputs.key }}
