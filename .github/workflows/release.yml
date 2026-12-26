@@ -50,6 +50,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   GO_VERSION: "1.27.4"

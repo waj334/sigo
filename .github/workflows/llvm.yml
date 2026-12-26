@@ -73,6 +73,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   # Oldest macOS the release binaries run on. Matches MACOS_MIN_VERSION in
@@ -80,7 +81,10 @@ env:
   MACOSX_DEPLOYMENT_TARGET: "13.0"
 
 jobs:
-  # Works out which caches the scope and targets need, as job matrices.
+  # Works out which caches the scope and targets need, checks the Actions
+  # cache API on Ubuntu so warm entries don't queue hosted runners (especially
+  # macOS) just to perform a cache lookup, and emits only the missing entries
+  # as job matrices.
   plan:
     name: Plan
     runs-on: ubuntu-24.04
@@ -88,12 +92,19 @@ jobs:
       host: ${{ steps.plan.outputs.host }}
       cross: ${{ steps.plan.outputs.cross }}
       toolchain: ${{ steps.plan.outputs.toolchain }}
+      sysroots: ${{ steps.plan.outputs.sysroots }}
     steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
       - id: plan
         env:
           # Empty on push and schedule runs, which build everything.
           SCOPE: ${{ inputs.scope }}
           TARGETS: ${{ inputs.targets }}
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           # Each release target and the runner that builds it. Windows is
           # cross-built on x64 Linux, which also needs that runner's host LLVM.
@@ -134,17 +145,111 @@ jobs:
           # which its sysroots job builds the Xtensa sysroots with.
           toolchain=$(jq -cn --argjson sel "$sel" --argjson host "$host" --argjson native "$native" \
             '$sel + ($host | map({target: $native[.], runner: .})) | unique_by(.target)')
+          sysroots="$host"
+
+          # Query existing Actions caches visible to this run (current ref,
+          # default branch, and PR base branch). Fail open on any API error so
+          # jobs fall back to their in-job actions/cache/restore lookup.
+          default_branch="${DEFAULT_BRANCH}"
+          if [ -z "$default_branch" ]; then
+            default_branch=$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.default_branch' 2>/dev/null || true)
+          fi
+          visible_refs=$(jq -cn \
+            --arg cur "$GITHUB_REF" \
+            --arg def "${default_branch:+refs/heads/$default_branch}" \
+            --arg base "${GITHUB_BASE_REF:+refs/heads/$GITHUB_BASE_REF}" \
+            '[$cur, $def, $base] | map(select(. != "")) | unique')
+
+          warm_keys='[]'
+          if caches_raw=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/caches?per_page=100" 2>/dev/null); then
+            warm_keys=$(jq -s --argjson refs "$visible_refs" \
+              '[ .[].actions_caches[] | select(.ref as $r | $refs | index($r)) | .key ] | unique' \
+              <<<"$caches_raw")
+          else
+            echo "::warning::Could not query Actions caches; falling back to per-job cache lookups."
+          fi
+
+          runner_os_arch() {
+            case "$1" in
+              ubuntu-24.04)     echo "Linux X64" ;;
+              ubuntu-24.04-arm) echo "Linux ARM64" ;;
+              macos-15)         echo "macOS ARM64" ;;
+              macos-15-intel)   echo "macOS X64" ;;
+              *) echo "::error::unknown runner '$1'" >&2; exit 1 ;;
+            esac
+          }
+
+          is_warm() {
+            jq -e --arg k "$1" 'index($k) != null' <<<"$warm_keys" >/dev/null
+          }
+
+          missing_host='[]'
+          while IFS= read -r r; do
+            read -r ros rarch < <(runner_os_arch "$r")
+            key=$(KEY_KIND=host KEY_RUNNER_OS="$ros" KEY_RUNNER_ARCH="$rarch" KEY_QUIET=1 \
+              bash .github/actions/llvm-cache-key/compute.sh)
+            if is_warm "$key"; then
+              echo "[hit]  host ($r): $key"
+            else
+              echo "[miss] host ($r): $key"
+              missing_host=$(jq -cn --argjson a "$missing_host" --arg v "$r" '$a + [$v]')
+            fi
+          done < <(jq -r '.[]' <<<"$host")
+
+          missing_cross='[]'
+          while IFS= read -r t; do
+            key=$(KEY_KIND=cross-llvm KEY_TARGET="$t" KEY_RUNNER_OS=Linux KEY_RUNNER_ARCH=X64 KEY_QUIET=1 \
+              bash .github/actions/llvm-cache-key/compute.sh)
+            if is_warm "$key"; then
+              echo "[hit]  cross-llvm ($t): $key"
+            else
+              echo "[miss] cross-llvm ($t): $key"
+              missing_cross=$(jq -cn --argjson a "$missing_cross" --arg v "$t" '$a + [$v]')
+            fi
+          done < <(jq -r '.[]' <<<"$cross")
+
+          missing_toolchain='[]'
+          while IFS= read -r item; do
+            t=$(jq -r '.target' <<<"$item")
+            r=$(jq -r '.runner' <<<"$item")
+            read -r ros rarch < <(runner_os_arch "$r")
+            key=$(KEY_KIND=toolchain KEY_TARGET="$t" KEY_RUNNER_OS="$ros" KEY_RUNNER_ARCH="$rarch" KEY_QUIET=1 \
+              bash .github/actions/llvm-cache-key/compute.sh)
+            if is_warm "$key"; then
+              echo "[hit]  toolchain ($t on $r): $key"
+            else
+              echo "[miss] toolchain ($t on $r): $key"
+              missing_toolchain=$(jq -cn --argjson a "$missing_toolchain" --argjson v "$item" '$a + [$v]')
+            fi
+          done < <(jq -c '.[]' <<<"$toolchain")
+
+          missing_sysroots='[]'
+          while IFS= read -r r; do
+            read -r ros rarch < <(runner_os_arch "$r")
+            key=$(KEY_KIND=sysroots KEY_RUNNER_OS="$ros" KEY_RUNNER_ARCH="$rarch" KEY_QUIET=1 \
+              bash .github/actions/llvm-cache-key/compute.sh)
+            if is_warm "$key"; then
+              echo "[hit]  sysroots ($r): $key"
+            else
+              echo "[miss] sysroots ($r): $key"
+              missing_sysroots=$(jq -cn --argjson a "$missing_sysroots" --arg v "$r" '$a + [$v]')
+            fi
+          done < <(jq -r '.[]' <<<"$sysroots")
+
           {
-            echo "host=$host"
-            echo "cross=$cross"
-            echo "toolchain=$toolchain"
+            echo "host=$missing_host"
+            echo "cross=$missing_cross"
+            echo "toolchain=$missing_toolchain"
+            echo "sysroots=$missing_sysroots"
           } >> "$GITHUB_OUTPUT"
-          echo "host: $host"
-          echo "cross: $cross"
-          echo "toolchain: $toolchain"
+          echo "missing host: $missing_host"
+          echo "missing cross: $missing_cross"
+          echo "missing toolchain: $missing_toolchain"
+          echo "missing sysroots: $missing_sysroots"
 
   host:
     name: Host LLVM/MLIR (${{ matrix.runner }})
+    if: needs.plan.outputs.host != '[]'
     needs: plan
     strategy:
       fail-fast: false
@@ -192,7 +297,11 @@ jobs:
   # host LLVM's tablegen tools, so it needs the host entry first.
   cross-llvm:
     name: Cross LLVM/MLIR (${{ matrix.target }})
-    if: needs.plan.outputs.cross != '[]'
+    if: >-
+      always() && !cancelled() &&
+      needs.plan.result == 'success' &&
+      (needs.host.result == 'success' || needs.host.result == 'skipped') &&
+      needs.plan.outputs.cross != '[]'
     needs: [plan, host]
     strategy:
       fail-fast: false
@@ -303,11 +412,16 @@ jobs:
   # sysroots build with the runner's own bundled toolchain.
   sysroots:
     name: Sysroots (${{ matrix.runner }})
+    if: >-
+      always() && !cancelled() &&
+      needs.plan.result == 'success' &&
+      (needs.toolchain.result == 'success' || needs.toolchain.result == 'skipped') &&
+      needs.plan.outputs.sysroots != '[]'
     needs: [plan, toolchain]
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(needs.plan.outputs.host) }}
+        runner: ${{ fromJSON(needs.plan.outputs.sysroots) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
