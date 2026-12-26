@@ -2,6 +2,7 @@ package version
 
 import (
 	"fmt"
+	goversion "go/version"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -18,12 +19,13 @@ var (
 )
 
 type Info struct {
-	Version   string `json:"version"`
-	Commit    string `json:"commit,omitempty"`
-	BuildDate string `json:"buildDate,omitempty"`
-	BuildMode string `json:"buildMode,omitempty"`
-	GoVersion string `json:"goVersion"`
-	Platform  string `json:"platform"`
+	Version       string `json:"version"`
+	Commit        string `json:"commit,omitempty"`
+	BuildDate     string `json:"buildDate,omitempty"`
+	BuildMode     string `json:"buildMode,omitempty"`
+	GoVersion     string `json:"goVersion"`
+	GoLangVersion string `json:"goLangVersion,omitempty"`
+	Platform      string `json:"platform"`
 }
 
 func Resolve() Info {
@@ -63,14 +65,29 @@ func Resolve() Info {
 		commit += "-dirty"
 	}
 
+	goVer := runtime.Version()
 	return Info{
-		Version:   ver,
-		Commit:    commit,
-		BuildDate: date,
-		BuildMode: strings.TrimSpace(BuildMode),
-		GoVersion: runtime.Version(),
-		Platform:  runtime.GOOS + "/" + runtime.GOARCH,
+		Version:       ver,
+		Commit:        commit,
+		BuildDate:     date,
+		BuildMode:     strings.TrimSpace(BuildMode),
+		GoVersion:     goVer,
+		GoLangVersion: langVersion(goVer),
+		Platform:      runtime.GOOS + "/" + runtime.GOARCH,
 	}
+}
+
+// langVersion returns the maximum Go language syntax version (e.g. "go1.27")
+// supported by a compiler built with the given Go toolchain version string.
+func langVersion(goVer string) string {
+	v := strings.TrimSpace(goVer)
+	if rest, ok := strings.CutPrefix(v, "devel "); ok {
+		v = strings.TrimSpace(rest)
+	}
+	if i := strings.IndexAny(v, " -"); i >= 0 {
+		v = v[:i]
+	}
+	return goversion.Lang(v)
 }
 
 func hasCommitInVersion(ver, commit string) bool {
@@ -97,6 +114,9 @@ func Full() string {
 	parts = append(parts, info.Version)
 	if !hasCommitInVersion(info.Version, info.Commit) {
 		parts = append(parts, "("+info.Commit+")")
+	}
+	if info.GoLangVersion != "" {
+		parts = append(parts, info.GoLangVersion)
 	}
 	if info.BuildDate != "" {
 		parts = append(parts, "built "+info.BuildDate)

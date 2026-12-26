@@ -17,7 +17,7 @@ var (
 	versionCmd = &cobra.Command{
 		Use:   "version",
 		Short: "Print the SiGo compiler version",
-		Long:  "Print the SiGo compiler version, commit revision, build timestamp, and host platform.",
+		Long:  "Print the SiGo compiler version, commit revision, maximum supported Go language version, build timestamp, and host platform.",
 		Run: func(cmd *cobra.Command, args []string) {
 			if versionJSON {
 				enc := json.NewEncoder(os.Stdout)

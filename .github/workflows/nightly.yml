@@ -249,12 +249,26 @@ jobs:
           build_date=$(date -u +%Y-%m-%d)
           title="Nightly (${build_date} · ${short_sha})"
 
+          go_lang="go${GO_VER%.*}"
+          go_ver="go${GO_VER}"
+          linux_tar=$(find artifacts -maxdepth 1 -type f -name 'sigo-*-linux-amd64.tar.gz' | head -n 1 || true)
+          if [ -n "$linux_tar" ]; then
+            tmp_bin=$(mktemp -d)
+            tar -xzf "$linux_tar" -C "$tmp_bin" --wildcards '*/bin/sigoc'
+            sigoc_bin=$(find "$tmp_bin" -type f -name sigoc | head -n 1 || true)
+            if [ -n "$sigoc_bin" ] && ver_json=$("$sigoc_bin" version --json 2>/dev/null); then
+              go_lang=$(jq -r --arg d "$go_lang" '.goLangVersion // $d' <<<"$ver_json")
+              go_ver=$(jq -r --arg d "$go_ver" '.goVersion // $d' <<<"$ver_json")
+            fi
+            rm -rf "$tmp_bin"
+          fi
+
           notes_file=$(mktemp)
           {
             echo "Automated nightly build from \`development\` (\`${short_sha}\`)."
             echo ""
             echo "- **Commit:** \`${GITHUB_SHA}\`"
-            echo "- **Built with:** Go ${GO_VER}"
+            echo "- **Go Language:** \`${go_lang}\` (built with \`${go_ver}\`)"
             echo "- **Date (UTC):** ${build_date}"
             echo ""
             echo "### SHA-256 Checksums"
