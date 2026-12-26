@@ -12,8 +12,9 @@ import (
 )
 
 var (
-	boardsJSON bool
-	boardsCmd  = &cobra.Command{
+	boardsJSON    bool
+	boardsOffline bool
+	boardsCmd     = &cobra.Command{
 		Use:   "boards [filter]",
 		Short: "List the boards with a board support package, and their CPUs",
 		Long: `List the board support packages of pkg.si-go.dev/board: each board's
@@ -22,14 +23,19 @@ user LED and its usual programmer.
 
 The board module is found as the chip module is: the current module's
 requirements, replacements and workspace, SIGO_BOARD_DIR, a checkout
-beside SIGOROOT, or the module cache. Pass an optional substring filter
-(e.g. 'sigoc boards pico' or 'sigoc boards rp2350') to narrow the list.`,
+beside SIGOROOT, or the module cache (automatically downloading the
+compatible pinned version into GOMODCACHE unless --offline or
+SIGO_OFFLINE=1 is set). Pass an optional substring filter (e.g.
+'sigoc boards pico' or 'sigoc boards rp2350') to narrow the list.`,
 		Args: cobra.MaximumNArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
 			env, err := builder.Environment()
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Toolchain error: %v\n", err)
 				os.Exit(1)
+			}
+			if boardsOffline {
+				env["SIGO_OFFLINE"] = "1"
 			}
 			var modDir string
 			if cwd, cErr := os.Getwd(); cErr == nil {
@@ -78,4 +84,5 @@ beside SIGOROOT, or the module cache. Pass an optional substring filter
 
 func init() {
 	boardsCmd.Flags().BoolVar(&boardsJSON, "json", false, "output the boards as JSON")
+	boardsCmd.Flags().BoolVar(&boardsOffline, "offline", false, "do not download missing modules into GOMODCACHE")
 }

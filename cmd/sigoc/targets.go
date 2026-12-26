@@ -14,12 +14,16 @@ import (
 )
 
 var (
-	targetsJSON bool
+	targetsJSON    bool
+	targetsOffline bool
 
 	targetsCmd = &cobra.Command{
 		Use:   "targets [filter]",
 		Short: "List supported target CPUs, architectures, memory sizes, and packages",
 		Long: `Discover and list supported target CPUs defined in chip/project TableGen files.
+
+If pkg.si-go.dev/chip is not present locally, sigoc downloads the compatible
+pinned version into GOMODCACHE unless --offline or SIGO_OFFLINE=1 is set.
 
 Pass an optional substring filter (e.g. 'sigoc targets stm32' or 'sigoc targets qemu')
 to narrow the list.`,
@@ -29,6 +33,9 @@ to narrow the list.`,
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Toolchain error: %v\n", err)
 				os.Exit(1)
+			}
+			if targetsOffline {
+				env["SIGO_OFFLINE"] = "1"
 			}
 			var modDir string
 			if cwd, cErr := os.Getwd(); cErr == nil {
@@ -101,4 +108,5 @@ to narrow the list.`,
 
 func init() {
 	targetsCmd.Flags().BoolVar(&targetsJSON, "json", false, "output discovered targets as JSON")
+	targetsCmd.Flags().BoolVar(&targetsOffline, "offline", false, "do not download missing modules into GOMODCACHE")
 }

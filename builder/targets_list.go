@@ -90,7 +90,20 @@ func locateModuleRoots(moduleDir string, env Env, module, envVar string) []strin
 		return false
 	}
 	if !hasModule() {
-		if modCache := env.Value("GOMODCACHE"); modCache != "" {
+		modCache := env.Value("GOMODCACHE")
+		desiredVer := readRequiredModuleVersion(moduleDir, module)
+		if desiredVer == "" {
+			desiredVer = RecommendedModules(env)[module]
+		}
+		if desiredVer != "" && modCache != "" {
+			add(modCacheDirForVersion(modCache, module, desiredVer))
+		}
+		if !hasModule() && desiredVer != "" {
+			if dir := downloadModule(env, module, desiredVer); dir != "" {
+				add(dir)
+			}
+		}
+		if !hasModule() && modCache != "" {
 			matches, _ := filepath.Glob(filepath.Join(modCache, filepath.FromSlash(path.Dir(module)), path.Base(module)+"@*"))
 			sort.Strings(matches)
 			if len(matches) > 0 {

@@ -123,6 +123,12 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		})
 	}()
 
+	// Warn early if the project's chip/board/drivers modules declare a newer
+	// minimum sigoc version or newer release series than this binary.
+	for _, w := range CheckModuleCompatibility(moduleDir, options.Environment) {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", w.Message)
+	}
+
 	// The target description is read from the chip module the program
 	// imports. One that does not match this sigoc can lack a field it reads,
 	// which the TableGen getters report by panicking.
@@ -133,8 +139,12 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 			if !ok {
 				panic(r)
 			}
+			chipTarget := ChipModule + "@latest"
+			if pinned := RecommendedModules(options.Environment)[ChipModule]; pinned != "" {
+				chipTarget = ChipModule + "@" + pinned
+			}
 			retErr = fmt.Errorf("the target description in %s does not match this sigoc (%w); "+
-				"update the module with `go get pkg.si-go.dev/chip@latest`", platformModule, missing)
+				"update the module with `go get %s`", platformModule, missing, chipTarget)
 		}
 	}()
 

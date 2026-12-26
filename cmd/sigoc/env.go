@@ -210,6 +210,9 @@ func runDoctorChecks() ([]doctorCheck, bool) {
 	} else {
 		add("Target definitions", "INFO", false, "none in current dir or ../chip (import pkg.si-go.dev/chip in your module)")
 	}
+	for _, w := range builder.CheckModuleCompatibility(modDir, env) {
+		add("Module compatibility", "WARN", false, w.Message)
+	}
 
 	// 6. Optional programmers & debuggers
 	optionalTools := []struct {

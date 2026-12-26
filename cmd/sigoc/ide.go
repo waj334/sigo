@@ -63,15 +63,25 @@ var ideVersionCmd = &cobra.Command{
 	Args:  cobra.NoArgs,
 	Run: func(cmd *cobra.Command, args []string) {
 		runJSON(func() (any, error) {
-			return ideVersionResult{Sigoc: version.Short(), IDEInterface: ideInterfaceVersion, Version: version.Resolve()}, nil
+			var recommended map[string]string
+			if env, err := builder.Environment(); err == nil {
+				recommended = builder.RecommendedModules(env)
+			}
+			return ideVersionResult{
+				Sigoc:              version.Short(),
+				IDEInterface:       ideInterfaceVersion,
+				Version:            version.Resolve(),
+				RecommendedModules: recommended,
+			}, nil
 		})
 	},
 }
 
 type ideVersionResult struct {
-	Sigoc        string       `json:"sigoc"`
-	IDEInterface int          `json:"ideInterface"`
-	Version      version.Info `json:"version"`
+	Sigoc              string            `json:"sigoc"`
+	IDEInterface       int               `json:"ideInterface"`
+	Version            version.Info      `json:"version"`
+	RecommendedModules map[string]string `json:"recommendedModules,omitempty"`
 }
 
 var ideDirectivesCmd = &cobra.Command{
