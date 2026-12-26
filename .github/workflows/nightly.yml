@@ -211,18 +211,17 @@ jobs:
           echo "archive=${archives[0]}" >> "$GITHUB_OUTPUT"
           echo "checksum=${archives[0]}.sha256" >> "$GITHUB_OUTPUT"
 
-      - name: Upload archive
+      # Wrap the archive and checksum in a store-only artifact (compression-level: 0)
+      # rather than archive: false: actions/download-artifact@v8 auto-extracts raw
+      # .zip artifacts, which would unpack the Windows release zips.
+      - name: Upload archive and checksum
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ steps.files.outputs.archive }}
-          archive: false
-          if-no-files-found: error
-
-      - name: Upload checksum
-        uses: actions/upload-artifact@v7
-        with:
-          path: ${{ steps.files.outputs.checksum }}
-          archive: false
+          name: release-${{ matrix.target }}
+          path: |
+            ${{ steps.files.outputs.archive }}
+            ${{ steps.files.outputs.checksum }}
+          compression-level: 0
           if-no-files-found: error
 
   publish:
