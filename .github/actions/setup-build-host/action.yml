@@ -14,6 +14,11 @@ inputs:
   free-disk:
     description: Remove preinstalled SDKs the build doesn't use.
     default: "false"
+  sysroot-llvm:
+    description: >-
+      Install Homebrew LLVM on macOS and point SYSROOT_CC/SYSROOT_CXX at it
+      (only needed when building bare-metal sysroots from source).
+    default: "false"
   extra-packages:
     description: Additional packages to install (apt on Linux, Homebrew on macOS).
     default: ""
@@ -61,17 +66,33 @@ runs:
       env:
         HOMEBREW_NO_AUTO_UPDATE: "1"
         HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        SYSROOT_LLVM: ${{ inputs.sysroot-llvm }}
+        EXTRA_PACKAGES: ${{ inputs.extra-packages }}
       run: |
-        brew install ninja ccache llvm lld zstd ${{ inputs.extra-packages }}
-        command -v cmake >/dev/null || brew install cmake
-        llvm_prefix=$(brew --prefix llvm)
-        {
-          echo "SYSROOT_CC=${llvm_prefix}/bin/clang"
-          echo "SYSROOT_CXX=${llvm_prefix}/bin/clang++"
-        } >> "$GITHUB_ENV"
+        pkgs=()
+        command -v ninja >/dev/null || pkgs+=(ninja)
+        command -v cmake >/dev/null || pkgs+=(cmake)
+        if [ "$SYSROOT_LLVM" = "true" ]; then
+          pkgs+=(llvm)
+        fi
+        if [ -n "$EXTRA_PACKAGES" ]; then
+          # shellcheck disable=SC2206
+          pkgs+=($EXTRA_PACKAGES)
+        fi
+        if [ "${#pkgs[@]}" -gt 0 ]; then
+          brew install "${pkgs[@]}"
+        fi
+        if [ "$SYSROOT_LLVM" = "true" ]; then
+          llvm_prefix=$(brew --prefix llvm)
+          {
+            echo "SYSROOT_CC=${llvm_prefix}/bin/clang"
+            echo "SYSROOT_CXX=${llvm_prefix}/bin/clang++"
+          } >> "$GITHUB_ENV"
+          "${llvm_prefix}/bin/clang" --version | head -1
+        fi
         clang --version | head -1
-        "${llvm_prefix}/bin/clang" --version | head -1
         cmake --version | head -1
+        ninja --version
         echo "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-<unset>}"
 
     - name: Set up Go

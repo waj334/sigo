@@ -441,6 +441,8 @@ jobs:
 
       - if: steps.lookup.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-build-host
+        with:
+          sysroot-llvm: "true"
 
       # compiler-rt's builtins come from llvm-project. --recursive pulls Mbed
       # TLS's own framework submodule, which its CMake build requires.
