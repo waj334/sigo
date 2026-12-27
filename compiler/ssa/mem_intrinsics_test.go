@@ -243,3 +243,66 @@ func main() {
 		t.Errorf("expected --gc=none mode to omit @runtime.gcWriteBarrier; body:\n%s", linkNoGC)
 	}
 }
+
+// TestPointerReceiverNoFalseEscape verifies that calling a non-escaping pointer
+// receiver method (such as mem.Slice.Free or a direct nil-checking/mutating
+// method) does not falsely heap-allocate the caller's local struct, while a
+// method that leaks its receiver still escapes.
+func TestPointerReceiverNoFalseEscape(t *testing.T) {
+	const src = `package main
+
+type Handle struct {
+	ptr uintptr
+	n   int
+}
+
+var leaked *Handle
+
+//go:noinline
+func (h *Handle) Clear() {
+	if h == nil || h.n == 0 {
+		if h != nil {
+			h.ptr = 0
+		}
+		return
+	}
+	h.ptr = 0
+	h.n = 0
+}
+
+//go:noinline
+func (h *Handle) Leak() {
+	leaked = h
+}
+
+//go:noinline
+func useNoEscape(n int) int {
+	h := Handle{ptr: 0x1000, n: n}
+	h.Clear()
+	return h.n
+}
+
+//go:noinline
+func useLeaking(n int) int {
+	h := Handle{ptr: 0x1000, n: n}
+	h.Leak()
+	return h.n
+}
+
+func main() {
+	_ = useNoEscape(4)
+	_ = useLeaking(4)
+}
+`
+	ir := compileToLLVMIRWithOpt(t, "ptr_recv_escape.go", src, "2")
+
+	noEscBody := extractLLVMFuncBody(t, ir, "main.useNoEscape")
+	if strings.Contains(noEscBody, "@runtime.alloc") {
+		t.Errorf("expected non-escaping pointer-receiver method to keep Handle on stack without @runtime.alloc; body:\n%s", noEscBody)
+	}
+
+	leakBody := extractLLVMFuncBody(t, ir, "main.useLeaking")
+	if !strings.Contains(leakBody, "@runtime.alloc") {
+		t.Errorf("expected leaking pointer-receiver method to heap-allocate Handle via @runtime.alloc; body:\n%s", leakBody)
+	}
+}

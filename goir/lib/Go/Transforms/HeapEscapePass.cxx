@@ -228,10 +228,10 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
         continue;
       }
 
-      DenseSet<std::pair<Operation*, unsigned>> visited;
+      DenseSet<std::pair<mlir::Value, unsigned>> visited;
       rootBlock = candidate->getBlock();
       rootFunc = funcOp;
-      if (analyzeOperation(candidate, visited, 0) != Result::DoesNotEscape)
+      if (analyzeValue(candidate->getResult(0), visited, 0) != Result::DoesNotEscape)
       {
         continue;
       }
@@ -260,10 +260,10 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
           return;
         }
 
-        DenseSet<std::pair<Operation*, unsigned>> visited;
+        DenseSet<std::pair<mlir::Value, unsigned>> visited;
         rootBlock = allocaOp->getBlock();
         rootFunc = allocaOp->getParentOfType<FuncOp>();
-        if (analyzeOperation(allocaOp, visited, 0) == Result::EscapesToHeap)
+        if (analyzeValue(allocaOp.getResult(), visited, 0) == Result::EscapesToHeap)
         {
           // This stack allocation has been determined to escape to the heap.
           allocaOp.setHeap(true);
@@ -271,9 +271,9 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
       });
   }
 
-  Result analyzeOperation(
-    Operation* op,
-    DenseSet<std::pair<Operation*, unsigned>>& visited,
+  Result analyzeValue(
+    mlir::Value val,
+    DenseSet<std::pair<mlir::Value, unsigned>>& visited,
     unsigned indirectionDepth = 0)
   {
     // Cap tracked pointer indirection depth to guarantee termination across
@@ -283,16 +283,16 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
       return Result::EscapesToHeap;
     }
 
-    const std::pair<Operation*, unsigned> key{ op, indirectionDepth };
-    if (!op || visited.contains(key))
+    const std::pair<mlir::Value, unsigned> key{ val, indirectionDepth };
+    if (!val || visited.contains(key))
     {
       return Result::DoesNotEscape;
     }
 
     visited.insert(key);
 
-    // Analyze this operation's users.
-    for (auto user : op->getUsers())
+    // Analyze this value's users.
+    for (auto user : val.getUsers())
     {
       const Result result =
         mlir::TypeSwitch<Operation*, Result>(user)
@@ -338,58 +338,34 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                 return Result::EscapesToHeap;
               }
 
-              // Check if our op is passed as the receiver
+              // Check if our value is passed as the receiver.
               size_t argStart = 0;
               if (
                 calleeFuncOp.getFunctionType().getReceiver() &&
                 callOp.getNumOperands() > 0 &&
-                callOp.getOperand(0).getDefiningOp() == op)
+                callOp.getOperand(0) == val)
               {
-                // Step into the callee and analyze how the receiver is used.
+                // Step into the callee and analyze how the receiver argument is
+                // used (both direct uses like nil checks / field accesses and
+                // stores into the callee's local receiver slot).
                 const auto entryBlock = &calleeFuncOp.front();
                 const auto receiverArg = entryBlock->getArgument(0);
 
                 // The next section shouldn't consider the receiver argument value.
                 argStart = 1;
 
-                // Detect direct storage into stack allocas. Storing the receiver into a
-                // local receiver slot adds one level of pointer indirection; loading
-                // the receiver back out of that slot decrements indirectionDepth back
-                // to its caller level so loads of receiver fields (depth == 0) are not
-                // mistaken for loads of the receiver address itself.
-                bool receiverEscapes = false;
-                for (Operation* rUser : receiverArg.getUsers())
-                {
-                  if (auto store = dyn_cast<StoreOp>(rUser))
-                  {
-                    if (store.getValue() == receiverArg)
-                    {
-                      if (auto alloca = dyn_cast_or_null<AllocaOp>(store.getAddr().getDefiningOp()))
-                      {
-                        if (
-                          this->analyzeOperation(alloca, visited, indirectionDepth + 1) ==
-                          Result::EscapesToHeap)
-                        {
-                          receiverEscapes = true;
-                          break;
-                        }
-                        continue;
-                      }
-                    }
-                  }
-                  receiverEscapes = true;
-                  break;
-                }
-                if (receiverEscapes)
+                if (
+                  this->analyzeValue(receiverArg, visited, indirectionDepth) ==
+                  Result::EscapesToHeap)
                 {
                   return Result::EscapesToHeap;
                 }
               }
 
-              // Check if the op is passed as an argument.
+              // Check if the value is passed as a non-receiver argument.
               for (size_t index = argStart; index < callOp.getNumOperands(); ++index)
               {
-                if (const auto operand = callOp.getOperand(index); operand.getDefiningOp() == op)
+                if (callOp.getOperand(index) == val)
                 {
                   return Result::EscapesToHeap;
                 }
@@ -406,7 +382,7 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                   }
                   if (callee == "unsafe.SliceData")
                   {
-                    return this->analyzeOperation(builtInOp, visited, indirectionDepth);
+                    return this->analyzeValue(builtInOp.getResult(0), visited, indirectionDepth);
                   }
                   if (callee == "append")
                   {
@@ -414,9 +390,9 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                     // returned slice. The base operand (index 0) may alias the
                     // result if capacity suffices, so trace the append result.
                     if (builtInOp.getNumOperands() > 0 &&
-                        builtInOp.getOperand(0).getDefiningOp() == op)
+                        builtInOp.getOperand(0) == val)
                     {
-                      return this->analyzeOperation(builtInOp, visited, indirectionDepth);
+                      return this->analyzeValue(builtInOp.getResult(0), visited, indirectionDepth);
                     }
                     return Result::DoesNotEscape;
                   }
@@ -429,40 +405,54 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
           .Case([&](GoOp) { return Result::EscapesToHeap; })
           .Case([&](ChanSendOp) { return Result::EscapesToHeap; })
           .Case([&](MapAddrOp) { return Result::EscapesToHeap; })
-          .Case([&](PtrToIntOp) { return Result::EscapesToHeap; })
+          .Case(
+            [&](PtrToIntOp ptrToIntOp)
+            {
+              // Pointer equality/nil checks (p == nil, p != nil, p == q) lower
+              // to ptrtoint fed directly into cmpi. Comparing addresses does
+              // not leak the pointer; any other use conservatively escapes.
+              for (Operation* intUser : ptrToIntOp.getResult().getUsers())
+              {
+                if (!mlir::isa<CmpIOp>(intUser))
+                {
+                  return Result::EscapesToHeap;
+                }
+              }
+              return Result::DoesNotEscape;
+            })
           .Case([&](YieldOp) { return Result::EscapesToHeap; })
           .Case([&](GetElementPointerOp gepOp)
-                { return this->analyzeOperation(gepOp, visited, indirectionDepth); })
+                { return this->analyzeValue(gepOp.getResult(), visited, indirectionDepth); })
           .Case([&](SliceOp sliceOp)
-                { return this->analyzeOperation(sliceOp, visited, indirectionDepth); })
+                { return this->analyzeValue(sliceOp.getResult(), visited, indirectionDepth); })
           .Case([&](SliceAddrOp sliceAddrOp)
-                { return this->analyzeOperation(sliceAddrOp, visited, indirectionDepth); })
+                { return this->analyzeValue(sliceAddrOp.getResult(), visited, indirectionDepth); })
           .Case([&](SliceToArrayOp staOp)
-                { return this->analyzeOperation(staOp, visited, indirectionDepth); })
+                { return this->analyzeValue(staOp.getResult(), visited, indirectionDepth); })
           .Case([&](BitcastOp bitcastOp)
-                { return this->analyzeOperation(bitcastOp, visited, indirectionDepth); })
+                { return this->analyzeValue(bitcastOp.getResult(), visited, indirectionDepth); })
           .Case([&](ExtractOp extractOp)
-                { return this->analyzeOperation(extractOp, visited, indirectionDepth); })
+                { return this->analyzeValue(extractOp.getResult(), visited, indirectionDepth); })
           .Case([&](InsertOp insertOp)
-                { return this->analyzeOperation(insertOp, visited, indirectionDepth); })
+                { return this->analyzeValue(insertOp.getResult(), visited, indirectionDepth); })
           .Case(
             [&](LoadOp loadOp)
             {
               if (indirectionDepth > 0)
               {
-                return this->analyzeOperation(loadOp, visited, indirectionDepth - 1);
+                return this->analyzeValue(loadOp.getResult(), visited, indirectionDepth - 1);
               }
               return Result::DoesNotEscape;
             })
           .Case([&](MakeInterfaceOp makeOp)
-                { return this->analyzeOperation(makeOp, visited, indirectionDepth); })
+                { return this->analyzeValue(makeOp.getResult(), visited, indirectionDepth); })
           .Case([&](InterfaceDataOp dataOp)
-                { return this->analyzeOperation(dataOp, visited, indirectionDepth); })
+                { return this->analyzeValue(dataOp.getResult(), visited, indirectionDepth); })
           .Case([&](InterfaceTypeOp) { return Result::DoesNotEscape; })
           .Case([&](ChangeInterfaceOp changeOp)
-                { return this->analyzeOperation(changeOp, visited, indirectionDepth); })
+                { return this->analyzeValue(changeOp.getResult(), visited, indirectionDepth); })
           .Case([&](TypeAssertOp taOp)
-                { return this->analyzeOperation(taOp, visited, indirectionDepth); })
+                { return this->analyzeValue(taOp.getResult(), visited, indirectionDepth); })
           .Case([&](PanicOp) { return Result::EscapesToHeap; })
           .Case([&](BranchOp) { return Result::EscapesToHeap; })
           .Case([&](CondBranchOp) { return Result::EscapesToHeap; })
@@ -470,12 +460,26 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
           .Case(
             [&](StoreOp storeOp)
             {
-              // Only storing `op` as the VALUE into an address can cause `op` to escape.
-              // Storing something INTO `op` (when `op` is the destination address) does not
-              // itself make `op` escape.
-              if (storeOp.getValue().getDefiningOp() != op)
+              // Only storing `val` as the VALUE into an address can cause `val` to escape.
+              // Storing something INTO `val` (when `val` is the destination address) does not
+              // itself make `val` escape.
+              if (storeOp.getValue() != val)
               {
                 return Result::DoesNotEscape;
+              }
+
+              // Storing a callee's receiver/parameter BlockArgument into its own
+              // local stack parameter slot adds one level of indirection; trace
+              // all uses of that slot rather than rejecting `isArgument` upfront.
+              if (mlir::isa<mlir::BlockArgument>(val))
+              {
+                if (auto alloca = dyn_cast_or_null<AllocaOp>(storeOp.getAddr().getDefiningOp());
+                    alloca && !alloca.getHeapAttr() &&
+                    alloca->getParentOfType<FuncOp>() ==
+                      val.getParentRegion()->getParentOfType<FuncOp>())
+                {
+                  return this->analyzeValue(alloca.getResult(), visited, indirectionDepth + 1);
+                }
               }
 
               // Evaluate whether the address being stored to will cause the value to escape the
@@ -500,10 +504,10 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                   return Result::EscapesToHeap;
                 }
 
-                // Storing `op` into another local allocation adds one level of pointer
-                // indirection: loading from `baseAddrOp` recovers `op` at its current
+                // Storing `val` into another local allocation adds one level of pointer
+                // indirection: loading from `baseAddrOp` recovers `val` at its current
                 // indirectionDepth.
-                return this->analyzeOperation(baseAddrOp, visited, indirectionDepth + 1);
+                return this->analyzeValue(baseAddrOp->getResult(0), visited, indirectionDepth + 1);
               }
 
               return Result::DoesNotEscape;
