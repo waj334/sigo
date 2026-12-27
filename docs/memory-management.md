@@ -66,7 +66,59 @@ Entering `arena.Run` (or `Run1`..`Run10`) binds the arena to the **current gorou
 ### Compile-Time Helpers (`HasPointers` & `NoEscape`)
 
 - **`mem.HasPointers[T]() bool`** evaluates at compile time to `true` if `T` is or contains any pointer-bearing type (`*T`, `unsafe.Pointer`, `[]T`, `string`, `map`, `chan`, interface, or `func`) and `false` otherwise. Conditional branches guarded by `if mem.HasPointers[T]()` are dead-code-eliminated for pointer-free types, so generic helpers pay zero Flash or CPU cost for POD types.
+
+  **What you write:**
+  ```go
+  func clearForReuse[T any](buf []T) {
+  	if mem.HasPointers[T]() {
+  		// Drop old GC references so dead objects can be collected.
+  		var zero T
+  		for i := range buf {
+  			buf[i] = zero
+  		}
+  	}
+  }
+  ```
+
+  **What the compiler specializes it into:**
+  ```go
+  // Instantiated for T = uint16 (pointer-free):
+  func clearForReuse_uint16(buf []uint16) {
+  	if false { // Dead-code eliminated -> compiles to an empty function (0 bytes, 0 cycles)
+  		var zero uint16
+  		for i := range buf {
+  			buf[i] = zero
+  		}
+  	}
+  }
+
+  // Instantiated for T = string (contains a pointer):
+  func clearForReuse_string(buf []string) {
+  	if true { // Condition folded away -> runs the clearing loop unconditionally
+  		var zero string
+  		for i := range buf {
+  			buf[i] = zero
+  		}
+  	}
+  }
+  ```
+
 - **`mem.NoEscape[T](p *T) *T`** tells escape analysis not to heap-allocate the pointee because of that call site. It compiles to zero instructions at runtime and is useful when passing a stack-local struct (such as a DMA descriptor) through an interface method that consumes it synchronously without retaining it.
+
+  ```go
+  type DMAController interface {
+  	Submit(desc *DMADescriptor)
+  }
+
+  func transfer(dma DMAController, src, dst uintptr, count uint32) {
+  	// Passing &desc directly to an interface method normally forces desc onto
+  	// the heap because escape analysis cannot prove all implementations don't retain it.
+  	desc := DMADescriptor{SrcAddr: src, DstAddr: dst, Count: count}
+
+  	// Submit consumes desc before returning, so NoEscape keeps desc on the stack.
+  	dma.Submit(mem.NoEscape(&desc))
+  }
+  ```
 
 ### Effects of Optimization Levels (`-O0` vs. `-O2` / `-Oz`)
 
