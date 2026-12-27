@@ -288,8 +288,8 @@ func TestHybridMQTTGatewayExample(t *testing.T) {
 
 	cfg := &gatewayConfig{Prefix: "siteA"}
 	routes := mem.MakeMap[string, route](8)
-	defer mem.FreeMap(routes)
-	routes["temp"] = route{Topic: "sensors/temp", Scale: 10}
+	defer routes.Free()
+	routes.Set("temp", route{Topic: "sensors/temp", Scale: 10})
 
 	var buf [4096]byte
 	scratch := arena.FromBuffer(buf[:])
@@ -302,7 +302,7 @@ func TestHybridMQTTGatewayExample(t *testing.T) {
 			if len(parts) != 2 {
 				return "", 0, false
 			}
-			rt, ok := routes[parts[0]]
+			rt, ok := routes.Lookup(parts[0])
 			if !ok {
 				return "", 0, false
 			}

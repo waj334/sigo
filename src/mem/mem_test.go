@@ -74,38 +74,43 @@ func TestHasPointers(t *testing.T) {
 	}
 }
 
-func TestNewAndFree(t *testing.T) {
-	p := mem.New[podStruct]()
-	if p == nil {
-		t.Fatal("mem.New returned nil")
+func TestBoxNewAndFree(t *testing.T) {
+	b := mem.New[podStruct]()
+	if b.IsNil() || b.Get() == nil {
+		t.Fatal("mem.New returned nil Box")
 	}
-	if p.A != 0 || p.C != 0 {
+	if b.Get().A != 0 || b.Get().C != 0 {
 		t.Fatal("mem.New did not zero-initialize")
 	}
-	p.A = 0x12345678
-	p.B[3] = 99
-	if p.A != 0x12345678 || p.B[3] != 99 {
+	b.Get().A = 0x12345678
+	b.Get().B[3] = 99
+	if b.Value().A != 0x12345678 || b.Get().B[3] != 99 {
 		t.Fatal("field write failed")
 	}
-	mem.Free(p)
+	b.Free()
+	if !b.IsNil() {
+		t.Fatal("Box should be nil after Free")
+	}
+	// Idempotent Free on same cleared Box and zero Box.
+	b.Free()
+	var empty mem.Box[podStruct]
+	empty.Free()
 
-	// Zero-sized and nil free are safe no-ops.
+	// Zero-sized Box.
 	z := mem.New[struct{}]()
-	mem.Free(z)
-	mem.Free[podStruct](nil)
+	z.Free()
 
-	// Pointer-bearing manual object keeps GC-allocated string alive across GC.
+	// Pointer-bearing manual Box keeps GC-allocated string alive across GC.
 	ps := mem.New[ptrStruct]()
-	defer mem.Free(ps)
+	defer ps.Free()
 	buf := []byte("hello-manual-root")
-	ps.ID = 7
-	ps.Name = string(buf)
+	ps.Set(ptrStruct{ID: 7, Name: string(buf)})
 	buf = nil
 	for i := 0; i < 4; i++ {
 		runtime.GC()
 	}
-	if ps.Name != "hello-manual-root" {
-		t.Fatalf("GC corrupted rooted manual object: got %q", ps.Name)
+	if ps.Get().Name != "hello-manual-root" {
+		t.Fatalf("GC corrupted rooted manual Box: got %q", ps.Get().Name)
 	}
 }
 
@@ -122,116 +127,164 @@ func TestAllocBytesAlignment(t *testing.T) {
 	}
 }
 
-func TestMakeSliceAppendResize(t *testing.T) {
-	s := mem.MakeSlice[uint32](0, 2)
+func TestSliceAppendResizeAndViewClamp(t *testing.T) {
+	// Zero-value Slice works directly with Append and defer s.Free()!
+	var s mem.Slice[uint32]
+	defer s.Free()
+
 	for i := uint32(0); i < 32; i++ {
-		s = mem.Append(s, i*3)
+		s.Append(i * 3)
 	}
-	if len(s) != 32 {
-		t.Fatalf("len = %d, want 32", len(s))
+	if s.Len() != 32 {
+		t.Fatalf("len = %d, want 32", s.Len())
 	}
 	for i := uint32(0); i < 32; i++ {
-		if s[i] != i*3 {
-			t.Fatalf("s[%d] = %d, want %d", i, s[i], i*3)
+		if s.Get(int(i)) != i*3 {
+			t.Fatalf("s[%d] = %d, want %d", i, s.Get(int(i)), i*3)
 		}
 	}
 
-	s = mem.Resize(s, 8)
-	if len(s) != 8 || cap(s) != 8 {
-		t.Fatalf("after shrink: len=%d cap=%d", len(s), cap(s))
+	// Resize to 16 (larger than len after SetLen(8)) so spare capacity exists.
+	s.Resize(16)
+	if s.Len() != 16 || s.Cap() != 16 {
+		t.Fatalf("after Resize(16): len=%d cap=%d", s.Len(), s.Cap())
 	}
-	if s[7] != 21 {
-		t.Fatalf("s[7] = %d, want 21", s[7])
+	s.SetLen(8)
+	if s.Len() != 8 || s.Cap() != 16 {
+		t.Fatalf("after SetLen(8): len=%d cap=%d", s.Len(), s.Cap())
 	}
-	mem.FreeSlice(s)
 
-	// Pointer-bearing slice keeps GC elements alive across GC.
+	// View() MUST clamp cap == len so built-in append never mutates s's spare capacity.
+	view := s.View()
+	if len(view) != 8 || cap(view) != 8 {
+		t.Fatalf("View() not cap-clamped: len=%d cap=%d", len(view), cap(view))
+	}
+	grown := append(view, 0xDEAD)
+	if len(grown) != 9 || grown[8] != 0xDEAD {
+		t.Fatalf("append on View failed: %v", grown)
+	}
+	// Owner s must still be untouched and free cleanly.
+	s.Append(777)
+	if s.Len() != 9 || s.Get(8) != 777 {
+		t.Fatalf("owner corrupted after append(View()): len=%d s[8]=%d", s.Len(), s.Get(8))
+	}
+
+	sub := s.SubView(2, 5)
+	if len(sub) != 3 || cap(sub) != 3 || sub[0] != 6 || sub[2] != 12 {
+		t.Fatalf("SubView(2, 5) = %v (cap=%d)", sub, cap(sub))
+	}
+
+	cloned := s.Clone()
+	if len(cloned) != 9 || cloned[8] != 777 {
+		t.Fatalf("Clone() = %v", cloned)
+	}
+
+	// Pointer-bearing Slice keeps GC elements alive across GC; defer strs.Free()
+	// automatically frees the latest backing buffer even after growth!
 	strs := mem.MakeSlice[string](0, 4)
-	defer func() { mem.FreeSlice(strs) }()
+	defer strs.Free()
 	for i := 0; i < 6; i++ {
 		b := []byte{'k', byte('0' + i)}
-		strs = mem.Append(strs, string(b))
+		strs.Append(string(b))
 	}
 	for i := 0; i < 4; i++ {
 		runtime.GC()
 	}
 	for i := 0; i < 6; i++ {
 		want := string([]byte{'k', byte('0' + i)})
-		if strs[i] != want {
-			t.Fatalf("strs[%d] = %q, want %q", i, strs[i], want)
+		if strs.Get(i) != want {
+			t.Fatalf("strs[%d] = %q, want %q", i, strs.Get(i), want)
 		}
+	}
+	strs.Reset()
+	if strs.Len() != 0 || strs.Cap() < 6 {
+		t.Fatalf("Reset() failed: len=%d cap=%d", strs.Len(), strs.Cap())
 	}
 }
 
-func TestMakeChanAndFreeChan(t *testing.T) {
+func TestChanSendRecvAndFree(t *testing.T) {
 	ch := mem.MakeChan[int](4)
 	done := mem.MakeChan[struct{}](1)
 
-	go func() {
+	go func(in <-chan int) {
 		sum := 0
-		for v := range ch {
+		for v := range in {
 			sum += v
 		}
 		if sum != 45 {
 			panic("unexpected chan sum")
 		}
-		done <- struct{}{}
-	}()
+		done.Send(struct{}{})
+	}(ch.View())
 
 	for i := 0; i < 10; i++ {
-		ch <- i
+		ch.Send(i)
 	}
-	close(ch)
-	<-done
+	ch.Close()
+	_, _ = done.Recv()
 
-	mem.FreeChan(ch)
-	mem.FreeChan(done)
+	ch.Free()
+	done.Free()
+	if !ch.IsNil() || !done.IsNil() {
+		t.Fatal("Chan should be nil after Free")
+	}
 
 	// Buffered channel holding GC pointers keeps values alive across GC.
 	pch := mem.MakeChan[string](2)
-	defer mem.FreeChan(pch)
-	pch <- string([]byte("chan-gc-val"))
+	defer pch.Free()
+	pch.Send(string([]byte("chan-gc-val")))
 	for i := 0; i < 4; i++ {
 		runtime.GC()
 	}
-	got := <-pch
-	if got != "chan-gc-val" {
-		t.Fatalf("chan GC val = %q", got)
+	got, ok := pch.Recv()
+	if !ok || got != "chan-gc-val" {
+		t.Fatalf("chan GC val = %q (ok=%v)", got, ok)
 	}
 }
 
-func TestMakeMapAndFreeMap(t *testing.T) {
+func TestMapOperationsAndFree(t *testing.T) {
 	m := mem.MakeMap[uint32, uint32](4)
 	for i := uint32(0); i < 64; i++ {
-		m[i] = i * 10
+		m.Set(i, i*10)
 	}
-	if len(m) != 64 {
-		t.Fatalf("len(m) = %d, want 64", len(m))
+	if m.Len() != 64 {
+		t.Fatalf("len(m) = %d, want 64", m.Len())
 	}
 	for i := uint32(0); i < 32; i++ {
-		delete(m, i)
+		m.Delete(i)
 	}
-	if len(m) != 32 {
-		t.Fatalf("len(m) after delete = %d, want 32", len(m))
+	if m.Len() != 32 {
+		t.Fatalf("len(m) after delete = %d, want 32", m.Len())
 	}
 	for i := uint32(32); i < 64; i++ {
-		if m[i] != i*10 {
-			t.Fatalf("m[%d] = %d, want %d", i, m[i], i*10)
+		if v, ok := m.Lookup(i); !ok || v != i*10 {
+			t.Fatalf("m[%d] = (%d, %v), want (%d, true)", i, v, ok, i*10)
 		}
 	}
-	clear(m)
-	if len(m) != 0 {
-		t.Fatalf("len(m) after clear = %d, want 0", len(m))
+	// Iteration via View().
+	count := 0
+	for range m.View() {
+		count++
 	}
-	mem.FreeMap(m)
+	if count != 32 {
+		t.Fatalf("range View() count = %d, want 32", count)
+	}
+	m.Clear()
+	if m.Len() != 0 {
+		t.Fatalf("len(m) after clear = %d, want 0", m.Len())
+	}
+	m.Free()
+	if !m.IsNil() {
+		t.Fatal("Map should be nil after Free")
+	}
 
 	// String-keyed/valued manual map keeps GC strings alive across GC.
 	sm := mem.MakeMap[string, string](4)
-	defer mem.FreeMap(sm)
+	defer sm.Free()
 	for i := 0; i < 12; i++ {
 		k := string([]byte{'k', byte('a' + i)})
 		v := string([]byte{'v', byte('A' + i)})
-		sm[k] = v
+		sm.Set(k, v)
 	}
 	for i := 0; i < 4; i++ {
 		runtime.GC()
@@ -239,8 +292,8 @@ func TestMakeMapAndFreeMap(t *testing.T) {
 	for i := 0; i < 12; i++ {
 		k := string([]byte{'k', byte('a' + i)})
 		want := string([]byte{'v', byte('A' + i)})
-		if sm[k] != want {
-			t.Fatalf("sm[%q] = %q, want %q", k, sm[k], want)
+		if sm.Get(k) != want {
+			t.Fatalf("sm[%q] = %q, want %q", k, sm.Get(k), want)
 		}
 	}
 }
@@ -266,25 +319,25 @@ type frame struct {
 	Seq    uint32
 	Width  uint16
 	Height uint16
-	Pixels []uint16
+	Pixels mem.Slice[uint16]
 }
 
-func allocFrame(seq uint32, pixels int) *frame {
+func allocFrame(seq uint32, pixels int) mem.Box[frame] {
 	f := mem.New[frame]()
-	f.Seq = seq
-	f.Width = 64
-	f.Height = 32
-	f.Pixels = mem.MakeSlice[uint16](pixels, pixels)
+	fp := f.Get()
+	fp.Seq = seq
+	fp.Width = 64
+	fp.Height = 32
+	fp.Pixels = mem.MakeSlice[uint16](pixels, pixels)
 	return f
 }
 
-func (f *frame) release() {
-	if f == nil {
+func releaseFrame(f *mem.Box[frame]) {
+	if f.IsNil() {
 		return
 	}
-	mem.FreeSlice(f.Pixels)
-	f.Pixels = nil
-	mem.Free(f)
+	f.Get().Pixels.Free()
+	f.Free()
 }
 
 type frameStats struct {
@@ -296,58 +349,59 @@ func TestFramePipelineExample(t *testing.T) {
 	const numPixels = 64 * 32
 	const numFrames = 8
 
-	frameQueue := mem.MakeChan[*frame](2)
-	defer mem.FreeChan(frameQueue)
+	frameQueue := mem.MakeChan[mem.Box[frame]](2)
+	defer frameQueue.Free()
 
 	active := mem.MakeMap[uint32, frameStats](8)
-	defer mem.FreeMap(active)
+	defer active.Free()
 
 	done := mem.MakeChan[int](1)
-	defer mem.FreeChan(done)
+	defer done.Free()
 
 	var dma dmaController = fakeDMA{}
 
-	go func() {
+	go func(in <-chan mem.Box[frame]) {
 		checksums := mem.MakeSlice[uint32](0, 4)
-		defer func() { mem.FreeSlice(checksums) }()
+		defer checksums.Free() // Safe even as checksums grows!
 
-		for f := range frameQueue {
+		for f := range in {
+			pixels := f.Get().Pixels.View()
 			desc := dmaDescriptor{
-				SrcAddr: uintptr(len(f.Pixels)),
+				SrcAddr: uintptr(len(pixels)),
 				DstAddr: 0x20000000,
-				Count:   uint32(len(f.Pixels) * 2),
+				Count:   uint32(len(pixels) * 2),
 			}
 			if dma.Submit(mem.NoEscape(&desc)) != uint32(numPixels*2) {
 				panic("dma submit mismatch")
 			}
 
 			var sum uint32
-			for i := 0; i < len(f.Pixels); i += 32 {
-				sum += uint32(f.Pixels[i])
+			for i := 0; i < len(pixels); i += 32 {
+				sum += uint32(pixels[i])
 			}
-			checksums = mem.Append(checksums, sum)
-			active[f.Seq] = frameStats{Seq: f.Seq, Checksum: sum}
-			f.release()
+			checksums.Append(sum)
+			active.Set(f.Get().Seq, frameStats{Seq: f.Get().Seq, Checksum: sum})
+			releaseFrame(&f)
 		}
-		done <- len(checksums)
-	}()
+		done.Send(checksums.Len())
+	}(frameQueue.View())
 
 	for seq := uint32(1); seq <= numFrames; seq++ {
 		f := allocFrame(seq, numPixels)
-		f.Pixels[0] = uint16(seq * 17)
-		f.Pixels[numPixels-32] = uint16(seq * 31)
-		frameQueue <- f
+		f.Get().Pixels.Set(0, uint16(seq*17))
+		f.Get().Pixels.Set(numPixels-32, uint16(seq*31))
+		frameQueue.Send(f)
 	}
-	close(frameQueue)
+	frameQueue.Close()
 
-	rendered := <-done
+	rendered, _ := done.Recv()
 	if rendered != numFrames {
 		t.Fatalf("rendered = %d, want %d", rendered, numFrames)
 	}
-	if len(active) != numFrames {
-		t.Fatalf("active len = %d, want %d", len(active), numFrames)
+	if active.Len() != numFrames {
+		t.Fatalf("active len = %d, want %d", active.Len(), numFrames)
 	}
-	if active[3].Checksum != 3*17+3*31 {
-		t.Fatalf("frame 3 checksum = %d, want %d", active[3].Checksum, 3*17+3*31)
+	if active.Get(3).Checksum != 3*17+3*31 {
+		t.Fatalf("frame 3 checksum = %d, want %d", active.Get(3).Checksum, 3*17+3*31)
 	}
 }
