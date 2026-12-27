@@ -1,5 +1,7 @@
 package runtime
 
+import "unsafe"
+
 // Compiler is the name of the compiler toolchain that built the running
 // binary.
 const Compiler = "sigo"
@@ -122,8 +124,13 @@ type MemStats struct {
 // ReadMemStats populates m with memory allocator statistics.
 func ReadMemStats(m *MemStats) {
 	*m = MemStats{}
-	heapSize := uint64(gc.heapEnd - gc.heapBase)
-	allocated := uint64(gc.bytesAllocated)
+	var heapSize, allocated uint64
+	if gcEnabled {
+		heapSize = uint64(gc.heapEnd - gc.heapBase)
+		allocated = uint64(gc.bytesAllocated)
+	} else {
+		heapSize = uint64(uintptr(unsafe.Pointer(&__heap_end)) - uintptr(unsafe.Pointer(&__heap_start)))
+	}
 	m.Sys = heapSize
 	m.HeapSys = heapSize
 	m.Alloc = allocated
@@ -133,7 +140,7 @@ func ReadMemStats(m *MemStats) {
 	if heapSize > allocated {
 		m.HeapIdle = heapSize - allocated
 	}
-	m.EnableGC = true
+	m.EnableGC = gcEnabled
 }
 
 // MemProfileRate controls the fraction of memory allocations that are

@@ -474,7 +474,7 @@ func (gc *_gc) findObject(val uintptr) *gcObject {
 //
 //go:inline
 func gcBarrierActive() bool {
-	return gc.phase == gcMark || gc.phase == gcRemark
+	return gcEnabled && (gc.phase == gcMark || gc.phase == gcRemark)
 }
 
 // colorOf returns obj's color for the current cycle. An object stamped with
@@ -1264,6 +1264,9 @@ func (gc *_gc) iterate() bool {
 
 //go:export initgc runtime.initgc
 func initgc() {
+	if !gcEnabled {
+		return
+	}
 	gc.phase = gcIdle
 	gc.epoch = 0
 	gc.grayList = nil
@@ -1365,7 +1368,7 @@ func cCalloc(nmemb, size uintptr) unsafe.Pointer {
 
 	gcMu.lock()
 	ptr := malloc(total)
-	if ptr == nil {
+	if ptr == nil && gcEnabled {
 		state := gcStopWorld()
 		gc.fullGCLocked()
 		gcStartWorld(state)

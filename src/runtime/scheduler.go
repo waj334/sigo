@@ -323,7 +323,7 @@ func schedule() bool {
 func allocGoroutineStack(size uintptr, collect bool) unsafe.Pointer {
 	gcMu.lock()
 	stack := malloc(size)
-	if stack == nil && collect {
+	if stack == nil && collect && gcEnabled {
 		state := gcStopWorld()
 		gc.fullGCLocked()
 		gcStartWorld(state)
@@ -565,7 +565,7 @@ func getgSleepEntry() unsafe.Pointer {
 // unlinkGoroutine removes g from the runnable ring.
 // PRECONDITION: schedLock is held (or inside schedule() under schedulerSpinAcquire).
 func unlinkGoroutine(g *goroutine) {
-	if gc.phase == gcMark &&
+	if gcEnabled && gc.phase == gcMark &&
 		gc.scanState == gcScanGoroutines &&
 		gc.currentGoroutine == g {
 
