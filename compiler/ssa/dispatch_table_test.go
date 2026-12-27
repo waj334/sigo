@@ -8,11 +8,11 @@ import (
 )
 
 // TestDispatchTableFlatSortedAndDenseIDs verifies that TypeInfo emits:
-// 1. Hot contiguous sorted [M x %llvm_struct_runtime._methodDispatch] arrays
-//    with dense 16-bit IDs and pointer-receiver flags (bit 0).
-// 2. Parallel cold [M x %llvm_struct_runtime._methodMeta] arrays.
-// 3. Flattened sorted [N x %llvm_struct_runtime._interfaceMethodData] arrays.
-// 4. Dense i16 method IDs passed to runtime.interfaceLookUp at call sites.
+//  1. Hot contiguous sorted [M x %llvm_struct_runtime._methodDispatch] arrays
+//     with dense 16-bit IDs and pointer-receiver flags (bit 0).
+//  2. Parallel cold [M x %llvm_struct_runtime._methodMeta] arrays.
+//  3. Flattened sorted [N x %llvm_struct_runtime._interfaceMethodData] arrays.
+//  4. Dense i16 method IDs passed to runtime.interfaceLookUp at call sites.
 func TestDispatchTableFlatSortedAndDenseIDs(t *testing.T) {
 	const src = `package main
 

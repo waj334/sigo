@@ -7,13 +7,13 @@ import (
 )
 
 // TestStaticItablesEmissionAndThunks verifies:
-// 1. Static .rodata @__itab.* globals are emitted for (T, I), (*T, I), and direct scalars.
-// 2. Non-pointer boxed structs use no-nilcheck __iface_val_thunk.*, pointer types use
-//    nil-checking __iface_thunk.*, direct scalars use __iface_direct_thunk.*, and
-//    pointer-receiver methods go directly into the itab without a thunk.
-// 3. Megamorphic interface calls lower to O(1) !invariant.load itab slot dispatch
-//    with zero calls to runtime.interfaceLookUp*.
-// 4. Uncalled slots inside multi-method @__itab.* globals are pruned to null.
+//  1. Static .rodata @__itab.* globals are emitted for (T, I), (*T, I), and direct scalars.
+//  2. Non-pointer boxed structs use no-nilcheck __iface_val_thunk.*, pointer types use
+//     nil-checking __iface_thunk.*, direct scalars use __iface_direct_thunk.*, and
+//     pointer-receiver methods go directly into the itab without a thunk.
+//  3. Megamorphic interface calls lower to O(1) !invariant.load itab slot dispatch
+//     with zero calls to runtime.interfaceLookUp*.
+//  4. Uncalled slots inside multi-method @__itab.* globals are pruned to null.
 func TestStaticItablesEmissionAndThunks(t *testing.T) {
 	const src = `package main
 

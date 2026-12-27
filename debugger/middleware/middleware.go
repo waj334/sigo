@@ -1191,15 +1191,18 @@ func (h *Handler) readGoroutineStruct(ctx context.Context, addr uint64, defaultS
 	}
 
 	fnName, _ := h.syms.LookupFunc(funcPtr)
-	// Unwrap GoIR `_call_wrapper_<hash>` thunks: `g.__func.args` points to the
-	// heap closure pack whose first pointer slot holds the real callee function
-	// (or interface {data, fn} pair).
-	if strings.HasPrefix(fnName, "_call_wrapper_") && funcArgs != 0 &&
-		h.syms.ValidRAMAddr(funcArgs, uint64(h.syms.PtrSize)) {
-		if calleePtr, cErr := h.readUintPtr(ctx, funcArgs); cErr == nil && calleePtr != 0 {
-			if unwrapped, _ := h.syms.LookupFunc(calleePtr); unwrapped != "" {
-				fnName = unwrapped
-				funcPtr = calleePtr
+	// Unwrap GoIR `_call_wrapper_<hash>$<callee>` direct wrappers and
+	// `_call_wrapper_<hash>` indirect thunks (where `g.__func.args` points to
+	// the heap closure pack whose first pointer slot holds the real callee).
+	if strings.HasPrefix(fnName, "_call_wrapper_") {
+		if idx := strings.IndexByte(fnName, '$'); idx > 0 && idx+1 < len(fnName) {
+			fnName = fnName[idx+1:]
+		} else if funcArgs != 0 && h.syms.ValidRAMAddr(funcArgs, uint64(h.syms.PtrSize)) {
+			if calleePtr, cErr := h.readUintPtr(ctx, funcArgs); cErr == nil && calleePtr != 0 {
+				if unwrapped, _ := h.syms.LookupFunc(calleePtr); unwrapped != "" {
+					fnName = unwrapped
+					funcPtr = calleePtr
+				}
 			}
 		}
 	}

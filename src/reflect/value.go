@@ -9,14 +9,14 @@ import (
 type flag uintptr
 
 const (
-	flagKindWidth        = 5
-	flagKindMask  flag   = 1<<flagKindWidth - 1
-	flagStickyRO  flag   = 1 << 5
-	flagEmbedRO   flag   = 1 << 6
-	flagIndir     flag   = 1 << 7
-	flagAddr      flag   = 1 << 8
-	flagMethod    flag   = 1 << 9
-	flagRO        flag   = flagStickyRO | flagEmbedRO
+	flagKindWidth      = 5
+	flagKindMask  flag = 1<<flagKindWidth - 1
+	flagStickyRO  flag = 1 << 5
+	flagEmbedRO   flag = 1 << 6
+	flagIndir     flag = 1 << 7
+	flagAddr      flag = 1 << 8
+	flagMethod    flag = 1 << 9
+	flagRO        flag = flagStickyRO | flagEmbedRO
 )
 
 func (f flag) kind() Kind {
@@ -970,10 +970,10 @@ func callNativeFunc(rf rtFunc, t Type, args []Value) []Value {
 // ---------- MapIter ----------
 
 type MapIter struct {
-	m      Value
-	it     unsafe.Pointer
-	curKey unsafe.Pointer
-	curVal unsafe.Pointer
+	m       Value
+	it      unsafe.Pointer
+	curKey  unsafe.Pointer
+	curVal  unsafe.Pointer
 	started bool
 }
 

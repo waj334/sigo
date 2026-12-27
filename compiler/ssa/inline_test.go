@@ -75,7 +75,7 @@ func compileToLLVMIRWithOpt(t *testing.T, filename, src, optLevel string) string
 
 func extractLLVMFuncBody(t *testing.T, ir, sym string) string {
 	t.Helper()
-	re := regexp.MustCompile(`(?m)^define [^@]*@` + regexp.QuoteMeta(sym) + `\(`)
+	re := regexp.MustCompile(`(?m)^define [^@]*@"?` + regexp.QuoteMeta(sym) + `"?\(`)
 	loc := re.FindStringIndex(ir)
 	if loc == nil {
 		t.Fatalf("LLVM function @%s not found in IR", sym)

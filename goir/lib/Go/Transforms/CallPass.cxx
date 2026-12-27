@@ -71,7 +71,8 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
       mlir::OpBuilder::InsertionGuard guard(builder);
       builder.setInsertionPointToStart(module.getBody());
 
-      symbol = (isDefer ? "_defer_wrapper_" : "_call_wrapper_") + std::to_string(keyHash);
+      symbol = (isDefer ? "_defer_wrapper_" : "_call_wrapper_") + std::to_string(keyHash) + "$" +
+               calleeSym.str();
       auto signature = builder.getType<mlir::go::FunctionType>(
         mlir::SmallVector<mlir::Type>{ ptrType }, resultTypes);
 

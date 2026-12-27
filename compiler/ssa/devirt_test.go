@@ -304,10 +304,10 @@ func main() {
 		}
 	}
 	for _, line := range strings.Split(irO2, "\n") {
-		if strings.HasPrefix(line, "define ") && (strings.Contains(line, "@_call_wrapper_") || strings.Contains(line, "@_defer_wrapper_")) {
+		if strings.HasPrefix(line, "define ") && (strings.Contains(line, "_call_wrapper_") || strings.Contains(line, "_defer_wrapper_")) {
 			at := strings.Index(line, "@")
 			paren := strings.Index(line[at:], "(")
-			sym := line[at+1 : at+paren]
+			sym := strings.Trim(line[at+1:at+paren], "\"")
 			body := extractLLVMFuncBody(t, irO2, sym)
 			if strings.Contains(body, "runtime.interfaceLookUp") {
 				t.Errorf("-O2: expected devirtualized wrapper @%s to call callee directly without runtime.interfaceLookUp:\n%s", sym, body)
