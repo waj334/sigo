@@ -49,9 +49,12 @@ func (t *_type) name() string {
 	return unsafe.String(t.nameData, t.nameLen)
 }
 
+const methodFlagPointerRecv uint16 = 1
+
 type _namedTypeData struct {
 	underlyingType *_type
-	methodList     _list // []*_funcData
+	dispatchList   _list          // []_methodDispatch (sorted ascending by id)
+	metaData       unsafe.Pointer // *_methodMeta (parallel to dispatchList)
 }
 
 // _list holds a list in type data: its first element and its length. Type
@@ -61,40 +64,43 @@ type _list struct {
 	len  int
 }
 
-func (d *_namedTypeData) methods() []*_funcData {
-	return unsafe.Slice((**_funcData)(d.methodList.data), d.methodList.len)
+func (d *_namedTypeData) dispatch() []_methodDispatch {
+	return unsafe.Slice((*_methodDispatch)(d.dispatchList.data), d.dispatchList.len)
 }
 
-type _funcData struct {
-	id      uint32
+func (d *_namedTypeData) meta() []_methodMeta {
+	return unsafe.Slice((*_methodMeta)(d.metaData), d.dispatchList.len)
+}
+
+// _methodDispatch is the hot per-method entry read by interfaceLookUp and
+// interfaceIsAssignable. Stored inline in a contiguous sorted array.
+type _methodDispatch struct {
+	id      uint16
+	flags   uint16
 	funcPtr unsafe.Pointer
-	// sig points at the method's signature, which has no receiver, so methods
-	// of the same shape share one. Bit 0 is set when the receiver is a
-	// pointer. Read it through signature and pointerReceiver.
-	sig  unsafe.Pointer
-	name string
-}
-
-// signature returns the method's signature, without its receiver.
-func (f *_funcData) signature() *_signatureTypeData {
-	return (*_signatureTypeData)(unsafe.Pointer(uintptr(f.sig) &^ 1))
 }
 
 // pointerReceiver reports whether the method has a pointer receiver.
-func (f *_funcData) pointerReceiver() bool {
-	return uintptr(f.sig)&1 != 0
+func (m *_methodDispatch) pointerReceiver() bool {
+	return m.flags&methodFlagPointerRecv != 0
+}
+
+// _methodMeta holds cold reflection metadata parallel to _methodDispatch.
+type _methodMeta struct {
+	sig  *_signatureTypeData
+	name string
 }
 
 type _interfaceData struct {
-	methodList _list // []*_interfaceMethodData
+	methodList _list // []_interfaceMethodData (inline, sorted ascending by id)
 }
 
-func (d *_interfaceData) methods() []*_interfaceMethodData {
-	return unsafe.Slice((**_interfaceMethodData)(d.methodList.data), d.methodList.len)
+func (d *_interfaceData) methods() []_interfaceMethodData {
+	return unsafe.Slice((*_interfaceMethodData)(d.methodList.data), d.methodList.len)
 }
 
 type _interfaceMethodData struct {
-	id        uint32
+	id        uint16
 	signature *_signatureTypeData
 	name      string
 }

@@ -236,10 +236,20 @@ func structTypeData(T *_type) *_structTypeData {
 	return (*_structTypeData)(T.data)
 }
 
-func interfaceLookUp(i _interface, id uint32) (receiver, result unsafe.Pointer) {
+//go:noinline
+func interfacePanicNil() {
+	panicmem()
+}
+
+//go:noinline
+func interfacePanicMissing() {
+	panic("no concrete implementation found")
+}
+
+func interfaceLookUp(i _interface, id uint16) (receiver, result unsafe.Pointer) {
 	T := i.valueT
 	if T == nil {
-		panicmem()
+		interfacePanicNil()
 	}
 
 	isPtr := T.kind == Pointer
@@ -247,20 +257,44 @@ func interfaceLookUp(i _interface, id uint32) (receiver, result unsafe.Pointer) 
 		T = (*_type)(T.data)
 	}
 
-	elementType := (*_namedTypeData)(T.data)
+	entries := (*_namedTypeData)(T.data).dispatch()
+	n := len(entries)
 
-	for _, method := range elementType.methods() {
-		if method.id == id {
-			if isPtr && i.value == nil && !method.pointerReceiver() {
-				panicmem()
+	var found *_methodDispatch
+	if n <= 6 {
+		// Small table fast path: sequential scan over contiguous 8-byte entries
+		// avoids binary-search branch mispredictions.
+		for k := 0; k < n; k++ {
+			e := &entries[k]
+			if e.id == id {
+				found = e
+				break
 			}
-			receiver = i.value
-
-			return receiver, method.funcPtr
+		}
+	} else {
+		// Sorted binary search: O(log M) worst-case lookup.
+		lo, hi := 0, n
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			midID := entries[mid].id
+			if midID < id {
+				lo = mid + 1
+			} else if midID > id {
+				hi = mid
+			} else {
+				found = &entries[mid]
+				break
+			}
 		}
 	}
 
-	panic("no concrete implementation found")
+	if found == nil {
+		interfacePanicMissing()
+	}
+	if isPtr && i.value == nil && !found.pointerReceiver() {
+		interfacePanicNil()
+	}
+	return i.value, found.funcPtr
 }
 
 // interfaceMethods returns the method list of an Interface-kind _type. It
@@ -280,7 +314,7 @@ func interfaceLookUp(i _interface, id uint32) (receiver, result unsafe.Pointer) 
 // _namedTypeData when the underlying type is an InterfaceType. It would be
 // cleaner to set _type.data to the underlying interface's _interfaceData
 // directly so this dereference isn't needed.
-func interfaceMethods(T *_type) []*_interfaceMethodData {
+func interfaceMethods(T *_type) []_interfaceMethodData {
 	if T.kind != Interface {
 		return nil
 	}
@@ -331,19 +365,17 @@ func interfaceIsAssignable(src *_type, dest *_type) error {
 	}
 
 	if src.kind == Interface && dest.kind == Interface {
-		// Interface→interface assertion: every destination method must
-		// be present in the source interface's method set.
+		// Interface→interface assertion: both tables are sorted ascending by id,
+		// so subset verification is a single O(N + M) merge scan.
 		srcMethods := interfaceMethods(src)
 		destMethods := interfaceMethods(dest)
+		j := 0
 		for i := range destMethods {
-			found := false
-			for j := range srcMethods {
-				if destMethods[i].id == srcMethods[j].id {
-					found = true
-					break
-				}
+			wantID := destMethods[i].id
+			for j < len(srcMethods) && srcMethods[j].id < wantID {
+				j++
 			}
-			if !found {
+			if j >= len(srcMethods) || srcMethods[j].id != wantID {
 				return &TypeAssertError{
 					interfaceType: src,
 					concrete:      nil,
@@ -351,26 +383,23 @@ func interfaceIsAssignable(src *_type, dest *_type) error {
 					missingMethod: shortMethodName(destMethods[i].name),
 				}
 			}
+			j++
 		}
 	} else if dest.kind == Interface {
 		// Concrete source (named or unnamed) against a non-empty interface destination.
-		var srcMethods []*_funcData
+		// Both dispatchList and destMethods are sorted ascending by id.
+		var srcMethods []_methodDispatch
 		if !(src.kind == Pointer && srcForName.kind == Interface) && len(srcForName.name()) > 0 && srcForName.kind != Interface && srcForName.data != nil {
-			srcMethods = ((*_namedTypeData)(srcForName.data)).methods()
+			srcMethods = ((*_namedTypeData)(srcForName.data)).dispatch()
 		}
 		destMethods := interfaceMethods(dest)
+		j := 0
 		for i := range destMethods {
-			found := false
-			for j := range srcMethods {
-				if src.kind != Pointer && srcMethods[j].pointerReceiver() {
-					continue
-				}
-				if destMethods[i].id == srcMethods[j].id {
-					found = true
-					break
-				}
+			wantID := destMethods[i].id
+			for j < len(srcMethods) && srcMethods[j].id < wantID {
+				j++
 			}
-			if !found {
+			if j >= len(srcMethods) || srcMethods[j].id != wantID || (src.kind != Pointer && srcMethods[j].pointerReceiver()) {
 				return &TypeAssertError{
 					interfaceType: nil,
 					concrete:      src,
@@ -378,6 +407,7 @@ func interfaceIsAssignable(src *_type, dest *_type) error {
 					missingMethod: shortMethodName(destMethods[i].name),
 				}
 			}
+			j++
 		}
 	} else if !runtimeTypesEqual(src, dest) {
 		return &TypeAssertError{
@@ -470,14 +500,7 @@ func runtimeTypesEqual(a, b *_type) bool {
 			return false
 		}
 		for i := range am {
-			found := false
-			for j := range bm {
-				if am[i].id == bm[j].id {
-					found = true
-					break
-				}
-			}
-			if !found {
+			if am[i].id != bm[i].id {
 				return false
 			}
 		}

@@ -64,6 +64,11 @@ uint64_t stableHash(llvm::StringRef value);
 /// the address differs between runs.
 uint64_t stableTypeHash(const mlir::Type& T);
 
+std::string formatMethodKey(
+  const StringRef name,
+  const mlir::TypeRange inputs,
+  const mlir::TypeRange outputs);
+
 llvm::hash_code computeMethodHash(
   const StringRef name,
   const mlir::TypeRange inputs,

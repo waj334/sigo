@@ -55,7 +55,8 @@ func (t *Type) Name() string  { return unsafe.String(t.NameData, t.NameLen) }
 // _namedTypeData mirrors runtime._namedTypeData.
 type _namedTypeData struct {
 	underlyingType *Type
-	methodList     _list
+	dispatchList   _list
+	metaData       unsafe.Pointer
 }
 
 // _list mirrors runtime._list: a list in type data, its first element and
@@ -296,22 +297,31 @@ func (t *Type) FuncType() *FuncType {
 	}
 }
 
-type _funcData struct {
-	id      uint32
+const methodFlagPointerRecv uint16 = 1
+
+type _methodDispatch struct {
+	id      uint16
+	flags   uint16
 	funcPtr unsafe.Pointer
-	// sig points at the method's signature, which has no receiver; bit 0 is
-	// set when the receiver is a pointer.
-	sig  unsafe.Pointer
+}
+
+type _methodMeta struct {
+	sig  *_signatureTypeData
 	name string
 }
 
 type _namedTypeDataFull struct {
 	underlyingType *Type
-	methodList     _list // []*_funcData
+	dispatchList   _list          // []_methodDispatch (sorted ascending by id)
+	metaData       unsafe.Pointer // *_methodMeta (parallel to dispatchList)
 }
 
-func (d *_namedTypeDataFull) methods() []*_funcData {
-	return unsafe.Slice((**_funcData)(d.methodList.data), d.methodList.len)
+func (d *_namedTypeDataFull) dispatch() []_methodDispatch {
+	return unsafe.Slice((*_methodDispatch)(d.dispatchList.data), d.dispatchList.len)
+}
+
+func (d *_namedTypeDataFull) meta() []_methodMeta {
+	return unsafe.Slice((*_methodMeta)(d.metaData), d.dispatchList.len)
 }
 
 // Method describes a concrete method on a named type. Sig has no Recv.
@@ -347,23 +357,27 @@ func (t *Type) Methods() []Method {
 		return nil
 	}
 	nd := (*_namedTypeDataFull)(base.Data)
-	out := make([]Method, len(nd.methods()))
-	for i, m := range nd.methods() {
+	disp := nd.dispatch()
+	meta := nd.meta()
+	out := make([]Method, len(disp))
+	for i := range disp {
+		d := &disp[i]
+		m := &meta[i]
 		var sig FuncType
-		if s := (*_signatureTypeData)(unsafe.Pointer(uintptr(m.sig) &^ 1)); s != nil {
+		if m.sig != nil {
 			sig = FuncType{
-				In:  s.parameterTypes(),
-				Out: s.returnTypes(),
+				In:  m.sig.parameterTypes(),
+				Out: m.sig.returnTypes(),
 			}
 		}
 		name, pkgPath, exported := splitMethodId(m.name)
 		out[i] = Method{
-			ID:          m.id,
+			ID:          uint32(d.id),
 			Name:        name,
 			PkgPath:     pkgPath,
 			Exported:    exported,
-			PointerRecv: uintptr(m.sig)&1 != 0,
-			FuncPtr:     m.funcPtr,
+			PointerRecv: d.flags&methodFlagPointerRecv != 0,
+			FuncPtr:     d.funcPtr,
 			Sig:         sig,
 		}
 	}
@@ -371,17 +385,17 @@ func (t *Type) Methods() []Method {
 }
 
 type _interfaceMethodData struct {
-	id        uint32
+	id        uint16
 	signature *_signatureTypeData
 	name      string
 }
 
 type _interfaceData struct {
-	methodList _list // []*_interfaceMethodData
+	methodList _list // []_interfaceMethodData (inline, sorted ascending by id)
 }
 
-func (d *_interfaceData) methods() []*_interfaceMethodData {
-	return unsafe.Slice((**_interfaceMethodData)(d.methodList.data), d.methodList.len)
+func (d *_interfaceData) methods() []_interfaceMethodData {
+	return unsafe.Slice((*_interfaceMethodData)(d.methodList.data), d.methodList.len)
 }
 
 // InterfaceMethod describes a method in an interface type.
@@ -400,8 +414,10 @@ func (t *Type) InterfaceMethods() []InterfaceMethod {
 		return nil
 	}
 	d := (*_interfaceData)(u.Data)
-	out := make([]InterfaceMethod, len(d.methods()))
-	for i, m := range d.methods() {
+	ms := d.methods()
+	out := make([]InterfaceMethod, len(ms))
+	for i := range ms {
+		m := &ms[i]
 		var sig FuncType
 		if m.signature != nil {
 			sig = FuncType{
@@ -412,7 +428,7 @@ func (t *Type) InterfaceMethods() []InterfaceMethod {
 		}
 		name, pkgPath, exported := splitMethodId(m.name)
 		out[i] = InterfaceMethod{
-			ID:       m.id,
+			ID:       uint32(m.id),
 			Name:     name,
 			PkgPath:  pkgPath,
 			Exported: exported,

@@ -291,8 +291,8 @@ uint64_t stableTypeHash(const mlir::Type& T)
   return stableHash(typeStr(T));
 }
 
-llvm::hash_code
-computeMethodHash(const StringRef name, const mlir::TypeRange inputs, const mlir::TypeRange outputs)
+std::string
+formatMethodKey(const StringRef name, const mlir::TypeRange inputs, const mlir::TypeRange outputs)
 {
   // The method's name and signature, printed: the IDs are constants in the
   // type information and at call sites, so they must be the same every build.
@@ -311,7 +311,13 @@ computeMethodHash(const StringRef name, const mlir::TypeRange inputs, const mlir
     os << ',';
   }
   os << ')';
-  return llvm::hash_code(static_cast<size_t>(stableHash(key)));
+  return key;
+}
+
+llvm::hash_code
+computeMethodHash(const StringRef name, const mlir::TypeRange inputs, const mlir::TypeRange outputs)
+{
+  return llvm::hash_code(static_cast<size_t>(stableHash(formatMethodKey(name, inputs, outputs))));
 }
 
 void stringReplaceAll(std::string& input, const std::string& substr, const std::string& str)

@@ -109,6 +109,21 @@ namespace mlir::go {
             m_moduleSymbols.insert(name);
         }
 
+        /// Assigns a dense, collision-free, deterministic 16-bit method ID for
+        /// (name, inputs, outputs) across the module.
+        uint16_t getOrAssignMethodID(
+            llvm::StringRef name,
+            mlir::TypeRange inputs,
+            mlir::TypeRange outputs) const {
+            const std::string key = formatMethodKey(name, inputs, outputs);
+            auto [it, inserted] = m_methodIDs.try_emplace(key, 0);
+            if (inserted) {
+                assert(m_nextMethodID < 0xFFFF && "exceeded 65535 distinct method signatures in module");
+                it->second = ++m_nextMethodID;
+            }
+            return it->second;
+        }
+
         template<typename TYPE>
         void addRuntimeTypeConversion() {
             static_assert(std::is_base_of<mlir::Type, TYPE>::value, "T must be derived from mlir::Type");
@@ -126,5 +141,7 @@ namespace mlir::go {
         mutable llvm::StringMap<GenericInstanceList> m_genericInstances;
         mutable llvm::StringMap<mlir::LLVM::GlobalOp> m_llvmGlobals;
         mutable llvm::StringSet<> m_moduleSymbols;
+        mutable llvm::StringMap<uint16_t> m_methodIDs;
+        mutable uint16_t m_nextMethodID = 0;
     };
 }

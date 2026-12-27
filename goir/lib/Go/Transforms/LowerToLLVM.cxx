@@ -2901,11 +2901,11 @@ struct InterfaceCallOpLowering : ConvertOpToLLVMPattern<InterfaceCallOp>
     SmallVector<mlir::Type> argTypes = { ptrType };
     SmallVector<mlir::Type> resultTypes;
 
-    // Compute method hash (method name, args types, result types)
+    // Assign dense 16-bit method ID (method name, args types, result types)
     const auto signature = mlir::cast<FunctionType>(
       cast<InterfaceType>(op.getIface().getType()).getMethods().at(adaptor.getCallee().str()));
-    auto methodHash = static_cast<uint32_t>(
-      computeMethodHash(adaptor.getCallee(), signature.getInputs(), signature.getResults()));
+    const uint16_t methodID = goConverter(this->getTypeConverter())
+      .getOrAssignMethodID(adaptor.getCallee(), signature.getInputs(), signature.getResults());
     for (size_t i = 0; i < adaptor.getCalleeOperands().size(); ++i)
     {
       auto arg = adaptor.getCalleeOperands()[i];
@@ -2917,9 +2917,9 @@ struct InterfaceCallOpLowering : ConvertOpToLLVMPattern<InterfaceCallOp>
       resultTypes.push_back(this->getTypeConverter()->convertType(result.getType()));
     }
 
-    // Create a constant int value for the hash
-    auto constantIntOp =
-      mlir::LLVM::ConstantOp::create(rewriter, loc, rewriter.getI32Type(), methodHash);
+    // Create a constant i16 value for the dense method ID
+    auto constantIntOp = mlir::LLVM::ConstantOp::create(
+      rewriter, loc, rewriter.getI16Type(), rewriter.getI16IntegerAttr(methodID));
     auto constHashValue = constantIntOp.getResult();
 
     // Perform vtable lookup

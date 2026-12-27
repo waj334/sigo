@@ -54,30 +54,30 @@ func (t *_type) Implements(u Type) bool {
 func typeImplements(t *_type, u *_type) bool {
 	interfaceInfo := interfaceTypeData(u)
 
+	destMethods := interfaceInfo.methods()
 	// Empty interface -- everything implements it.
-	if len(interfaceInfo.methods()) == 0 {
+	if len(destMethods) == 0 {
 		return true
 	}
 
 	if Kind(t.kind) == Interface {
-		methods := interfaceTypeData(t).methods()
-		for _, um := range interfaceInfo.methods() {
-			found := false
-			for _, tm := range methods {
-				if um.id == tm.id {
-					found = true
-					break
-				}
+		srcMethods := interfaceTypeData(t).methods()
+		j := 0
+		for i := range destMethods {
+			wantID := destMethods[i].id
+			for j < len(srcMethods) && srcMethods[j].id < wantID {
+				j++
 			}
-			if !found {
+			if j >= len(srcMethods) || srcMethods[j].id != wantID {
 				return false
 			}
+			j++
 		}
 		return true
 	}
 
-	// Collect the methods of t.
-	var tmethods []*_funcData
+	// Collect the sorted dispatch entries of t.
+	var tmethods []_methodDispatch
 
 	// If t is a pointer, follow through to the named type.
 	src := t
@@ -85,26 +85,25 @@ func typeImplements(t *_type, u *_type) bool {
 		src = (*_type)(src.data)
 	}
 
-	if len(src.name()) > 0 {
+	if !(Kind(t.kind) == Pointer && Kind(src.kind) == Interface) && len(src.name()) > 0 && Kind(src.kind) != Interface {
 		namedType := (*_namedTypeData)(src.data)
-		tmethods = namedType.methods()
+		tmethods = namedType.dispatch()
 	} else {
-		// Unnamed non-interface types have no methods.
+		// Unnamed non-interface types and pointers to interfaces have no methods.
 		return false
 	}
 
-	// Every method in the interface must exist in t's methods (by id).
-	for _, um := range interfaceInfo.methods() {
-		found := false
-		for _, tm := range tmethods {
-			if um.id == tm.id {
-				found = true
-				break
-			}
+	// Both destMethods and tmethods are sorted ascending by id.
+	j := 0
+	for i := range destMethods {
+		wantID := destMethods[i].id
+		for j < len(tmethods) && tmethods[j].id < wantID {
+			j++
 		}
-		if !found {
+		if j >= len(tmethods) || tmethods[j].id != wantID || (Kind(t.kind) != Pointer && tmethods[j].pointerReceiver()) {
 			return false
 		}
+		j++
 	}
 	return true
 }

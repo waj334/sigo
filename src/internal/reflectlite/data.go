@@ -5,9 +5,12 @@ import "unsafe"
 // All structures below must match the corresponding definitions in
 // runtime/type.go exactly (field order, types, and sizes).
 
+const methodFlagPointerRecv uint16 = 1
+
 type _namedTypeData struct {
 	underlyingType *_type
-	methodList     _list // []*_funcData
+	dispatchList   _list          // []_methodDispatch (sorted ascending by id)
+	metaData       unsafe.Pointer // *_methodMeta (parallel to dispatchList)
 }
 
 // _list holds a list in type data: its first element and its length. Type
@@ -17,15 +20,23 @@ type _list struct {
 	len  int
 }
 
-func (d *_namedTypeData) methods() []*_funcData {
-	return unsafe.Slice((**_funcData)(d.methodList.data), d.methodList.len)
+func (d *_namedTypeData) dispatch() []_methodDispatch {
+	return unsafe.Slice((*_methodDispatch)(d.dispatchList.data), d.dispatchList.len)
 }
 
-type _funcData struct {
-	id      uint32
+type _methodDispatch struct {
+	id      uint16
+	flags   uint16
 	funcPtr unsafe.Pointer
-	sig     unsafe.Pointer // the signature, tagged in bit 0 with a pointer receiver
-	name    string
+}
+
+func (m *_methodDispatch) pointerReceiver() bool {
+	return m.flags&methodFlagPointerRecv != 0
+}
+
+type _methodMeta struct {
+	sig  *_signatureTypeData
+	name string
 }
 
 type _signatureTypeData struct {
@@ -73,15 +84,15 @@ type _mapTypeData struct {
 }
 
 type _interfaceData struct {
-	methodList _list // []*_interfaceMethodData
+	methodList _list // []_interfaceMethodData (inline, sorted ascending by id)
 }
 
-func (d *_interfaceData) methods() []*_interfaceMethodData {
-	return unsafe.Slice((**_interfaceMethodData)(d.methodList.data), d.methodList.len)
+func (d *_interfaceData) methods() []_interfaceMethodData {
+	return unsafe.Slice((*_interfaceMethodData)(d.methodList.data), d.methodList.len)
 }
 
 type _interfaceMethodData struct {
-	id        uint32
+	id        uint16
 	signature *_signatureTypeData
 	name      string
 }

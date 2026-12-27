@@ -1332,42 +1332,68 @@ static void pruneUncalledMethods(ModuleOp module)
     return std::nullopt;
   };
 
-  // Find the records. Any whose layout is not the expected one leaves every
+  // Find the method records inside contiguous [M x %_methodDispatch] dispatch
+  // table globals. Any whose layout is not the expected one leaves every
   // method as it is.
   SmallVector<Record> records;
   llvm::StringSet<> recordSymbols;
   bool understood = true;
   for (auto global : module.getOps<mlir::LLVM::GlobalOp>())
   {
-    auto name = global->getAttrOfType<StringAttr>(kMethodRecordAttrName);
-    if (!name)
+    auto namesAttr = global->getAttrOfType<ArrayAttr>(kMethodRecordAttrName);
+    if (!namesAttr)
       continue;
     global->removeAttr(kMethodRecordAttrName);
     recordSymbols.insert(global.getSymName());
 
-    Record record{ {}, 0, name.getValue() };
-    std::optional<uint32_t> id;
-    if (Block* init = global.getInitializerBlock())
-    {
-      // Only inserts into the record itself: its name is a string built
-      // with inserts of its own.
-      for (auto insert : init->getOps<mlir::LLVM::InsertValueOp>())
-      {
-        if (insert.getType() != global.getGlobalType() || insert.getPosition().size() != 1)
-          continue;
-        if (insert.getPosition()[0] == 0)
-          id = constantID(insert.getValue());
-        else if (insert.getPosition()[0] == 1)
-          record.funcPtr = insert.getValue().getDefiningOp<mlir::LLVM::AddressOfOp>();
-      }
-    }
-    if (!id || !record.funcPtr || !record.funcPtr->hasOneUse())
+    Block* init = global.getInitializerBlock();
+    if (!init)
     {
       understood = false;
       continue;
     }
-    record.id = *id;
-    records.push_back(record);
+
+    const size_t numMethods = namesAttr.size();
+    SmallVector<Value> elemValues(numMethods, Value());
+    for (auto insert : init->getOps<mlir::LLVM::InsertValueOp>())
+    {
+      if (insert.getType() != global.getGlobalType() || insert.getPosition().size() != 1)
+        continue;
+      const int64_t idx = insert.getPosition()[0];
+      if (idx >= 0 && static_cast<size_t>(idx) < numMethods)
+        elemValues[idx] = insert.getValue();
+    }
+
+    for (size_t idx = 0; idx < numMethods; ++idx)
+    {
+      auto nameAttr = dyn_cast<StringAttr>(namesAttr[idx]);
+      if (!nameAttr || !elemValues[idx])
+      {
+        understood = false;
+        continue;
+      }
+
+      std::optional<uint32_t> id;
+      mlir::LLVM::AddressOfOp funcPtr;
+      Value cur = elemValues[idx];
+      while (auto ins = cur.getDefiningOp<mlir::LLVM::InsertValueOp>())
+      {
+        if (ins.getPosition().size() == 1)
+        {
+          if (ins.getPosition()[0] == 0)
+            id = constantID(ins.getValue());
+          else if (ins.getPosition()[0] == 2)
+            funcPtr = ins.getValue().getDefiningOp<mlir::LLVM::AddressOfOp>();
+        }
+        cur = ins.getContainer();
+      }
+      if (!id || !funcPtr || !funcPtr->hasOneUse())
+      {
+        understood = false;
+        continue;
+      }
+      records.push_back(Record{ funcPtr, *id, nameAttr.getValue() });
+    }
   }
   if (!understood || records.empty())
     return;

@@ -13,8 +13,12 @@ func TestComparableNamedComposites(t *testing.T) {
 	ptr := &_type{kind: uint8(Pointer), data: unsafe.Pointer(slice)}
 	structure := func(fields ...*_type) *_type {
 		data := &_structTypeData{}
-		for _, field := range fields {
-			data.fields = append(data.fields, _structFieldData{dataType: field})
+		if len(fields) > 0 {
+			sfields := make([]_structFieldData, len(fields))
+			for i, field := range fields {
+				sfields[i] = _structFieldData{dataType: field}
+			}
+			data.fieldList = _list{data: unsafe.Pointer(&sfields[0]), len: len(sfields)}
 		}
 		return &_type{kind: uint8(Struct), data: unsafe.Pointer(data)}
 	}
@@ -23,8 +27,12 @@ func TestComparableNamedComposites(t *testing.T) {
 	}
 	named := func(underlying *_type) *_type {
 		// Include methods: previously they were misread as a field count.
-		data := &_namedTypeData{underlyingType: underlying, methods: []*_funcData{{id: 1}, {id: 2}}}
-		return &_type{kind: underlying.kind, name: "named", data: unsafe.Pointer(data)}
+		dispatches := []_methodDispatch{{id: 1}, {id: 2}}
+		data := &_namedTypeData{
+			underlyingType: underlying,
+			dispatchList:   _list{data: unsafe.Pointer(&dispatches[0]), len: len(dispatches)},
+		}
+		return &_type{kind: uint8(underlying.kind), nameData: unsafe.StringData("named"), nameLen: 5, data: unsafe.Pointer(data)}
 	}
 	for _, test := range []struct {
 		name string
@@ -51,19 +59,25 @@ func TestComparableNamedComposites(t *testing.T) {
 }
 
 func TestErrorInterfaceReflection(t *testing.T) {
-	method := &_funcData{id: 7}
+	ifaceMethods := []_interfaceMethodData{{id: 7}}
 	underlying := &_type{kind: uint8(Interface), data: unsafe.Pointer(&_interfaceData{
-		methods: []*_interfaceMethodData{{id: 7}},
+		methodList: _list{data: unsafe.Pointer(&ifaceMethods[0]), len: len(ifaceMethods)},
 	})}
-	namedInterface := &_type{kind: uint8(Interface), name: "namedError",
+	namedInterface := &_type{kind: uint8(Interface), nameData: unsafe.StringData("namedError"), nameLen: 10,
 		data: unsafe.Pointer(&_namedTypeData{underlyingType: underlying})}
-	concrete := &_type{kind: uint8(Struct), name: "timeout",
-		data: unsafe.Pointer(&_namedTypeData{methods: []*_funcData{method}})}
+	concreteDisp := []_methodDispatch{{id: 7}}
+	concrete := &_type{kind: uint8(Struct), nameData: unsafe.StringData("timeout"), nameLen: 7,
+		data: unsafe.Pointer(&_namedTypeData{
+			dispatchList: _list{data: unsafe.Pointer(&concreteDisp[0]), len: len(concreteDisp)},
+		})}
 	if !typeImplements(concrete, namedInterface) || !typeImplements(namedInterface, underlying) {
 		t.Fatal("named error interface method sets should match")
 	}
-	missing := &_type{kind: uint8(Struct), name: "other",
-		data: unsafe.Pointer(&_namedTypeData{methods: []*_funcData{{id: 8}}})}
+	missingDisp := []_methodDispatch{{id: 8}}
+	missing := &_type{kind: uint8(Struct), nameData: unsafe.StringData("other"), nameLen: 5,
+		data: unsafe.Pointer(&_namedTypeData{
+			dispatchList: _list{data: unsafe.Pointer(&missingDisp[0]), len: len(missingDisp)},
+		})}
 	if typeImplements(missing, namedInterface) {
 		t.Fatal("unrelated method set must not match")
 	}

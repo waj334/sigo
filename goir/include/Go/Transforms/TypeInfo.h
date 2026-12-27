@@ -6,8 +6,9 @@
 #include <mlir/Dialect/LLVMIR/LLVMDialect.h>
 
 namespace mlir::go {
-    /// The attribute that marks a method record (runtime._funcData) global
-    /// with its method's name until pruneUncalledMethods has run.
+    /// The attribute that marks a contiguous method dispatch table global
+    /// ([M x runtime._methodDispatch]) with an ArrayAttr of its method names
+    /// until pruneUncalledMethods has run.
     constexpr llvm::StringLiteral kMethodRecordAttrName = "goMethodRecord";
 
     std::string typeInfoSymbol(const mlir::Type &type, const std::string &prefix = "");

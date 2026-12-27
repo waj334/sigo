@@ -1,5 +1,7 @@
 #include "Go/Transforms/TypeInfo.h"
 
+#include <algorithm>
+
 #include <llvm/ADT/StringMap.h>
 #include <llvm/ADT/TypeSwitch.h>
 #include <llvm/Support/CommandLine.h>
@@ -423,6 +425,34 @@ mlir::LLVM::GlobalOp createTypeInfo(
           const auto symbol = typeInfoSymbol(type, "interface");
           const auto interfaceDataType =
             converter.convertType(converter.lookupRuntimeType("interfaceData"));
+          const auto interfaceMethodDataType =
+            converter.convertType(converter.lookupRuntimeType("interfaceMethodData"));
+
+          // Assign dense 16-bit IDs, pre-create signature globals, and sort
+          // ascending by id so interfaceIsAssignable and runtimeTypesEqual use
+          // O(N + M) sorted scans over contiguous inline entries.
+          struct IfaceMethodEntry
+          {
+            uint16_t id;
+            std::string name;
+            mlir::LLVM::GlobalOp sigGlobal;
+          };
+          SmallVector<IfaceMethodEntry> sortedMethods;
+          sortedMethods.reserve(methods.size());
+          for (const auto& [name, sigType] : methods)
+          {
+            const auto func = mlir::cast<FunctionType>(sigType);
+            const uint16_t id =
+              converter.getOrAssignMethodID(name, func.getInputs(), func.getResults());
+            auto sigGlobal = createSignatureDataGlobal(builder, module, loc, func, converter);
+            sortedMethods.push_back(IfaceMethodEntry{ id, name, sigGlobal });
+          }
+          std::sort(
+            sortedMethods.begin(),
+            sortedMethods.end(),
+            [](const IfaceMethodEntry& a, const IfaceMethodEntry& b)
+            { return a.id < b.id || (a.id == b.id && a.name < b.name); });
+
           return createGlobal(
             builder,
             module,
@@ -432,86 +462,52 @@ mlir::LLVM::GlobalOp createTypeInfo(
             loc,
             [&](OpBuilder& builder)
             {
-              // Create data for each interface method.
-              SmallVector<mlir::LLVM::GlobalOp> interfaceMethodDataGlobalOps;
-              interfaceMethodDataGlobalOps.reserve(methods.size());
-              for (const auto& method : methods)
-              {
-                // Named, not a structured binding: the lambda below captures it.
-                const std::string& name = method.first;
-                const auto func = mlir::cast<FunctionType>(method.second);
-                const auto id = computeMethodHash(name, func.getInputs(), func.getResults());
-                const auto interfaceMethodSymbol =
-                  typeInfoSymbol(type, "_interface_method_" + name + "_" + std::to_string(id));
-                const auto interfaceMethodDataType =
-                  converter.convertType(converter.lookupRuntimeType("interfaceMethodData"));
-                auto interfaceMethodDataGlobalOp = createGlobal(
-                  builder,
-                  module,
-                  converter,
-                  interfaceMethodDataType,
-                  interfaceMethodSymbol,
-                  loc,
-                  [&](OpBuilder& builder)
-                  {
-                    // Create the interface method data value.
-                    Value dataValue =
-                      mlir::LLVM::ZeroOp::create(builder, loc, interfaceMethodDataType);
-
-                    // Insert the method hash id value.
-                    Value methodIdValue = mlir::LLVM::ConstantOp::create(
-                      builder, loc, builder.getI32Type(), static_cast<uint64_t>(id));
-                    dataValue = mlir::LLVM::InsertValueOp::create(
-                      builder, loc, dataValue, methodIdValue, ArrayRef<int64_t>{ 0 });
-
-                    // Insert the method signature data. The runtime reads
-                    // it as _signatureTypeData, as it does a method's.
-                    auto methodSignatureDataGlobalOp =
-                      createSignatureDataGlobal(builder, module, loc, func, converter);
-                    Value methodSignatureDataValue =
-                      mlir::LLVM::AddressOfOp::create(builder, loc, methodSignatureDataGlobalOp);
-                    dataValue = mlir::LLVM::InsertValueOp::create(
-                      builder, loc, dataValue, methodSignatureDataValue, ArrayRef<int64_t>{ 1 });
-
-                    // Insert the method name string.
-                    Value methodNameStrValue =
-                      createGoStringValue(builder, module, converter, name, loc);
-                    dataValue = mlir::LLVM::InsertValueOp::create(
-                      builder, loc, dataValue, methodNameStrValue, ArrayRef<int64_t>{ 2 });
-
-                    // Yield the interface method data value.
-                    mlir::LLVM::ReturnOp::create(builder, loc, dataValue);
-                  });
-                interfaceMethodDataGlobalOps.push_back(interfaceMethodDataGlobalOp);
-              }
-
               // Create the interface data value.
               Value dataValue = mlir::LLVM::ZeroOp::create(builder, loc, interfaceDataType);
 
-              // Insert the interface methods data slice.
-              Value interfaceMethodsDataSliceValue = createSliceValue(
-                builder,
-                module,
-                converter,
-                symbol + "_interface_methods",
-                ptrType,
-                interfaceMethodDataGlobalOps.size(),
-                [&](OpBuilder& builder)
-                {
-                  SmallVector<Value> values;
-                  values.reserve(interfaceMethodDataGlobalOps.size());
-                  for (auto interfaceMethodDataGlobalOp : interfaceMethodDataGlobalOps)
+              if (!sortedMethods.empty())
+              {
+                Value interfaceMethodsDataSliceValue = createSliceValue(
+                  builder,
+                  module,
+                  converter,
+                  symbol + "_interface_methods",
+                  interfaceMethodDataType,
+                  sortedMethods.size(),
+                  [&](OpBuilder& builder)
                   {
-                    // Get the address of the interface method data.
-                    Value interfaceMethodDataValue =
-                      mlir::LLVM::AddressOfOp::create(builder, loc, interfaceMethodDataGlobalOp);
-                    values.push_back(interfaceMethodDataValue);
-                  }
-                  return values;
-                },
-                loc);
-              dataValue = mlir::LLVM::InsertValueOp::create(
-                builder, loc, dataValue, interfaceMethodsDataSliceValue, ArrayRef<int64_t>{ 0 });
+                    SmallVector<Value> values;
+                    values.reserve(sortedMethods.size());
+                    for (const auto& m : sortedMethods)
+                    {
+                      Value entry = mlir::LLVM::ZeroOp::create(builder, loc, interfaceMethodDataType);
+
+                      // Field 0: dense uint16 method id.
+                      Value methodIdValue = mlir::LLVM::ConstantOp::create(
+                        builder, loc, builder.getI16Type(), builder.getI16IntegerAttr(m.id));
+                      entry = mlir::LLVM::InsertValueOp::create(
+                        builder, loc, entry, methodIdValue, ArrayRef<int64_t>{ 0 });
+
+                      // Field 1: signature *_signatureTypeData.
+                      Value methodSignatureDataValue =
+                        mlir::LLVM::AddressOfOp::create(builder, loc, m.sigGlobal);
+                      entry = mlir::LLVM::InsertValueOp::create(
+                        builder, loc, entry, methodSignatureDataValue, ArrayRef<int64_t>{ 1 });
+
+                      // Field 2: name string.
+                      Value methodNameStrValue =
+                        createGoStringValue(builder, module, converter, m.name, loc);
+                      entry = mlir::LLVM::InsertValueOp::create(
+                        builder, loc, entry, methodNameStrValue, ArrayRef<int64_t>{ 2 });
+
+                      values.push_back(entry);
+                    }
+                    return values;
+                  },
+                  loc);
+                dataValue = mlir::LLVM::InsertValueOp::create(
+                  builder, loc, dataValue, interfaceMethodsDataSliceValue, ArrayRef<int64_t>{ 0 });
+              }
 
               // Yield the interface data value.
               mlir::LLVM::ReturnOp::create(builder, loc, dataValue);
@@ -529,14 +525,23 @@ mlir::LLVM::GlobalOp createTypeInfo(
           auto underlyingTypeDataGlobalOp =
             createTypeInfo(builder, module, loc, underlyingType, converter);
 
-          // Create the method data slice if there is metadata about them stored in the extra data
-          // map.
-          SmallVector<mlir::LLVM::GlobalOp> funcDataGlobalOps;
-          const auto funcDataType = converter.convertType(converter.lookupRuntimeType("funcData"));
+          const auto methodDispatchType =
+            converter.convertType(converter.lookupRuntimeType("methodDispatch"));
+          const auto methodMetaType =
+            converter.convertType(converter.lookupRuntimeType("methodMeta"));
 
-          // Create the function data globals using the pre-indexed function
-          // metadata and generic instance tables on LLVMTypeConverter.
-          funcDataGlobalOps.reserve(methodSymbols.size());
+          // Collect all surviving methods, assign dense 16-bit IDs, pre-create
+          // signature globals and value-receiver thunks, and sort ascending by id.
+          struct NamedMethodEntry
+          {
+            uint16_t id;
+            bool hasPointerReceiver;
+            std::string methodName;
+            std::string funcPtrSymbol;
+            mlir::LLVM::GlobalOp sigGlobal;
+          };
+          SmallVector<NamedMethodEntry> entries;
+          entries.reserve(methodSymbols.size());
           for (const auto& methodSymbol : methodSymbols)
           {
             const auto funcSymbol = cast<mlir::FlatSymbolRefAttr>(methodSymbol);
@@ -584,11 +589,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
             mlir::go::FunctionType fnT = funcMeta->goFuncType;
             assert(fnT && "function type is unknown");
 
-            // Compute the hash id for the type method. For promoted-method
-            // trampolines, the trampoline's symbol carries a synthetic suffix
-            // and isn't what the interface side hashes against. Prefer the
-            // "promotedFrom" attribute, which holds the original method name
-            // ("Deadline") that interfaces use.
+            // Compute the dense ID for the type method. Prefer promotedFrom > methodId > suffix.
             StringRef methodName;
             if (funcMeta->promotedFrom)
             {
@@ -603,24 +604,14 @@ mlir::LLVM::GlobalOp createTypeInfo(
               methodName = funcSymbol.getValue();
               methodName = methodName.substr(methodName.find_last_of(".") + 1);
             }
-            const auto methodHashId =
-              computeMethodHash(methodName, fnT.getInputs(), fnT.getResults());
+            const uint16_t methodID =
+              converter.getOrAssignMethodID(methodName, fnT.getInputs(), fnT.getResults());
 
-            // The signature leaves the receiver out, so methods of the same
-            // shape (and func types of that shape) share one. Whether the
-            // receiver is a pointer, all the runtime needs of it, goes in bit
-            // 0 of the method's pointer to the signature, which its 4-byte
-            // alignment leaves free.
             auto signatureTypeDataGlobalOp = createSignatureDataGlobal(
               builder, module, loc, fnT.clone(fnT.getInputs(), fnT.getResults()), converter);
             const bool hasPointerReceiver =
               fnT.hasReceiver() && mlir::go::isa<mlir::go::PointerType>(fnT.getReceiver());
 
-            // Determine the symbol to use for the function pointer in the method table.
-            // For value receiver methods, generate a wrapper thunk that loads the receiver
-            // from a pointer before calling the actual method. This is needed because
-            // interface dispatch always passes the receiver as a pointer (unsafe.Pointer),
-            // but value receiver methods expect the receiver passed by value.
             std::string funcPtrSymbolStr = resolvedFuncSymbol;
 
             const bool hasValueReceiver = !funcMeta->promotedFrom &&
@@ -637,10 +628,8 @@ mlir::LLVM::GlobalOp createTypeInfo(
 
                 if (llvmFuncType && llvmFuncType.getNumParams() > 0)
                 {
-                  // The first parameter is the receiver type.
                   const auto receiverLLVMType = llvmFuncType.getParams()[0];
 
-                  // Build wrapper param types: (ptr, param1, param2, ...)
                   SmallVector<mlir::Type> wrapperParams;
                   wrapperParams.push_back(ptrType);
                   for (size_t i = 1; i < llvmFuncType.getNumParams(); i++)
@@ -663,18 +652,15 @@ mlir::LLVM::GlobalOp createTypeInfo(
                   auto* entry = wrapperOp.addEntryBlock(builder);
                   builder.setInsertionPointToStart(entry);
 
-                  // Load the receiver value from the pointer.
                   Value recvPtr = entry->getArgument(0);
                   Value loadedRecv =
                     mlir::LLVM::LoadOp::create(builder, thunkLoc, receiverLLVMType, recvPtr);
 
-                  // Build call args: [loaded_receiver, arg1, arg2, ...]
                   SmallVector<Value> callArgs;
                   callArgs.push_back(loadedRecv);
                   for (size_t i = 1; i < entry->getNumArguments(); i++)
                     callArgs.push_back(entry->getArgument(i));
 
-                  // Call the actual method.
                   auto callOp = mlir::LLVM::CallOp::create(
                     builder,
                     thunkLoc,
@@ -686,7 +672,6 @@ mlir::LLVM::GlobalOp createTypeInfo(
                   };
                   callOp.getProperties().op_bundle_sizes = builder.getDenseI32ArrayAttr({});
 
-                  // Return results.
                   if (mlir::isa<mlir::LLVM::LLVMVoidType>(llvmFuncType.getReturnType()))
                   {
                     mlir::LLVM::ReturnOp::create(builder, thunkLoc, ValueRange{});
@@ -701,70 +686,24 @@ mlir::LLVM::GlobalOp createTypeInfo(
               }
               else
               {
-                // Wrapper already exists, just use its name.
                 funcPtrSymbolStr = wrapperName;
               }
             }
 
-            // Create the function data.
-            const auto funcDataSymbol =
-              typeInfoSymbol(T, typeName.str() + "_method_" + methodName.str());
-            auto funcDataGlobalOp = createGlobal(
-              builder,
-              module,
-              converter,
-              funcDataType,
-              funcDataSymbol,
-              loc,
-              [&](OpBuilder& builder)
-              {
-                Value funcDataValue = mlir::LLVM::ZeroOp::create(builder, loc, funcDataType);
-
-                // Insert the method id value.
-                Value methodIdValue =
-                  mlir::LLVM::ConstantOp::create(builder, loc, builder.getI32Type(), methodHashId);
-                funcDataValue = mlir::LLVM::InsertValueOp::create(
-                  builder, loc, funcDataValue, methodIdValue, ArrayRef<int64_t>{ 0 });
-
-                // Insert the address to the function (wrapper thunk or direct method).
-                Value funcPtrValue = mlir::LLVM::AddressOfOp::create(
-                  builder,
-                  loc,
-                  ptrType,
-                  FlatSymbolRefAttr::get(builder.getContext(), funcPtrSymbolStr));
-                funcDataValue = mlir::LLVM::InsertValueOp::create(
-                  builder, loc, funcDataValue, funcPtrValue, ArrayRef<int64_t>{ 1 });
-
-                // Insert the address to the signature type data, tagged in bit
-                // 0 with a pointer receiver.
-                Value signatureTypeDataValue =
-                  mlir::LLVM::AddressOfOp::create(builder, loc, signatureTypeDataGlobalOp);
-                if (hasPointerReceiver)
-                {
-                  signatureTypeDataValue = mlir::LLVM::GEPOp::create(
-                    builder,
-                    loc,
-                    ptrType,
-                    builder.getI8Type(),
-                    signatureTypeDataValue,
-                    ArrayRef<mlir::LLVM::GEPArg>{ 1 });
-                }
-                funcDataValue = mlir::LLVM::InsertValueOp::create(
-                  builder, loc, funcDataValue, signatureTypeDataValue, ArrayRef<int64_t>{ 2 });
-
-                // Insert the method name string.
-                Value methodNameStrValue =
-                  createGoStringValue(builder, module, converter, methodName, loc);
-                funcDataValue = mlir::LLVM::InsertValueOp::create(
-                  builder, loc, funcDataValue, methodNameStrValue, ArrayRef<int64_t>{ 3 });
-
-                // Yield the function data value.
-                mlir::LLVM::ReturnOp::create(builder, loc, funcDataValue);
-              });
-            // Mark the record for pruneUncalledMethods, which removes the mark.
-            funcDataGlobalOp->setAttr(kMethodRecordAttrName, builder.getStringAttr(methodName));
-            funcDataGlobalOps.push_back(funcDataGlobalOp);
+            entries.push_back(NamedMethodEntry{
+              methodID,
+              hasPointerReceiver,
+              methodName.str(),
+              std::move(funcPtrSymbolStr),
+              signatureTypeDataGlobalOp,
+            });
           }
+
+          std::sort(
+            entries.begin(),
+            entries.end(),
+            [](const NamedMethodEntry& a, const NamedMethodEntry& b)
+            { return a.id < b.id || (a.id == b.id && a.methodName < b.methodName); });
 
           const auto namedTypeDataType =
             converter.convertType(converter.lookupRuntimeType("namedTypeData"));
@@ -780,38 +719,130 @@ mlir::LLVM::GlobalOp createTypeInfo(
               // Create the data value.
               Value dataValue = mlir::LLVM::ZeroOp::create(builder, loc, namedTypeDataType);
 
-              // Insert the underlying type data.
+              // Field 0: underlyingType *_type.
               Value underlyingTypeDataValue =
                 mlir::LLVM::AddressOfOp::create(builder, loc, underlyingTypeDataGlobalOp);
               dataValue = mlir::LLVM::InsertValueOp::create(
                 builder, loc, dataValue, underlyingTypeDataValue, ArrayRef<int64_t>{ 0 });
 
-              if (!funcDataGlobalOps.empty())
+              if (!entries.empty())
               {
-                // Create the methods data slice value.
-                Value nameTypeMethodsValue = createSliceValue(
+                // Emit hot contiguous sorted [M x %_methodDispatch] array.
+                const auto dispatchArrayType =
+                  mlir::LLVM::LLVMArrayType::get(methodDispatchType, entries.size());
+                const std::string dispatchArrSymbol = "slice_arr_" + namedTypeDataSymbol +
+                  "_dispatch_" + std::to_string(stableTypeHash(methodDispatchType));
+                auto dispatchArrGlobalOp = createGlobal(
                   builder,
                   module,
                   converter,
-                  namedTypeDataSymbol,
-                  ptrType,
-                  funcDataGlobalOps.size(),
+                  dispatchArrayType,
+                  dispatchArrSymbol,
+                  loc,
                   [&](OpBuilder& builder)
                   {
-                    SmallVector<Value> values;
-                    for (const auto& funcDataGlobalOp : funcDataGlobalOps)
+                    Value arrValue = mlir::LLVM::ZeroOp::create(builder, loc, dispatchArrayType);
+                    for (size_t i = 0; i < entries.size(); ++i)
                     {
-                      Value funcDataValue =
-                        mlir::LLVM::AddressOfOp::create(builder, loc, funcDataGlobalOp);
-                      values.push_back(funcDataValue);
-                    }
-                    return values;
-                  },
-                  loc);
+                      const auto& e = entries[i];
+                      Value entryVal = mlir::LLVM::ZeroOp::create(builder, loc, methodDispatchType);
 
-                // Insert the methods data slice value.
+                      // Field 0: dense uint16 id.
+                      Value idVal = mlir::LLVM::ConstantOp::create(
+                        builder, loc, builder.getI16Type(), builder.getI16IntegerAttr(e.id));
+                      entryVal = mlir::LLVM::InsertValueOp::create(
+                        builder, loc, entryVal, idVal, ArrayRef<int64_t>{ 0 });
+
+                      // Field 1: uint16 flags (bit 0 = pointerReceiver).
+                      Value flagsVal = mlir::LLVM::ConstantOp::create(
+                        builder,
+                        loc,
+                        builder.getI16Type(),
+                        builder.getI16IntegerAttr(e.hasPointerReceiver ? 1 : 0));
+                      entryVal = mlir::LLVM::InsertValueOp::create(
+                        builder, loc, entryVal, flagsVal, ArrayRef<int64_t>{ 1 });
+
+                      // Field 2: funcPtr unsafe.Pointer.
+                      Value funcPtrVal = mlir::LLVM::AddressOfOp::create(
+                        builder,
+                        loc,
+                        ptrType,
+                        FlatSymbolRefAttr::get(builder.getContext(), e.funcPtrSymbol));
+                      entryVal = mlir::LLVM::InsertValueOp::create(
+                        builder, loc, entryVal, funcPtrVal, ArrayRef<int64_t>{ 2 });
+
+                      arrValue = mlir::LLVM::InsertValueOp::create(
+                        builder, loc, arrValue, entryVal, ArrayRef<int64_t>{ static_cast<int64_t>(i) });
+                    }
+                    mlir::LLVM::ReturnOp::create(builder, loc, arrValue);
+                  });
+
+                SmallVector<StringRef> methodNames;
+                methodNames.reserve(entries.size());
+                for (const auto& e : entries)
+                  methodNames.push_back(e.methodName);
+                dispatchArrGlobalOp->setAttr(
+                  kMethodRecordAttrName, builder.getStrArrayAttr(methodNames));
+
+                // Field 1: dispatchList _list { ptr, len }.
+                const auto goListType = mlir::cast<mlir::LLVM::LLVMStructType>(
+                  converter.convertType(converter.lookupRuntimeType("list")));
+                Value dispatchListVal = mlir::LLVM::ZeroOp::create(builder, loc, goListType);
+                Value dispatchArrAddr =
+                  mlir::LLVM::AddressOfOp::create(builder, loc, dispatchArrGlobalOp);
+                dispatchListVal = mlir::LLVM::InsertValueOp::create(
+                  builder, loc, dispatchListVal, dispatchArrAddr, ArrayRef<int64_t>{ 0 });
+                Value lenVal = mlir::LLVM::ConstantOp::create(
+                  builder,
+                  loc,
+                  goListType.getBody()[1],
+                  builder.getIntegerAttr(goListType.getBody()[1], static_cast<int64_t>(entries.size())));
+                dispatchListVal = mlir::LLVM::InsertValueOp::create(
+                  builder, loc, dispatchListVal, lenVal, ArrayRef<int64_t>{ 1 });
                 dataValue = mlir::LLVM::InsertValueOp::create(
-                  builder, loc, dataValue, nameTypeMethodsValue, ArrayRef<int64_t>{ 1 });
+                  builder, loc, dataValue, dispatchListVal, ArrayRef<int64_t>{ 1 });
+
+                // Emit cold parallel [M x %_methodMeta] array.
+                const auto metaArrayType =
+                  mlir::LLVM::LLVMArrayType::get(methodMetaType, entries.size());
+                const std::string metaArrSymbol = "slice_arr_" + namedTypeDataSymbol + "_meta_" +
+                  std::to_string(stableTypeHash(methodMetaType));
+                auto metaArrGlobalOp = createGlobal(
+                  builder,
+                  module,
+                  converter,
+                  metaArrayType,
+                  metaArrSymbol,
+                  loc,
+                  [&](OpBuilder& builder)
+                  {
+                    Value arrValue = mlir::LLVM::ZeroOp::create(builder, loc, metaArrayType);
+                    for (size_t i = 0; i < entries.size(); ++i)
+                    {
+                      const auto& e = entries[i];
+                      Value entryVal = mlir::LLVM::ZeroOp::create(builder, loc, methodMetaType);
+
+                      // Field 0: sig *_signatureTypeData.
+                      Value sigVal = mlir::LLVM::AddressOfOp::create(builder, loc, e.sigGlobal);
+                      entryVal = mlir::LLVM::InsertValueOp::create(
+                        builder, loc, entryVal, sigVal, ArrayRef<int64_t>{ 0 });
+
+                      // Field 1: name string.
+                      Value nameVal =
+                        createGoStringValue(builder, module, converter, e.methodName, loc);
+                      entryVal = mlir::LLVM::InsertValueOp::create(
+                        builder, loc, entryVal, nameVal, ArrayRef<int64_t>{ 1 });
+
+                      arrValue = mlir::LLVM::InsertValueOp::create(
+                        builder, loc, arrValue, entryVal, ArrayRef<int64_t>{ static_cast<int64_t>(i) });
+                    }
+                    mlir::LLVM::ReturnOp::create(builder, loc, arrValue);
+                  });
+
+                // Field 2: metaData unsafe.Pointer.
+                Value metaArrAddr = mlir::LLVM::AddressOfOp::create(builder, loc, metaArrGlobalOp);
+                dataValue = mlir::LLVM::InsertValueOp::create(
+                  builder, loc, dataValue, metaArrAddr, ArrayRef<int64_t>{ 2 });
               }
 
               mlir::LLVM::ReturnOp::create(builder, loc, dataValue);
