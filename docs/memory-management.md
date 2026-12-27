@@ -4,11 +4,11 @@
 **Contents**
 
 - [Choosing a Memory Strategy](#choosing-a-memory-strategy)
-- [Architecture & Implementation Details](#architecture--implementation-details)
-  - [GC Root Ranges](#gc-root-ranges)
-  - [Goroutine-Scoped Ambient Allocator (`g.alloc`)](#goroutine-scoped-ambient-allocator-galloc)
-  - [GoIR Compiler Intrinsics](#goir-compiler-intrinsics)
-  - [Manual Block Layout & Built-In Containers](#manual-block-layout--built-in-containers)
+- [How It Works & Optimization Effects](#how-it-works--optimization-effects)
+  - [GC Safety & Pointer-Free Fast Paths](#gc-safety--pointer-free-fast-paths)
+  - [Scoped Ambient Allocation (`arena.Run*`)](#scoped-ambient-allocation-arenarun)
+  - [Compile-Time Helpers (`HasPointers` & `NoEscape`)](#compile-time-helpers-haspointers--noescape)
+  - [Effects of Optimization Levels (`-O0` vs. `-O2` / `-Oz`)](#effects-of-optimization-levels--o0-vs--o2---oz)
 - [Package `arena` — Scoped Bump Arenas](#package-arena--scoped-bump-arenas)
   - [API Reference](#api-reference)
   - [Example: Static SRAM Telemetry Request Parser](#example-static-sram-telemetry-request-parser)
@@ -41,70 +41,41 @@ SiGo gives you full standard Go with an incremental tricolor garbage collector b
 
 ---
 
-## Architecture & Implementation Details
+## How It Works & Optimization Effects
 
-```
-User / Driver Code
-  ├── package arena  (bump arenas, static SRAM slabs, Run..Run10 ambient scope)
-  └── package mem    (ownership-typed Box, Slice, Chan, Map + compiler intrinsics)
-         │
-         ▼
-compiler/ssa (intrinsic lowering -> GoIR dialect ops, never direct runtime.* calls)
-  ├── go.type.has_pointers<T>  -> compile-time !go.bool constant (folded in GoIR)
-  ├── go.type_descriptor_addr  -> !go.ptr<runtime._type> (zero any-boxing)
-  └── go.noescape(%p)          -> breaks escape dataflow in HeapEscapePass
-         │
-         ▼
-goir/lib/Go/Transforms/
-  ├── Canonicalizer            (folds go.type.has_pointers -> eliminates dead branches)
-  ├── HeapEscapePass           (honors go.noescape; stack-promotes small slices)
-  ├── InsertGCWriteBarrierPass (skipped under --gc=none / freestanding)
-  └── LowerToCore / LLVM       (erases go.noescape to identity; lowers type descriptors)
-         │
-         ▼
-src/runtime/
-  ├── gc.go          (word-aligned gcRootRange registry; g.alloc fast path; allocGC)
-  ├── mem_bridge.go  (arenaAllocFast; //sigo:export hooks for mem and arena)
-  ├── chan.go        (channelMakeManual / channelFreeManual)
-  └── map.go         (per-map manual flag; cCalloc/cFree buckets & entries)
-```
+### GC Safety & Pointer-Free Fast Paths
 
-### GC Root Ranges
+Manual allocations (`mem`) and bump arenas (`arena`) are never freed by the garbage collector, so any GC-managed values stored inside them (such as `string`, `[]byte`, or GC `*T`) must still be visible to the GC:
 
-Manual memory (`cCalloc` and static `//sigo:section` buffers) is not tracked in the GC's `startBitmap` / `allocBitmap`, so the collector never frees it—and by default would not scan inside it. If a manual block or arena holds pointers to GC-managed values (such as a `string`, `[]byte`, or GC `*T`), the GC must scan that span as roots so live GC objects are not prematurely collected.
+- **Automatic root tracking:** When a `mem.Box[T]`, `mem.Slice[T]`, `mem.Chan[T]`, `mem.Map[K, V]`, or default `arena.Arena` can hold pointers, SiGo automatically registers its memory span as a GC root range until it is freed. Live GC objects referenced from manual memory will not be collected prematurely.
+- **Zero overhead for POD buffers:** When `T` contains no pointers (scalars, `uintptr`, `[0]*T`, or structs/arrays of those—such as `[]byte` packets or `[]uint16` framebuffers), root registration is omitted completely. There is no GC scan cost and no extra tracking metadata.
+- **Immediate reclamation on `mem.Map`:** Deleting entries from a `mem.Map` (`Delete` or `Clear`) frees their backing memory immediately rather than waiting for GC or `Map.Free()`.
 
-- `runtime.gcAddRootRange(base, size)` registers a word-aligned `[base, end)` span in an O(1) doubly-linked list protected by `gcMu`.
-- The collector scans all registered root ranges in **incremental `markStep()`** (`gcScanManualRoots`), in **STW `remark()`**, and in **`fullGCLocked()`**.
-- Because STW `remark()` re-scans every root range atomically before sweeping, storing a GC pointer into a registered manual block is GC-sound even without per-store write barriers.
-- **Zero cost for pointer-free data:** For POD types where `mem.HasPointers[T]() == false` (such as `[]uint16` pixel buffers, `[]byte` packets, or numeric structs), the root-registration branch is dead-code-eliminated at compile time.
+### Scoped Ambient Allocation (`arena.Run*`)
 
-### Goroutine-Scoped Ambient Allocator (`g.alloc`)
+Entering `arena.Run` (or `Run1`..`Run10`) binds the arena to the **current goroutine** for the duration of the callback:
 
-Each `runtime.goroutine` has an `alloc *_arenaState` field (default `nil`):
+- Standard Go allocations (`make`, `append` growth, `map`, `chan`, `string` conversions/concatenation, closures, interface boxing, and stdlib helpers like `strings.Split` or `fmt.Sprintf`) bump-allocate directly from the arena with 8-byte alignment and zero GC heap traffic.
+- When `arena.Run*` returns—including via `panic`—the previous allocator is always restored automatically. Nested `arena.Run*` calls work as expected.
+- **GC escape helpers bypass the active arena:** `arena.Clone`, `arena.CloneSlice`, and `arena.CloneString` always allocate on the GC heap, so you can call them directly inside an `arena.Run*` return expression.
+- **Child goroutines do not inherit the arena:** A goroutine launched with `go fn()` inside `arena.Run*` starts with normal GC allocation so background work cannot accidentally allocate into a caller's temporary slab.
+- **`defer` and `panic`/`recover` stay safe:** Runtime-internal frames (`goroutine`, `defer`, and `panic` records) bypass the active arena, so unwinding or spawning inside a full fixed-size arena cannot corrupt the scheduler or cause recursive OOM panics.
 
-- `runtime.alloc(size)` checks `if g := getg(); g != nil && g.alloc != nil { return arenaAllocFast(g.alloc, size) }` (one load + branch when unused).
-- `arenaAllocFast` bump-allocates with 8-byte alignment and zero-fills directly from the active slab without acquiring `gcMu` or touching GC bitmaps.
-- Because `runtime.alloc` is the single allocation entry point for Go built-ins, entering `arena.Run*` transparently redirects `make([]T, ...)`, `append` growth, `make(map[K]V)`, `make(chan T, N)`, `string` conversions/concatenation, closures, interface boxing, and stdlib calls (`strings.Split`, `fmt.Sprintf`, etc.) into the arena.
-- **Bypasses via `runtime.allocGC`:**
-  - `arena.Clone`, `arena.CloneSlice`, and `arena.CloneString` allocate via `allocGC`, so they copy values onto the GC heap even when called directly inside an `arena.Run*` return expression.
-  - Runtime-internal descriptors—`goroutine` structs in `addGoroutine`, `deferFrame` in `deferPush`, and `_panicFrame` in `_panic`—always allocate via `allocGC`, so spawning a goroutine, deferring cleanup, or panicking inside a full/temporary arena can never corrupt the scheduler or unwind stack.
-- **Child goroutines do not inherit `g.alloc`:** A goroutine launched with `go fn()` inside `arena.Run` starts with `child.alloc = nil`.
+### Compile-Time Helpers (`HasPointers` & `NoEscape`)
 
-### GoIR Compiler Intrinsics
+- **`mem.HasPointers[T]() bool`** evaluates at compile time to `true` if `T` is or contains any pointer-bearing type (`*T`, `unsafe.Pointer`, `[]T`, `string`, `map`, `chan`, interface, or `func`) and `false` otherwise. Conditional branches guarded by `if mem.HasPointers[T]()` are dead-code-eliminated for pointer-free types, so generic helpers pay zero Flash or CPU cost for POD types.
+- **`mem.NoEscape[T](p *T) *T`** tells escape analysis not to heap-allocate the pointee because of that call site. It compiles to zero instructions at runtime and is useful when passing a stack-local struct (such as a DMA descriptor) through an interface method that consumes it synchronously without retaining it.
 
-`package mem` exposes two compiler intrinsics (plus an internal `typeDescriptor[T]` helper) implemented as GoIR dialect operations:
+### Effects of Optimization Levels (`-O0` vs. `-O2` / `-Oz`)
 
-| Intrinsic | GoIR Op | Behavior |
-| --- | --- | --- |
-| `mem.HasPointers[T]() bool` | `go.type.has_pointers` | Evaluates recursively over named types, structs, and non-zero-length arrays. Returns `true` for pointers, `unsafe.Pointer`, slices, strings, maps, chans, interfaces, and functions/closures; `false` for scalars, `uintptr`, `[0]*T`, and POD aggregates. Folded by `TypeHasPointersOp::fold` during canonicalization so `if mem.HasPointers[T]()` eliminates dead branches before LLVM lowering. |
-| `mem.NoEscape[T](p *T) *T` | `go.noescape` | Treated as `DoesNotEscape` in `HeapEscapePass` (and preserves `NonHeap` provenance in `InsertGCWriteBarrierPass`). Erased to zero instructions in `LowerToCore`. |
-| `mem.typeDescriptor[T]()` *(internal)* | `go.type_descriptor_addr` | Emits the address of `T`'s `runtime._type` descriptor global directly without boxing into `any`, used by `mem.MakeChan` and `mem.MakeMap`. |
+Manual memory behavior is identical across optimization levels, but Flash size, stack usage, and call overhead vary:
 
-### Manual Block Layout & Built-In Containers
-
-- **Aligned blocks (`mem.Box`, `mem.Slice`, `mem.AllocBytes`):** Every allocation reserves a hidden `blockHeader` immediately before the aligned payload address (`payload - sizeof(blockHeader)`). In release builds, `blockHeader` is 2 words (`rawPtr`, `root`); under `-tags memcheck`, it adds `{size, magic, freed}` to validate frees and poison payloads. Alignment can be any power of two (including 32- or 64-byte cache-line/DMA alignment).
-- **Manual channels (`mem.Chan`):** `channelMakeManual` allocates `_chanState` plus the inline ring buffer in a single `cCalloc` block, registering the ring buffer as a GC root range only when `mem.HasPointers[T]() == true`. `Free()` unregisters the root range and calls `cFree`.
-- **Manual maps (`mem.Map`):** `mapMakeManual` tags `mapState.manual = true`. Bucket arrays and `(key, value)` entries are allocated with `cCalloc` (with per-entry GC root ranges when `HasPointers[K]() || HasPointers[V]()`). `Delete` and `Clear` free entries immediately via `cFree`, and `Free()` releases all remaining entries, buckets, and `mapState`.
+| Build Setting | What Changes |
+| --- | --- |
+| **`-O0`** *(default / debug)* | `mem.HasPointers[T]()` still folds away dead branches, `mem.NoEscape` still keeps locals on the stack, and small non-escaping `make([]T, N)` (up to 256 B) and package-level `make(chan/[]T, N)` are still promoted off the GC heap. Wrapper methods (`Box.Get`, `Slice.Get`/`Set`/`View`, `Map.Get`/`Set`) remain out-of-line function calls and goroutine stack frames are larger (especially with `fmt` or `-t memcheck`). |
+| **`-O2` / `-Oz`** *(release)* | Ownership wrapper methods (`Box`, `Slice`, `Chan`, `Map`) inline directly to raw loads/stores with zero wrapper overhead; interface calls with known concrete types can devirtualize and inline (often keeping stack structs off the heap without needing `mem.NoEscape`); unused pointer-tracking code paths are stripped for smaller Flash footprint. |
+| **`--gc=none`** *(any `-O`)* | Omits GC write barriers on pointer stores and disables background collection at all optimization levels. Combine `--gc=none` with `-Oz` for minimal Flash and deterministic latency. |
+| **`-t memcheck`** *(test/debug)* | Adds guard headers (`+12 B` per `mem` block on 32-bit targets), `0xDE` payload/slab poisoning on `Reset()`/`Free()`, and recursive return-value auditing on `arena.Run1..Run10`. Expect slightly larger stack frames and slower `Reset()`/`Free()`—use during testing and disable for production firmware. |
 
 ---
 
@@ -119,7 +90,7 @@ type Options struct {
 	// PointerFree skips GC root-range registration (zero GC scan cost).
 	// Only safe when nothing allocated in the arena holds GC pointers.
 	PointerFree bool
-	// Growable chains additional cCalloc slabs when the initial slab fills.
+	// Growable chains additional heap slabs when the initial slab fills.
 	// Defaults to true for New and false for FromBuffer.
 	Growable bool
 }
@@ -129,7 +100,7 @@ func New(initialBytes int, opts ...Options) *Arena
 func FromBuffer(buf []byte, opts ...Options) *Arena
 
 // Scoped ambient execution (arities 0..10; type parameters inferred from fn).
-// Always restores previous g.alloc via defer (including across panics).
+// Always restores the previous allocator on return (including across panics).
 // There is intentionally no Bind/Unbind API.
 func Run(a *Arena, fn func())
 func Run1[R1 any](a *Arena, fn func() R1) R1
@@ -140,7 +111,7 @@ func Run2[R1, R2 any](a *Arena, fn func() (R1, R2)) (R1, R2)
 func NewValue[T any](a *Arena) *T
 func MakeSlice[T any](a *Arena, length, capacity int) []T
 
-// Escape helpers: allocate on the GC heap via runtime.allocGC (bypassing g.alloc)
+// Escape helpers: always allocate on the GC heap (bypassing any active arena)
 func Clone[T any](v T) T
 func CloneSlice[T any](s []T) []T
 func CloneString(s string) string
@@ -225,7 +196,7 @@ func handleRequest(scratch *arena.Arena, raw []byte) (TelemetrySummary, error) {
 		}
 
 		// CloneString copies ONLY the small final string onto the GC heap
-		// via runtime.allocGC (bypassing g.alloc).
+		// (bypassing the active arena).
 		label := fields["zone"] + ":" + devID
 		return TelemetrySummary{
 			DeviceID: arena.CloneString(label),
@@ -503,9 +474,9 @@ For hard real-time cores or minimal-Flash targets where all dynamic memory is ma
 - **GoLand / IntelliJ SiGo plugin:** Set **Garbage collector** to `none` in the **Build** section of any SiGo Build, Flash, Test, or Debug run configuration (leave empty to inherit `target.yaml`'s `gc:` setting).
 
 What `--gc=none` does:
-1. Adds the `nogc` build tag (`src/runtime/gc_mode_none.go`), disabling the `gcmain` collector loop and making `runtime.GC()` a no-op (retired goroutine stacks are still reaped).
-2. Attaches the `go.no_gc` module attribute so `InsertGCWriteBarrierPass` is skipped (eliminating write-barrier overhead on every pointer store).
-3. Routes any remaining `runtime.allocGC` allocations directly to `cCalloc` (never reclaimed unless allocated inside an `arena` or freed via `mem`).
+1. Enables the `nogc` build tag, disabling background garbage collection and making `runtime.GC()` a no-op (retired goroutine stacks are still reclaimed).
+2. Removes GC write barriers on pointer stores, reducing both code size and store latency.
+3. Routes any remaining implicit heap allocations directly to the underlying C allocator (so they are never reclaimed unless allocated inside an `arena` or freed via `mem`).
 
 ---
 
@@ -520,10 +491,10 @@ sigoc test -t memcheck ./...
 What `-tags memcheck` enables:
 
 1. **Arena return-value escape auditor (`arena.Run1..Run10`):**
-   Before returning `(r1, ...)` to the caller, `Run1..Run10` walks every returned value whose type has `mem.HasPointers[Ri]() == true` (pointers, strings, slices, structs, arrays, maps, chans, closures, and `error`/interfaces via `internal/abi`). If any reachable address falls inside a slab owned by the arena, it **panics immediately** at the return boundary before `Reset()` or `Free()` even runs.
+   Before returning `(r1, ...)` to the caller, `Run1..Run10` walks every returned value whose type can hold pointers (pointers, strings, slices, structs, arrays, maps, chans, closures, and `error`/interfaces). If any reachable address falls inside a slab owned by the arena, it **panics immediately** at the return boundary before `Reset()` or `Free()` even runs.
 2. **Deterministic `0xDE` poisoning:**
    - `Arena.Reset()` and `Arena.Free()` overwrite slab bytes with `0xDE`.
-   - `mem.Box.Free()`, `mem.Slice.Free()`, and `mem.FreeBytes()` overwrite freed payload bytes with `0xDE` before calling `cFree`.
+   - `mem.Box.Free()`, `mem.Slice.Free()`, and `mem.FreeBytes()` overwrite freed payload bytes with `0xDE` before releasing the memory.
    Any dangling pointer, `View()`, or string reads `0xDEDEDEDE` immediately instead of silently appearing to work until overwritten later.
 3. **Header validation & double-free detection:**
    Every `mem` block carries `{size, magic: 0x5160AEAE, freed}` in its guard header:
@@ -573,7 +544,7 @@ func parseHost(a *arena.Arena, raw []byte) string {
 	defer a.Reset()
 	return arena.Run1(a, func() string {
 		host := strings.TrimSpace(string(raw))
-		return arena.CloneString(host) // Allocates on GC heap via runtime.allocGC
+		return arena.CloneString(host) // Copies onto the GC heap (bypasses `a`)
 	})
 }
 ```
@@ -767,10 +738,10 @@ defer mem.FreeBytes(raw) // Always pass the exact pointer returned by AllocBytes
 ## Common Pitfalls & Golden Rules
 
 1. **Always run `sigoc test -t memcheck ./...` in CI / on QEMU.** Because bare-metal MCUs have no MMU page-fault guard for freed slabs, `-tags memcheck` is your primary safety net for escaped arena returns, dangling views, double-frees, and leaks.
-2. **Never allocate from an interrupt handler (`//sigo:interrupt`).** Both `runtime.alloc` and `cCalloc`/`cFree` abort if called from ISR context. Pre-allocate static buffers, `mem.Slice`, or `arena.FromBuffer` slabs before enabling interrupts, and communicate with goroutines via `sync/atomic`, `volatile`, or `event.Event.Signal`.
+2. **Never allocate from an interrupt handler (`//sigo:interrupt`).** Both GC allocations and manual `mem`/`arena` allocations abort if called from ISR context. Pre-allocate static buffers, `mem.Slice`, or `arena.FromBuffer` slabs before enabling interrupts, and communicate with goroutines via `sync/atomic`, `volatile`, or `event.Event.Signal`.
 3. **Remember `arena.Run*` is scoped to one goroutine.** Do not share a single `*arena.Arena` concurrently across multiple goroutines—give each worker goroutine its own arena (or guard it externally).
 4. **Watch out for hidden allocations inside `arena.Run*`.** Interface boxing (`any(x)`), `fmt.Sprintf`, `fmt.Errorf`, `string(bytes)`, `[]byte(str)`, and closure captures all allocate in the active arena. Make sure anything returned out of `Run*` is either a pointer-free value (scalars, POD structs) or explicitly copied via `arena.Clone*`.
 5. **Non-growable arenas panic on OOM.** `arena.FromBuffer` defaults to `Growable: false` so RAM usage stays strictly bounded. Size static buffers with headroom (check peak usage with `a.Used()` during testing), or set `Options{Growable: true}` if spilling into heap slabs is acceptable.
-6. **Mutating `mem.Map.View()` is safe, but still respects ownership.** Unlike `mem.Slice`, a Go `map` header points directly to `mapState`, so `m.View()[k] = v` and `delete(m.View(), k)` still allocate/free entries via the map's manual allocator. However, never retain `m.View()` past `m.Free()`.
+6. **Mutating `mem.Map.View()` is safe, but still respects ownership.** Unlike `mem.Slice`, a Go `map` header shares its underlying map table, so `m.View()[k] = v` and `delete(m.View(), k)` still allocate/free entries via the map's manual allocator. However, never retain `m.View()` past `m.Free()`.
 7. **Reuse slices with `s.Reset()` instead of `Free()` + `MakeSlice()`.** On hot loops, `s.Reset()` rewinds `s.Len()` to 0 while keeping the backing allocation (and zeroes pointer elements automatically when `mem.HasPointers[T]()` is true so dead GC objects are not pinned).
 8. **Budget a bit of extra goroutine stack under `-tags memcheck`.** The return-value escape auditor walks nested structs/slices recursively (up to depth 8); `sigoc test` defaults to 16 KB stacks, which is plenty, while tight 2–4 KB firmware stacks should be bumped when testing with `-t memcheck`.
