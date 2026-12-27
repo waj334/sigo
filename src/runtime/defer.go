@@ -101,8 +101,10 @@ func deferInit(isLongjmp int32, stack *deferStack) bool {
 
 //go:nowritebarrier
 func deferPush(s *deferStack, fn _func) {
-	// Push the defer frame to the top of the defer stack for the current function
-	ptr := alloc(unsafe.Sizeof(deferFrame{}))
+	// Push the defer frame to the top of the defer stack for the current function.
+	// Always allocate via allocGC so defer machinery never depends on a
+	// temporary or full arena.
+	ptr := allocGC(unsafe.Sizeof(deferFrame{}))
 	frame := (*deferFrame)(ptr)
 	frame.fn = fn
 	frame.next = s.head

@@ -26,6 +26,7 @@ type buildFlagValues struct {
 	cpu           string
 	float         string
 	tags          string
+	gc            string
 	jobs          int
 	optimize      string
 	stackSize     int
@@ -209,6 +210,7 @@ func bindBuildFlags(cmd *cobra.Command, opts *buildFlagValues) {
 	cmd.Flags().BoolVarP(&opts.debug, "debug", "g", false, "generate debug information")
 	cmd.Flags().BoolVar(&opts.dumpIR, "dump-ir", false, "dump the IR")
 	cmd.Flags().StringVarP(&opts.tags, "tags", "t", "", "build tags")
+	cmd.Flags().StringVar(&opts.gc, "gc", "default", "garbage collector mode (default, none)")
 	cmd.Flags().IntVarP(&opts.jobs, "jobs", "j", runtime.NumCPU(), "number of concurrent builds")
 	cmd.Flags().StringVarP(&opts.optimize, "opt", "O", "0", "optimization level")
 	// fmt formats numbers through picolibc's snprintf, which needs about 3KB of
@@ -434,6 +436,23 @@ func resolveBuildOptions(
 				builderOptions.BuildTags = append(builderOptions.BuildTags, strings.ToLower(trimmed))
 			}
 		}
+	}
+
+	switch strings.ToLower(strings.TrimSpace(opts.gc)) {
+	case "", "default":
+	case "none":
+		hasNoGC := false
+		for _, t := range builderOptions.BuildTags {
+			if t == "nogc" {
+				hasNoGC = true
+				break
+			}
+		}
+		if !hasNoGC {
+			builderOptions.BuildTags = append(builderOptions.BuildTags, "nogc")
+		}
+	default:
+		return builder.BuildOptions{}, fmt.Errorf("invalid --gc mode %q (expected \"default\" or \"none\")", opts.gc)
 	}
 
 	effectiveArgs := args

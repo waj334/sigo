@@ -202,6 +202,9 @@ public:
     if (auto op = dyn_cast<go::BitcastOp>(def))
       return memo[value] = classify(op.getValue());
 
+    if (auto op = dyn_cast<go::NoEscapeOp>(def))
+      return memo[value] = classify(op.getValue());
+
     if (auto op = dyn_cast<UnrealizedConversionCastOp>(def))
     {
       if (op.getNumOperands() == 1)

@@ -768,6 +768,18 @@ func NewMakeInterfaceOperation(ctx mlir.Context, resultType, typ mlir.TypeLike, 
 	return wrapOperation(C.mlirGoCreateMakeInterfaceOperation(unwrapContext(ctx), unwrapType(resultType), unwrapType(typ), unwrapValue(value), unwrapLocation(location)))
 }
 
+func NewTypeDescriptorAddrOperation(ctx mlir.Context, resultType, dynamicType mlir.TypeLike, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateTypeDescriptorAddrOperation(unwrapContext(ctx), unwrapType(resultType), unwrapType(dynamicType), unwrapLocation(location)))
+}
+
+func NewTypeHasPointersOperation(ctx mlir.Context, resultType, targetType mlir.TypeLike, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateTypeHasPointersOperation(unwrapContext(ctx), unwrapType(resultType), unwrapType(targetType), unwrapLocation(location)))
+}
+
+func NewNoEscapeOperation(ctx mlir.Context, resultType mlir.TypeLike, value mlir.ValueLike, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateNoEscapeOperation(unwrapContext(ctx), unwrapType(resultType), unwrapValue(value), unwrapLocation(location)))
+}
+
 //===----------------------------------------------------------------------===//
 // Channel Operations
 //===----------------------------------------------------------------------===//

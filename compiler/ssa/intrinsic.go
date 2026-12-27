@@ -91,6 +91,10 @@ func isIntrinsic(symbol string) bool {
 		"asm.Clobber",
 		"asm.Inline",
 
+		"mem.HasPointers",
+		"mem.NoEscape",
+		"mem.typeDescriptor",
+
 		"nonstandard.PointerOf":
 		return true
 	default:
@@ -155,6 +159,39 @@ func (b *Builder) emitIntrinsic(ctx context.Context, expr *ast.CallExpr) []mlir.
 	case "asm.Inline":
 		b.emitInlineAssembly(ctx, expr)
 		return nil
+	case "mem.HasPointers":
+		typeMap := resolveTypeParams(ctx, expr, currentInfo(ctx))
+		targs := typeMap.IndexArgs()
+		if len(targs) != 1 {
+			panic("mem.HasPointers requires exactly 1 type argument")
+		}
+		targetT := b.GetType(ctx, targs[0])
+		op := goir.NewTypeHasPointersOperation(b.ctx, b.i1, targetT, location)
+		appendOperation(ctx, op)
+		return resultsOf(op)
+	case "mem.NoEscape":
+		typeMap := resolveTypeParams(ctx, expr, currentInfo(ctx))
+		targs := typeMap.IndexArgs()
+		if len(targs) != 1 {
+			panic("mem.NoEscape requires exactly 1 type argument")
+		}
+		ptrGoT := types.NewPointer(targs[0])
+		argVal := b.emitExpr(ctx, expr.Args[0])[0]
+		argVal = b.emitAssignableValue(ctx, ptrGoT, b.typeOf(ctx, expr.Args[0]), argVal, location)
+		resT := b.GetStoredType(ctx, ptrGoT)
+		op := goir.NewNoEscapeOperation(b.ctx, resT, argVal, location)
+		appendOperation(ctx, op)
+		return resultsOf(op)
+	case "mem.typeDescriptor":
+		typeMap := resolveTypeParams(ctx, expr, currentInfo(ctx))
+		targs := typeMap.IndexArgs()
+		if len(targs) != 1 {
+			panic("mem.typeDescriptor requires exactly 1 type argument")
+		}
+		dynamicT := b.GetType(ctx, targs[0])
+		op := goir.NewTypeDescriptorAddrOperation(b.ctx, b.ptr, dynamicT, location)
+		appendOperation(ctx, op)
+		return resultsOf(op)
 	case "nonstandard.PointerOf":
 		arg := ast.Unparen(expr.Args[0])
 		var fnObj *types.Func

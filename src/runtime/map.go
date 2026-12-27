@@ -37,6 +37,8 @@ type mapState struct {
 	capacity int
 	clearGen uint32
 	data     []*mapEntry
+	manual   bool
+	hasPtrs  bool
 }
 
 type mapEntry struct {
@@ -44,7 +46,77 @@ type mapEntry struct {
 	key     unsafe.Pointer
 	value   unsafe.Pointer
 	next    *mapEntry
+	root    unsafe.Pointer
 	deleted bool
+}
+
+func mapManualAllocBuckets(numBuckets int) []*mapEntry {
+	raw := cCalloc(uintptr(numBuckets), unsafe.Sizeof((*mapEntry)(nil)))
+	if raw == nil {
+		abort()
+	}
+	return unsafe.Slice((**mapEntry)(raw), numBuckets)
+}
+
+func mapManualFreeEntry(m _map, e *mapEntry) {
+	if e == nil {
+		return
+	}
+	if e.root != nil {
+		gcRemoveRootRange(e.root)
+		e.root = nil
+	}
+	keySize := uintptr(m.keyType.size)
+	valSize := uintptr(m.valueType.size)
+	if keySize > 0 || valSize > 0 {
+		cFree(e.key)
+	}
+	cFree(unsafe.Pointer(e))
+}
+
+func mapMakeManual(keyType, valueType *_type, capacity int, hasPtrs bool) _map {
+	numBuckets := nextPow2(capacity)
+	if numBuckets < minBuckets {
+		numBuckets = minBuckets
+	}
+
+	rawState := cCalloc(1, unsafe.Sizeof(mapState{}))
+	if rawState == nil {
+		abort()
+	}
+	st := (*mapState)(rawState)
+	st.data = mapManualAllocBuckets(numBuckets)
+	st.capacity = numBuckets * loadFactor
+	st.manual = true
+	st.hasPtrs = hasPtrs
+
+	return _map{
+		state:     st,
+		keyType:   keyType,
+		valueType: valueType,
+	}
+}
+
+func mapFreeManual(m _map) {
+	if m.state == nil {
+		return
+	}
+	if !m.state.manual {
+		panic(plainError("mem.FreeMap: map was not allocated by mem.MakeMap"))
+	}
+	for _, b := range m.state.data {
+		for e := b; e != nil; {
+			next := e.next
+			mapManualFreeEntry(m, e)
+			e = next
+		}
+	}
+	if len(m.state.data) > 0 {
+		cFree(unsafe.Pointer(unsafe.SliceData(m.state.data)))
+	}
+	m.state.data = nil
+	m.state.manual = false
+	cFree(unsafe.Pointer(m.state))
 }
 
 func mapMake(keyType, valueType *_type, capacity int) _map {
@@ -70,6 +142,27 @@ func mapMake(keyType, valueType *_type, capacity int) _map {
 
 func mapClear(m _map) {
 	if m.state == nil || m.state.data == nil {
+		return
+	}
+
+	if m.state.manual {
+		for _, b := range m.state.data {
+			for e := b; e != nil; {
+				next := e.next
+				mapManualFreeEntry(m, e)
+				e = next
+			}
+		}
+		if len(m.state.data) > 0 {
+			cFree(unsafe.Pointer(unsafe.SliceData(m.state.data)))
+		}
+		numBuckets := nextPow2(m.state.capacity / loadFactor)
+		if numBuckets < minBuckets {
+			numBuckets = minBuckets
+		}
+		m.state.data = mapManualAllocBuckets(numBuckets)
+		m.state.size = 0
+		m.state.clearGen++
 		return
 	}
 
@@ -126,11 +219,41 @@ func mapAddr(m _map, key unsafe.Pointer) unsafe.Pointer {
 	bucket := m.state.data[bucketIdx]
 
 	// Insert a new entry into the hash map
-	entry := &mapEntry{
-		hash:  keyHash,
-		key:   alloc(uintptr(m.keyType.size)),
-		value: alloc(uintptr(m.valueType.size)),
-		next:  bucket,
+	var entry *mapEntry
+	if m.state.manual {
+		rawEntry := cCalloc(1, unsafe.Sizeof(mapEntry{}))
+		if rawEntry == nil {
+			abort()
+		}
+		entry = (*mapEntry)(rawEntry)
+		entry.hash = keyHash
+		entry.next = bucket
+
+		keySize := uintptr(m.keyType.size)
+		valSize := uintptr(m.valueType.size)
+		valOff := (keySize + 7) &^ 7
+		kvTotal := valOff + valSize
+		if kvTotal > 0 {
+			kvRaw := cCalloc(1, kvTotal)
+			if kvRaw == nil {
+				abort()
+			}
+			entry.key = kvRaw
+			entry.value = unsafe.Add(kvRaw, valOff)
+			if m.state.hasPtrs {
+				entry.root = gcAddRootRange(uintptr(kvRaw), kvTotal)
+			}
+		} else {
+			entry.key = unsafe.Pointer(&zerobase)
+			entry.value = unsafe.Pointer(&zerobase)
+		}
+	} else {
+		entry = &mapEntry{
+			hash:  keyHash,
+			key:   alloc(uintptr(m.keyType.size)),
+			value: alloc(uintptr(m.valueType.size)),
+			next:  bucket,
+		}
 	}
 
 	// Copy the key (value starts as zero from alloc)
@@ -149,6 +272,29 @@ func mapAddr(m _map, key unsafe.Pointer) unsafe.Pointer {
 func mapResize(m _map) {
 	// double the number of buckets
 	oldBuckets := m.state.data
+	if m.state.manual {
+		newBuckets := mapManualAllocBuckets(2 * len(oldBuckets))
+		for _, entry := range oldBuckets {
+			for entry != nil {
+				next := entry.next
+				if !entry.deleted {
+					bucketIdx := entry.hash % uint64(len(newBuckets))
+					entry.next = newBuckets[bucketIdx]
+					newBuckets[bucketIdx] = entry
+				} else {
+					mapManualFreeEntry(m, entry)
+				}
+				entry = next
+			}
+		}
+		if len(oldBuckets) > 0 {
+			cFree(unsafe.Pointer(unsafe.SliceData(oldBuckets)))
+		}
+		m.state.data = newBuckets
+		m.state.capacity = len(newBuckets) * loadFactor
+		return
+	}
+
 	newBuckets := make([]*mapEntry, 2*len(oldBuckets))
 
 	// rehash the entries, preserving entry.hash!
@@ -197,6 +343,9 @@ func mapDelete(m _map, key unsafe.Pointer) {
 				last.next = entry.next
 			}
 			m.state.size--
+			if m.state.manual {
+				mapManualFreeEntry(m, entry)
+			}
 			return
 		}
 		last = entry

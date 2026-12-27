@@ -2066,6 +2066,57 @@ MlirOperation mlirGoCreateMakeInterfaceOperation(
   return wrap(op);
 }
 
+MlirOperation mlirGoCreateTypeDescriptorAddrOperation(
+  const MlirContext context,
+  const MlirType resultType,
+  const MlirType dynamicType,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _resultType = unwrap(resultType);
+  const auto _dynamicType = unwrap(dynamicType);
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::TypeDescriptorAddrOp::create(
+    builder, _location, _resultType, mlir::TypeAttr::get(_dynamicType));
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateTypeHasPointersOperation(
+  const MlirContext context,
+  const MlirType resultType,
+  const MlirType targetType,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _resultType = unwrap(resultType);
+  const auto _targetType = unwrap(targetType);
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::TypeHasPointersOp::create(
+    builder, _location, _resultType, mlir::TypeAttr::get(_targetType));
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateNoEscapeOperation(
+  const MlirContext context,
+  const MlirType resultType,
+  const MlirValue value,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _resultType = unwrap(resultType);
+  const auto _value = unwrap(value);
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op =
+    ::mlir::go::NoEscapeOp::create(builder, _location, _resultType, _value);
+  return wrap(op);
+}
+
 MlirOperation mlirGoCreateChanRecvOp(
   const MlirContext context,
   const int nResultTypes,

@@ -88,6 +88,7 @@ func init() {
 	testCmd.Flags().BoolVarP(&opts.debug, "debug", "g", false, "generate debug information")
 	testCmd.Flags().BoolVar(&opts.dumpIR, "dump-ir", false, "dump the IR")
 	testCmd.Flags().StringVarP(&opts.tags, "tags", "t", "", "build tags")
+	testCmd.Flags().StringVar(&opts.gc, "gc", "default", "garbage collector mode (default, none)")
 	testCmd.Flags().IntVarP(&opts.jobs, "jobs", "j", runtime.NumCPU(), "number of concurrent builds")
 	testCmd.Flags().StringVarP(&opts.optimize, "opt", "O", "0", "optimization level")
 	testCmd.Flags().IntVarP(&opts.stackSize, "stack-size", "s", 16384, "stack size of each goroutine")
@@ -831,6 +832,17 @@ func runTestCommand(cmd *cobra.Command, args []string, ev *eventStream) error {
 				userTags = append(userTags, tr)
 			}
 		}
+	}
+
+	switch strings.ToLower(strings.TrimSpace(testOpts.gc)) {
+	case "", "default":
+	case "none":
+		if !activeTags["nogc"] {
+			activeTags["nogc"] = true
+			userTags = append(userTags, "nogc")
+		}
+	default:
+		return fmt.Errorf("invalid --gc mode %q (expected \"default\" or \"none\")", testOpts.gc)
 	}
 
 	pkgDirs, err := expandTestPackageDirs(remainingArgs)

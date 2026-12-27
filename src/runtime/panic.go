@@ -30,16 +30,16 @@ func printPanicAndAbort(arg any) {
 
 func _panic(arg any) {
 	if arg == nil {
-		arg = new(PanicNilError)
+		arg = (*PanicNilError)(allocGC(unsafe.Sizeof(PanicNilError{})))
 	}
 
 	g := curGoroutine()
 
-	// Push onto the goroutine's panic stack.
-	p := &_panicFrame{
-		arg:  arg,
-		next: g.panics,
-	}
+	// Push onto the goroutine's panic stack (always via allocGC so panicking
+	// inside a full or temporary arena cannot OOM or dangle).
+	p := (*_panicFrame)(allocGC(unsafe.Sizeof(_panicFrame{})))
+	p.arg = arg
+	p.next = g.panics
 	g.panics = p
 	g.panicValue = arg
 	g.state = goroutinePanicking

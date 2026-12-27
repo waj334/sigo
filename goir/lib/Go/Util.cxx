@@ -2,6 +2,7 @@
 
 #include <mutex>
 
+#include <llvm/ADT/DenseSet.h>
 #include <llvm/ADT/TypeSwitch.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Support/xxhash.h>
@@ -10,6 +11,50 @@
 
 namespace mlir::go
 {
+
+static bool typeHasPointersImpl(mlir::Type type, llvm::SmallDenseSet<mlir::Type, 8>& visited)
+{
+  while (auto named = mlir::dyn_cast<NamedType>(type))
+  {
+    type = named.getUnderlying();
+  }
+
+  return TypeSwitch<Type, bool>(type)
+    .Case<PointerType, SliceType, StringType, MapType, ChanType, InterfaceType, FunctionType>(
+      [](auto) { return true; })
+    .Case(
+      [&](ArrayType arr)
+      {
+        if (arr.getLength() == 0)
+        {
+          return false;
+        }
+        return typeHasPointersImpl(arr.getElementType(), visited);
+      })
+    .Case(
+      [&](GoStructType structTy)
+      {
+        if (!visited.insert(structTy).second)
+        {
+          return false;
+        }
+        for (const auto& field : structTy.getFields())
+        {
+          if (typeHasPointersImpl(std::get<1>(field), visited))
+          {
+            return true;
+          }
+        }
+        return false;
+      })
+    .Default([](Type) { return false; });
+}
+
+bool typeHasPointers(const mlir::Type& type)
+{
+  llvm::SmallDenseSet<mlir::Type, 8> visited;
+  return typeHasPointersImpl(type, visited);
+}
 
 GoTypeId GetGoTypeId(const mlir::Type& type)
 {

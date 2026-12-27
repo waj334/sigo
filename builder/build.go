@@ -778,6 +778,10 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		pipeline.SetNilGuard(mlirModule, nilGuardSize)
 	}
 
+	if slices.Contains(tags, "nogc") {
+		pipeline.SetNoGC(mlirModule)
+	}
+
 	pipeline.SetOptimizationLevel(mlirModule, targetMeta.Optimization)
 
 	// Verify the initial IR.

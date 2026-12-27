@@ -105,8 +105,8 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 		AddOwnedPass(goir.NewIndexSymbolsPass())
 	goFuncPM := pm.NestedUnder("go.func").
 		AddOwnedPass(goir.NewFuncPass())
-	if !freestanding {
-		// A freestanding build has no GC to tell about pointer stores.
+	if !freestanding && !IsNoGC(module) {
+		// A freestanding or --gc=none build has no GC to tell about pointer stores.
 		goFuncPM.AddOwnedPass(goir.NewInsertGCWriteBarrierPass())
 	}
 	goFuncPM.AddOwnedPass(mlir.NewTransformsCanonicalizer())
@@ -176,6 +176,22 @@ func SetNilGuard(module mlir.Module, size int64) {
 // IsFreestanding reports whether module was built in freestanding mode.
 func IsFreestanding(module mlir.Module) bool {
 	return !module.Operation().DiscardableAttributeByName(freestandingAttr).IsNull()
+}
+
+// noGCAttr names the module attribute that disables GC write barriers for
+// --gc=none / -tags nogc builds.
+const noGCAttr = "go.no_gc"
+
+// SetNoGC disables GC write barriers on module (paired with the nogc runtime
+// build tag).
+func SetNoGC(module mlir.Module) {
+	ctx := module.Context()
+	module.Operation().SetDiscardableAttributeByName(noGCAttr, mlir.NewUnitAttr(ctx).AsAttribute())
+}
+
+// IsNoGC reports whether module was built with --gc=none / -tags nogc.
+func IsNoGC(module mlir.Module) bool {
+	return !module.Operation().DiscardableAttributeByName(noGCAttr).IsNull()
 }
 
 // optLevelAttr names the module attribute holding the optimization level

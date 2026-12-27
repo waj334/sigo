@@ -43,6 +43,11 @@ enum class GoTypeId : uint8_t
 
 GoTypeId GetGoTypeId(const mlir::Type& type);
 
+/// Reports whether a GoIR type is or transitively contains any pointer-bearing
+/// Go value (pointer, unsafe.Pointer, slice, string, map, chan, interface, or
+/// function/closure). Zero-length arrays contain no pointers.
+bool typeHasPointers(const mlir::Type& type);
+
 // std::string typeInfoSymbol(const mlir::Type &type, const std::string &postfix = "_");
 
 // uint64_t getTypeId(const mlir::Type &type);

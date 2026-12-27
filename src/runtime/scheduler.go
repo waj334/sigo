@@ -56,6 +56,7 @@ type goroutine struct {
 	condWaitNext *goroutine
 	condWaitAddr unsafe.Pointer
 	sleepEntry   goroutineSleepEntry
+	alloc        *_arenaState
 }
 
 //sigo:extern goroutineStackSize runtime._goroutineStackSize
@@ -362,7 +363,10 @@ func addGoroutine(f _func) {
 		abort()
 	}
 
-	newGoroutine := &goroutine{
+	// Allocate the goroutine descriptor on the GC heap (bypassing any active
+	// caller arena) so the scheduler ring never points into a temporary arena.
+	newGoroutine := (*goroutine)(allocGC(unsafe.Sizeof(goroutine{})))
+	*newGoroutine = goroutine{
 		stack:    stack,
 		stackTop: stack,
 		__func: _func{

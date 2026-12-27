@@ -7,6 +7,7 @@
 
 #include "Go/IR/GoOps.h"
 #include "Go/Transforms/Passes.h"
+#include "Go/Util.h"
 
 namespace mlir::go
 {
@@ -1057,6 +1058,37 @@ struct DebugValueOpLowering : public OpConversionPattern<DebugValueOp>
   }
 };
 
+struct TypeHasPointersOpLowering : public OpConversionPattern<TypeHasPointersOp>
+{
+  using OpConversionPattern::OpConversionPattern;
+
+  mlir::LogicalResult matchAndRewrite(
+    TypeHasPointersOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    const bool hasPtrs = typeHasPointers(op.getTargetType());
+    const auto i1Type = rewriter.getI1Type();
+    rewriter.replaceOpWithNewOp<mlir::arith::ConstantOp>(
+      op, mlir::IntegerAttr::get(i1Type, hasPtrs ? 1 : 0));
+    return success();
+  }
+};
+
+struct NoEscapeOpLowering : public OpConversionPattern<NoEscapeOp>
+{
+  using OpConversionPattern::OpConversionPattern;
+
+  mlir::LogicalResult matchAndRewrite(
+    NoEscapeOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    rewriter.replaceOp(op, adaptor.getValue());
+    return success();
+  }
+};
+
 struct NotOpLowering : public OpConversionPattern<NotOp>
 {
   using OpConversionPattern::OpConversionPattern;
@@ -1120,6 +1152,7 @@ void populateGoToCoreConversionPatterns(
             transforms::core::NegCOpLowering,
             transforms::core::NegFOpLowering,
             transforms::core::NegIOpLowering,
+            transforms::core::NoEscapeOpLowering,
             transforms::core::NotOpLowering,
             transforms::core::OrOpLowering,
             transforms::core::RealOpLowering,
@@ -1130,6 +1163,7 @@ void populateGoToCoreConversionPatterns(
             transforms::core::SubCOpLowering,
             transforms::core::SubFOpLowering,
             transforms::core::SubIOpLowering,
+            transforms::core::TypeHasPointersOpLowering,
             transforms::core::UnsignedIntToFloatOpLowering,
             transforms::core::XorOpLowering,
             transforms::core::ZeroExtendOpLowering

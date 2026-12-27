@@ -42,9 +42,11 @@ type _chanState struct {
 	recvWaiting    int
 	recvReserved   int
 	selectRecvHead *_selectRecvWaiter
+	root           unsafe.Pointer
 
 	closed bool
 	full   bool
+	manual bool
 }
 
 const (
@@ -189,6 +191,73 @@ func channelMake(T *_type, capacity int) _channel {
 		chanType: T,
 		state:    state,
 	}
+}
+
+func channelMakeManual(T *_type, capacity int, hasPtrs bool) _channel {
+	if capacity < 0 {
+		panic(errChanMakeRange)
+	}
+
+	channelType := (*_channelTypeData)(T.data)
+	elemSize := uintptr(channelType.elementType.size)
+	if elemSize > 0 && uintptr(capacity) > ((^uintptr(0)>>1)-chanStateBufOffset)/elemSize {
+		panic(errChanMakeRange)
+	}
+
+	var bufSize uintptr
+	if elemSize > 0 {
+		if capacity == 0 {
+			bufSize = elemSize
+		} else {
+			bufSize = elemSize * uintptr(capacity)
+		}
+	}
+
+	var totalSize uintptr
+	if bufSize == 0 {
+		totalSize = unsafe.Sizeof(_chanState{})
+	} else {
+		totalSize = chanStateBufOffset + bufSize
+	}
+
+	raw := cCalloc(1, totalSize)
+	if raw == nil {
+		abort()
+	}
+	state := (*_chanState)(raw)
+	state.manual = true
+	if hasPtrs && bufSize > 0 {
+		state.root = gcAddRootRange(uintptr(state.buf()), bufSize)
+	}
+
+	return _channel{
+		capacity: capacity,
+		chanType: T,
+		state:    state,
+	}
+}
+
+func channelFreeManual(c _channel, checkWaiters bool) {
+	if c.state == nil {
+		return
+	}
+	if !c.state.manual {
+		panic(plainError("mem.FreeChan: channel was not allocated by mem.MakeChan"))
+	}
+	if checkWaiters {
+		c.state.mu.lock()
+		hasWaiters := c.state.recvWaiting > 0 || c.state.selectRecvHead != nil || c.state.full
+		c.state.mu.unlock()
+		if hasWaiters {
+			panic(plainError("mem.FreeChan: channel still has active waiters"))
+		}
+	}
+	if c.state.root != nil {
+		gcRemoveRootRange(c.state.root)
+		c.state.root = nil
+	}
+	c.state.manual = false
+	cFree(unsafe.Pointer(c.state))
 }
 
 func channelMustNotBeInInterrupt() {

@@ -111,8 +111,84 @@ const (
 	gcScanStack gcScanState = iota
 	gcScanGoroutines
 	gcScanGlobals
+	gcScanManualRoots
 	gcScanGray
 )
+
+// gcRootRange registers a manually managed memory span (e.g. a traced arena
+// slab or manual struct/channel/map holding GC pointers) so the collector scans
+// pointers out of it during mark, remark, and full GC without ever freeing it.
+type gcRootRange struct {
+	base uintptr
+	end  uintptr
+	next *gcRootRange
+	prev *gcRootRange
+}
+
+var gcRootRanges *gcRootRange
+
+func gcAlignRootRange(base, size uintptr) (uintptr, uintptr) {
+	end := base + size
+	alignedBase := (base + gcWordSize - 1) &^ (gcWordSize - 1)
+	alignedEnd := end &^ (gcWordSize - 1)
+	if alignedEnd < alignedBase {
+		return alignedBase, alignedBase
+	}
+	return alignedBase, alignedEnd
+}
+
+func gcAddRootRange(base, size uintptr) unsafe.Pointer {
+	if !gcEnabled {
+		return nil
+	}
+	raw := cCalloc(1, unsafe.Sizeof(gcRootRange{}))
+	if raw == nil {
+		abort()
+	}
+	r := (*gcRootRange)(raw)
+	r.base, r.end = gcAlignRootRange(base, size)
+
+	gcMu.lock()
+	r.next = gcRootRanges
+	if gcRootRanges != nil {
+		gcRootRanges.prev = r
+	}
+	gcRootRanges = r
+	gcMu.unlock()
+	return raw
+}
+
+func gcUpdateRootRange(handle unsafe.Pointer, base, size uintptr) {
+	if !gcEnabled || handle == nil {
+		return
+	}
+	r := (*gcRootRange)(handle)
+	alignedBase, alignedEnd := gcAlignRootRange(base, size)
+	gcMu.lock()
+	r.base = alignedBase
+	r.end = alignedEnd
+	gcMu.unlock()
+}
+
+func gcRemoveRootRange(handle unsafe.Pointer) {
+	if !gcEnabled || handle == nil {
+		return
+	}
+	r := (*gcRootRange)(handle)
+	gcMu.lock()
+	if r.prev != nil {
+		r.prev.next = r.next
+	} else {
+		gcRootRanges = r.next
+	}
+	if r.next != nil {
+		r.next.prev = r.prev
+	}
+	r.next = nil
+	r.prev = nil
+	gcMu.unlock()
+	cFree(handle)
+}
 
 // --------------------------------------------------------------------------
 // Bitmap -- one bit per pointer-aligned heap slot
@@ -790,6 +866,10 @@ func (gc *_gc) advanceScanState() bool {
 		}
 
 	case gcScanGlobals:
+		gc.scanState = gcScanManualRoots
+		return false
+
+	case gcScanManualRoots:
 		gc.scanState = gcScanGray
 		return true
 	}
@@ -857,6 +937,16 @@ func (gc *_gc) markStep() {
 	case gcScanStack, gcScanGoroutines, gcScanGlobals:
 		gc.scanRootsIncremental()
 
+	case gcScanManualRoots:
+		gcMu.lock()
+		for r := gcRootRanges; r != nil; r = r.next {
+			if r.end > r.base {
+				gc.scanRangeAtomic(r.base, r.end)
+			}
+		}
+		gc.scanState = gcScanGray
+		gcMu.unlock()
+
 	case gcScanGray:
 		if gc.processGrayIncremental() {
 			gc.phase = gcRemark
@@ -907,6 +997,11 @@ func (gc *_gc) remark() {
 	}
 
 	gc.scanRangeAtomic(gcGlobalsStart(), gcGlobalsEnd())
+	for r := gcRootRanges; r != nil; r = r.next {
+		if r.end > r.base {
+			gc.scanRangeAtomic(r.base, r.end)
+		}
+	}
 
 	// Drain the gray set to completion within the same atomic region.
 	for gc.grayList != nil {
@@ -1049,6 +1144,11 @@ func (gc *_gc) fullGCLocked() {
 	}
 
 	gc.scanRangeAtomic(gcGlobalsStart(), gcGlobalsEnd())
+	for r := gcRootRanges; r != nil; r = r.next {
+		if r.end > r.base {
+			gc.scanRangeAtomic(r.base, r.end)
+		}
+	}
 
 	for gc.grayList != nil {
 		obj := gc.grayList
@@ -1212,6 +1312,31 @@ func alloc(size uintptr) unsafe.Pointer {
 		abort()
 	}
 
+	if g := getg(); g != nil && g.alloc != nil {
+		return arenaAllocFast(g.alloc, size)
+	}
+
+	return allocGC(size)
+}
+
+// allocGC always allocates on the GC heap (or raw heap under -gc=none),
+// bypassing any goroutine-scoped arena allocator. Used by arena.Clone* so
+// values cloned inside an arena.Run* callback land safely on the GC heap.
+func allocGC(size uintptr) unsafe.Pointer {
+	if size == 0 {
+		return unsafe.Pointer(&zerobase)
+	}
+	if InInterrupt() && !allowAllocFromInterrupt {
+		abort()
+	}
+	if !gcEnabled {
+		ptr := cCalloc(1, size)
+		if ptr == nil {
+			abort()
+		}
+		return ptr
+	}
+
 	gcMu.lock()
 	ptr := gcAllocLocked(size)
 	gcMu.unlock()
@@ -1323,14 +1448,12 @@ func gcmain() {
 		// Reclaim the stacks of goroutines that exited since the last pass.
 		reapRetiredGoroutines()
 
-		if gc.iterate() {
+		if gcEnabled && gc.iterate() {
 			for range 10 {
 				gosched()
 			}
 		} else {
-			// Quiescent: no collection in progress and allocation since the
-			// last cycle is below the trigger. Check back less often; each
-			// check is only a counter compare under the lock.
+			// Quiescent (or -gc=none): check back less often.
 			for range 100 {
 				gosched()
 			}
@@ -1340,6 +1463,9 @@ func gcmain() {
 
 // GC triggers a full garbage collection and blocks until complete.
 func GC() {
+	if !gcEnabled {
+		return
+	}
 	gc.fullGC()
 }
 

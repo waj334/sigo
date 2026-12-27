@@ -422,6 +422,7 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                   }
                   return Result::EscapesToHeap;
                 })
+          .Case([&](NoEscapeOp) { return Result::DoesNotEscape; })
           .Case([&](CallIndirectOp) { return Result::EscapesToHeap; })
           .Case([&](InterfaceCallOp) { return Result::EscapesToHeap; })
           .Case([&](DeferOp) { return Result::EscapesToHeap; })

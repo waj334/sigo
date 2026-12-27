@@ -891,6 +891,24 @@ extern "C"
     const MlirValue value,
     const MlirLocation location);
 
+  MlirOperation mlirGoCreateTypeDescriptorAddrOperation(
+    const MlirContext context,
+    const MlirType resultType,
+    const MlirType dynamicType,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateTypeHasPointersOperation(
+    const MlirContext context,
+    const MlirType resultType,
+    const MlirType targetType,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateNoEscapeOperation(
+    const MlirContext context,
+    const MlirType resultType,
+    const MlirValue value,
+    const MlirLocation location);
+
   //===----------------------------------------------------------------------===//
   // Channel Operations
   //===----------------------------------------------------------------------===//
