@@ -30,13 +30,14 @@ def SliceAddrOp : Go_Op<"slice.addr", [AlwaysSpeculatable]> {
 //===----------------------------------------------------------------------===//
 
 def SliceOfArrayOp : Go_Op<"slice.ofArray", [Pure]> {
-    let summary = "Slice of a whole array at a known address";
+    let summary = "Slice of an array at a known non-nil address";
     let description = [{
-        The `go.slice.ofArray` operation makes a slice of every element of the
-        array at a non-nil address: `p[:]` without the nil check or a runtime
-        call, so it may be part of a global's static initializer.
-        GlobalInitializerPass uses it for the backing array of a slice
-        literal that it moves into a global of its own.
+        The `go.slice.ofArray` operation makes a slice over the array at a
+        non-nil address without a nil check or runtime call, so it may be used
+        both in global static initializers and for stack-promoted slices.
+        When `length` is omitted, the slice length equals the array length;
+        otherwise `length` sets the initial slice length (with capacity equal
+        to the array length).
 
         Example:
         ```mlir
@@ -44,7 +45,7 @@ def SliceOfArrayOp : Go_Op<"slice.ofArray", [Pure]> {
         %1 = go.slice.ofArray(%0 : !go.ptr<!go.array<!go.ui16[4]>>) : !go.slice<!go.ui16>
         ```
     }];
-    let arguments = (ins Go_Pointer:$array);
+    let arguments = (ins Go_Pointer:$array, OptionalAttr<I64Attr>:$length);
     let results = (outs Go_Slice:$result);
     let assemblyFormat = [{
         `(` $array `:` type($array) `)` attr-dict `:` type($result)

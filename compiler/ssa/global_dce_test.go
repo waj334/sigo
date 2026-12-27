@@ -36,8 +36,8 @@ var (
 	UnusedMap    = map[string]*Table{"a": UnusedTable, "b": UsedTable}
 
 	// Unread, but these initializers have side effects.
-	n             = 3
-	UnusedDynamic = make([]Range, n)              // can panic
+	n              = 3
+	UnusedDynamic  = make([]Range, n)             // runtime length: can panic
 	UnusedIfaceMap = map[any]int{"k": 1}          // hashing an interface key can panic
 	UnusedCall     = sideEffect()                 // calls a function
 )
@@ -50,6 +50,9 @@ func sideEffect() int {
 }
 
 func main() {
+	if counter > 0 {
+		n = 4
+	}
 	println(len(UsedTable.R))
 }
 `

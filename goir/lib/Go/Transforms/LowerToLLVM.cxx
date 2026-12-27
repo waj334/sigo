@@ -1482,6 +1482,46 @@ struct ChangeInterfaceOpLowering : ConvertOpToLLVMPattern<ChangeInterfaceOp>
   }
 };
 
+struct ChanOfStateOpLowering : ConvertOpToLLVMPattern<ChanOfStateOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    ChanOfStateOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    const auto loc = op.getLoc();
+    auto module = op->getParentOfType<ModuleOp>();
+    const auto chanType = mlir::go::cast<ChanType>(mlir::go::baseType(op.getType()));
+    const auto resultT =
+      mlir::dyn_cast<mlir::LLVM::LLVMStructType>(this->getTypeConverter()->convertType(op.getType()));
+    if (!resultT || resultT.getBody().size() != 3)
+    {
+      return op->emitOpError("expected a {capacity, chanType, state} channel struct");
+    }
+
+    const auto intT = resultT.getBody()[0];
+    const Value capVal = mlir::LLVM::ConstantOp::create(
+      rewriter, loc, intT, rewriter.getIntegerAttr(intT, op.getCapacity()));
+
+    const auto chanTypeInfo = createTypeInfo(
+      rewriter, module, loc, chanType, goConverter(this->getTypeConverter()));
+    const Value chanTypeAddr =
+      mlir::LLVM::AddressOfOp::create(rewriter, loc, chanTypeInfo);
+
+    Value result = mlir::LLVM::UndefOp::create(rewriter, loc, resultT);
+    result = mlir::LLVM::InsertValueOp::create(
+      rewriter, loc, result, capVal, ArrayRef<int64_t>{ 0 });
+    result = mlir::LLVM::InsertValueOp::create(
+      rewriter, loc, result, chanTypeAddr, ArrayRef<int64_t>{ 1 });
+    result = mlir::LLVM::InsertValueOp::create(
+      rewriter, loc, result, adaptor.getState(), ArrayRef<int64_t>{ 2 });
+    rewriter.replaceOp(op, result);
+    return success();
+  }
+};
+
 struct ChanRangeOpLowering : public ConvertOpToLLVMPattern<ChanRangeOp>
 {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -4079,13 +4119,17 @@ struct SliceOfArrayOpLowering : ConvertOpToLLVMPattern<SliceOfArrayOp>
       return op->emitOpError("expected a {ptr, len, cap} slice struct");
     }
     const auto intT = resultT.getBody()[1];
+    const int64_t capVal = arrayT.getLength();
+    const int64_t lenVal = op.getLength().value_or(capVal);
     const Value length = mlir::LLVM::ConstantOp::create(
-      rewriter, loc, intT, rewriter.getIntegerAttr(intT, arrayT.getLength()));
+      rewriter, loc, intT, rewriter.getIntegerAttr(intT, lenVal));
+    const Value capacity = mlir::LLVM::ConstantOp::create(
+      rewriter, loc, intT, rewriter.getIntegerAttr(intT, capVal));
     Value result = mlir::LLVM::UndefOp::create(rewriter, loc, resultT);
     result =
       mlir::LLVM::InsertValueOp::create(rewriter, loc, result, adaptor.getArray(), ArrayRef<int64_t>{ 0 });
     result = mlir::LLVM::InsertValueOp::create(rewriter, loc, result, length, ArrayRef<int64_t>{ 1 });
-    result = mlir::LLVM::InsertValueOp::create(rewriter, loc, result, length, ArrayRef<int64_t>{ 2 });
+    result = mlir::LLVM::InsertValueOp::create(rewriter, loc, result, capacity, ArrayRef<int64_t>{ 2 });
     rewriter.replaceOp(op, result);
     return success();
   }
@@ -4953,6 +4997,7 @@ void populateGoToLLVMConversionPatterns(
       transforms::LLVM::BuiltInCallOpLowering,
       transforms::LLVM::CallIndirectOpLowering,
       transforms::LLVM::ChangeInterfaceOpLowering,
+      transforms::LLVM::ChanOfStateOpLowering,
       transforms::LLVM::ChanRangeOpLowering,
       transforms::LLVM::ChanSelectOpLowering,
       transforms::LLVM::ChanSendOpLowering,

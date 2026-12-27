@@ -183,7 +183,7 @@ bool isStaticValue(Value value, Block* block)
     return true;
   if (auto constant = dyn_cast<ConstantOp>(def))
     return go::isa<StringType>(constant.getType());
-  if (isa<BitcastOp, IntToPtrOp, SliceOfArrayOp>(def))
+  if (isa<BitcastOp, IntToPtrOp, SliceOfArrayOp, ChanOfStateOp>(def))
     return isStaticValue(def->getOperand(0), block);
   if (auto insert = dyn_cast<InsertOp>(def))
     return isStaticValue(insert.getAggregate(), block) && isStaticValue(insert.getValue(), block);
@@ -253,7 +253,7 @@ public:
         // candidate: collect those first.
         SmallVector<Operation*> candidates;
         for (Operation& op : *globalOp.getInitializerBlock())
-          if (isa<LoadOp, MakeSliceOp, AllocaOp>(op))
+          if (isa<LoadOp, MakeSliceOp, AllocaOp, BuiltInCallOp>(op))
             candidates.push_back(&op);
         for (Operation* op : candidates)
         {
@@ -264,6 +264,8 @@ public:
             rewritten = staticizeSlice(globalOp, makeSlice);
           else if (auto alloca = dyn_cast<AllocaOp>(op))
             rewritten = staticizeAlloca(globalOp, alloca);
+          else if (auto builtIn = dyn_cast<BuiltInCallOp>(op))
+            rewritten = staticizeMakeBuiltIn(globalOp, builtIn);
           if (rewritten)
           {
             changed = true;
@@ -376,11 +378,170 @@ private:
     OpBuilder builder(makeSlice);
     Value addr = AddressOfOp::create(
       builder, makeSlice.getLoc(), PointerType::get(module.getContext(), arrayType), name);
-    Value slice = SliceOfArrayOp::create(builder, makeSlice.getLoc(), makeSlice.getType(), addr);
+    Value slice =
+      SliceOfArrayOp::create(builder, makeSlice.getLoc(), makeSlice.getType(), addr, IntegerAttr());
     eraseBuilding(building);
     makeSlice.getResult().replaceAllUsesWith(slice);
     makeSlice.erase();
     return true;
+  }
+
+  // Package-level `make([]T, len[, cap])` or `make(chan T[, cap])` with
+  // constant bounds: back with a zero-initialized writable `.bss` global so
+  // startup needs no constructor and no heap allocation.
+  bool staticizeMakeBuiltIn(GlobalOp globalOp, BuiltInCallOp builtIn)
+  {
+    if (builtIn.getCallee() != "make" || builtIn.getNumResults() != 1)
+      return false;
+
+    const Type resType = builtIn.getResult(0).getType();
+    if (auto sliceType = go::dyn_cast<SliceType>(baseType(resType)))
+      return staticizeMakeSlice(globalOp, builtIn, sliceType);
+    if (auto chanType = go::dyn_cast<ChanType>(baseType(resType)))
+      return staticizeMakeChan(globalOp, builtIn, chanType);
+    return false;
+  }
+
+  bool staticizeMakeSlice(GlobalOp globalOp, BuiltInCallOp builtIn, SliceType sliceType)
+  {
+    std::optional<int64_t> lenOpt;
+    std::optional<int64_t> capOpt;
+    if (builtIn.getNumOperands() == 1)
+    {
+      lenOpt = literalInt(builtIn.getOperand(0));
+      capOpt = lenOpt;
+    }
+    else if (builtIn.getNumOperands() == 2)
+    {
+      lenOpt = literalInt(builtIn.getOperand(0));
+      capOpt = literalInt(builtIn.getOperand(1));
+    }
+    if (!lenOpt || !capOpt || *lenOpt < 0 || *capOpt <= 0 || *lenOpt > *capOpt)
+      return false;
+
+    const Type elementType = sliceType.getElementType();
+    const auto& dataLayout = converter.getMLIRDataLayout();
+    const auto elemSz = dataLayout.getTypeSize(converter.convertType(elementType));
+    if (elemSz.isScalable() || elemSz.getFixedValue() == 0)
+      return false;
+
+    constexpr uint64_t kMaxStaticBytes = 16ULL * 1024ULL * 1024ULL;
+    const uint64_t elemBytes = elemSz.getFixedValue();
+    if (static_cast<uint64_t>(*capOpt) > kMaxStaticBytes / elemBytes)
+      return false;
+
+    auto arrayType = ArrayType::get(module.getContext(), elementType, *capOpt);
+    const int64_t align =
+      static_cast<int64_t>(dataLayout.getTypeABIAlignment(converter.convertType(elementType)));
+    std::string name = createZeroGlobal(globalOp, builtIn.getLoc(), arrayType, "$lit", align);
+
+    OpBuilder builder(builtIn);
+    Value addr = AddressOfOp::create(
+      builder, builtIn.getLoc(), PointerType::get(module.getContext(), arrayType), name);
+    auto lenAttr = (*lenOpt != *capOpt) ? builder.getI64IntegerAttr(*lenOpt) : IntegerAttr();
+    Value slice =
+      SliceOfArrayOp::create(builder, builtIn.getLoc(), builtIn.getResult(0).getType(), addr, lenAttr);
+    builtIn.getResult(0).replaceAllUsesWith(slice);
+    builtIn.erase();
+    return true;
+  }
+
+  bool staticizeMakeChan(GlobalOp globalOp, BuiltInCallOp builtIn, ChanType chanType)
+  {
+    int64_t cap = 0;
+    if (builtIn.getNumOperands() == 1)
+    {
+      std::optional<int64_t> capOpt = literalInt(builtIn.getOperand(0));
+      if (!capOpt || *capOpt < 0)
+        return false;
+      cap = *capOpt;
+    }
+    else if (builtIn.getNumOperands() != 0)
+    {
+      return false;
+    }
+
+    auto chanStructType = go::dyn_cast<GoStructType>(baseType(converter.lookupRuntimeType("chan")));
+    if (!chanStructType || chanStructType.getNumFields() < 3)
+      return false;
+    auto statePtrType = go::dyn_cast<PointerType>(chanStructType.getFieldType(2));
+    if (!statePtrType || !statePtrType.getElementType())
+      return false;
+
+    const auto& dataLayout = converter.getMLIRDataLayout();
+    const Type chanStateLLVMType = converter.convertType(*statePtrType.getElementType());
+    const auto chanStateSz = dataLayout.getTypeSize(chanStateLLVMType);
+    if (chanStateSz.isScalable())
+      return false;
+    const uint64_t chanStateSize = chanStateSz.getFixedValue();
+    // Must match chanStateBufOffset = (unsafe.Sizeof(_chanState{}) + 7) &^ 7 in src/runtime/chan.go.
+    const uint64_t chanStateBufOffset = (chanStateSize + 7ULL) & ~7ULL;
+
+    const auto elemSz = dataLayout.getTypeSize(converter.convertType(chanType.getElementType()));
+    if (elemSz.isScalable())
+      return false;
+    const uint64_t elemSize = elemSz.getFixedValue();
+
+    constexpr uint64_t kMaxStaticChanBytes = 16ULL * 1024ULL * 1024ULL;
+    uint64_t bufSize = 0;
+    if (elemSize > 0)
+    {
+      const uint64_t slots = (cap == 0) ? 1ULL : static_cast<uint64_t>(cap);
+      if (slots > (kMaxStaticChanBytes - chanStateBufOffset) / elemSize)
+        return false;
+      bufSize = slots * elemSize;
+    }
+    const uint64_t totalBytes = (bufSize == 0) ? chanStateSize : (chanStateBufOffset + bufSize);
+
+    auto byteType = IntegerType::get(module.getContext(), IntegerType::Unsigned, 8);
+    auto bufArrayType = ArrayType::get(module.getContext(), byteType, static_cast<int64_t>(totalBytes));
+    const int64_t align = std::max<int64_t>(
+      8, static_cast<int64_t>(dataLayout.getTypeABIAlignment(chanStateLLVMType)));
+    std::string name = createZeroGlobal(globalOp, builtIn.getLoc(), bufArrayType, "$chanstate", align);
+
+    OpBuilder builder(builtIn);
+    Value stateAddr = AddressOfOp::create(
+      builder, builtIn.getLoc(), PointerType::get(module.getContext(), bufArrayType), name);
+    Value chanVal = ChanOfStateOp::create(
+      builder,
+      builtIn.getLoc(),
+      builtIn.getResult(0).getType(),
+      stateAddr,
+      builder.getI64IntegerAttr(cap));
+    builtIn.getResult(0).replaceAllUsesWith(chanVal);
+    builtIn.erase();
+    return true;
+  }
+
+  std::string createZeroGlobal(
+    GlobalOp owner,
+    Location loc,
+    Type type,
+    StringRef suffix,
+    int64_t align)
+  {
+    MLIRContext* context = module.getContext();
+    std::string base = owner.getSymName().str() + suffix.str();
+    std::string name = base;
+    for (unsigned n = 1; symbols.lookup(name); ++n)
+      name = base + std::to_string(n);
+
+    OpBuilder builder(owner);
+    auto globalOp = GlobalOp::create(
+      builder,
+      loc,
+      TypeAttr::get(type),
+      builder.getStringAttr(name),
+      StringAttr(),
+      builder.getI64IntegerAttr(align));
+    globalOp->setAttr("llvm.linkage", LLVM::LinkageAttr::get(context, LLVM::Linkage::Internal));
+    symbols.insert(globalOp);
+
+    Block* init = builder.createBlock(&globalOp.getInitializerRegion());
+    builder.setInsertionPointToStart(init);
+    Value zero = ZeroOp::create(builder, loc, type);
+    YieldOp::create(builder, loc, zero);
+    return name;
   }
 
   // &T{...} with a static value: a global T.

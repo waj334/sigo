@@ -9,6 +9,31 @@ include "mlir/IR/BuiltinAttributes.td"
 include "mlir/IR/OpBase.td"
 
 //===----------------------------------------------------------------------===//
+// ChanOfStateOp
+//===----------------------------------------------------------------------===//
+
+def ChanOfStateOp : Go_Op<"chan.ofState", [Pure]> {
+    let summary = "Channel header referencing a pre-allocated zero-initialized _chanState buffer";
+    let description = [{
+        The `go.chan.ofState` operation builds a `runtime._channel` header
+        `{capacity, chanType, state}` pointing at a pre-allocated, 8-byte-aligned,
+        zero-initialized backing buffer (`_chanState` + inline element buffer),
+        without calling `runtime.channelMake`. Used by GlobalInitializerPass to
+        promote package-level `make(chan T, N)` to static `.bss` storage.
+    }];
+    let arguments = (ins
+        Go_Pointer:$state,
+        I64Attr:$capacity
+    );
+    let results = (outs
+        Go_Chan:$result
+    );
+    let assemblyFormat = [{
+        `(` $state `:` type($state) `)` attr-dict `:` type($result)
+    }];
+}
+
+//===----------------------------------------------------------------------===//
 // ChanRecvOp
 //===----------------------------------------------------------------------===//
 

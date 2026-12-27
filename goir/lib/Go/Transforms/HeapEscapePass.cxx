@@ -4,9 +4,11 @@
 #include <llvm/ADT/StringMap.h>
 #include <llvm/ADT/TypeSwitch.h>
 #include <mlir/Dialect/Func/IR/FuncOps.h>
+#include <mlir/Interfaces/DataLayoutInterfaces.h>
 
 #include "Go/IR/GoOps.h"
 #include "Go/Transforms/Passes.h"
+#include "Go/Util.h"
 
 namespace mlir::go
 {
@@ -79,19 +81,40 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
   }
   std::shared_ptr<ModuleFuncIndex> funcIndex = std::make_shared<ModuleFuncIndex>();
 
+  static constexpr uint64_t kMaxStackSliceBytes = 256;
+  static constexpr uint64_t kMaxFuncStackSliceBytes = 512;
+
+  static std::optional<int64_t> extractConstInt(mlir::Value value)
+  {
+    if (!value)
+      return std::nullopt;
+    if (auto lit = value.getDefiningOp<LiteralOp>())
+    {
+      if (auto attr = mlir::dyn_cast<IntegerAttr>(lit.getValue()))
+        return attr.getValue().getSExtValue();
+    }
+    else if (auto cst = value.getDefiningOp<ConstantOp>())
+    {
+      if (auto attr = mlir::dyn_cast_or_null<IntegerAttr>(cst.getValueAttr()))
+        return attr.getValue().getSExtValue();
+    }
+    return std::nullopt;
+  }
+
   // A module pass, not a go.func one: the analysis steps into callees, which
   // a pass running on another function in parallel may be changing.
   void runOnOperation() override
   {
     mlir::ModuleOp module = getOperation();
     funcIndex->init(module);
+    mlir::DataLayout dataLayout(module);
     for (auto funcOp : module.getOps<FuncOp>())
     {
-      runOnFunc(funcOp);
+      runOnFunc(funcOp, dataLayout);
     }
   }
 
-  void runOnFunc(FuncOp funcOp)
+  void runOnFunc(FuncOp funcOp, const mlir::DataLayout& dataLayout)
   {
 
     // Lower "new" built-in calls to alloca operations.
@@ -125,11 +148,114 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
       op->erase();
     }
 
+    // Stack-promote non-escaping constant-capacity slices (both `make([]T, len[, cap])`
+    // and `go.make.slice` slice literals) bounded by kMaxStackSliceBytes per slice
+    // and kMaxFuncStackSliceBytes per function so MCU goroutine stacks stay small.
+    uint64_t funcStackSliceBytes = 0;
+    SmallVector<Operation*> sliceCandidates;
+    funcOp.walk(
+      [&](Operation* op)
+      {
+        if (mlir::isa<MakeSliceOp>(op))
+        {
+          sliceCandidates.push_back(op);
+        }
+        else if (auto builtIn = mlir::dyn_cast<BuiltInCallOp>(op))
+        {
+          if (builtIn.getCallee() == "make" && builtIn.getNumResults() == 1 &&
+              go::isa<SliceType>(baseType(builtIn.getResult(0).getType())))
+          {
+            sliceCandidates.push_back(op);
+          }
+        }
+      });
+
+    SmallPtrSet<Operation*, 8> promotedSliceAllocas;
+    for (Operation* candidate : sliceCandidates)
+    {
+      std::optional<int64_t> lenOpt;
+      std::optional<int64_t> capOpt;
+      if (auto makeSlice = mlir::dyn_cast<MakeSliceOp>(candidate))
+      {
+        lenOpt = extractConstInt(makeSlice.getLength());
+        capOpt = extractConstInt(makeSlice.getCapacity());
+      }
+      else if (auto builtIn = mlir::dyn_cast<BuiltInCallOp>(candidate))
+      {
+        if (builtIn.getNumOperands() == 1)
+        {
+          lenOpt = extractConstInt(builtIn.getOperand(0));
+          capOpt = lenOpt;
+        }
+        else if (builtIn.getNumOperands() == 2)
+        {
+          lenOpt = extractConstInt(builtIn.getOperand(0));
+          capOpt = extractConstInt(builtIn.getOperand(1));
+        }
+      }
+
+      if (!lenOpt || !capOpt || *lenOpt < 0 || *capOpt <= 0 || *lenOpt > *capOpt)
+      {
+        continue;
+      }
+
+      const Type resType = candidate->getResult(0).getType();
+      const auto sliceType = go::dyn_cast<SliceType>(baseType(resType));
+      if (!sliceType)
+      {
+        continue;
+      }
+      const Type elemType = sliceType.getElementType();
+      const auto elemSz = dataLayout.getTypeSize(elemType);
+      if (elemSz.isScalable())
+      {
+        continue;
+      }
+      const uint64_t elemBytes = elemSz.getFixedValue();
+      if (elemBytes == 0)
+      {
+        // Zero-sized elements already use &zerobase with zero heap allocation.
+        continue;
+      }
+      const uint64_t cap = static_cast<uint64_t>(*capOpt);
+      if (cap > kMaxStackSliceBytes / elemBytes)
+      {
+        continue;
+      }
+      const uint64_t totalBytes = cap * elemBytes;
+      if (funcStackSliceBytes + totalBytes > kMaxFuncStackSliceBytes)
+      {
+        continue;
+      }
+
+      DenseSet<std::pair<Operation*, unsigned>> visited;
+      rootBlock = candidate->getBlock();
+      rootFunc = funcOp;
+      if (analyzeOperation(candidate, visited, 0) != Result::DoesNotEscape)
+      {
+        continue;
+      }
+
+      const Location loc = candidate->getLoc();
+      auto arrayType = ArrayType::get(&this->getContext(), elemType, static_cast<int64_t>(cap));
+      auto arrayPtrType = PointerType::get(&this->getContext(), arrayType);
+      builder.setInsertionPoint(candidate);
+      auto allocaOp = AllocaOp::create(
+        builder, loc, arrayPtrType, arrayType, 1, mlir::UnitAttr(), mlir::StringAttr());
+      auto lenAttr = (*lenOpt != *capOpt) ? builder.getI64IntegerAttr(*lenOpt) : IntegerAttr();
+      auto sliceVal = SliceOfArrayOp::create(builder, loc, resType, allocaOp, lenAttr);
+
+      candidate->getResult(0).replaceAllUsesWith(sliceVal);
+      candidate->erase();
+      promotedSliceAllocas.insert(allocaOp);
+      funcStackSliceBytes += totalBytes;
+    }
+
     // Analyze all top level allocations.
     funcOp.walk(
       [&](AllocaOp allocaOp)
       {
-        if (allocaOp.getHeapAttr())
+        if (allocaOp.getHeapAttr() || promotedSliceAllocas.contains(allocaOp))
         {
           return;
         }
@@ -274,8 +400,24 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                 {
                   const auto callee = builtInOp.getCallee();
                   if (callee == "len" || callee == "cap" || callee == "close" || callee == "delete" ||
-                      callee == "clear")
+                      callee == "clear" || callee == "copy")
                   {
+                    return Result::DoesNotEscape;
+                  }
+                  if (callee == "unsafe.SliceData")
+                  {
+                    return this->analyzeOperation(builtInOp, visited, indirectionDepth);
+                  }
+                  if (callee == "append")
+                  {
+                    // Non-base operands (elements copied from) never alias the
+                    // returned slice. The base operand (index 0) may alias the
+                    // result if capacity suffices, so trace the append result.
+                    if (builtInOp.getNumOperands() > 0 &&
+                        builtInOp.getOperand(0).getDefiningOp() == op)
+                    {
+                      return this->analyzeOperation(builtInOp, visited, indirectionDepth);
+                    }
                     return Result::DoesNotEscape;
                   }
                   return Result::EscapesToHeap;
@@ -399,6 +541,9 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
           return { true, nullptr };
         })
       .Case(
+        [&](SliceOfArrayOp soaOp) -> std::pair<bool, Operation*>
+        { return this->isEscapingAddress(soaOp.getArray()); })
+      .Case(
         [&](SliceAddrOp sliceAddrOp) -> std::pair<bool, Operation*>
         { return this->isEscapingAddress(sliceAddrOp.getSlice()); })
       .Case(
@@ -420,8 +565,14 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
         [&](InterfaceCallOp) -> std::pair<bool, Operation*>
         { return { true, nullptr }; })
       .Case(
-        [&](BuiltInCallOp) -> std::pair<bool, Operation*>
-        { return { true, nullptr }; })
+        [&](BuiltInCallOp builtInOp) -> std::pair<bool, Operation*>
+        {
+          if (builtInOp.getCallee() == "unsafe.SliceData" && builtInOp.getNumOperands() == 1)
+          {
+            return this->isEscapingAddress(builtInOp.getOperand(0));
+          }
+          return { true, nullptr };
+        })
       .Case(
         [&](LoadOp loadOp) -> std::pair<bool, Operation*>
         {

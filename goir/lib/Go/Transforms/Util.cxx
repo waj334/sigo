@@ -204,6 +204,19 @@ bool isConstantInitializerValue(
     return memo[value] = isConstantInitializerValue(bitcast.getOperand(), memo, activeGlobals);
   }
 
+  if (auto sliceOfArr = mlir::dyn_cast<go::SliceOfArrayOp>(op))
+  {
+    return memo[value] = isConstantInitializerValue(sliceOfArr.getArray(), memo, activeGlobals);
+  }
+
+  if (auto chanOfState = mlir::dyn_cast<go::ChanOfStateOp>(op))
+  {
+    return memo[value] = isConstantInitializerValue(chanOfState.getState(), memo, activeGlobals);
+  }
+
+  if (mlir::isa<go::AddressOfOp>(op))
+    return memo[value] = true;
+
   if (auto insert = mlir::dyn_cast<go::InsertOp>(op))
   {
     return memo[value] = isConstantInitializerValue(insert.getAggregate(), memo, activeGlobals) &&

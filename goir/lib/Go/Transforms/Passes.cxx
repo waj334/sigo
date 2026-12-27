@@ -218,6 +218,7 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<func::CallIndirectOp>();
     target.addLegalOp<CallIndirectOp>();
     target.addLegalOp<ChangeInterfaceOp>();
+    target.addLegalOp<ChanOfStateOp>();
     target.addLegalOp<ChanRangeOp>();
     target.addLegalOp<ChanRecvOp>();
     target.addLegalOp<ChanSelectOp>();
