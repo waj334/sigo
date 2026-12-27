@@ -350,7 +350,17 @@ struct GoInlinerInterface final : public mlir::DialectInlinerInterface
       return;
     }
     mlir::OpBuilder builder(returnOp);
-    mlir::go::BranchOp::create(builder, returnOp.getLoc(), returnOp.getOperands(), newDest);
+    llvm::SmallVector<mlir::Value> operands;
+    operands.reserve(returnOp.getNumOperands());
+    for (auto [val, arg] : llvm::zip(returnOp.getOperands(), newDest->getArguments()))
+    {
+      if (val.getType() != arg.getType())
+      {
+        val = mlir::go::BitcastOp::create(builder, returnOp.getLoc(), arg.getType(), val);
+      }
+      operands.push_back(val);
+    }
+    mlir::go::BranchOp::create(builder, returnOp.getLoc(), operands, newDest);
     returnOp.erase();
   }
 
@@ -362,8 +372,13 @@ struct GoInlinerInterface final : public mlir::DialectInlinerInterface
       return;
     }
     assert(returnOp.getNumOperands() == valuesToRepl.size());
+    mlir::OpBuilder builder(returnOp);
     for (auto [res, val] : llvm::zip(valuesToRepl, returnOp.getOperands()))
     {
+      if (val.getType() != res.getType())
+      {
+        val = mlir::go::BitcastOp::create(builder, returnOp.getLoc(), res.getType(), val);
+      }
       res.replaceAllUsesWith(val);
     }
     // Note: inlineRegion erases `op` immediately after handleTerminator returns.

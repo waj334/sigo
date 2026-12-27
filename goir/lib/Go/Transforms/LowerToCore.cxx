@@ -103,7 +103,7 @@ struct AndNotOpLowering : public OpConversionPattern<AndNotOp>
 
     auto rhsValue = adaptor.getRhs();
     const auto rhsType = rhsValue.getType();
-    rewriter.setInsertionPointAfter(op->getPrevNode());
+    rewriter.setInsertionPoint(op);
 
     uint64_t allOnes;
     if (mlir::go::cast<IntegerType>(op.getRhs().getType()).isSigned())
@@ -256,7 +256,7 @@ struct CmpCOpLowering : public OpConversionPattern<CmpCOp>
   matchAndRewrite(CmpCOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
   {
     mlir::Location loc = op.getLoc();
-    rewriter.setInsertionPointAfter(op->getPrevNode());
+    rewriter.setInsertionPoint(op);
 
     // Get the real and imaginary parts
     auto realLhsOp = mlir::complex::ReOp::create(rewriter, loc, adaptor.getLhs());

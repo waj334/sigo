@@ -413,3 +413,56 @@ func main() {
 		t.Errorf("expected concrete type assertion on inlined MakeInterfaceOp to fold away runtime.interfaceAssert:\n%s", body)
 	}
 }
+
+// TestGoInlineAndNotAndNamedBoolReturn verifies two regressions exposed by
+// microcontroller register-builder inlining at -Oz:
+//  1. LowerToCore's AndNotOpLowering when an inlined `andnot` becomes the first
+//     op in a basic block (`op->getPrevNode() == nullptr`).
+//  2. GoInlinerInterface::handleTerminator inserting a BitcastOp when a callee
+//     returns an untyped/underlying `!go.bool` from a named-bool return type.
+func TestGoInlineAndNotAndNamedBoolReturn(t *testing.T) {
+	const src = `package main
+
+type regVal uint32
+type namedBool bool
+
+const namedFalse namedBool = false
+
+func (v regVal) withId(x uint8) regVal {
+	return (v &^ 0xF) | (regVal(x) & 0xF)
+}
+
+func (v regVal) withFlag(set bool) regVal {
+	if set {
+		return v | 0x20000
+	}
+	return v &^ 0x20000
+}
+
+func getFlag(x uint32) namedBool {
+	return (x & 0x100) != 0
+}
+
+var sink regVal
+
+//go:noinline
+//sigo:export
+func exercise(x uint32) int {
+	sink = regVal(0).withId(1).withFlag(true).withFlag(false)
+	if getFlag(x) == namedFalse {
+		return 1
+	}
+	return 2
+}
+
+func main() {
+	_ = exercise(0x100)
+}
+`
+
+	ir := compileToLLVMIRWithOpt(t, "inline_andnot_namedbool.go", src, "z")
+	body := extractLLVMFuncBody(t, ir, "main.exercise")
+	if strings.Contains(body, "@main.getFlag(") {
+		t.Errorf("expected main.getFlag to be inlined into main.exercise at -Oz")
+	}
+}
