@@ -45,7 +45,9 @@ SiGo gives you full standard Go with an incremental tricolor garbage collector b
 
 ### GC Safety & Pointer-Free Fast Paths
 
-Manual allocations (`mem`) and bump arenas (`arena`) are never freed by the garbage collector, so any GC-managed values stored inside them (such as `string`, `[]byte`, or GC `*T`) must still be visible to the GC:
+During garbage collection, the collector finds live objects by scanning a set of starting memory regions called **GC roots** (normally goroutine stacks and package-level global variables) and following every pointer it finds into the GC heap. Because manual `mem` blocks and `arena` slabs live outside the GC heap, the collector never frees them—and by default would not look inside them for pointers to GC-managed values (such as a `string`, `[]byte`, or GC `*T`).
+
+To keep pointers from manual memory to GC memory safe, SiGo uses **GC root ranges**—registered address spans that tell the collector *"never free this memory, but scan its bytes during GC so any GC object it points to stays alive"*:
 
 - **Automatic root tracking:** When a `mem.Box[T]`, `mem.Slice[T]`, `mem.Chan[T]`, `mem.Map[K, V]`, or default `arena.Arena` can hold pointers, SiGo automatically registers its memory span as a GC root range until it is freed. Live GC objects referenced from manual memory will not be collected prematurely.
 - **Zero overhead for POD buffers:** When `T` contains no pointers (scalars, `uintptr`, `[0]*T`, or structs/arrays of those—such as `[]byte` packets or `[]uint16` framebuffers), root registration is omitted completely. There is no GC scan cost and no extra tracking metadata.
