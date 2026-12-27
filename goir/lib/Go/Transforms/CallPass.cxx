@@ -23,6 +23,123 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
   llvm::SmallDenseMap<uint64_t, std::string> m_wrapperSymbols;
   llvm::SmallDenseMap<uint64_t, std::string> m_deferWrapperSymbols;
 
+  std::pair<mlir::FlatSymbolRefAttr, mlir::Value> createDirectCallWrapper(
+    mlir::OpBuilder& builder,
+    mlir::ModuleOp module,
+    const mlir::Location loc,
+    mlir::go::FuncOp calleeFunc,
+    mlir::ValueRange args,
+    bool isDefer = false)
+  {
+    const auto ptrType = builder.getType<mlir::go::PointerType>(std::nullopt);
+    const auto fnSig = calleeFunc.getFunctionType();
+    const mlir::TypeRange resultTypes = fnSig.getResults();
+    const StringRef calleeSym = calleeFunc.getSymName();
+
+    std::string wrapperKey;
+    llvm::raw_string_ostream keyStream(wrapperKey);
+    keyStream << (isDefer ? "direct_defer" : "direct_call") << ';' << calleeSym << ';'
+              << args.size() << ';';
+
+    SmallVector<std::tuple<mlir::StringAttr, mlir::Type, mlir::StringAttr>> ctxStructTypes;
+    ctxStructTypes.reserve(args.size());
+    for (const auto& arg : args)
+    {
+      arg.getType().print(keyStream);
+      keyStream << ',';
+      ctxStructTypes.emplace_back(
+        builder.getStringAttr(""), arg.getType(), builder.getStringAttr(""));
+    }
+    const uint64_t keyHash = stableHash(wrapperKey);
+
+    mlir::go::GoStructType ctxStructType;
+    mlir::Value ctxValue;
+    if (!args.empty())
+    {
+      ctxStructType = mlir::go::GoStructType::getLiteral(builder.getContext(), ctxStructTypes);
+      ctxValue = mlir::go::ZeroOp::create(builder, loc, ctxStructType);
+      for (size_t i = 0; i < args.size(); ++i)
+      {
+        ctxValue = mlir::go::InsertOp::create(builder, loc, ctxStructType, args[i], i, ctxValue);
+      }
+    }
+
+    auto& wrapperMap = isDefer ? this->m_deferWrapperSymbols : this->m_wrapperSymbols;
+    std::string symbol;
+    if (const auto it = wrapperMap.find(keyHash); it == wrapperMap.end())
+    {
+      mlir::OpBuilder::InsertionGuard guard(builder);
+      builder.setInsertionPointToStart(module.getBody());
+
+      symbol = (isDefer ? "_defer_wrapper_" : "_call_wrapper_") + std::to_string(keyHash);
+      auto signature = builder.getType<mlir::go::FunctionType>(
+        mlir::SmallVector<mlir::Type>{ ptrType }, resultTypes);
+
+      const mlir::Location wrapperLoc = builder.getUnknownLoc();
+      auto funcOp = FuncOp::create(builder, wrapperLoc, symbol, signature);
+      auto entryBlock = funcOp.addEntryBlock();
+
+      mlir::OpBuilder::InsertionGuard guard2(builder);
+      builder.setInsertionPointToStart(entryBlock);
+      const mlir::Value closureValue = entryBlock->getArgument(0);
+
+      SmallVector<Value> callArgs(args.size());
+      for (int32_t i = 0; i < static_cast<int32_t>(args.size()); ++i)
+      {
+        const auto argType = args[i].getType();
+        Value callArgPtr = GetElementPointerOp::create(
+          builder,
+          wrapperLoc,
+          ptrType,
+          closureValue,
+          ctxStructType,
+          ValueRange{},
+          SmallVector<int32_t>{ 0, i },
+          SmallVector<bool>{ false, false });
+        callArgs[i] = LoadOp::create(builder, wrapperLoc, argType, callArgPtr, UnitAttr(), UnitAttr());
+      }
+
+      mlir::Value prevDeferPC;
+      if (isDefer)
+      {
+        const auto uintPtrType =
+          mlir::go::IntegerType::get(builder.getContext(), mlir::go::IntegerType::Uintptr);
+        mlir::Value wrapperPC = CallOp::create(
+                                  builder,
+                                  wrapperLoc,
+                                  SmallVector<mlir::Type>{ uintPtrType },
+                                  "runtime.callerPC",
+                                  ValueRange{})
+                                  .getResult(0);
+        prevDeferPC = CallOp::create(
+                        builder,
+                        wrapperLoc,
+                        SmallVector<mlir::Type>{ uintPtrType },
+                        "runtime.deferBegin",
+                        ValueRange{ wrapperPC })
+                        .getResult(0);
+      }
+
+      auto results =
+        CallOp::create(builder, wrapperLoc, resultTypes, calleeSym, callArgs).getResults();
+
+      if (isDefer)
+      {
+        CallOp::create(
+          builder, wrapperLoc, SmallVector<mlir::Type>{}, "runtime.deferEnd", ValueRange{ prevDeferPC });
+      }
+
+      mlir::go::ReturnOp::create(builder, wrapperLoc, results);
+      wrapperMap[keyHash] = symbol;
+    }
+    else
+    {
+      symbol = it->second;
+    }
+
+    return std::make_pair(builder.getAttr<mlir::FlatSymbolRefAttr>(symbol), ctxValue);
+  }
+
   std::pair<mlir::FlatSymbolRefAttr, mlir::Value> createCallWrapper(
     mlir::OpBuilder& builder,
     mlir::ModuleOp module,
@@ -366,10 +483,8 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
     {
       auto funcOp = mlir::cast<mlir::go::FuncOp>(module.lookupSymbol(*op.getSymName()));
       signature = funcOp.getFunctionType();
-      const auto fptrT = mlir::go::PointerType::get(module->getContext(), signature);
-      const mlir::Value fptr = AddressOfOp::create(builder, loc, fptrT, *op.getSymName());
       wrappedCallee =
-        createCallWrapper(builder, module, loc, fptr, op.getCalleeOperands(), StringAttr(), isDefer);
+        createDirectCallWrapper(builder, module, loc, funcOp, op.getCalleeOperands(), isDefer);
     }
     else if (op.getCalleeValue())
     {
@@ -420,10 +535,19 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
       // Get the call wrapper function by symbol.
       Value funcPtr = AddressOfOp::create(builder, loc, ptrType, symbol);
 
-      // Allocate memory to store the call args.
-      Value argsPtr = AllocaOp::create(builder, 
-        loc, ptrType, args.getType(), 1, builder.getUnitAttr(), StringAttr());
-      StoreOp::create(builder, loc, args, argsPtr, UnitAttr(), UnitAttr());
+      // Allocate memory to store the call args when non-empty; 0-arg direct
+      // wrappers don't dereference the closure pointer and need no heap alloc.
+      Value argsPtr;
+      if (args)
+      {
+        argsPtr = AllocaOp::create(builder, 
+          loc, ptrType, args.getType(), 1, builder.getUnitAttr(), StringAttr());
+        StoreOp::create(builder, loc, args, argsPtr, UnitAttr(), UnitAttr());
+      }
+      else
+      {
+        argsPtr = ZeroOp::create(builder, loc, ptrType);
+      }
 
       // Create the func value.
       mlir::Value funcValue = ZeroOp::create(builder, loc, funcType);

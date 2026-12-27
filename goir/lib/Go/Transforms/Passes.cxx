@@ -239,6 +239,8 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<InlineAsmOp>();
     target.addLegalOp<InsertOp>();
     target.addLegalOp<InterfaceCallOp>();
+    target.addLegalOp<InterfaceDataOp>();
+    target.addLegalOp<InterfaceTypeOp>();
     target.addLegalOp<IntToPtrOp>();
     target.addLegalOp<IntToStringOp>();
     target.addLegalOp<LoadOp>();
@@ -274,6 +276,7 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<StringToSliceOp>();
     target.addLegalOp<StoreOp>();
     target.addLegalOp<TypeAssertOp>();
+    target.addLegalOp<TypeDescriptorAddrOp>();
     target.addLegalOp<ZeroOp>();
 
     ConversionConfig config;
@@ -1715,6 +1718,9 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
           intrFnType,
           mlir::LLVM::Linkage::External);
       }
+      callerPCFn.setNoInline(true);
+      callerPCFn.setAlwaysInline(false);
+      callerPCFn.setInlineHint(false);
       callerPCFn.getBody().getBlocks().clear();
       OpBuilder entryBuilder(&getContext());
       Block* entry = callerPCFn.addEntryBlock(entryBuilder);
@@ -1760,6 +1766,28 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
 
         if (funcOp.isExternal() || funcOp.getBody().empty())
           return;
+
+        // Any function that reads its own return address (runtime.callerPC or
+        // a function calling recover()) must not be inlined by LLVM, or
+        // llvm.returnaddress(0) would observe the caller's frame instead of
+        // this function's direct caller.
+        bool usesReturnAddress = false;
+        funcOp.walk(
+          [&](mlir::LLVM::CallOp callOp)
+          {
+            if (auto sym = callOp.getCallee(); sym && *sym == "llvm.returnaddress.p0")
+            {
+              usesReturnAddress = true;
+              return WalkResult::interrupt();
+            }
+            return WalkResult::advance();
+          });
+        if (usesReturnAddress)
+        {
+          funcOp.setNoInline(true);
+          funcOp.setAlwaysInline(false);
+          funcOp.setInlineHint(false);
+        }
         Block& entryBlock = funcOp.getBody().front();
         SmallVector<mlir::LLVM::AllocaOp> toHoist;
         bool needsFramePointer = false;

@@ -147,6 +147,57 @@ def MakeInterfaceOp : Go_Op<"make.interface", [AlwaysSpeculatable]> {
 }
 
 //===----------------------------------------------------------------------===//
+// InterfaceDataOp
+//===----------------------------------------------------------------------===//
+
+def InterfaceDataOp : Go_Op<"interface_data", [Pure]> {
+    let summary = "Extract the data pointer word from an interface value";
+    let arguments = (ins
+        Go_Interface:$iface
+    );
+    let results = (outs
+        Go_Pointer:$result
+    );
+    let assemblyFormat = [{
+        $iface attr-dict `:` type($iface) `->` type($result)
+    }];
+}
+
+//===----------------------------------------------------------------------===//
+// InterfaceTypeOp
+//===----------------------------------------------------------------------===//
+
+def InterfaceTypeOp : Go_Op<"interface_type", [Pure]> {
+    let summary = "Extract the dynamic type descriptor pointer from an interface value";
+    let arguments = (ins
+        Go_Interface:$iface
+    );
+    let results = (outs
+        Go_Pointer:$result
+    );
+    let assemblyFormat = [{
+        $iface attr-dict `:` type($iface) `->` type($result)
+    }];
+}
+
+//===----------------------------------------------------------------------===//
+// TypeDescriptorAddrOp
+//===----------------------------------------------------------------------===//
+
+def TypeDescriptorAddrOp : Go_Op<"type_descriptor_addr", [Pure]> {
+    let summary = "Address of the runtime type descriptor global for a Go type";
+    let arguments = (ins
+        TypeAttr:$dynamic_type
+    );
+    let results = (outs
+        Go_Pointer:$result
+    );
+    let assemblyFormat = [{
+        $dynamic_type attr-dict `:` type($result)
+    }];
+}
+
+//===----------------------------------------------------------------------===//
 // DebugValueOp
 //===----------------------------------------------------------------------===//
 

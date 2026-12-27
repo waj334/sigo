@@ -73,6 +73,25 @@ def CallPass : Pass<"call-pass", "::mlir::ModuleOp"> {
     }];
 }
 
+def DevirtualizePass : Pass<"go-devirtualize", "::mlir::ModuleOp"> {
+    let summary = "Devirtualizes interface calls, go, defer, and type assertions using local propagation and whole-program RTA.";
+    let description = [{
+        Rewrites go.call_interface, go.call_go (interface), go.call_defer
+        (interface), and go.type.assert operations using intraprocedural
+        concrete-type propagation and closed-world Rapid Type Analysis (RTA)
+        over all instantiated concrete interface types in the module.
+    }];
+    let options = [
+        Option<"optLevel", "opt-level", "std::string", "\"\"",
+               "Override optimization level (0, 1, 2, 3, s, z); defaults to module go.opt_level attr">,
+        Option<"maxPolymorphicTargets", "max-polymorphic-targets", "unsigned", "3",
+               "Maximum concrete targets for inline polymorphic type-tag dispatch">,
+        Option<"enableRTA", "enable-rta", "bool", "true",
+               "Enable whole-program Rapid Type Analysis devirtualization">
+    ];
+    let dependentDialects = ["mlir::go::GoDialect"];
+}
+
 def FreestandingPreparePass : Pass<"go-freestanding-prepare-pass", "::mlir::ModuleOp"> {
     let summary = "Prepares a module for a freestanding build.";
     let description = [{

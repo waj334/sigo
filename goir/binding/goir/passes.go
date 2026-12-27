@@ -46,6 +46,10 @@ func NewCallPass() mlir.Pass {
 	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoCallPass().ptr))
 }
 
+func NewDevirtualizePass() mlir.Pass {
+	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoDevirtualizePass().ptr))
+}
+
 func NewEliminateRedundantNilChecksPass() mlir.Pass {
 	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoEliminateRedundantNilChecksPass().ptr))
 }

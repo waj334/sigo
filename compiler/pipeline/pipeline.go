@@ -69,6 +69,11 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 	pm.AddOwnedPass(goir.NewPreprocessingPass()).
 		AddOwnedPass(goir.NewGoInlinePass())
 	pm.NestedUnder("go.func").
+		AddOwnedPass(mlir.NewTransformsCanonicalizer())
+
+	pm.AddOwnedPass(goir.NewDevirtualizePass()).
+		AddOwnedPass(goir.NewGoInlinePass())
+	pm.NestedUnder("go.func").
 		AddOwnedPass(mlir.NewTransformsCanonicalizer()).
 		AddOwnedPass(goir.NewEliminateRedundantNilChecksPass())
 

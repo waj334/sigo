@@ -39,6 +39,7 @@ func curGoroutine() *goroutine {
 	return &bootGoroutine
 }
 
+//go:noinline
 //sigo:export callerPC runtime.callerPC
 func callerPC() uintptr { return 0 }
 

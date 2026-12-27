@@ -3018,6 +3018,54 @@ struct LoadOpLowering : ConvertOpToLLVMPattern<LoadOp>
   }
 };
 
+struct InterfaceDataOpLowering : ConvertOpToLLVMPattern<InterfaceDataOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    InterfaceDataOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    rewriter.replaceOpWithNewOp<mlir::LLVM::ExtractValueOp>(
+      op, adaptor.getIface(), ArrayRef<int64_t>{ 0 });
+    return success();
+  }
+};
+
+struct InterfaceTypeOpLowering : ConvertOpToLLVMPattern<InterfaceTypeOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    InterfaceTypeOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    rewriter.replaceOpWithNewOp<mlir::LLVM::ExtractValueOp>(
+      op, adaptor.getIface(), ArrayRef<int64_t>{ 1 });
+    return success();
+  }
+};
+
+struct TypeDescriptorAddrOpLowering : ConvertOpToLLVMPattern<TypeDescriptorAddrOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    TypeDescriptorAddrOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    const auto loc = op.getLoc();
+    const auto& goConv = goConverter(this->getTypeConverter());
+    const auto module = goConv.getModule();
+    auto typeInfoGlobalOp = createTypeInfo(rewriter, module, loc, op.getDynamicType(), goConv);
+    rewriter.replaceOpWithNewOp<mlir::LLVM::AddressOfOp>(op, typeInfoGlobalOp);
+    return success();
+  }
+};
+
 struct MakeInterfaceOpLowering : ConvertOpToLLVMPattern<MakeInterfaceOp>
 {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -4768,6 +4816,8 @@ void populateGoToLLVMConversionPatterns(
       transforms::LLVM::InlineAsmOpLowering,
       transforms::LLVM::InsertOpLowering,
       transforms::LLVM::InterfaceCallOpLowering,
+      transforms::LLVM::InterfaceDataOpLowering,
+      transforms::LLVM::InterfaceTypeOpLowering,
       transforms::LLVM::IntToPtrOpLowering,
       transforms::LLVM::IntToStringOpLowering,
       transforms::LLVM::LiteralOpLowering,
@@ -4800,6 +4850,7 @@ void populateGoToLLVMConversionPatterns(
       transforms::LLVM::StringToSliceOpLowering,
       transforms::LLVM::StoreOpLowering,
       transforms::LLVM::TypeAssertOpLowering,
+      transforms::LLVM::TypeDescriptorAddrOpLowering,
       transforms::LLVM::UnrealizedConversionCastOpLowering,
       transforms::LLVM::YieldOpLowering,
       transforms::LLVM::ZeroOpLowering

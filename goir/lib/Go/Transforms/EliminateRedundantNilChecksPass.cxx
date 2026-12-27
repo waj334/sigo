@@ -44,9 +44,14 @@ bool isProvablyNonNull(Value v)
   if (!def)
     return false;
   // String and slice indexing helpers either panic or return a valid
-  // pointer.
-  return isa<go::AddressOfOp, go::AllocaOp, go::MakeInterfaceOp, go::StringAddrOp, go::SliceAddrOp>(
-    def);
+  // pointer. Type descriptor globals are always valid non-null addresses.
+  return isa<
+    go::AddressOfOp,
+    go::AllocaOp,
+    go::MakeInterfaceOp,
+    go::StringAddrOp,
+    go::SliceAddrOp,
+    go::TypeDescriptorAddrOp>(def);
 }
 
 class NilCheckEliminator
@@ -68,6 +73,29 @@ public:
       {
         v = cast.getValue();
         continue;
+      }
+      if (auto change = v.getDefiningOp<go::ChangeInterfaceOp>())
+      {
+        v = change.getValue();
+        continue;
+      }
+      if (auto ifaceType = v.getDefiningOp<go::InterfaceTypeOp>())
+      {
+        // An interface's type descriptor pointer is nil iff the interface is nil.
+        v = ifaceType.getIface();
+        continue;
+      }
+      if (auto ifaceData = v.getDefiningOp<go::InterfaceDataOp>())
+      {
+        // Only unwrap the data word when the interface's origin is a concrete
+        // MakeInterfaceOp; the boxed pointer itself may still be a typed nil.
+        Value origin = canon(ifaceData.getIface());
+        if (auto makeOp = origin.getDefiningOp<go::MakeInterfaceOp>())
+        {
+          v = makeOp.getValue();
+          continue;
+        }
+        return v;
       }
       auto load = v.getDefiningOp<go::LoadOp>();
       if (!load || load.getIsVolatile() || load.getIsAtomic())
