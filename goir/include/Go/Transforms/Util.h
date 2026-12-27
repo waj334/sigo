@@ -34,6 +34,37 @@ inline constexpr llvm::StringLiteral kNilGuardedLoadAttr = "go.nilguarded";
 // initialization never runs in a freestanding build.
 inline constexpr llvm::StringLiteral kNeedsInitAttr = "go.needsInit";
 
+/// Attribute set on `go.make.interface` once its value operand holds a
+/// direct-in-word scalar packed into `!go.ptr` rather than a pointer to memory.
+inline constexpr llvm::StringLiteral kDirectIfaceAttr = "go.direct";
+
+/// Returns the target pointer bitwidth from the enclosing module's data layout.
+unsigned getPointerBitWidth(mlir::Operation* op);
+
+/// Reports whether `type` is a non-pointer scalar stored directly in
+/// `_interface.value` (bool, integer, or float with width <= ptrBitWidth,
+/// including named types over them).
+bool isDirectIfaceScalar(mlir::Type type, unsigned ptrBitWidth);
+
+/// Reports whether `type` is stored directly in `_interface.value` (pointers,
+/// unsafe.Pointer, or direct scalars).
+bool isDirectIface(mlir::Type type, unsigned ptrBitWidth);
+
+/// Packs a GoIR direct-scalar value into an opaque `!go.ptr` word.
+mlir::Value packDirectIfaceScalar(
+  mlir::OpBuilder& builder,
+  mlir::Location loc,
+  mlir::Value val,
+  unsigned ptrBitWidth);
+
+/// Unpacks an opaque `!go.ptr` word holding a direct scalar back to `targetType`.
+mlir::Value unpackDirectIfaceScalar(
+  mlir::OpBuilder& builder,
+  mlir::Location loc,
+  mlir::Value ptrVal,
+  mlir::Type targetType,
+  unsigned ptrBitWidth);
+
 // Reports whether op is in a module built in freestanding mode.
 bool isFreestanding(mlir::Operation* op);
 

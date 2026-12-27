@@ -36,27 +36,43 @@ const (
 	UnsafePointer
 )
 
+const TypeFlagDirectIface uint8 = 1 << 0
+
 // Type is the runtime representation of a Go type.
 // This struct is layout-compatible with runtime._type:
 //
-//	{size uintptr, data unsafe.Pointer, nameData *byte, nameLen uint16, kind uint8}
+//	{size uintptr, data unsafe.Pointer, nameData *byte, nameLen uint16, kind uint8, flags uint8}
 type Type struct {
 	Size_    uintptr
 	Data     unsafe.Pointer
 	NameData *byte
 	NameLen  uint16
 	Kind_    Kind
+	Flags    uint8
 }
 
 func (t *Type) Kind() Kind    { return t.Kind_ }
 func (t *Type) Size() uintptr { return t.Size_ }
 func (t *Type) Name() string  { return unsafe.String(t.NameData, t.NameLen) }
 
+// IsDirectIface reports whether values of this type are stored directly in
+// the interface value word.
+func (t *Type) IsDirectIface() bool {
+	return t.Kind_ == Pointer || t.Kind_ == UnsafePointer || t.Flags&TypeFlagDirectIface != 0
+}
+
+// IsDirectScalar reports whether values of this type are non-pointer scalars
+// stored directly in the interface value word.
+func (t *Type) IsDirectScalar() bool {
+	return t.Flags&TypeFlagDirectIface != 0 && t.Kind_ != Pointer && t.Kind_ != UnsafePointer
+}
+
 // _namedTypeData mirrors runtime._namedTypeData.
 type _namedTypeData struct {
-	underlyingType *Type
-	dispatchList   _list
-	metaData       unsafe.Pointer
+	underlyingType     *Type
+	dispatchList       _list
+	metaData           unsafe.Pointer
+	directDispatchData unsafe.Pointer
 }
 
 // _list mirrors runtime._list: a list in type data, its first element and
@@ -311,9 +327,10 @@ type _methodMeta struct {
 }
 
 type _namedTypeDataFull struct {
-	underlyingType *Type
-	dispatchList   _list          // []_methodDispatch (sorted ascending by id)
-	metaData       unsafe.Pointer // *_methodMeta (parallel to dispatchList)
+	underlyingType     *Type
+	dispatchList       _list          // []_methodDispatch (sorted ascending by id)
+	metaData           unsafe.Pointer // *_methodMeta (parallel to dispatchList)
+	directDispatchData unsafe.Pointer // *_methodDispatch (parallel to dispatchList)
 }
 
 func (d *_namedTypeDataFull) dispatch() []_methodDispatch {

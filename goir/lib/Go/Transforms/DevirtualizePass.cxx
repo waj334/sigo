@@ -19,6 +19,7 @@
 #include "Go/IR/GoOps.h"
 #include "Go/IR/GoTypes.h"
 #include "Go/Transforms/Passes.h"
+#include "Go/Transforms/Util.h"
 #include "Go/Util.h"
 
 namespace mlir::go
@@ -89,6 +90,8 @@ struct KnownConcrete
   mlir::Type dynamicType;
   // Non-null only when a single dominating MakeInterfaceOp provides the data pointer.
   mlir::Value directDataPtr;
+  // True when directDataPtr already holds a packed direct-in-word scalar (go.direct).
+  bool directDataIsPacked = false;
 };
 
 /// Returns the logical Go method signature for a go.func (matching TypeConverter.cxx).
@@ -556,7 +559,11 @@ private:
 
     if (auto makeOp = v.getDefiningOp<MakeInterfaceOp>())
     {
-      return KnownConcrete{ makeOp.getDynamicType(), makeOp.getValue() };
+      return KnownConcrete{
+        makeOp.getDynamicType(),
+        makeOp.getValue(),
+        makeOp->hasAttr(kDirectIfaceAttr),
+      };
     }
 
     if (auto changeOp = v.getDefiningOp<ChangeInterfaceOp>())
@@ -738,12 +745,14 @@ bool isSignatureCompatible(
 }
 
 /// Emits a direct `go.call` to `cand.calleeFunc` using `dataPtr` as the receiver
-/// data word, inserting any required nil-pointer check and value load.
+/// data word, inserting any required nil-pointer check and value load/unpack.
 SmallVector<Value, 2> emitDirectCall(
   OpBuilder& builder,
   Location loc,
   const MethodCandidate& cand,
   Value dataPtr,
+  bool dataIsDirectWord,
+  unsigned ptrBits,
   ValueRange callArgs)
 {
   FuncOp callee = cand.calleeFunc;
@@ -766,6 +775,10 @@ SmallVector<Value, 2> emitDirectCall(
     {
       recvArg = BitcastOp::create(builder, loc, actualRecvT, recvArg);
     }
+  }
+  else if (dataIsDirectWord && isDirectIfaceScalar(actualRecvT, ptrBits))
+  {
+    recvArg = unpackDirectIfaceScalar(builder, loc, dataPtr, actualRecvT, ptrBits);
   }
   else
   {
@@ -797,6 +810,8 @@ void emitDirectSpecialCall(
   ModuleMethodIndex& index,
   const MethodCandidate& cand,
   Value dataPtr,
+  bool dataIsDirectWord,
+  unsigned ptrBits,
   ValueRange callArgs)
 {
   FuncOp callee = cand.calleeFunc;
@@ -831,6 +846,10 @@ void emitDirectSpecialCall(
     {
       recvArg = BitcastOp::create(builder, loc, actualRecvT, recvArg);
     }
+  }
+  else if (dataIsDirectWord && isDirectIfaceScalar(actualRecvT, ptrBits))
+  {
+    recvArg = unpackDirectIfaceScalar(builder, loc, dataPtr, actualRecvT, ptrBits);
   }
   else
   {
@@ -880,6 +899,7 @@ struct DevirtualizePass final : public impl::DevirtualizePassBase<DevirtualizePa
 
     ModuleMethodIndex index(module);
     const bool closedWorld = index.isClosedWorld();
+    const unsigned ptrBits = getPointerBitWidth(module);
 
     // Collect existing functions up front so newly appended synthetic thunks
     // are not re-walked.
@@ -897,7 +917,7 @@ struct DevirtualizePass final : public impl::DevirtualizePassBase<DevirtualizePa
 
     for (FuncOp funcOp : funcs)
     {
-      processFunction(funcOp, index, optCfg, closedWorld);
+      processFunction(funcOp, index, optCfg, closedWorld, ptrBits);
     }
   }
 
@@ -906,7 +926,8 @@ private:
     FuncOp funcOp,
     ModuleMethodIndex& index,
     const DevirtOptConfig& optCfg,
-    bool closedWorld)
+    bool closedWorld,
+    unsigned ptrBits)
   {
     // Phase A.1: Fold TypeAssertOp when the source interface's dynamic concrete
     // type is locally known (including non-empty interface assertions such as
@@ -917,7 +938,7 @@ private:
       funcOp.walk([&](TypeAssertOp op) { asserts.push_back(op); });
       for (TypeAssertOp op : asserts)
       {
-        tryFoldTypeAssert(op, local, index);
+        tryFoldTypeAssert(op, local, index, ptrBits);
       }
     }
 
@@ -950,15 +971,15 @@ private:
         bool handled = false;
         if (auto icall = dyn_cast<InterfaceCallOp>(op))
         {
-          handled = tryLocalInterfaceCall(icall, local, index);
+          handled = tryLocalInterfaceCall(icall, local, index, ptrBits);
         }
         else if (auto goOp = dyn_cast<GoOp>(op))
         {
-          handled = tryLocalSpecialCall<GoOp>(goOp, /*isDefer=*/false, local, index);
+          handled = tryLocalSpecialCall<GoOp>(goOp, /*isDefer=*/false, local, index, ptrBits);
         }
         else if (auto deferOp = dyn_cast<DeferOp>(op))
         {
-          handled = tryLocalSpecialCall<DeferOp>(deferOp, /*isDefer=*/true, local, index);
+          handled = tryLocalSpecialCall<DeferOp>(deferOp, /*isDefer=*/true, local, index, ptrBits);
         }
         if (!handled)
         {
@@ -977,15 +998,15 @@ private:
     {
       if (auto icall = dyn_cast<InterfaceCallOp>(op))
       {
-        processRTAInterfaceCall(icall, index, optCfg, closedWorld);
+        processRTAInterfaceCall(icall, index, optCfg, closedWorld, ptrBits);
       }
       else if (auto goOp = dyn_cast<GoOp>(op))
       {
-        processRTASpecialCall<GoOp>(goOp, /*isDefer=*/false, index, optCfg, closedWorld);
+        processRTASpecialCall<GoOp>(goOp, /*isDefer=*/false, index, optCfg, closedWorld, ptrBits);
       }
       else if (auto deferOp = dyn_cast<DeferOp>(op))
       {
-        processRTASpecialCall<DeferOp>(deferOp, /*isDefer=*/true, index, optCfg, closedWorld);
+        processRTASpecialCall<DeferOp>(deferOp, /*isDefer=*/true, index, optCfg, closedWorld, ptrBits);
       }
     }
   }
@@ -993,7 +1014,8 @@ private:
   void tryFoldTypeAssert(
     TypeAssertOp op,
     const LocalConcreteAnalyzer& local,
-    ModuleMethodIndex& index)
+    ModuleMethodIndex& index,
+    unsigned ptrBits)
   {
     auto known = local.resolve(op.getValue());
     if (!known)
@@ -1013,6 +1035,7 @@ private:
 
     OpBuilder builder(op);
     const auto ptrType = PointerType::get(builder.getContext(), std::nullopt);
+    const bool dataIsDirectWord = known->directDataPtr ? known->directDataIsPacked : true;
 
     auto getDataPtr = [&]() -> Value
     {
@@ -1032,9 +1055,21 @@ private:
       }
       if (index.typeImplementsInterface(dynType, targetIface))
       {
-        Value dataPtr = getDataPtr();
-        Value newIface =
-          MakeInterfaceOp::create(builder, loc, resultType, TypeAttr::get(dynType), dataPtr);
+        Value newIface;
+        if (known->directDataPtr)
+        {
+          auto newMake = MakeInterfaceOp::create(
+            builder, loc, resultType, TypeAttr::get(dynType), known->directDataPtr);
+          if (known->directDataIsPacked)
+          {
+            newMake->setAttr(kDirectIfaceAttr, builder.getUnitAttr());
+          }
+          newIface = newMake;
+        }
+        else
+        {
+          newIface = ChangeInterfaceOp::create(builder, loc, resultType, op.getValue());
+        }
         if (hasOk)
         {
           Value trueVal =
@@ -1070,6 +1105,10 @@ private:
         {
           extracted = BitcastOp::create(builder, loc, resultType, extracted);
         }
+      }
+      else if (dataIsDirectWord && isDirectIfaceScalar(resultType, ptrBits))
+      {
+        extracted = unpackDirectIfaceScalar(builder, loc, dataPtr, resultType, ptrBits);
       }
       else
       {
@@ -1110,7 +1149,8 @@ private:
   bool tryLocalInterfaceCall(
     InterfaceCallOp op,
     const LocalConcreteAnalyzer& local,
-    ModuleMethodIndex& index)
+    ModuleMethodIndex& index,
+    unsigned ptrBits)
   {
     const Value iface = op.getIface();
     auto ifaceT = mlir::go::dyn_cast<InterfaceType>(iface.getType());
@@ -1138,10 +1178,11 @@ private:
 
     OpBuilder builder(op);
     const auto ptrType = PointerType::get(builder.getContext(), std::nullopt);
+    const bool dataIsDirectWord = known->directDataPtr ? known->directDataIsPacked : true;
     Value dataPtr = known->directDataPtr
       ? known->directDataPtr
       : InterfaceDataOp::create(builder, loc, ptrType, iface).getResult();
-    auto results = emitDirectCall(builder, loc, *cand, dataPtr, callArgs);
+    auto results = emitDirectCall(builder, loc, *cand, dataPtr, dataIsDirectWord, ptrBits, callArgs);
     op.replaceAllUsesWith(results);
     op.erase();
     return true;
@@ -1151,7 +1192,8 @@ private:
     InterfaceCallOp op,
     ModuleMethodIndex& index,
     const DevirtOptConfig& optCfg,
-    bool closedWorld)
+    bool closedWorld,
+    unsigned ptrBits)
   {
     const Value iface = op.getIface();
     auto ifaceT = mlir::go::dyn_cast<InterfaceType>(iface.getType());
@@ -1186,7 +1228,8 @@ private:
     {
       NilPointerCheckOp::create(builder, loc, iface);
       Value dataPtr = InterfaceDataOp::create(builder, loc, ptrType, iface);
-      auto results = emitDirectCall(builder, loc, candidates[0], dataPtr, callArgs);
+      auto results =
+        emitDirectCall(builder, loc, candidates[0], dataPtr, /*dataIsDirectWord=*/true, ptrBits, callArgs);
       op.replaceAllUsesWith(results);
       op.erase();
       return;
@@ -1212,7 +1255,7 @@ private:
       candidates,
       closedWorld,
       [&](OpBuilder& b, const MethodCandidate& cand, Value dataPtr) -> SmallVector<Value, 2>
-      { return emitDirectCall(b, loc, cand, dataPtr, callArgs); });
+      { return emitDirectCall(b, loc, cand, dataPtr, /*dataIsDirectWord=*/true, ptrBits, callArgs); });
   }
 
   static bool canDevirtSpecialCandidate(
@@ -1241,7 +1284,8 @@ private:
     SpecialCallOpT op,
     bool isDefer,
     const LocalConcreteAnalyzer& local,
-    ModuleMethodIndex& index)
+    ModuleMethodIndex& index,
+    unsigned ptrBits)
   {
     const Value iface = op.getIfaceValue();
     auto ifaceT = mlir::go::dyn_cast<InterfaceType>(iface.getType());
@@ -1268,10 +1312,12 @@ private:
 
     OpBuilder builder(op);
     const auto ptrType = PointerType::get(builder.getContext(), std::nullopt);
+    const bool dataIsDirectWord = known->directDataPtr ? known->directDataIsPacked : true;
     Value dataPtr = known->directDataPtr
       ? known->directDataPtr
       : InterfaceDataOp::create(builder, loc, ptrType, iface).getResult();
-    emitDirectSpecialCall<SpecialCallOpT>(builder, loc, index, *cand, dataPtr, callArgs);
+    emitDirectSpecialCall<SpecialCallOpT>(
+      builder, loc, index, *cand, dataPtr, dataIsDirectWord, ptrBits, callArgs);
     op.erase();
     return true;
   }
@@ -1282,7 +1328,8 @@ private:
     bool isDefer,
     ModuleMethodIndex& index,
     const DevirtOptConfig& optCfg,
-    bool closedWorld)
+    bool closedWorld,
+    unsigned ptrBits)
   {
     const Value iface = op.getIfaceValue();
     auto ifaceT = mlir::go::dyn_cast<InterfaceType>(iface.getType());
@@ -1315,7 +1362,8 @@ private:
     {
       NilPointerCheckOp::create(builder, loc, iface);
       Value dataPtr = InterfaceDataOp::create(builder, loc, ptrType, iface);
-      emitDirectSpecialCall<SpecialCallOpT>(builder, loc, index, candidates[0], dataPtr, callArgs);
+      emitDirectSpecialCall<SpecialCallOpT>(
+        builder, loc, index, candidates[0], dataPtr, /*dataIsDirectWord=*/true, ptrBits, callArgs);
       op.erase();
       return;
     }
@@ -1334,7 +1382,8 @@ private:
       closedWorld,
       [&](OpBuilder& b, const MethodCandidate& cand, Value dataPtr) -> SmallVector<Value, 2>
       {
-        emitDirectSpecialCall<SpecialCallOpT>(b, loc, index, cand, dataPtr, callArgs);
+        emitDirectSpecialCall<SpecialCallOpT>(
+          b, loc, index, cand, dataPtr, /*dataIsDirectWord=*/true, ptrBits, callArgs);
         return {};
       });
   }

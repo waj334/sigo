@@ -2248,6 +2248,36 @@ struct ConstantOpLowering : ConvertOpToLLVMPattern<ConstantOp>
   }
 };
 
+static mlir::Value packDirectScalarLLVM(
+  mlir::OpBuilder& builder,
+  mlir::Location loc,
+  mlir::Value val,
+  unsigned ptrBitWidth,
+  mlir::Type ptrType)
+{
+  const auto uintptrType = builder.getIntegerType(ptrBitWidth);
+  if (auto intT = mlir::dyn_cast<mlir::IntegerType>(val.getType()))
+  {
+    mlir::Value word = val;
+    if (intT.getWidth() < ptrBitWidth)
+    {
+      word = mlir::LLVM::ZExtOp::create(builder, loc, uintptrType, val);
+    }
+    return mlir::LLVM::IntToPtrOp::create(builder, loc, ptrType, word);
+  }
+  if (auto floatT = mlir::dyn_cast<mlir::FloatType>(val.getType()))
+  {
+    const auto intSameWidth = builder.getIntegerType(floatT.getWidth());
+    mlir::Value bits = mlir::LLVM::BitcastOp::create(builder, loc, intSameWidth, val);
+    if (floatT.getWidth() < ptrBitWidth)
+    {
+      bits = mlir::LLVM::ZExtOp::create(builder, loc, uintptrType, bits);
+    }
+    return mlir::LLVM::IntToPtrOp::create(builder, loc, ptrType, bits);
+  }
+  return val;
+}
+
 struct CmpInterfaceOpLowering : ConvertOpToLLVMPattern<CmpInterfaceOp>
 {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -2293,23 +2323,35 @@ struct CmpInterfaceOpLowering : ConvertOpToLLVMPattern<CmpInterfaceOp>
     }
     else
     {
-      mlir::Value addr;
+      const auto& goConv = goConverter(this->getTypeConverter());
+      const unsigned ptrBitWidth = goConv.getPointerBitwidth();
+      mlir::Value otherWord;
+      if (mlir::go::isa<mlir::go::PointerType>(otherType))
       {
-        mlir::OpBuilder::InsertionGuard guard(rewriter);
-        rewriter.setInsertionPointToStart(op->getBlock());
-        const mlir::Value oneValue =
-          mlir::LLVM::ConstantOp::create(rewriter, loc, rewriter.getI64Type(), 1);
-        addr = mlir::LLVM::AllocaOp::create(
-          rewriter, loc, this->getPtrType(), otherValue.getType(), oneValue);
+        otherWord = otherValue;
+      }
+      else if (isDirectIfaceScalar(otherType, ptrBitWidth))
+      {
+        otherWord =
+          packDirectScalarLLVM(rewriter, loc, otherValue, ptrBitWidth, this->getPtrType());
+      }
+      else
+      {
+        {
+          mlir::OpBuilder::InsertionGuard guard(rewriter);
+          rewriter.setInsertionPointToStart(op->getBlock());
+          const mlir::Value oneValue =
+            mlir::LLVM::ConstantOp::create(rewriter, loc, rewriter.getI64Type(), 1);
+          otherWord = mlir::LLVM::AllocaOp::create(
+            rewriter, loc, this->getPtrType(), otherValue.getType(), oneValue);
+        }
+
+        // Store a copy of the other value.
+        mlir::LLVM::StoreOp::create(rewriter, loc, otherValue, otherWord);
       }
 
-      // Store a copy of the other value.
-      // TODO: Need a slick way of getting the allocation associated with this value.
-      mlir::LLVM::StoreOp::create(rewriter, loc, otherValue, addr);
-
       // Get information about the other type.
-      auto typeInfoGlobalOp =
-        createTypeInfo(rewriter, module, loc, otherType, goConverter(this->getTypeConverter()));
+      auto typeInfoGlobalOp = createTypeInfo(rewriter, module, loc, otherType, goConv);
       const Value infoValue = mlir::LLVM::AddressOfOp::create(rewriter, loc, typeInfoGlobalOp);
 
       // Emit the runtime call to do an interface to arbitrary value comparison.
@@ -2318,7 +2360,7 @@ struct CmpInterfaceOpLowering : ConvertOpToLLVMPattern<CmpInterfaceOp>
         loc,
         "interfaceCompareTo",
         this->getTypeConverter(),
-        { interfaceValue, infoValue, addr })[0];
+        { interfaceValue, infoValue, otherWord })[0];
     }
 
     // Replace the operation.
@@ -2917,17 +2959,46 @@ struct InterfaceCallOpLowering : ConvertOpToLLVMPattern<InterfaceCallOp>
       resultTypes.push_back(this->getTypeConverter()->convertType(result.getType()));
     }
 
+    // Extract data pointer (receiver) and dynamic type descriptor pointer.
+    const Value receiverValue =
+      mlir::LLVM::ExtractValueOp::create(rewriter, loc, ifaceValue, ArrayRef<int64_t>{ 0 });
+    const Value typePtrValue =
+      mlir::LLVM::ExtractValueOp::create(rewriter, loc, ifaceValue, ArrayRef<int64_t>{ 1 });
+
+    // Check nil interface before dispatching (erased in freestanding mode).
+    const auto& goConv = goConverter(this->getTypeConverter());
+    if (!isFreestanding(goConv.getModule()))
+    {
+      const auto intPtrType =
+        mlir::IntegerType::get(rewriter.getContext(), this->getTypeConverter()->getPointerBitwidth());
+      const mlir::APInt unknownOffset = mlir::APInt::getAllOnes(intPtrType.getWidth());
+      const Value offsetValue = mlir::LLVM::ConstantOp::create(
+        rewriter, loc, intPtrType, rewriter.getIntegerAttr(intPtrType, unknownOffset));
+      mlir::NamedAttrList nilAttrs;
+      nilAttrs.set("always_inline", rewriter.getUnitAttr());
+      createRuntimeCall(
+        rewriter, loc, "nilcheck", this->getTypeConverter(), { typePtrValue, offsetValue }, nilAttrs);
+    }
+
     // Create a constant i16 value for the dense method ID
     auto constantIntOp = mlir::LLVM::ConstantOp::create(
       rewriter, loc, rewriter.getI16Type(), rewriter.getI16IntegerAttr(methodID));
     auto constHashValue = constantIntOp.getResult();
 
-    // Perform vtable lookup
+    // Perform pure immutable-metadata lookup: memory(none) + nounwind + willreturn
+    // at the call site allows LLVM LICM and GVN to hoist and CSE the lookup across
+    // loop bodies and arbitrary memory writes.
     auto runtimeCallResults = createRuntimeCall(
-      rewriter, loc, "interfaceLookUp", this->getTypeConverter(), { ifaceValue, constHashValue });
-
-    const Value receiverValue = runtimeCallResults[0];
-    const Value fnPtrValue = runtimeCallResults[1];
+      rewriter, loc, "interfaceLookUpNonNil", this->getTypeConverter(), { typePtrValue, constHashValue });
+    const Value fnPtrValue = runtimeCallResults[0];
+    if (auto lookupCall = fnPtrValue.getDefiningOp<mlir::LLVM::CallOp>())
+    {
+      const auto noModRef = mlir::LLVM::ModRefInfo::NoModRef;
+      lookupCall.setMemoryEffectsAttr(mlir::LLVM::MemoryEffectsAttr::get(
+        rewriter.getContext(), noModRef, noModRef, noModRef, noModRef, noModRef, noModRef));
+      lookupCall.setNoUnwind(true);
+      lookupCall.setWillReturn(true);
+    }
 
     // Collect the call arguments
     SmallVector<mlir::Value> callArgs = { receiverValue };
@@ -3084,8 +3155,17 @@ struct MakeInterfaceOpLowering : ConvertOpToLLVMPattern<MakeInterfaceOp>
       rewriter, module, op.getLoc(), op.getDynamicType(), goConv);
     const Value infoValue = mlir::LLVM::AddressOfOp::create(rewriter, loc, typeInfoGlobalOp);
 
+    Value dataWord = adaptor.getValue();
+    const unsigned ptrBitWidth = goConv.getPointerBitwidth();
+    if (!op->hasAttr(kDirectIfaceAttr) && isDirectIfaceScalar(op.getDynamicType(), ptrBitWidth))
+    {
+      const mlir::Type llvmDynType = this->getTypeConverter()->convertType(op.getDynamicType());
+      Value loaded = mlir::LLVM::LoadOp::create(rewriter, loc, llvmDynType, dataWord);
+      dataWord = packDirectScalarLLVM(rewriter, loc, loaded, ptrBitWidth, this->getPtrType());
+    }
+
     // Lower to runtime call.
-    const SmallVector<Value> args = { adaptor.getValue(), infoValue };
+    const SmallVector<Value> args = { dataWord, infoValue };
     const auto results =
       createRuntimeCall(rewriter, loc, "interfaceMake", this->getTypeConverter(), args);
     rewriter.replaceOp(op, results);
@@ -4227,8 +4307,15 @@ struct TypeAssertOpLowering : ConvertOpToLLVMPattern<TypeAssertOp>
           }
           else if (mlir::isa<mlir::IntegerType>(valueType))
           {
-            // Integer result: convert pointer to integer.
+            // Integer result (including i1 for bool): convert pointer to integer.
             value = mlir::LLVM::PtrToIntOp::create(rewriter, loc, valueType, results[0]);
+          }
+          else if (auto floatType = mlir::dyn_cast<mlir::FloatType>(valueType))
+          {
+            // Direct-in-word float result: ptrtoint to same-width int, then bitcast.
+            const auto intType = rewriter.getIntegerType(floatType.getWidth());
+            mlir::Value bits = mlir::LLVM::PtrToIntOp::create(rewriter, loc, intType, results[0]);
+            value = mlir::LLVM::BitcastOp::create(rewriter, loc, floatType, bits);
           }
           else
           {

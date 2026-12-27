@@ -31,8 +31,8 @@ func valueFromInterface(eface _interface) Value {
 	}
 	k := flag(eface.valueT.kind) & flagKindMask
 	f := k
-	// SiGo interfaces store pointer values directly. Other values are boxed.
-	if Kind(k) != Pointer && Kind(k) != UnsafePointer {
+	// SiGo interfaces store pointer values and direct scalars directly in the value slot.
+	if !eface.valueT.isDirect() {
 		f |= flagIndir
 	}
 	return Value{typ: eface.valueT, ptr: eface.value, flag: f}
@@ -72,12 +72,7 @@ func (v Value) Elem() Value {
 		if eface.valueT == nil {
 			return Value{}
 		}
-		ek := flag(eface.valueT.kind) & flagKindMask
-		return Value{
-			typ:  eface.valueT,
-			ptr:  eface.value,
-			flag: flagIndir | ek,
-		}
+		return valueFromInterface(eface)
 	case Pointer:
 		var ptr unsafe.Pointer
 		if v.flag&flagIndir != 0 {
@@ -155,6 +150,14 @@ func (v Value) Set(x Value) {
 		}
 		if x.Kind() == Interface {
 			*(*_interface)(v.ptr) = *(*_interface)(x.ptr)
+		} else if x.typ.isDirect() && x.flag&flagIndir != 0 {
+			var val unsafe.Pointer
+			src := (*[8]byte)(x.ptr)
+			dst := (*[8]byte)(unsafe.Pointer(&val))
+			for i := uintptr(0); i < x.typ.size; i++ {
+				dst[i] = src[i]
+			}
+			*(*_interface)(v.ptr) = _interface{value: val, valueT: x.typ}
 		} else {
 			*(*_interface)(v.ptr) = _interface{value: x.ptr, valueT: x.typ}
 		}

@@ -268,15 +268,15 @@ func keyHash(h uint64, p unsafe.Pointer, T *_type, rootT *_type) uint64 {
 		state := (*_channel)(p).state
 		return fnvAdd(h, unsafe.Pointer(&state), unsafe.Sizeof(state))
 	case Interface:
-		// Hash the dynamic value. Pointer-kind values are held in the value
-		// slot itself; others are boxed.
+		// Hash the dynamic value. Direct-in-word values (pointers and small
+		// scalars) are held in the value slot itself; others are boxed.
 		i := (*_interface)(p)
 		if i.valueT == nil {
 			return fnvByte(h, 0)
 		}
-		if i.valueT.kind == Pointer || i.valueT.kind == UnsafePointer {
+		if i.valueT.isDirect() {
 			v := i.value
-			return fnvAdd(h, unsafe.Pointer(&v), unsafe.Sizeof(v))
+			return keyHash(h, unsafe.Pointer(&v), i.valueT, i.valueT)
 		}
 		return keyHash(h, i.value, i.valueT, i.valueT)
 	case Array:

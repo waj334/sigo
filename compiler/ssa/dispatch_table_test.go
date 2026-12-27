@@ -54,12 +54,12 @@ func main() {
 		t.Errorf("expected legacy _funcData to be replaced by _methodDispatch/_methodMeta")
 	}
 
-	// Verify runtime.interfaceLookUp takes i16 dense IDs (small sequential integers).
+	// Verify runtime.interfaceLookUpNonNil takes i16 dense IDs (small sequential integers).
 	callBody := extractLLVMFuncBody(t, ir, "main.callAll")
-	lookupRe := regexp.MustCompile(`@runtime\.interfaceLookUp\(%llvm_struct_runtime\._interface %\d+, i16 (\d+)\)`)
+	lookupRe := regexp.MustCompile(`@runtime\.interfaceLookUpNonNil\(ptr %\d+, i16 (\d+)\)`)
 	matches := lookupRe.FindAllStringSubmatch(callBody, -1)
 	if len(matches) != 4 {
-		t.Fatalf("expected 4 i16 runtime.interfaceLookUp calls in main.callAll, got %d:\n%s", len(matches), callBody)
+		t.Fatalf("expected 4 i16 runtime.interfaceLookUpNonNil calls in main.callAll, got %d:\n%s", len(matches), callBody)
 	}
 	seenIDs := map[int]bool{}
 	for _, m := range matches {

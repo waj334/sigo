@@ -8,9 +8,10 @@ import "unsafe"
 const methodFlagPointerRecv uint16 = 1
 
 type _namedTypeData struct {
-	underlyingType *_type
-	dispatchList   _list          // []_methodDispatch (sorted ascending by id)
-	metaData       unsafe.Pointer // *_methodMeta (parallel to dispatchList)
+	underlyingType     *_type
+	dispatchList       _list          // []_methodDispatch (sorted ascending by id)
+	metaData           unsafe.Pointer // *_methodMeta (parallel to dispatchList)
+	directDispatchData unsafe.Pointer // *_methodDispatch (parallel to dispatchList)
 }
 
 // _list holds a list in type data: its first element and its length. Type

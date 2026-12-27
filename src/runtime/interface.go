@@ -26,12 +26,9 @@ func interfaceAssert(X _interface, T *_type, hasOk bool) (result unsafe.Pointer,
 		panic(err)
 	}
 
-	// No load is necessary if the value is a pointer type — the interface
-	// value slot holds the pointer directly rather than a pointer-to-value.
-	// This covers *T, unsafe.Pointer, and any type stored by reference
-	// (i.e. types whose size exceeds pointer size and were heap-allocated
-	// when the interface was constructed).
-	if T.kind == Pointer || T.kind == UnsafePointer {
+	// No load is necessary if the value is stored directly in the interface
+	// value slot (*T, unsafe.Pointer, or direct-in-word scalars).
+	if T.isDirect() {
 		return X.value, false, true
 	}
 
@@ -62,41 +59,49 @@ func interfaceCompareTo(X _interface, otherType *_type, otherValue unsafe.Pointe
 
 	// Interfaces are equal if their types are the same and their values are the same
 	if runtimeTypesEqual(X.valueT, otherType) {
+		xv := X.value
+		yv := otherValue
+		xp := xv
+		yp := yv
+		if X.valueT.isDirectScalar() {
+			xp = unsafe.Pointer(&xv)
+			yp = unsafe.Pointer(&yv)
+		}
 		switch X.valueT.kind {
 		case Bool:
-			return *(*bool)(X.value) == *(*bool)(otherValue)
+			return *(*bool)(xp) == *(*bool)(yp)
 		case Int:
-			return *(*int)(X.value) == *(*int)(otherValue)
+			return *(*int)(xp) == *(*int)(yp)
 		case Int8:
-			return *(*int8)(X.value) == *(*int8)(otherValue)
+			return *(*int8)(xp) == *(*int8)(yp)
 		case Int16:
-			return *(*int16)(X.value) == *(*int16)(otherValue)
+			return *(*int16)(xp) == *(*int16)(yp)
 		case Int32:
-			return *(*int32)(X.value) == *(*int32)(otherValue)
+			return *(*int32)(xp) == *(*int32)(yp)
 		case Int64:
-			return *(*int64)(X.value) == *(*int64)(otherValue)
+			return *(*int64)(xp) == *(*int64)(yp)
 		case Uint:
-			return *(*uint)(X.value) == *(*uint)(otherValue)
+			return *(*uint)(xp) == *(*uint)(yp)
 		case Uint8:
-			return *(*uint8)(X.value) == *(*uint8)(otherValue)
+			return *(*uint8)(xp) == *(*uint8)(yp)
 		case Uint16:
-			return *(*uint16)(X.value) == *(*uint16)(otherValue)
+			return *(*uint16)(xp) == *(*uint16)(yp)
 		case Uint32:
-			return *(*uint32)(X.value) == *(*uint32)(otherValue)
+			return *(*uint32)(xp) == *(*uint32)(yp)
 		case Uint64:
-			return *(*uint64)(X.value) == *(*uint64)(otherValue)
+			return *(*uint64)(xp) == *(*uint64)(yp)
 		case Uintptr:
-			return *(*uintptr)(X.value) == *(*uintptr)(otherValue)
+			return *(*uintptr)(xp) == *(*uintptr)(yp)
 		case Float32:
-			return *(*float32)(X.value) == *(*float32)(otherValue)
+			return *(*float32)(xp) == *(*float32)(yp)
 		case Float64:
-			return *(*float64)(X.value) == *(*float64)(otherValue)
+			return *(*float64)(xp) == *(*float64)(yp)
 		case Complex64:
-			return *(*complex64)(X.value) == *(*complex64)(otherValue)
+			return *(*complex64)(xp) == *(*complex64)(yp)
 		case Complex128:
-			return *(*complex128)(X.value) == *(*complex128)(otherValue)
+			return *(*complex128)(xp) == *(*complex128)(yp)
 		case String:
-			return *(*string)(X.value) == *(*string)(otherValue)
+			return *(*string)(xp) == *(*string)(yp)
 		case Pointer, UnsafePointer:
 			// The interface value slot holds the pointer directly.
 			return X.value == otherValue
@@ -246,29 +251,38 @@ func interfacePanicMissing() {
 	panic("no concrete implementation found")
 }
 
-func interfaceLookUp(i _interface, id uint16) (receiver, result unsafe.Pointer) {
-	T := i.valueT
+// interfaceLookUpNonNil resolves method id in T's sorted flat dispatch table.
+// It returns nil when T == nil so LLVM LICM can safely hoist the lookup above
+// zero-trip loops (the call site enforces T != nil before calling the result),
+// and value-receiver thunks enforce typed-nil receiver checks so this lookup
+// reads only immutable .rodata type metadata.
+func interfaceLookUpNonNil(T *_type, id uint16) unsafe.Pointer {
 	if T == nil {
-		interfacePanicNil()
+		return nil
 	}
 
-	isPtr := T.kind == Pointer
-	if isPtr {
+	isPtr := false
+	if T.kind == Pointer {
+		isPtr = true
 		T = (*_type)(T.data)
 	}
 
-	entries := (*_namedTypeData)(T.data).dispatch()
+	nd := (*_namedTypeData)(T.data)
+	var entries []_methodDispatch
+	if !isPtr && T.isDirectScalar() && nd.directDispatchData != nil {
+		entries = nd.directDispatch()
+	} else {
+		entries = nd.dispatch()
+	}
 	n := len(entries)
 
-	var found *_methodDispatch
 	if n <= 6 {
 		// Small table fast path: sequential scan over contiguous 8-byte entries
 		// avoids binary-search branch mispredictions.
 		for k := 0; k < n; k++ {
 			e := &entries[k]
 			if e.id == id {
-				found = e
-				break
+				return e.funcPtr
 			}
 		}
 	} else {
@@ -282,19 +296,13 @@ func interfaceLookUp(i _interface, id uint16) (receiver, result unsafe.Pointer) 
 			} else if midID > id {
 				hi = mid
 			} else {
-				found = &entries[mid]
-				break
+				return entries[mid].funcPtr
 			}
 		}
 	}
 
-	if found == nil {
-		interfacePanicMissing()
-	}
-	if isPtr && i.value == nil && !found.pointerReceiver() {
-		interfacePanicNil()
-	}
-	return i.value, found.funcPtr
+	interfacePanicMissing()
+	return nil
 }
 
 // interfaceMethods returns the method list of an Interface-kind _type. It

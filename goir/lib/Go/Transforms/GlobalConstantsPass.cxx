@@ -3,6 +3,7 @@
 #include <llvm/ADT/StringSet.h>
 
 #include <mlir/Dialect/LLVMIR/LLVMDialect.h>
+#include <mlir/IR/IRMapping.h>
 
 #include "Go/IR/GoOps.h"
 #include "Go/Transforms/Passes.h"
@@ -113,11 +114,80 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
       }
 
       size_t ifaceConstCounter = 0;
+      const unsigned ptrBitWidth = converter.getPointerBitwidth();
+
+      std::function<bool(Value, unsigned)> isConstBoxValue = [&](Value v, unsigned depth) -> bool
+      {
+        if (depth > 16 || !v)
+        {
+          return false;
+        }
+        Operation* def = v.getDefiningOp();
+        if (!def)
+        {
+          return false;
+        }
+        if (isa<ZeroOp, LiteralOp, NilOp>(def))
+        {
+          return true;
+        }
+        if (auto constOp = dyn_cast<ConstantOp>(def))
+        {
+          return constOp.getValue().has_value() && !constOp.getSymRef() &&
+            constOp.getBody().empty();
+        }
+        if (auto insertOp = dyn_cast<InsertOp>(def))
+        {
+          return isConstBoxValue(insertOp.getValue(), depth + 1) &&
+            isConstBoxValue(insertOp.getAggregate(), depth + 1);
+        }
+        if (auto complexOp = dyn_cast<ComplexOp>(def))
+        {
+          return isConstBoxValue(complexOp.getReal(), depth + 1) &&
+            isConstBoxValue(complexOp.getImag(), depth + 1);
+        }
+        if (auto castOp = dyn_cast<BitcastOp>(def))
+        {
+          return isConstBoxValue(castOp.getValue(), depth + 1);
+        }
+        if (auto addrOp = dyn_cast<AddressOfOp>(def))
+        {
+          if (auto* symOp = module.lookupSymbol(addrOp.getSymbol()))
+          {
+            if (auto gOp = dyn_cast<GlobalOp>(symOp))
+              return gOp->hasAttr("go.immutable");
+            if (auto lgOp = dyn_cast<mlir::LLVM::GlobalOp>(symOp))
+              return lgOp.getConstant();
+          }
+          return false;
+        }
+        return false;
+      };
+
+      std::function<Value(OpBuilder&, Value, DenseMap<Value, Value>&)> cloneConstBoxValue =
+        [&](OpBuilder& b, Value v, DenseMap<Value, Value>& cloned) -> Value
+      {
+        if (auto it = cloned.find(v); it != cloned.end())
+        {
+          return it->second;
+        }
+        Operation* def = v.getDefiningOp();
+        IRMapping mapping;
+        for (Value operand : def->getOperands())
+        {
+          mapping.map(operand, cloneConstBoxValue(b, operand, cloned));
+        }
+        Operation* clonedOp = b.clone(*def, mapping);
+        Value res = clonedOp->getResult(0);
+        cloned[v] = res;
+        return res;
+      };
+
       for (AllocaOp allocaOp : candidateAllocas)
       {
         StoreOp singleStore = nullptr;
         SmallVector<NilPointerCheckOp, 2> nilChecks;
-        bool hasMakeInterface = false;
+        SmallVector<MakeInterfaceOp, 2> makeOps;
         bool valid = true;
 
         for (Operation* user : allocaOp->getUsers())
@@ -151,7 +221,7 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
               valid = false;
               break;
             }
-            hasMakeInterface = true;
+            makeOps.push_back(makeOp);
           }
           else
           {
@@ -160,49 +230,36 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
           }
         }
 
-        if (!valid || !singleStore || !hasMakeInterface)
+        if (!valid || !singleStore || makeOps.empty())
         {
           continue;
         }
 
-        Operation* valDefOp = singleStore.getValue().getDefiningOp();
-        if (!valDefOp)
-        {
-          continue;
-        }
-
-        bool isConstInit = isa<ZeroOp>(valDefOp) || isa<LiteralOp>(valDefOp);
-        if (auto constOp = dyn_cast<ConstantOp>(valDefOp))
-        {
-          isConstInit =
-            constOp.getValue().has_value() && !constOp.getSymRef() && constOp.getBody().empty();
-        }
-        if (!isConstInit)
-        {
-          continue;
-        }
-
+        const Value storedVal = singleStore.getValue();
         const auto loc = allocaOp.getLoc();
         const auto elemType = allocaOp.getElement();
 
-        // The constant's identity: its type and what produces its value (an
-        // operation with no operands and an empty body, if any).
-        const bool keyable = valDefOp->getNumOperands() == 0 &&
-          llvm::all_of(valDefOp->getRegions(), [](mlir::Region& r) { return r.empty(); });
-        const auto key = std::make_pair(
-          elemType,
-          mlir::Attribute(builder.getArrayAttr({
-            builder.getStringAttr(valDefOp->getName().getStringRef()),
-            mlir::TypeAttr::get(valDefOp->getResult(0).getType()),
-            valDefOp->getAttrDictionary(),
-          })));
-
-        if (auto existing = keyable ? ifaceConsts.lookup(key) : mlir::StringAttr())
+        // Direct-in-word scalar boxing (Phase 3): pack scalars whose width <= ptrBitWidth
+        // directly into the interface's value word and eliminate the stack/heap box alloca.
+        bool allDirectScalars = llvm::all_of(
+          makeOps,
+          [&](MakeInterfaceOp mOp)
+          {
+            return !mOp->hasAttr(kDirectIfaceAttr) &&
+              isDirectIfaceScalar(mOp.getDynamicType(), ptrBitWidth) &&
+              mOp->getBlock() == singleStore->getBlock() &&
+              singleStore->isBeforeInBlock(mOp.getOperation());
+          });
+        if (allDirectScalars && isDirectIfaceScalar(storedVal.getType(), ptrBitWidth))
         {
           mlir::OpBuilder::InsertionGuard fnGuard(builder);
-          builder.setInsertionPoint(allocaOp);
-          auto addrOf = AddressOfOp::create(builder, loc, allocaOp.getType(), existing);
-          allocaOp.replaceAllUsesWith(addrOf.getResult());
+          builder.setInsertionPoint(singleStore);
+          Value packed = packDirectIfaceScalar(builder, loc, storedVal, ptrBitWidth);
+          for (MakeInterfaceOp mOp : makeOps)
+          {
+            mOp.getValueMutable().set(packed);
+            mOp->setAttr(kDirectIfaceAttr, builder.getUnitAttr());
+          }
           singleStore.erase();
           for (NilPointerCheckOp nilChk : nilChecks)
           {
@@ -212,56 +269,125 @@ struct GlobalConstantsPass : public impl::GlobalConstantsPassBase<GlobalConstant
           continue;
         }
 
-        std::string symName;
-        do
+        // Non-direct constant interface boxes (structs, strings, arrays, 64-bit scalars on 32-bit):
+        // promote to immutable .rodata globals so HeapEscapePass never heap-allocates them.
+        const bool anyDirectScalar = llvm::any_of(
+          makeOps,
+          [&](MakeInterfaceOp mOp)
+          { return isDirectIfaceScalar(mOp.getDynamicType(), ptrBitWidth); });
+        if (!anyDirectScalar && isConstBoxValue(storedVal, 0))
         {
-          symName = "__go_iface_const_" + std::to_string(ifaceConstCounter++);
-        } while (existingSymbols.contains(symName));
-        existingSymbols.insert(symName);
-        if (keyable)
-        {
-          ifaceConsts[key] = builder.getStringAttr(symName);
+          Operation* valDefOp = storedVal.getDefiningOp();
+          // Deduplicate 0-operand leaf constants directly.
+          const bool keyable = valDefOp->getNumOperands() == 0 &&
+            llvm::all_of(valDefOp->getRegions(), [](mlir::Region& r) { return r.empty(); });
+          const auto key = std::make_pair(
+            elemType,
+            mlir::Attribute(builder.getArrayAttr({
+              builder.getStringAttr(valDefOp->getName().getStringRef()),
+              mlir::TypeAttr::get(valDefOp->getResult(0).getType()),
+              valDefOp->getAttrDictionary(),
+            })));
+
+          if (auto existing = keyable ? ifaceConsts.lookup(key) : mlir::StringAttr())
+          {
+            mlir::OpBuilder::InsertionGuard fnGuard(builder);
+            builder.setInsertionPoint(allocaOp);
+            auto addrOf = AddressOfOp::create(builder, loc, allocaOp.getType(), existing);
+            allocaOp.replaceAllUsesWith(addrOf.getResult());
+            singleStore.erase();
+            for (NilPointerCheckOp nilChk : nilChecks)
+            {
+              nilChk.erase();
+            }
+            allocaOp.erase();
+            continue;
+          }
+
+          std::string symName;
+          do
+          {
+            symName = "__go_iface_const_" + std::to_string(ifaceConstCounter++);
+          } while (existingSymbols.contains(symName));
+          existingSymbols.insert(symName);
+          if (keyable)
+          {
+            ifaceConsts[key] = builder.getStringAttr(symName);
+          }
+
+          {
+            mlir::OpBuilder::InsertionGuard modGuard(builder);
+            builder.setInsertionPointToStart(module.getBody());
+            const Location globalLoc = builder.getUnknownLoc();
+
+            auto globalOp = GlobalOp::create(
+              builder,
+              globalLoc,
+              mlir::TypeAttr::get(elemType),
+              builder.getStringAttr(symName),
+              mlir::StringAttr(),
+              builder.getI64IntegerAttr(static_cast<int64_t>(
+                mlirDataLayout.getTypeABIAlignment(converter.convertType(elemType)))));
+            globalOp->setAttr(
+              "llvm.linkage",
+              mlir::LLVM::LinkageAttr::get(&getContext(), mlir::LLVM::Linkage::Internal));
+            globalOp->setAttr("go.immutable", mlir::UnitAttr::get(&getContext()));
+            globalOp->setAttr("go.unnamed_addr", mlir::UnitAttr::get(&getContext()));
+
+            auto* initBlock = builder.createBlock(&globalOp.getInitializerRegion());
+            builder.setInsertionPointToStart(initBlock);
+            DenseMap<Value, Value> cloned;
+            Value rootVal = cloneConstBoxValue(builder, storedVal, cloned);
+            YieldOp::create(builder, globalLoc, rootVal);
+          }
+
+          {
+            mlir::OpBuilder::InsertionGuard fnGuard(builder);
+            builder.setInsertionPoint(allocaOp);
+            auto addrOf =
+              AddressOfOp::create(builder, loc, allocaOp.getType(), builder.getStringAttr(symName));
+            allocaOp.replaceAllUsesWith(addrOf.getResult());
+          }
+
+          singleStore.erase();
+          for (NilPointerCheckOp nilChk : nilChecks)
+          {
+            nilChk.erase();
+          }
+          allocaOp.erase();
+          continue;
         }
-
-        {
-          mlir::OpBuilder::InsertionGuard modGuard(builder);
-          builder.setInsertionPointToStart(module.getBody());
-
-          auto globalOp = GlobalOp::create(
-            builder,
-            loc,
-            mlir::TypeAttr::get(elemType),
-            builder.getStringAttr(symName),
-            mlir::StringAttr(),
-            builder.getI64IntegerAttr(static_cast<int64_t>(
-              mlirDataLayout.getTypeABIAlignment(converter.convertType(elemType)))));
-          globalOp->setAttr(
-            "llvm.linkage",
-            mlir::LLVM::LinkageAttr::get(&getContext(), mlir::LLVM::Linkage::Internal));
-          globalOp->setAttr("go.immutable", mlir::UnitAttr::get(&getContext()));
-          globalOp->setAttr("go.unnamed_addr", mlir::UnitAttr::get(&getContext()));
-
-          auto* initBlock = builder.createBlock(&globalOp.getInitializerRegion());
-          builder.setInsertionPointToStart(initBlock);
-          Operation* clonedValOp = builder.clone(*valDefOp);
-          YieldOp::create(builder, loc, clonedValOp->getResult(0));
-        }
-
-        {
-          mlir::OpBuilder::InsertionGuard fnGuard(builder);
-          builder.setInsertionPoint(allocaOp);
-          auto addrOf =
-            AddressOfOp::create(builder, loc, allocaOp.getType(), builder.getStringAttr(symName));
-          allocaOp.replaceAllUsesWith(addrOf.getResult());
-        }
-
-        singleStore.erase();
-        for (NilPointerCheckOp nilChk : nilChecks)
-        {
-          nilChk.erase();
-        }
-        allocaOp.erase();
       }
+
+      // Pack any remaining direct-scalar MakeInterfaceOp whose operand was not a
+      // single-use stack alloca (e.g. a shared alloca, global address, or cross-block store)
+      // by loading the scalar and packing it into the interface word directly.
+      module.walk(
+        [&](MakeInterfaceOp makeOp)
+        {
+          if (makeOp->hasAttr(kDirectIfaceAttr))
+          {
+            return;
+          }
+          const mlir::Type dynType = makeOp.getDynamicType();
+          if (!isDirectIfaceScalar(dynType, ptrBitWidth))
+          {
+            return;
+          }
+          mlir::OpBuilder::InsertionGuard guard(builder);
+          builder.setInsertionPoint(makeOp);
+          const Location loc = makeOp.getLoc();
+          auto typedPtrT = go::PointerType::get(&getContext(), dynType);
+          Value ptr = makeOp.getValue();
+          if (ptr.getType() != typedPtrT)
+          {
+            ptr = BitcastOp::create(builder, loc, typedPtrT, ptr);
+          }
+          Value loaded = LoadOp::create(builder, loc, dynType, ptr, UnitAttr{}, UnitAttr{});
+          Value packed = packDirectIfaceScalar(builder, loc, loaded, ptrBitWidth);
+          makeOp.getValueMutable().set(packed);
+          makeOp->setAttr(kDirectIfaceAttr, builder.getUnitAttr());
+        });
     }
 
     // Collect debug metadata from package-level constant declarations before erasing them.

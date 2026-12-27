@@ -118,7 +118,7 @@ def IntTruncateOp : Go_Op<"itrunc", [Pure]> {
         %1 = go.itrunc %0 : i32 -> i16
     }];
     let arguments = (ins Go_Integer:$value);
-    let results = (outs Go_Integer:$result);
+    let results = (outs Go_IntegerLike:$result);
     let assemblyFormat = [{
         $value attr-dict-with-keyword `:` type($value) `to` type($result)
     }];
@@ -185,7 +185,7 @@ def ZeroExtendOp : Go_Op<"zext", [Pure, NoMemoryEffect]> {
         %0 = go.constant(99) : i32
         %1 = go.zext %0 : i32 -> i32
     }];
-    let arguments = (ins Go_Integer:$value);
+    let arguments = (ins Go_IntegerLike:$value);
     let results = (outs Go_Integer:$result);
     let assemblyFormat = [{
         $value attr-dict-with-keyword `:` type($value) `to` type($result)

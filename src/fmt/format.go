@@ -757,7 +757,7 @@ func (f *formatter) formatBool(arg any) {
 	default:
 		iface := unpackIface(arg)
 		if iface.typ != nil && iface.typ.Kind() == abi.Bool {
-			if *(*bool)(iface.value) {
+			if *(*bool)(iface.dataPtr()) {
 				f.writeString("true")
 			} else {
 				f.writeString("false")
@@ -979,6 +979,13 @@ func unpackIface(arg any) rawIface {
 	return *(*rawIface)(unsafe.Pointer(&arg))
 }
 
+func (r *rawIface) dataPtr() unsafe.Pointer {
+	if r.typ != nil && r.typ.IsDirectScalar() {
+		return unsafe.Pointer(&r.value)
+	}
+	return r.value
+}
+
 // isNilValueReceiver reports whether arg holds a nil pointer whose concrete
 // method (0: error.Error, 1: Stringer.String, 2: GoStringer.GoString) has a
 // value receiver, which would dereference nil if invoked.
@@ -1031,7 +1038,7 @@ func (f *formatter) formatDefault(flags string, width, prec int, hasWidth, hasPr
 			return
 		}
 		iface := unpackIface(arg)
-		f.formatABIValue(iface.typ, iface.value, true, flags, width, prec, hasWidth, hasPrec, 0)
+		f.formatABIValue(iface.typ, iface.dataPtr(), true, flags, width, prec, hasWidth, hasPrec, 0)
 		return
 	}
 	numFlags := stripVFlags(flags)
@@ -1088,7 +1095,7 @@ func (f *formatter) formatDefault(flags string, width, prec int, hasWidth, hasPr
 		f.writeString(v.String())
 	default:
 		iface := unpackIface(arg)
-		f.formatABIValue(iface.typ, iface.value, true, flags, width, prec, hasWidth, hasPrec, 0)
+		f.formatABIValue(iface.typ, iface.dataPtr(), true, flags, width, prec, hasWidth, hasPrec, 0)
 	}
 }
 
@@ -1479,7 +1486,7 @@ func (f *formatter) formatABIInterface(ptr unsafe.Pointer, flags string, sharp b
 			f.writeString(gs.GoString())
 			return
 		}
-		f.formatABIValue(in.typ, in.value, true, "#", 0, 0, false, false, depth+1)
+		f.formatABIValue(in.typ, in.dataPtr(), true, "#", 0, 0, false, false, depth+1)
 		return
 	}
 	if err, ok := reboxed.(error); ok {
@@ -1498,7 +1505,7 @@ func (f *formatter) formatABIInterface(ptr unsafe.Pointer, flags string, sharp b
 		f.writeString(s.String())
 		return
 	}
-	f.formatABIValue(in.typ, in.value, true, flags, 0, 0, false, false, depth+1)
+	f.formatABIValue(in.typ, in.dataPtr(), true, flags, 0, 0, false, false, depth+1)
 }
 
 func (f *formatter) formatComplex(verb byte, flags string, width, prec int, hasWidth, hasPrec bool, v complex128) {
@@ -1523,29 +1530,30 @@ func underlyingInteger(arg any) (any, bool) {
 		return nil, false
 	}
 
+	p := v.dataPtr()
 	switch v.typ.Kind() {
 	case abi.Int:
-		return *(*int)(v.value), true
+		return *(*int)(p), true
 	case abi.Int8:
-		return *(*int8)(v.value), true
+		return *(*int8)(p), true
 	case abi.Int16:
-		return *(*int16)(v.value), true
+		return *(*int16)(p), true
 	case abi.Int32:
-		return *(*int32)(v.value), true
+		return *(*int32)(p), true
 	case abi.Int64:
-		return *(*int64)(v.value), true
+		return *(*int64)(p), true
 	case abi.Uint:
-		return *(*uint)(v.value), true
+		return *(*uint)(p), true
 	case abi.Uint8:
-		return *(*uint8)(v.value), true
+		return *(*uint8)(p), true
 	case abi.Uint16:
-		return *(*uint16)(v.value), true
+		return *(*uint16)(p), true
 	case abi.Uint32:
-		return *(*uint32)(v.value), true
+		return *(*uint32)(p), true
 	case abi.Uint64:
-		return *(*uint64)(v.value), true
+		return *(*uint64)(p), true
 	case abi.Uintptr:
-		return *(*uintptr)(v.value), true
+		return *(*uintptr)(p), true
 	}
 	return nil, false
 }
@@ -1811,17 +1819,18 @@ func (f *formatter) formatFloat(verb byte, flags string, width, prec int, hasWid
 	default:
 		iface := unpackIface(arg)
 		if iface.typ != nil {
+			p := iface.dataPtr()
 			switch iface.typ.Kind() {
 			case abi.Float32:
-				value = float64(*(*float32)(iface.value))
+				value = float64(*(*float32)(p))
 				bitSize = 32
 			case abi.Float64:
-				value = *(*float64)(iface.value)
+				value = *(*float64)(p)
 			case abi.Complex64:
-				f.formatComplex(verb, flags, width, prec, hasWidth, hasPrec, complex128(*(*complex64)(iface.value)))
+				f.formatComplex(verb, flags, width, prec, hasWidth, hasPrec, complex128(*(*complex64)(p)))
 				return
 			case abi.Complex128:
-				f.formatComplex(verb, flags, width, prec, hasWidth, hasPrec, *(*complex128)(iface.value))
+				f.formatComplex(verb, flags, width, prec, hasWidth, hasPrec, *(*complex128)(p))
 				return
 			default:
 				f.writeString("%!")

@@ -6,6 +6,7 @@
 
 #include "Go/IR/GoDialect.h"
 #include "Go/IR/GoOps.h"
+#include "Go/Transforms/Util.h"
 #include "Go/Util.h"
 
 namespace mlir::go
@@ -40,47 +41,74 @@ OpFoldResult BitcastOp::fold(FoldAdaptor adaptor)
   if (!srcAttr)
     return {};
 
-  // Allow folding IntegerAttr across integer-compatible types (including
-  // untyped integers, sized integers, and named types that wrap integers).
-  // This is safe because IntegerAttr carries a value + width, and the
-  // GlobalConstantsPass preserves the original result type when creating
-  // the replacement ConstantOp.
+  // Allow folding IntegerAttr across integer-compatible and bitcast-float types.
   if (const auto intAttr = mlir::dyn_cast<mlir::IntegerAttr>(srcAttr))
   {
-    const auto resultType = mlir::go::dyn_cast<mlir::go::IntegerType>(getType());
-    if (!resultType)
+    if (const auto resultType = mlir::go::dyn_cast<mlir::go::IntegerType>(getType()))
     {
-      return srcAttr; // noninteger result, pass through as before
-    }
-
-    size_t targetWidth;
-    if (const auto width = resultType.getWidth(); width.has_value())
-    {
-      targetWidth = *width;
-    }
-    else
-    {
-      if (!this->getOperation()->getParentOp())
+      size_t targetWidth;
+      if (const auto width = resultType.getWidth(); width.has_value())
       {
-        return {};
+        targetWidth = *width;
+      }
+      else
+      {
+        if (!this->getOperation()->getParentOp())
+        {
+          return {};
+        }
+
+        const auto dataLayout = mlir::DataLayout::closest(this->getOperation());
+        targetWidth = dataLayout.getTypeSizeInBits(resultType);
       }
 
-      const auto dataLayout = mlir::DataLayout::closest(this->getOperation());
-      targetWidth = dataLayout.getTypeSizeInBits(resultType);
+      auto value = intAttr.getValue();
+      if (value.getBitWidth() != targetWidth)
+      {
+        value = value.zextOrTrunc(targetWidth);
+      }
+
+      return mlir::IntegerAttr::get(mlir::IntegerType::get(this->getContext(), targetWidth), value);
     }
 
-    auto value = intAttr.getValue();
-    if (value.getBitWidth() != targetWidth)
+    if (auto floatType = mlir::go::dyn_cast<mlir::FloatType>(getType()))
     {
-      value = value.zextOrTrunc(targetWidth);
+      auto bits = intAttr.getValue();
+      if (bits.getBitWidth() != floatType.getWidth())
+      {
+        bits = bits.zextOrTrunc(floatType.getWidth());
+      }
+      llvm::APFloat apf(floatType.getFloatSemantics(), bits);
+      return mlir::FloatAttr::get(floatType, apf);
     }
 
-    return mlir::IntegerAttr::get(mlir::IntegerType::get(this->getContext(), targetWidth), value);
+    if (mlir::go::isa<mlir::go::BooleanType>(getType()))
+    {
+      return mlir::BoolAttr::get(this->getContext(), intAttr.getValue().trunc(1).getBoolValue());
+    }
+
+    return {};
   }
 
-  // Allow folding FloatAttr across float-compatible types.
-  if (mlir::isa<mlir::FloatAttr>(srcAttr))
-    return srcAttr;
+  // Allow folding FloatAttr across float-compatible and bitcast-integer types.
+  if (const auto floatAttr = mlir::dyn_cast<mlir::FloatAttr>(srcAttr))
+  {
+    if (mlir::go::isa<mlir::FloatType>(getType()))
+    {
+      return floatAttr;
+    }
+    if (const auto intType = mlir::go::dyn_cast<mlir::go::IntegerType>(getType()))
+    {
+      const auto bits = floatAttr.getValue().bitcastToAPInt();
+      const size_t targetWidth = intType.getWidth().value_or(bits.getBitWidth());
+      if (bits.getBitWidth() == targetWidth)
+      {
+        return mlir::IntegerAttr::get(
+          mlir::IntegerType::get(this->getContext(), targetWidth), bits);
+      }
+    }
+    return {};
+  }
 
   // For other attribute kinds (e.g., StringAttr), don't fold across
   // different types — the lowering passes can't handle the mismatch.
@@ -107,6 +135,10 @@ OpFoldResult BitcastOp::fold(FoldAdaptor adaptor)
 
 static std::optional<size_t> getTargetIntBitWidth(mlir::Operation* op, mlir::Type type)
 {
+  if (mlir::go::isa<mlir::go::BooleanType>(type))
+  {
+    return size_t{ 1 };
+  }
   if (const auto resultType = mlir::go::dyn_cast<mlir::go::IntegerType>(type))
   {
     if (const auto width = resultType.getWidth(); width.has_value())
@@ -150,12 +182,16 @@ OpFoldResult IntTruncateOp::fold(FoldAdaptor adaptor)
   {
     return {};
   }
+  if (mlir::go::isa<mlir::go::BooleanType>(getType()))
+  {
+    return mlir::BoolAttr::get(this->getContext(), intAttr.getValue().trunc(1).getBoolValue());
+  }
   if (const auto targetWidth = getTargetIntBitWidth(this->getOperation(), getType()))
   {
     auto apVal = intAttr.getValue().zextOrTrunc(*targetWidth);
     return mlir::IntegerAttr::get(mlir::IntegerType::get(this->getContext(), *targetWidth), apVal);
   }
-  return intAttr;
+  return {};
 }
 
 OpFoldResult SignedExtendOp::fold(FoldAdaptor adaptor)
@@ -572,8 +608,12 @@ struct FoldChangeInterfaceOfMakeInterface final : public OpRewritePattern<Change
     {
       return failure();
     }
-    rewriter.replaceOpWithNewOp<MakeInterfaceOp>(
+    auto newMake = rewriter.replaceOpWithNewOp<MakeInterfaceOp>(
       op, op.getType(), makeOp.getDynamicTypeAttr(), makeOp.getValue());
+    if (auto directAttr = makeOp->getAttr(kDirectIfaceAttr))
+    {
+      newMake->setAttr(kDirectIfaceAttr, directAttr);
+    }
     return success();
   }
 };
@@ -618,8 +658,13 @@ struct FoldTypeAssertOfKnownInterface final : public OpRewritePattern<TypeAssert
       {
         return failure();
       }
-      Value newIface = MakeInterfaceOp::create(
+      auto newMakeOp = MakeInterfaceOp::create(
         rewriter, loc, resultType, makeOp.getDynamicTypeAttr(), makeOp.getValue());
+      if (auto directAttr = makeOp->getAttr(kDirectIfaceAttr))
+      {
+        newMakeOp->setAttr(kDirectIfaceAttr, directAttr);
+      }
+      Value newIface = newMakeOp;
       if (hasOk)
       {
         Value trueVal =
@@ -644,6 +689,11 @@ struct FoldTypeAssertOfKnownInterface final : public OpRewritePattern<TypeAssert
         {
           extracted = BitcastOp::create(rewriter, loc, resultType, extracted);
         }
+      }
+      else if (makeOp->hasAttr(kDirectIfaceAttr))
+      {
+        const unsigned ptrBits = getPointerBitWidth(op.getOperation());
+        extracted = unpackDirectIfaceScalar(rewriter, loc, makeOp.getValue(), resultType, ptrBits);
       }
       else
       {

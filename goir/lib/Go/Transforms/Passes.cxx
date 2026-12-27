@@ -1375,6 +1375,7 @@ static void pruneUncalledMethods(ModuleOp module)
 
       std::optional<uint32_t> id;
       mlir::LLVM::AddressOfOp funcPtr;
+      bool sawFuncPtrField = false;
       Value cur = elemValues[idx];
       while (auto ins = cur.getDefiningOp<mlir::LLVM::InsertValueOp>())
       {
@@ -1383,11 +1384,22 @@ static void pruneUncalledMethods(ModuleOp module)
           if (ins.getPosition()[0] == 0)
             id = constantID(ins.getValue());
           else if (ins.getPosition()[0] == 2)
+          {
+            sawFuncPtrField = true;
             funcPtr = ins.getValue().getDefiningOp<mlir::LLVM::AddressOfOp>();
+          }
         }
         cur = ins.getContainer();
       }
-      if (!id || !funcPtr || !funcPtr->hasOneUse())
+      if (!id)
+      {
+        understood = false;
+        continue;
+      }
+      // Pointer-receiver entries in direct-scalar dispatch tables leave funcPtr null.
+      if (!sawFuncPtrField)
+        continue;
+      if (!funcPtr || !funcPtr->hasOneUse())
       {
         understood = false;
         continue;
@@ -1406,7 +1418,9 @@ static void pruneUncalledMethods(ModuleOp module)
   for (auto func : module.getOps<mlir::LLVM::LLVMFuncOp>())
   {
     if (func->hasAttr("methodId") || func->hasAttr("promotedFrom") ||
-        func.getSymName().starts_with("__iface_thunk."))
+        func.getSymName().starts_with("__iface_thunk.") ||
+        func.getSymName().starts_with("__iface_direct_thunk.") ||
+        func.getSymName().starts_with("__iface_ptr_nilcheck."))
       methodLike.insert(func.getSymName());
   }
   for (auto func : module.getOps<mlir::LLVM::LLVMFuncOp>())
@@ -1470,7 +1484,10 @@ static void pruneUncalledMethods(ModuleOp module)
     op.walk(
       [&](mlir::LLVM::CallOp call)
       {
-        if (call.getCallee() != "runtime.interfaceLookUp" || call.getNumOperands() == 0)
+        const auto callee = call.getCallee();
+        if (
+          (callee != "runtime.interfaceLookUp" && callee != "runtime.interfaceLookUpNonNil") ||
+          call.getNumOperands() == 0)
           return;
         if (auto id = constantID(call.getOperands().back()); id && symbolAttr)
           lookups[symbol].push_back(*id);
@@ -1792,6 +1809,38 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
 
         if (funcOp.isExternal() || funcOp.getBody().empty())
           return;
+
+        // runtime.interfaceLookUpNonNil reads only immutable .rodata type
+        // metadata and returns nil on T == nil (safe to hoist speculatively).
+        if (funcOp.getSymName() == "runtime.interfaceLookUpNonNil")
+        {
+          const auto ref = mlir::LLVM::ModRefInfo::Ref;
+          const auto none = mlir::LLVM::ModRefInfo::NoModRef;
+          funcOp.setMemoryEffectsAttr(mlir::LLVM::MemoryEffectsAttr::get(
+            funcOp.getContext(), ref, ref, none, none, none, none));
+          funcOp.setNoUnwind(true);
+          funcOp.setWillReturn(true);
+        }
+
+        // Mark direct forwarding calls inside promoted-method trampolines as
+        // tail calls so LLVM emits a zero-frame branch when ABI permits.
+        if (funcOp->hasAttr("promotedFrom"))
+        {
+          funcOp.walk(
+            [](mlir::LLVM::ReturnOp retOp)
+            {
+              Operation* prev = retOp->getPrevNode();
+              auto callOp = dyn_cast_or_null<mlir::LLVM::CallOp>(prev);
+              if (!callOp || callOp.getNumResults() != retOp.getNumOperands())
+                return;
+              for (unsigned i = 0; i < callOp->getNumResults(); ++i)
+              {
+                if (callOp->getResult(i) != retOp.getOperand(i))
+                  return;
+              }
+              callOp.setTailCallKind(mlir::LLVM::tailcallkind::TailCallKind::Tail);
+            });
+        }
 
         // Any function that reads its own return address (runtime.callerPC or
         // a function calling recover()) must not be inlined by LLVM, or

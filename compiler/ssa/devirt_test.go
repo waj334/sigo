@@ -517,7 +517,7 @@ func main() {
 	if !strings.Contains(body, "@main.PingA.Ping(") {
 		t.Errorf("-O2 open-world: expected speculative direct call to @main.PingA.Ping:\n%s", body)
 	}
-	if !strings.Contains(body, "@runtime.interfaceLookUp(") {
-		t.Errorf("-O2 open-world: expected fallback call to @runtime.interfaceLookUp for reflect soundness:\n%s", body)
+	if !strings.Contains(body, "@runtime.interfaceLookUpNonNil(") {
+		t.Errorf("-O2 open-world: expected fallback call to @runtime.interfaceLookUpNonNil for reflect soundness:\n%s", body)
 	}
 }

@@ -84,6 +84,15 @@ func unpackEface(i any) Value {
 	f := flag(k)
 	if k != Pointer && k != UnsafePointer {
 		f |= flagIndir
+		if t.IsDirectScalar() {
+			sz := valueStorageSize(t)
+			c := reflect_alloc(sz)
+			val := ef.value
+			if sz > 0 {
+				reflect_memmove(c, unsafe.Pointer(&val), sz)
+			}
+			return Value{typ: t, ptr: c, flag: f}
+		}
 	}
 	return Value{typ: t, ptr: ef.value, flag: f}
 }
@@ -105,13 +114,23 @@ func packEface(v Value) any {
 		ef.value = v.pointer()
 		ef.typ = t
 	default:
-		sz := valueStorageSize(t)
-		c := reflect_alloc(sz)
-		if sz > 0 && v.ptr != nil {
-			reflect_memmove(c, v.ptr, sz)
+		if t.IsDirectScalar() {
+			var val unsafe.Pointer
+			sz := valueStorageSize(t)
+			if sz > 0 && v.ptr != nil {
+				reflect_memmove(unsafe.Pointer(&val), v.ptr, sz)
+			}
+			ef.value = val
+			ef.typ = t
+		} else {
+			sz := valueStorageSize(t)
+			c := reflect_alloc(sz)
+			if sz > 0 && v.ptr != nil {
+				reflect_memmove(c, v.ptr, sz)
+			}
+			ef.value = c
+			ef.typ = t
 		}
-		ef.value = c
-		ef.typ = t
 	}
 	return i
 }

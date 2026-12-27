@@ -825,6 +825,12 @@ func (v *values) renderInterface(setValue func(string, int, int), ref int, types
 		setValue(fmt.Sprintf("<invalid type 0x%x>", typ), 0, 0)
 		return
 	}
+	if d.flags&typeFlagDirectIface != 0 && d.kind != kindPointer && d.kind != kindUnsafePointer {
+		if summary, ok := v.directBasicValue(d, data, types); ok {
+			setValue(fmt.Sprintf("%s(%s)", name, summary), 0, 0)
+			return
+		}
+	}
 	if summary, ok := v.basicValue(d, data, types); ok {
 		setValue(fmt.Sprintf("%s(%s)", name, summary), 0, 0)
 		return
@@ -1003,12 +1009,15 @@ var kindNames = map[uint8]string{
 	kindString: "string", kindUnsafePointer: "unsafe.Pointer",
 }
 
+const typeFlagDirectIface uint8 = 1 << 0
+
 // typeDesc is a runtime._type read from the target.
 type typeDesc struct {
-	size uint64
-	data uint64
-	name string
-	kind uint8
+	size  uint64
+	data  uint64
+	name  string
+	kind  uint8
+	flags uint8
 }
 
 func (v *values) typeDesc(addr uint64, types *goTypes) (*typeDesc, error) {
@@ -1032,10 +1041,15 @@ func (v *values) typeDesc(addr uint64, types *goTypes) (*typeDesc, error) {
 		return nil, err
 	}
 	ps := types.ptrSize
+	var flags uint8
+	if off := layout.offset("flags"); off >= 0 && int(off) < len(b) {
+		flags = b[off]
+	}
 	d = &typeDesc{
-		size: types.uint(b, layout.offset("size"), ps),
-		data: types.uint(b, layout.offset("data"), ps),
-		kind: b[layout.offset("kind")],
+		size:  types.uint(b, layout.offset("size"), ps),
+		data:  types.uint(b, layout.offset("data"), ps),
+		kind:  b[layout.offset("kind")],
+		flags: flags,
 	}
 	if d.kind < kindBool || d.kind > kindUnsafePointer {
 		return nil, fmt.Errorf("invalid type 0x%x", addr)
@@ -1116,6 +1130,26 @@ func (v *values) typeName(d *typeDesc, types *goTypes, depth int) string {
 		return prefix + elem(types.uint(b, 0, ps))
 	}
 	return "?"
+}
+
+// directBasicValue formats a direct-in-word scalar stored directly in data.
+func (v *values) directBasicValue(d *typeDesc, data uint64, types *goTypes) (string, bool) {
+	if d.kind < kindBool || d.kind > kindFloat64 || d.size == 0 || d.size > uint64(types.ptrSize) {
+		return "", false
+	}
+	var raw [8]byte
+	if types.ptrSize == 4 {
+		types.order.PutUint32(raw[:4], uint32(data))
+	} else {
+		types.order.PutUint64(raw[:], data)
+	}
+	var b []byte
+	if types.order == binary.BigEndian {
+		b = raw[types.ptrSize-int(d.size) : types.ptrSize]
+	} else {
+		b = raw[:d.size]
+	}
+	return formatBasic(d.kind, b, types.order), true
 }
 
 // basicValue formats a value of a number, bool or string type stored at

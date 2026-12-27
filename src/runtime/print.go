@@ -59,39 +59,45 @@ func printOne(a any) {
 		return
 	}
 
+	val := iface.value
+	ptr := val
+	if iface.valueT.isDirectScalar() {
+		ptr = unsafe.Pointer(&val)
+	}
+
 	switch iface.valueT.kind {
 	case Bool:
-		if *(*bool)(iface.value) {
+		if *(*bool)(ptr) {
 			printBytes([]byte("true"))
 		} else {
 			printBytes([]byte("false"))
 		}
 	case Int:
-		writeInt64(int64(*(*int)(iface.value)))
+		writeInt64(int64(*(*int)(ptr)))
 	case Int8:
-		writeInt64(int64(*(*int8)(iface.value)))
+		writeInt64(int64(*(*int8)(ptr)))
 	case Int16:
-		writeInt64(int64(*(*int16)(iface.value)))
+		writeInt64(int64(*(*int16)(ptr)))
 	case Int32:
-		writeInt64(int64(*(*int32)(iface.value)))
+		writeInt64(int64(*(*int32)(ptr)))
 	case Int64:
-		writeInt64(*(*int64)(iface.value))
+		writeInt64(*(*int64)(ptr))
 	case Uint:
-		writeUint64(uint64(*(*uint)(iface.value)))
+		writeUint64(uint64(*(*uint)(ptr)))
 	case Uint8:
-		writeUint64(uint64(*(*uint8)(iface.value)))
+		writeUint64(uint64(*(*uint8)(ptr)))
 	case Uint16:
-		writeUint64(uint64(*(*uint16)(iface.value)))
+		writeUint64(uint64(*(*uint16)(ptr)))
 	case Uint32:
-		writeUint64(uint64(*(*uint32)(iface.value)))
+		writeUint64(uint64(*(*uint32)(ptr)))
 	case Uint64:
-		writeUint64(*(*uint64)(iface.value))
+		writeUint64(*(*uint64)(ptr))
 	case Uintptr:
-		writeUint64(uint64(*(*uintptr)(iface.value)))
+		writeUint64(uint64(*(*uintptr)(ptr)))
 	case Float32:
-		writeFloat(float64(*(*float32)(iface.value)), 7)
+		writeFloat(float64(*(*float32)(ptr)), 7)
 	case Float64:
-		writeFloat(*(*float64)(iface.value), 15)
+		writeFloat(*(*float64)(ptr), 15)
 	case Complex64:
 		writeComplex(complex128(*(*complex64)(iface.value)), 7)
 	case Complex128:

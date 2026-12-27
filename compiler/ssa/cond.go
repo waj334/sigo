@@ -509,6 +509,7 @@ func (b *Builder) emitTypeSwitchStatement(ctx context.Context, stmt *ast.TypeSwi
 	// Create the clause blocks.
 	defaultIdx := -1
 	bodyBlocks := make([]mlir.Block, len(stmt.Body.List))
+	bodyTakesConcrete := make([]bool, len(stmt.Body.List))
 	for i, clause := range stmt.Body.List {
 		clause := clause.(*ast.CaseClause)
 
@@ -517,10 +518,27 @@ func (b *Builder) emitTypeSwitchStatement(ctx context.Context, stmt *ast.TypeSwi
 			defaultIdx = i
 		}
 
+		// Determine the body block argument type. Single-type concrete clauses
+		// receive the already-unboxed value produced by go.type.assert directly,
+		// so direct-in-word scalars, pointers, and boxed values all share the
+		// single TypeAssertOp lowering path.
+		var blockArgType mlir.TypeLike = b._interface
+		obj := b.objectOf(ctx, clause)
+		if obj != nil && len(clause.List) == 1 {
+			assertedGoType := resolveType(ctx, obj.Type())
+			if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(assertedGoType) {
+				assertedGoType = resolveTypeInTypeMap(assertedGoType, tm)
+			}
+			if !types.IsInterface(baseType(assertedGoType)) {
+				blockArgType = b.GetStoredType(ctx, assertedGoType)
+				bodyTakesConcrete[i] = true
+			}
+		}
+
 		// Create the body block
-		bodyBlocks[i] = mlir.NewBlock([]mlir.TypeLike{b._interface}, []mlir.LocationLike{b.location(ctx, clause.Pos())})
+		bodyBlocks[i] = mlir.NewBlock([]mlir.TypeLike{blockArgType}, []mlir.LocationLike{b.location(ctx, clause.Pos())})
 		buildBlock(ctx, bodyBlocks[i], func() {
-			if obj := b.objectOf(ctx, clause); obj != nil {
+			if obj != nil {
 				var local *LocalValue
 				location := b.location(ctx, obj.Pos())
 				value := bodyBlocks[i].Argument(0).AsValue()
@@ -539,12 +557,7 @@ func (b *Builder) emitTypeSwitchStatement(ctx context.Context, stmt *ast.TypeSwi
 						local = b.emitLocalVar(ctx, obj, assertedType, false)
 						local.Store(ctx, value, location)
 					} else {
-						// Concrete target: extract and load the boxed value.
-						extractOp := goir.NewExtractOperation(b.ctx, 0, b.ptr, value, location)
-						appendOperation(ctx, extractOp)
-
-						value = b.emitLoad(ctx, resultOf(extractOp), assertedType, location)
-
+						// Concrete target: value is already unboxed by go.type.assert.
 						local = b.emitLocalVar(ctx, obj, assertedType, false)
 						local.Store(ctx, value, location)
 					}
@@ -609,6 +622,7 @@ func (b *Builder) emitTypeSwitchStatement(ctx context.Context, stmt *ast.TypeSwi
 			}
 
 			var condVal mlir.ValueLike
+			var bodyArg mlir.ValueLike = ifaceForBlock
 			if isNil(caseType) {
 				ifaceGoType := resolveType(ctx, b.typeOf(ctx, typeAssertExpr.X))
 				condVal = b.emitIsNil(ctx, ifaceGoType, ifaceValue, b.location(ctx, expr.Pos()))
@@ -618,13 +632,16 @@ func (b *Builder) emitTypeSwitchStatement(ctx context.Context, stmt *ast.TypeSwi
 				op := goir.NewTypeAssertOperation(b.ctx, ifaceValue, b.types(assertedT, b.i1), b.location(ctx, expr.Pos()))
 				op.SetAttributeByName("assertedType", mlir.NewTypeAttr(b.GetType(ctx, caseType)))
 				appendOperation(ctx, op)
-				condVal = resultsOf(op)[1]
+				res := resultsOf(op)
+				condVal = res[1]
+				if bodyTakesConcrete[i] {
+					bodyArg = res[0]
+				}
 			}
 
 			// Conditionally branch to the body block if the type assertion was successful. Otherwise, branch to the
-			// next expression evaluator block. Pass the bitcasted interface value since the body block expects
-			// a runtime._interface-typed argument.
-			condBrOp := goir.NewCondBranchOperation(b.ctx, condVal, bodyBlocks[i], []mlir.ValueLike{ifaceForBlock}, exprSuccessor, nil,
+			// next expression evaluator block.
+			condBrOp := goir.NewCondBranchOperation(b.ctx, condVal, bodyBlocks[i], []mlir.ValueLike{bodyArg}, exprSuccessor, nil,
 				b.location(ctx, clause.Pos()))
 			appendOperation(ctx, condBrOp)
 

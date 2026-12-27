@@ -1429,6 +1429,7 @@ func PointerTo(t Type) Type {
 		Size_: unsafe.Sizeof(uintptr(0)),
 		Data:  unsafe.Pointer(et),
 		Kind_: abi.Pointer,
+		Flags: abi.TypeFlagDirectIface,
 	}
 	ptrTypeCache[et] = nt
 	return toType(nt)

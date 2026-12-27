@@ -34,6 +34,8 @@ const (
 	UnsafePointer
 )
 
+const typeFlagDirectIface uint8 = 1 << 0
+
 // _type is a type's descriptor. Its name is a pointer to the bytes and a
 // 16-bit length, which keeps it to four words.
 type _type struct {
@@ -42,6 +44,19 @@ type _type struct {
 	nameData *byte
 	nameLen  uint16
 	kind     kind
+	flags    uint8
+}
+
+// isDirect reports whether values of this type are stored directly in
+// _interface.value rather than behind a heap/stack box pointer.
+func (t *_type) isDirect() bool {
+	return t.kind == Pointer || t.kind == UnsafePointer || t.flags&typeFlagDirectIface != 0
+}
+
+// isDirectScalar reports whether values of this type are non-pointer scalars
+// stored directly in _interface.value.
+func (t *_type) isDirectScalar() bool {
+	return t.flags&typeFlagDirectIface != 0 && t.kind != Pointer && t.kind != UnsafePointer
 }
 
 // name is the type's name, empty for an unnamed type.
@@ -52,9 +67,10 @@ func (t *_type) name() string {
 const methodFlagPointerRecv uint16 = 1
 
 type _namedTypeData struct {
-	underlyingType *_type
-	dispatchList   _list          // []_methodDispatch (sorted ascending by id)
-	metaData       unsafe.Pointer // *_methodMeta (parallel to dispatchList)
+	underlyingType     *_type
+	dispatchList       _list          // []_methodDispatch (sorted ascending by id)
+	metaData           unsafe.Pointer // *_methodMeta (parallel to dispatchList)
+	directDispatchData unsafe.Pointer // *_methodDispatch (parallel to dispatchList, for direct scalar T)
 }
 
 // _list holds a list in type data: its first element and its length. Type
@@ -66,6 +82,10 @@ type _list struct {
 
 func (d *_namedTypeData) dispatch() []_methodDispatch {
 	return unsafe.Slice((*_methodDispatch)(d.dispatchList.data), d.dispatchList.len)
+}
+
+func (d *_namedTypeData) directDispatch() []_methodDispatch {
+	return unsafe.Slice((*_methodDispatch)(d.directDispatchData), d.dispatchList.len)
 }
 
 func (d *_namedTypeData) meta() []_methodMeta {

@@ -1,7 +1,152 @@
 #include "Go/Transforms/Util.h"
 
+#include <llvm/IR/DataLayout.h>
+
 namespace mlir::go
 {
+
+unsigned getPointerBitWidth(mlir::Operation* op)
+{
+  if (op)
+  {
+    auto module = mlir::isa<mlir::ModuleOp>(op) ? mlir::cast<mlir::ModuleOp>(op)
+                                                : op->getParentOfType<mlir::ModuleOp>();
+    if (module)
+    {
+      if (auto dlStr = mlir::dyn_cast_or_null<mlir::StringAttr>(module->getAttr("llvm.data_layout")))
+      {
+        llvm::DataLayout llvmDL(dlStr.getValue());
+        return llvmDL.getPointerSizeInBits(0);
+      }
+      mlir::DataLayout dl(module);
+      return static_cast<unsigned>(
+        dl.getTypeSizeInBits(mlir::IndexType::get(module.getContext())).getFixedValue());
+    }
+    mlir::DataLayout dl = mlir::DataLayout::closest(op);
+    return static_cast<unsigned>(
+      dl.getTypeSizeInBits(mlir::IndexType::get(op->getContext())).getFixedValue());
+  }
+  return 32;
+}
+
+bool isDirectIfaceScalar(mlir::Type type, unsigned ptrBitWidth)
+{
+  if (!type)
+    return false;
+  mlir::Type base = mlir::go::baseType(type);
+  if (mlir::isa<go::BooleanType>(base))
+    return true;
+  if (auto intT = mlir::dyn_cast<go::IntegerType>(base))
+  {
+    const unsigned width = intT.getWidth().value_or(ptrBitWidth);
+    return width <= ptrBitWidth;
+  }
+  if (auto floatT = mlir::dyn_cast<mlir::FloatType>(base))
+  {
+    return floatT.getWidth() <= ptrBitWidth;
+  }
+  return false;
+}
+
+bool isDirectIface(mlir::Type type, unsigned ptrBitWidth)
+{
+  if (!type)
+    return false;
+  if (mlir::go::isa<go::PointerType>(type))
+    return true;
+  return isDirectIfaceScalar(type, ptrBitWidth);
+}
+
+mlir::Value packDirectIfaceScalar(
+  mlir::OpBuilder& builder,
+  mlir::Location loc,
+  mlir::Value val,
+  unsigned ptrBitWidth)
+{
+  MLIRContext* ctx = builder.getContext();
+  const mlir::Type base = mlir::go::baseType(val.getType());
+  const auto uiptrT = go::IntegerType::get(ctx, go::IntegerType::Uintptr);
+  const auto ptrT = go::PointerType::get(ctx, std::nullopt);
+
+  if (mlir::isa<go::BooleanType>(base))
+  {
+    mlir::Value ext = go::ZeroExtendOp::create(builder, loc, uiptrT, val);
+    return go::IntToPtrOp::create(builder, loc, ptrT, ext);
+  }
+
+  if (auto intT = mlir::dyn_cast<go::IntegerType>(base))
+  {
+    const unsigned width = intT.getWidth().value_or(ptrBitWidth);
+    mlir::Value wordVal = val;
+    if (width < ptrBitWidth)
+    {
+      wordVal = go::ZeroExtendOp::create(builder, loc, uiptrT, val);
+    }
+    return go::IntToPtrOp::create(builder, loc, ptrT, wordVal);
+  }
+
+  if (auto floatT = mlir::dyn_cast<mlir::FloatType>(base))
+  {
+    const unsigned width = floatT.getWidth();
+    const auto uSameT = go::IntegerType::get(ctx, go::IntegerType::Unsigned, width);
+    mlir::Value bits = go::BitcastOp::create(builder, loc, uSameT, val);
+    if (width < ptrBitWidth)
+    {
+      bits = go::ZeroExtendOp::create(builder, loc, uiptrT, bits);
+    }
+    return go::IntToPtrOp::create(builder, loc, ptrT, bits);
+  }
+
+  llvm_unreachable("packDirectIfaceScalar called with non-direct-scalar type");
+}
+
+mlir::Value unpackDirectIfaceScalar(
+  mlir::OpBuilder& builder,
+  mlir::Location loc,
+  mlir::Value ptrVal,
+  mlir::Type targetType,
+  unsigned ptrBitWidth)
+{
+  MLIRContext* ctx = builder.getContext();
+  const mlir::Type base = mlir::go::baseType(targetType);
+  const auto uiptrT = go::IntegerType::get(ctx, go::IntegerType::Uintptr);
+
+  if (mlir::isa<go::BooleanType>(base))
+  {
+    mlir::Value asInt = go::PtrToIntOp::create(builder, loc, uiptrT, ptrVal);
+    return go::IntTruncateOp::create(builder, loc, targetType, asInt);
+  }
+
+  if (auto intT = mlir::dyn_cast<go::IntegerType>(base))
+  {
+    const unsigned width = intT.getWidth().value_or(ptrBitWidth);
+    if (width < ptrBitWidth)
+    {
+      mlir::Value asInt = go::PtrToIntOp::create(builder, loc, uiptrT, ptrVal);
+      return go::IntTruncateOp::create(builder, loc, targetType, asInt);
+    }
+    return go::PtrToIntOp::create(builder, loc, targetType, ptrVal);
+  }
+
+  if (auto floatT = mlir::dyn_cast<mlir::FloatType>(base))
+  {
+    const unsigned width = floatT.getWidth();
+    const auto uSameT = go::IntegerType::get(ctx, go::IntegerType::Unsigned, width);
+    mlir::Value bits;
+    if (width < ptrBitWidth)
+    {
+      mlir::Value asInt = go::PtrToIntOp::create(builder, loc, uiptrT, ptrVal);
+      bits = go::IntTruncateOp::create(builder, loc, uSameT, asInt);
+    }
+    else
+    {
+      bits = go::PtrToIntOp::create(builder, loc, uSameT, ptrVal);
+    }
+    return go::BitcastOp::create(builder, loc, targetType, bits);
+  }
+
+  llvm_unreachable("unpackDirectIfaceScalar called with non-direct-scalar type");
+}
 
 bool isImmutableGlobal(go::GlobalOp globalOp)
 {

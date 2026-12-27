@@ -51,7 +51,7 @@ bool isPureInitializerOpName(llvm::StringRef name)
 {
   return llvm::StringSwitch<bool>(name)
     .Cases({ "go.constant", "go.literal", "go.zero", "go.yield" }, true)
-    .Cases({ "go.insert", "go.extract", "go.bitcast", "go.inttoptr" }, true)
+    .Cases({ "go.insert", "go.extract", "go.bitcast", "go.inttoptr", "go.ptrtoint", "go.zext", "go.itrunc" }, true)
     .Cases({ "go.addressOf", "go.load", "go.store", "go.check.nilPtr" }, true)
     .Cases({ "go.alloca", "go.make.slice", "go.make.map", "go.make.interface" }, true)
     .Cases({ "go.slice.addr", "go.map.addr" }, true)

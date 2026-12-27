@@ -1,4 +1,5 @@
 #include "Go/Transforms/TypeInfo.h"
+#include "Go/Transforms/Util.h"
 
 #include <algorithm>
 
@@ -16,6 +17,8 @@ constexpr int64_t constDataIndex = 1;
 constexpr int64_t constNameIndex = 2;
 constexpr int64_t constNameLenIndex = 3;
 constexpr int64_t constKindIndex = 4;
+constexpr int64_t constFlagsIndex = 5;
+constexpr uint8_t constTypeFlagDirectIface = 1 << 0;
 
 namespace mlir::go
 {
@@ -530,6 +533,8 @@ mlir::LLVM::GlobalOp createTypeInfo(
           const auto methodMetaType =
             converter.convertType(converter.lookupRuntimeType("methodMeta"));
 
+          const bool isDirectScalar = isDirectIfaceScalar(type, converter.getPointerBitwidth());
+
           // Collect all surviving methods, assign dense 16-bit IDs, pre-create
           // signature globals and value-receiver thunks, and sort ascending by id.
           struct NamedMethodEntry
@@ -538,8 +543,10 @@ mlir::LLVM::GlobalOp createTypeInfo(
             bool hasPointerReceiver;
             std::string methodName;
             std::string funcPtrSymbol;
+            std::string directFuncPtrSymbol;
             mlir::LLVM::GlobalOp sigGlobal;
           };
+          bool hasAnyDirectThunk = false;
           SmallVector<NamedMethodEntry> entries;
           entries.reserve(methodSymbols.size());
           for (const auto& methodSymbol : methodSymbols)
@@ -613,9 +620,54 @@ mlir::LLVM::GlobalOp createTypeInfo(
               fnT.hasReceiver() && mlir::go::isa<mlir::go::PointerType>(fnT.getReceiver());
 
             std::string funcPtrSymbolStr = resolvedFuncSymbol;
+            std::string directFuncPtrSymbolStr;
 
             const bool hasValueReceiver = !funcMeta->promotedFrom &&
               fnT.hasReceiver() && !mlir::go::isa<mlir::go::PointerType>(fnT.getReceiver());
+            const bool needsPromotedNilCheck =
+              static_cast<bool>(funcMeta->promotedFrom) && !hasPointerReceiver &&
+              !isFreestanding(module);
+
+            auto emitPanicMemCheck = [&](OpBuilder& b, Location thunkLoc, Value recvPtr)
+            {
+              if (isFreestanding(module))
+                return;
+
+              const std::string panicMemSym = "runtime.panicmem";
+              const auto voidType = mlir::LLVM::LLVMVoidType::get(b.getContext());
+              const auto panicFnType = mlir::LLVM::LLVMFunctionType::get(voidType, {});
+              if (!converter.hasSymbol(panicMemSym))
+              {
+                OpBuilder::InsertionGuard modGuard(b);
+                b.setInsertionPointToStart(module.getBody());
+                mlir::LLVM::LLVMFuncOp::create(
+                  b, b.getUnknownLoc(), panicMemSym, panicFnType, mlir::LLVM::Linkage::External);
+                converter.registerSymbol(panicMemSym);
+              }
+
+              Region* parentRegion = b.getInsertionBlock()->getParent();
+              Block* panicBlock = b.createBlock(parentRegion);
+              Block* okBlock = b.createBlock(parentRegion);
+              b.setInsertionPointToEnd(&parentRegion->front());
+
+              Value nullPtr = mlir::LLVM::ZeroOp::create(b, thunkLoc, ptrType);
+              Value isNull = mlir::LLVM::ICmpOp::create(
+                b, thunkLoc, mlir::LLVM::ICmpPredicate::eq, recvPtr, nullPtr);
+              mlir::LLVM::CondBrOp::create(b, thunkLoc, isNull, panicBlock, okBlock);
+
+              b.setInsertionPointToStart(panicBlock);
+              auto panicCall = mlir::LLVM::CallOp::create(
+                b,
+                thunkLoc,
+                panicFnType,
+                FlatSymbolRefAttr::get(b.getContext(), panicMemSym),
+                ValueRange{});
+              panicCall.getProperties().operandSegmentSizes = { { 0, 0 } };
+              panicCall.getProperties().op_bundle_sizes = b.getDenseI32ArrayAttr({});
+              mlir::LLVM::UnreachableOp::create(b, thunkLoc);
+
+              b.setInsertionPointToStart(okBlock);
+            };
 
             if (hasValueReceiver)
             {
@@ -653,6 +705,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
                   builder.setInsertionPointToStart(entry);
 
                   Value recvPtr = entry->getArgument(0);
+                  emitPanicMemCheck(builder, thunkLoc, recvPtr);
                   Value loadedRecv =
                     mlir::LLVM::LoadOp::create(builder, thunkLoc, receiverLLVMType, recvPtr);
 
@@ -667,6 +720,154 @@ mlir::LLVM::GlobalOp createTypeInfo(
                     llvmFuncType,
                     FlatSymbolRefAttr::get(builder.getContext(), resolvedFuncSymbol),
                     callArgs);
+                  callOp.setTailCallKind(mlir::LLVM::tailcallkind::TailCallKind::Tail);
+                  callOp.getProperties().operandSegmentSizes = {
+                    { static_cast<int32_t>(callArgs.size()), 0 }
+                  };
+                  callOp.getProperties().op_bundle_sizes = builder.getDenseI32ArrayAttr({});
+
+                  if (mlir::isa<mlir::LLVM::LLVMVoidType>(llvmFuncType.getReturnType()))
+                  {
+                    mlir::LLVM::ReturnOp::create(builder, thunkLoc, ValueRange{});
+                  }
+                  else
+                  {
+                    mlir::LLVM::ReturnOp::create(builder, thunkLoc, callOp->getResults());
+                  }
+
+                  funcPtrSymbolStr = wrapperName;
+                }
+              }
+              else
+              {
+                funcPtrSymbolStr = wrapperName;
+              }
+
+              // For direct-in-word scalar types (e.g. `type ErrCode int`), non-pointer
+              // interface values carry the scalar directly in the receiver word rather
+              // than a pointer to memory. Emit a zero-frame direct-unboxing tail-call
+              // thunk (no nil-check, no load) for the value-type dispatch table.
+              if (isDirectScalar)
+              {
+                const std::string directWrapperName = "__iface_direct_thunk." + resolvedFuncSymbol;
+                if (!converter.hasSymbol(directWrapperName))
+                {
+                  const mlir::LLVM::LLVMFunctionType llvmFuncType = funcMeta->llvmFuncType;
+                  if (llvmFuncType && llvmFuncType.getNumParams() > 0)
+                  {
+                    const auto receiverLLVMType = llvmFuncType.getParams()[0];
+
+                    SmallVector<mlir::Type> wrapperParams;
+                    wrapperParams.push_back(ptrType);
+                    for (size_t i = 1; i < llvmFuncType.getNumParams(); i++)
+                      wrapperParams.push_back(llvmFuncType.getParams()[i]);
+
+                    auto wrapperFnType = mlir::LLVM::LLVMFunctionType::get(
+                      llvmFuncType.getReturnType(), wrapperParams);
+
+                    mlir::OpBuilder::InsertionGuard wrapperGuard(builder);
+                    builder.setInsertionPointToEnd(module.getBody());
+                    const mlir::Location thunkLoc = builder.getUnknownLoc();
+
+                    auto wrapperOp = mlir::LLVM::LLVMFuncOp::create(
+                      builder, thunkLoc, directWrapperName, wrapperFnType);
+                    wrapperOp.setLinkage(mlir::LLVM::Linkage::Private);
+                    converter.registerSymbol(directWrapperName);
+
+                    auto* entry = wrapperOp.addEntryBlock(builder);
+                    builder.setInsertionPointToStart(entry);
+
+                    Value rawWord = entry->getArgument(0);
+                    Value unpackedRecv;
+                    if (mlir::isa<mlir::IntegerType>(receiverLLVMType))
+                    {
+                      unpackedRecv =
+                        mlir::LLVM::PtrToIntOp::create(builder, thunkLoc, receiverLLVMType, rawWord);
+                    }
+                    else if (auto floatT = mlir::dyn_cast<mlir::FloatType>(receiverLLVMType))
+                    {
+                      const auto intSameWidth = builder.getIntegerType(floatT.getWidth());
+                      Value bits =
+                        mlir::LLVM::PtrToIntOp::create(builder, thunkLoc, intSameWidth, rawWord);
+                      unpackedRecv =
+                        mlir::LLVM::BitcastOp::create(builder, thunkLoc, floatT, bits);
+                    }
+                    else
+                    {
+                      unpackedRecv =
+                        mlir::LLVM::LoadOp::create(builder, thunkLoc, receiverLLVMType, rawWord);
+                    }
+
+                    SmallVector<Value> callArgs;
+                    callArgs.push_back(unpackedRecv);
+                    for (size_t i = 1; i < entry->getNumArguments(); i++)
+                      callArgs.push_back(entry->getArgument(i));
+
+                    auto callOp = mlir::LLVM::CallOp::create(
+                      builder,
+                      thunkLoc,
+                      llvmFuncType,
+                      FlatSymbolRefAttr::get(builder.getContext(), resolvedFuncSymbol),
+                      callArgs);
+                    callOp.setTailCallKind(mlir::LLVM::tailcallkind::TailCallKind::Tail);
+                    callOp.getProperties().operandSegmentSizes = {
+                      { static_cast<int32_t>(callArgs.size()), 0 }
+                    };
+                    callOp.getProperties().op_bundle_sizes = builder.getDenseI32ArrayAttr({});
+
+                    if (mlir::isa<mlir::LLVM::LLVMVoidType>(llvmFuncType.getReturnType()))
+                    {
+                      mlir::LLVM::ReturnOp::create(builder, thunkLoc, ValueRange{});
+                    }
+                    else
+                    {
+                      mlir::LLVM::ReturnOp::create(builder, thunkLoc, callOp->getResults());
+                    }
+
+                    directFuncPtrSymbolStr = directWrapperName;
+                    hasAnyDirectThunk = true;
+                  }
+                }
+                else
+                {
+                  directFuncPtrSymbolStr = directWrapperName;
+                  hasAnyDirectThunk = true;
+                }
+              }
+            }
+            else if (needsPromotedNilCheck)
+            {
+              // Promoted value-receiver method trampoline takes *Outer directly;
+              // guard against (*Outer)(nil) via a zero-frame tail-call thunk so
+              // runtime.interfaceLookUpNonNil stays pure.
+              const std::string wrapperName = "__iface_ptr_nilcheck." + resolvedFuncSymbol;
+              if (!converter.hasSymbol(wrapperName))
+              {
+                const mlir::LLVM::LLVMFunctionType llvmFuncType = funcMeta->llvmFuncType;
+                if (llvmFuncType && llvmFuncType.getNumParams() > 0)
+                {
+                  mlir::OpBuilder::InsertionGuard wrapperGuard(builder);
+                  builder.setInsertionPointToEnd(module.getBody());
+                  const mlir::Location thunkLoc = builder.getUnknownLoc();
+
+                  auto wrapperOp =
+                    mlir::LLVM::LLVMFuncOp::create(builder, thunkLoc, wrapperName, llvmFuncType);
+                  wrapperOp.setLinkage(mlir::LLVM::Linkage::Private);
+                  converter.registerSymbol(wrapperName);
+
+                  auto* entry = wrapperOp.addEntryBlock(builder);
+                  builder.setInsertionPointToStart(entry);
+
+                  emitPanicMemCheck(builder, thunkLoc, entry->getArgument(0));
+
+                  SmallVector<Value> callArgs(entry->getArguments().begin(), entry->getArguments().end());
+                  auto callOp = mlir::LLVM::CallOp::create(
+                    builder,
+                    thunkLoc,
+                    llvmFuncType,
+                    FlatSymbolRefAttr::get(builder.getContext(), resolvedFuncSymbol),
+                    callArgs);
+                  callOp.setTailCallKind(mlir::LLVM::tailcallkind::TailCallKind::Tail);
                   callOp.getProperties().operandSegmentSizes = {
                     { static_cast<int32_t>(callArgs.size()), 0 }
                   };
@@ -695,6 +896,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
               hasPointerReceiver,
               methodName.str(),
               std::move(funcPtrSymbolStr),
+              std::move(directFuncPtrSymbolStr),
               signatureTypeDataGlobalOp,
             });
           }
@@ -843,6 +1045,70 @@ mlir::LLVM::GlobalOp createTypeInfo(
                 Value metaArrAddr = mlir::LLVM::AddressOfOp::create(builder, loc, metaArrGlobalOp);
                 dataValue = mlir::LLVM::InsertValueOp::create(
                   builder, loc, dataValue, metaArrAddr, ArrayRef<int64_t>{ 2 });
+
+                // Field 3: directDispatchData unsafe.Pointer (only emitted for direct-in-word
+                // scalar named types with value-receiver methods).
+                if (isDirectScalar && hasAnyDirectThunk)
+                {
+                  const std::string directDispatchArrSymbol = "slice_arr_" + namedTypeDataSymbol +
+                    "_direct_dispatch_" + std::to_string(stableTypeHash(methodDispatchType));
+                  auto directDispatchArrGlobalOp = createGlobal(
+                    builder,
+                    module,
+                    converter,
+                    dispatchArrayType,
+                    directDispatchArrSymbol,
+                    loc,
+                    [&](OpBuilder& builder)
+                    {
+                      Value arrValue = mlir::LLVM::ZeroOp::create(builder, loc, dispatchArrayType);
+                      for (size_t i = 0; i < entries.size(); ++i)
+                      {
+                        const auto& e = entries[i];
+                        Value entryVal = mlir::LLVM::ZeroOp::create(builder, loc, methodDispatchType);
+
+                        Value idVal = mlir::LLVM::ConstantOp::create(
+                          builder, loc, builder.getI16Type(), builder.getI16IntegerAttr(e.id));
+                        entryVal = mlir::LLVM::InsertValueOp::create(
+                          builder, loc, entryVal, idVal, ArrayRef<int64_t>{ 0 });
+
+                        Value flagsVal = mlir::LLVM::ConstantOp::create(
+                          builder,
+                          loc,
+                          builder.getI16Type(),
+                          builder.getI16IntegerAttr(e.hasPointerReceiver ? 1 : 0));
+                        entryVal = mlir::LLVM::InsertValueOp::create(
+                          builder, loc, entryVal, flagsVal, ArrayRef<int64_t>{ 1 });
+
+                        if (!e.directFuncPtrSymbol.empty())
+                        {
+                          Value funcPtrVal = mlir::LLVM::AddressOfOp::create(
+                            builder,
+                            loc,
+                            ptrType,
+                            FlatSymbolRefAttr::get(builder.getContext(), e.directFuncPtrSymbol));
+                          entryVal = mlir::LLVM::InsertValueOp::create(
+                            builder, loc, entryVal, funcPtrVal, ArrayRef<int64_t>{ 2 });
+                        }
+
+                        arrValue = mlir::LLVM::InsertValueOp::create(
+                          builder,
+                          loc,
+                          arrValue,
+                          entryVal,
+                          ArrayRef<int64_t>{ static_cast<int64_t>(i) });
+                      }
+                      mlir::LLVM::ReturnOp::create(builder, loc, arrValue);
+                    });
+
+                  directDispatchArrGlobalOp->setAttr(
+                    kMethodRecordAttrName, builder.getStrArrayAttr(methodNames));
+
+                  Value directDispatchAddr =
+                    mlir::LLVM::AddressOfOp::create(builder, loc, directDispatchArrGlobalOp);
+                  dataValue = mlir::LLVM::InsertValueOp::create(
+                    builder, loc, dataValue, directDispatchAddr, ArrayRef<int64_t>{ 3 });
+                }
               }
 
               mlir::LLVM::ReturnOp::create(builder, loc, dataValue);
@@ -1071,6 +1337,15 @@ mlir::LLVM::GlobalOp createTypeInfo(
         mlir::LLVM::ConstantOp::create(builder, loc, i8Type, static_cast<uint64_t>(kind));
       typeValue = mlir::LLVM::InsertValueOp::create(
         builder, loc, typeValue, kindValue, ArrayRef<int64_t>{ constKindIndex });
+
+      // Insert the type flags value (bit 0 = FlagDirectIface).
+      if (isDirectIface(T, converter.getPointerBitwidth()))
+      {
+        Value flagsValue = mlir::LLVM::ConstantOp::create(
+          builder, loc, i8Type, static_cast<uint64_t>(constTypeFlagDirectIface));
+        typeValue = mlir::LLVM::InsertValueOp::create(
+          builder, loc, typeValue, flagsValue, ArrayRef<int64_t>{ constFlagsIndex });
+      }
 
       // Insert the type size value.
       const auto& dataLayout = converter.getMLIRDataLayout();
