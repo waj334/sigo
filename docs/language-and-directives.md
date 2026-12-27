@@ -130,7 +130,7 @@ A package without `main` built to a `.flm` output is compiled freestanding, as a
 ## Supported Standard Library Packages
 
 ### Native SiGo Implementations (`src/`)
-`asm`, `asset`, `bufio`, `cache`, `cmp`, `container/list`, `container/ring`, `crypto` (including hardware-friendly `crypto/tls` via mbedTLS), `embed`, `encoding/binary`, `event`, `encoding/hex`, `fmt`, `io`, `iter`, `log`, `mailbox`, `math`, `math/rand`, `net` (lwIP TCP/UDP/DNS/SNTP), `nonstandard`, `os` (bare-metal env, stdio hooks, `os.Exit`), `pool`, `reflect`, `runtime`, `sort`, `sync`, `sync/atomic`, `testing`, `time`, `unsafe`, `volatile`.
+`arena`, `asm`, `asset`, `bufio`, `cache`, `cmp`, `container/list`, `container/ring`, `crypto` (including hardware-friendly `crypto/tls` via mbedTLS), `embed`, `encoding/binary`, `event`, `encoding/hex`, `fmt`, `io`, `iter`, `log`, `mailbox`, `math`, `math/rand`, `mem`, `net` (lwIP TCP/UDP/DNS/SNTP), `nonstandard`, `os` (bare-metal env, stdio hooks, `os.Exit`), `pool`, `reflect`, `runtime`, `sort`, `sync`, `sync/atomic`, `testing`, `time`, `unsafe`, `volatile`.
 
 ### Host Go Standard Library Packages Staged Automatically (`src/index.yaml`)
 `bytes`, `cmp`, `context`, `errors`, `io`, `math`, `math/bits`, `net/netip`, `net/url`, `path`, `slices`, `strconv`, `strings`, `unicode`, `unicode/utf8`, `unique`, `weak`.
