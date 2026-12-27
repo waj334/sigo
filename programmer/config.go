@@ -20,6 +20,7 @@ type TargetConfigFile struct {
 	CPU           string   `yaml:"cpu,omitempty" desc:"Target CPU variant, as 'sigoc targets' lists it, such as stm32h747xi-cm7 or rp2040."`
 	Float         string   `yaml:"float,omitempty" desc:"Floating-point mode: hardfp uses the FPU, softfp doesn't. A part without an FPU always builds softfp."`
 	Optimization  string   `yaml:"opt,omitempty" desc:"Optimization level: 0, 1, 2, 3, s or z."`
+	GC            string   `yaml:"gc,omitempty" desc:"Garbage collector mode: default (incremental GC) or none (disable GC and write barriers; adds the nogc tag)."`
 	Debug         *bool    `yaml:"debug,omitempty" desc:"Generate DWARF debug information (-g)."`
 	StackSize     ByteSize `yaml:"stackSize,omitempty" desc:"Default goroutine stack size: bytes, or with a unit such as 16K."`
 	CoroStackSize ByteSize `yaml:"coroStackSize,omitempty" desc:"Default coroutine (iter.Pull) stack size: bytes, or with a unit such as 512 or 2K."`
@@ -58,6 +59,7 @@ type CoreTargetYAMLConfig struct {
 	CPU           string            `yaml:"cpu,omitempty" desc:"Target CPU variant, as 'sigoc targets' lists it, such as stm32h747xi-cm7 or rp2040."`
 	Float         string            `yaml:"float,omitempty" desc:"Floating-point mode: hardfp uses the FPU, softfp doesn't. A part without an FPU always builds softfp."`
 	Optimization  string            `yaml:"opt,omitempty" desc:"Optimization level: 0, 1, 2, 3, s or z."`
+	GC            string            `yaml:"gc,omitempty" desc:"Garbage collector mode: default (incremental GC) or none (disable GC and write barriers; adds the nogc tag)."`
 	Debug         *bool             `yaml:"debug,omitempty" desc:"Generate DWARF debug information (-g)."`
 	StackSize     ByteSize          `yaml:"stackSize,omitempty" desc:"Default goroutine stack size: bytes, or with a unit such as 16K."`
 	CoroStackSize ByteSize          `yaml:"coroStackSize,omitempty" desc:"Default coroutine (iter.Pull) stack size: bytes, or with a unit such as 512 or 2K."`
@@ -282,6 +284,7 @@ func (c *TargetConfigFile) ExpandCores(coreFilter string) ([]*TargetConfigFile, 
 			CPU:           c.CPU,
 			Float:         c.Float,
 			Optimization:  c.Optimization,
+			GC:            c.GC,
 			Debug:         c.Debug,
 			StackSize:     c.StackSize,
 			CoroStackSize: c.CoroStackSize,
@@ -307,6 +310,9 @@ func (c *TargetConfigFile) ExpandCores(coreFilter string) ([]*TargetConfigFile, 
 		}
 		if core.Optimization != "" {
 			merged.Optimization = core.Optimization
+		}
+		if core.GC != "" {
+			merged.GC = core.GC
 		}
 		if core.Debug != nil {
 			merged.Debug = core.Debug
@@ -589,9 +595,15 @@ func LoadTargetConfig(path string) (*TargetConfigFile, error) {
 	if cfg.Float != "" && cfg.Float != "softfp" && cfg.Float != "hardfp" {
 		return nil, fmt.Errorf("%s: float must be \"softfp\" or \"hardfp\"", path)
 	}
+	if cfg.GC != "" && cfg.GC != "default" && cfg.GC != "none" {
+		return nil, fmt.Errorf("%s: gc must be \"default\" or \"none\"", path)
+	}
 	for _, core := range cfg.Cores {
 		if core.Float != "" && core.Float != "softfp" && core.Float != "hardfp" {
 			return nil, fmt.Errorf("%s (core %q): float must be \"softfp\" or \"hardfp\"", path, core.Name)
+		}
+		if core.GC != "" && core.GC != "default" && core.GC != "none" {
+			return nil, fmt.Errorf("%s (core %q): gc must be \"default\" or \"none\"", path, core.Name)
 		}
 	}
 	return &cfg, nil

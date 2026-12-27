@@ -438,7 +438,14 @@ func resolveBuildOptions(
 		}
 	}
 
-	switch strings.ToLower(strings.TrimSpace(opts.gc)) {
+	gcMode := ""
+	if cmd.Flags().Changed("gc") {
+		gcMode = opts.gc
+	} else if cfg != nil && cfg.GC != "" {
+		gcMode = cfg.GC
+	}
+
+	switch strings.ToLower(strings.TrimSpace(gcMode)) {
 	case "", "default":
 	case "none":
 		hasNoGC := false
@@ -452,7 +459,7 @@ func resolveBuildOptions(
 			builderOptions.BuildTags = append(builderOptions.BuildTags, "nogc")
 		}
 	default:
-		return builder.BuildOptions{}, fmt.Errorf("invalid --gc mode %q (expected \"default\" or \"none\")", opts.gc)
+		return builder.BuildOptions{}, fmt.Errorf("invalid --gc mode %q (expected \"default\" or \"none\")", gcMode)
 	}
 
 	effectiveArgs := args

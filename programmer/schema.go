@@ -27,6 +27,7 @@ type schemaGen struct {
 // (core fields share the top-level paths). The loader rejects anything else.
 var fieldEnums = map[string][]any{
 	"float": {"softfp", "hardfp"},
+	"gc":    {"default", "none"},
 }
 
 // fieldExamples are the usual values of string fields that also take other

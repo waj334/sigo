@@ -834,7 +834,14 @@ func runTestCommand(cmd *cobra.Command, args []string, ev *eventStream) error {
 		}
 	}
 
-	switch strings.ToLower(strings.TrimSpace(testOpts.gc)) {
+	gcMode := ""
+	if cmd.Flags().Changed("gc") {
+		gcMode = testOpts.gc
+	} else if cfg != nil && cfg.GC != "" {
+		gcMode = cfg.GC
+	}
+
+	switch strings.ToLower(strings.TrimSpace(gcMode)) {
 	case "", "default":
 	case "none":
 		if !activeTags["nogc"] {
@@ -842,7 +849,7 @@ func runTestCommand(cmd *cobra.Command, args []string, ev *eventStream) error {
 			userTags = append(userTags, "nogc")
 		}
 	default:
-		return fmt.Errorf("invalid --gc mode %q (expected \"default\" or \"none\")", testOpts.gc)
+		return fmt.Errorf("invalid --gc mode %q (expected \"default\" or \"none\")", gcMode)
 	}
 
 	pkgDirs, err := expandTestPackageDirs(remainingArgs)

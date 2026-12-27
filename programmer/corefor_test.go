@@ -90,3 +90,36 @@ func TestCoreFor(t *testing.T) {
 		t.Error("nil config should stay nil")
 	}
 }
+
+func TestTargetYAMLGC(t *testing.T) {
+	dir := t.TempDir()
+	valid := filepath.Join(dir, "valid.yaml")
+	if err := os.WriteFile(valid, []byte("gc: none\ncores:\n  - name: cm7\n    cpu: stm32h747xi-cm7\n    gc: default\n  - name: cm4\n    cpu: stm32h747xi-cm4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadTargetConfig(valid)
+	if err != nil {
+		t.Fatalf("LoadTargetConfig(valid): %v", err)
+	}
+	if cfg.GC != "none" {
+		t.Fatalf("top-level GC = %q, want none", cfg.GC)
+	}
+	cores, err := cfg.ExpandCores("")
+	if err != nil {
+		t.Fatalf("ExpandCores: %v", err)
+	}
+	if cores[0].GC != "default" {
+		t.Errorf("cm7 GC = %q, want default (core override)", cores[0].GC)
+	}
+	if cores[1].GC != "none" {
+		t.Errorf("cm4 GC = %q, want none (inherited)", cores[1].GC)
+	}
+
+	invalid := filepath.Join(dir, "invalid.yaml")
+	if err := os.WriteFile(invalid, []byte("cpu: rp2040\ngc: bogus\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadTargetConfig(invalid); err == nil {
+		t.Fatal("expected LoadTargetConfig to reject invalid gc value")
+	}
+}

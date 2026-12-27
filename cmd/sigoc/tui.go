@@ -666,6 +666,18 @@ func buildOptionsFromDashboardParams(params tui.BuildRequestParams, env builder.
 				opts.BuildTags = append(opts.BuildTags, strings.ToLower(t))
 			}
 		}
+		if strings.EqualFold(strings.TrimSpace(cfg.GC), "none") {
+			hasNoGC := false
+			for _, t := range opts.BuildTags {
+				if t == "nogc" {
+					hasNoGC = true
+					break
+				}
+			}
+			if !hasNoGC {
+				opts.BuildTags = append(opts.BuildTags, "nogc")
+			}
+		}
 	}
 	return opts, outPath, nil
 }

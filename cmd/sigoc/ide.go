@@ -271,7 +271,16 @@ func resolveIDECore(cmd *cobra.Command, opts *buildFlagValues, env builder.Env, 
 	if changed("tags") {
 		tags = strings.Split(opts.tags, ",")
 	} else if cfg != nil {
-		tags = cfg.Tags
+		tags = append([]string(nil), cfg.Tags...)
+	}
+	gcMode := ""
+	if changed("gc") {
+		gcMode = opts.gc
+	} else if cfg != nil && cfg.GC != "" {
+		gcMode = cfg.GC
+	}
+	if strings.EqualFold(strings.TrimSpace(gcMode), "none") {
+		tags = append(tags, "nogc")
 	}
 	noBootloader := cfg != nil && cfg.Bootloader != nil && !*cfg.Bootloader
 	if changed("no-bootloader") {
@@ -341,6 +350,7 @@ func init() {
 	f.StringVar(&ideInfoOpts.cpu, "cpu", "", "target cpu (overrides target.yaml)")
 	f.StringVar(&ideInfoOpts.float, "float", "softfp", "floating-point mode (softfp, hardfp)")
 	f.StringVarP(&ideInfoOpts.tags, "tags", "t", "", "build tags (overrides target.yaml)")
+	f.StringVar(&ideInfoOpts.gc, "gc", "default", "garbage collector mode (default, none)")
 	f.StringVarP(&ideInfoOpts.output, "output", "o", "", "output file (overrides target.yaml)")
 	f.BoolVar(&ideInfoOpts.noBootloader, "no-bootloader", false, "build for bare flash origin (adds the no_bootloader tag)")
 	f.StringVarP(&ideInfoOpts.configPath, "config", "c", "", "path to target YAML configuration file")
