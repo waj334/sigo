@@ -353,6 +353,7 @@ def ChangeInterfaceOp : Go_Op<"change", [AlwaysSpeculatable]> {
         $value attr-dict-with-keyword `:` type($value) `to` type($result)
     }];
     let hasVerifier = 1;
+    let hasCanonicalizer = 1;
 }
 
 //===----------------------------------------------------------------------===//
@@ -370,6 +371,7 @@ def TypeAssertOp : Go_Op<"type.assert", [AlwaysSpeculatable]> {
     let assemblyFormat = [{
         `(` $value `:` type($value) `)` attr-dict `:` type(results)
     }];
+    let hasCanonicalizer = 1;
 }
 
 //===----------------------------------------------------------------------===//

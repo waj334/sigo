@@ -77,9 +77,18 @@ struct AttachDebugInfoToAllocaPass final
         diType,
         mlir::LLVM::DIFlags::Zero);
 
+      // Ensure the lexical DIScopeAttr is fused so the lowered
+      // llvm.intr.dbg.declare carries a matching DILocation scope (including
+      // when inlined inside a CallSiteLoc).
+      mlir::Location baseLoc = op.getLoc();
+      if (!baseLoc->findInstanceOf<FusedLocWith<LLVM::DIScopeAttr>>())
+      {
+        baseLoc = FusedLoc::get(context, { baseLoc }, scope);
+      }
+
       // Attach the debug information to the operation. The LLVM lowering pass
       // will actually create the required operations.
-      op->setLoc(FusedLoc::get(context, { op.getLoc() }, diLocalVarAttr));
+      op->setLoc(FusedLoc::get(context, { baseLoc }, diLocalVarAttr));
     }
   }
 };

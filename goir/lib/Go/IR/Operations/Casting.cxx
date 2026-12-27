@@ -2,6 +2,8 @@
 #include <llvm/ADT/StringSwitch.h>
 #include <llvm/ADT/TypeSwitch.h>
 
+#include <mlir/IR/PatternMatch.h>
+
 #include "Go/IR/GoDialect.h"
 #include "Go/IR/GoOps.h"
 #include "Go/Util.h"
@@ -549,6 +551,150 @@ OpFoldResult FloatToSignedIntOp::fold(FoldAdaptor adaptor)
 
   // The resulting interface type MUST implement ALL methods of the input interface type.
   return success();
+}
+
+namespace
+{
+
+struct FoldChangeInterfaceOfMakeInterface final : public OpRewritePattern<ChangeInterfaceOp>
+{
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(ChangeInterfaceOp op, PatternRewriter& rewriter) const override
+  {
+    if (op.getValue().getType() == op.getType())
+    {
+      rewriter.replaceOp(op, op.getValue());
+      return success();
+    }
+    auto makeOp = op.getValue().getDefiningOp<MakeInterfaceOp>();
+    if (!makeOp)
+    {
+      return failure();
+    }
+    rewriter.replaceOpWithNewOp<MakeInterfaceOp>(
+      op, op.getType(), makeOp.getDynamicTypeAttr(), makeOp.getValue());
+    return success();
+  }
+};
+
+struct FoldTypeAssertOfKnownInterface final : public OpRewritePattern<TypeAssertOp>
+{
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(TypeAssertOp op, PatternRewriter& rewriter) const override
+  {
+    const auto loc = op.getLoc();
+    const bool hasOk = static_cast<bool>(op.getOk());
+
+    // Nil interface assertion with `ok` always fails with (zero, false).
+    if (hasOk && (op.getValue().getDefiningOp<NilOp>() || op.getValue().getDefiningOp<ZeroOp>()))
+    {
+      Value zeroVal = ZeroOp::create(rewriter, loc, op.getResult().getType());
+      Value falseVal =
+        LiteralOp::create(rewriter, loc, op.getOk().getType(), rewriter.getBoolAttr(false));
+      rewriter.replaceOp(op, ValueRange{ zeroVal, falseVal });
+      return success();
+    }
+
+    auto makeOp = op.getValue().getDefiningOp<MakeInterfaceOp>();
+    if (!makeOp)
+    {
+      return failure();
+    }
+
+    mlir::Type dynType = makeOp.getDynamicType();
+    mlir::Type resultType = op.getResult().getType();
+    mlir::Type assertedType = resultType;
+    if (auto attr = op->getAttrOfType<TypeAttr>("assertedType"))
+    {
+      assertedType = attr.getValue();
+    }
+
+    // Empty interface assertion on any non-nil MakeInterfaceOp always succeeds.
+    if (auto targetIface = go::dyn_cast<InterfaceType>(assertedType))
+    {
+      if (!targetIface.getMethods().empty() || !go::isa<InterfaceType>(resultType))
+      {
+        return failure();
+      }
+      Value newIface = MakeInterfaceOp::create(
+        rewriter, loc, resultType, makeOp.getDynamicTypeAttr(), makeOp.getValue());
+      if (hasOk)
+      {
+        Value trueVal =
+          LiteralOp::create(rewriter, loc, op.getOk().getType(), rewriter.getBoolAttr(true));
+        rewriter.replaceOp(op, ValueRange{ newIface, trueVal });
+      }
+      else
+      {
+        rewriter.replaceOp(op, newIface);
+      }
+      return success();
+    }
+
+    // Concrete type assertion match.
+    if (dynType == assertedType && resultType == dynType)
+    {
+      Value extracted;
+      if (go::isa<PointerType>(dynType))
+      {
+        extracted = makeOp.getValue();
+        if (extracted.getType() != resultType)
+        {
+          extracted = BitcastOp::create(rewriter, loc, resultType, extracted);
+        }
+      }
+      else
+      {
+        Value ptr = makeOp.getValue();
+        auto typedPtr = PointerType::get(rewriter.getContext(), resultType);
+        if (ptr.getType() != typedPtr)
+        {
+          ptr = BitcastOp::create(rewriter, loc, typedPtr, ptr);
+        }
+        extracted = LoadOp::create(rewriter, loc, resultType, ptr, UnitAttr{}, UnitAttr{});
+      }
+
+      if (hasOk)
+      {
+        Value trueVal =
+          LiteralOp::create(rewriter, loc, op.getOk().getType(), rewriter.getBoolAttr(true));
+        rewriter.replaceOp(op, ValueRange{ extracted, trueVal });
+      }
+      else
+      {
+        rewriter.replaceOp(op, extracted);
+      }
+      return success();
+    }
+
+    // Concrete type assertion mismatch with `ok` always yields (zero, false).
+    if (dynType != assertedType && hasOk)
+    {
+      Value zeroVal = ZeroOp::create(rewriter, loc, resultType);
+      Value falseVal =
+        LiteralOp::create(rewriter, loc, op.getOk().getType(), rewriter.getBoolAttr(false));
+      rewriter.replaceOp(op, ValueRange{ zeroVal, falseVal });
+      return success();
+    }
+
+    return failure();
+  }
+};
+
+} // namespace
+
+void ChangeInterfaceOp::getCanonicalizationPatterns(
+  RewritePatternSet& results,
+  MLIRContext* context)
+{
+  results.add<FoldChangeInterfaceOfMakeInterface>(context);
+}
+
+void TypeAssertOp::getCanonicalizationPatterns(RewritePatternSet& results, MLIRContext* context)
+{
+  results.add<FoldTypeAssertOfKnownInterface>(context);
 }
 
 } // namespace mlir::go

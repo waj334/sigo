@@ -10,7 +10,7 @@ type _string struct {
 	len   int
 }
 
-//sigo:alwaysinline
+//go:inline
 func stringLen(s _string) int {
 	return s.len
 }

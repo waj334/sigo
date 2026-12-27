@@ -129,6 +129,31 @@ def GlobalInitializerPass : Pass<"global-initializer-pass", "::mlir::ModuleOp"> 
     }];
 }
 
+def GoInlinePass : Pass<"go-inline", "::mlir::ModuleOp"> {
+    let summary = "Inlines direct GoIR function calls before escape analysis and lowering.";
+    let description = [{
+        Bottom-up SCC call-graph inliner operating on GoIR `go.func` / `go.call`
+        operations before escape analysis and lowering. Honors `//go:inline` and
+        `//go:noinline`, uses an embedded-aware and devirtualization-aware cost
+        model, promotes cloned single-store parameter-spill allocas while
+        preserving DWARF `CallSiteLoc` / `inlinedAt` debug info, and keeps stack
+        frame growth bounded for MCU goroutine stacks.
+    }];
+    let options = [
+        Option<"optLevel", "opt-level", "std::string", "\"\"",
+               "Override optimization level (0, 1, 2, 3, s, z); defaults to module go.opt_level attr">,
+        Option<"maxAllocaBytes", "max-alloca-bytes", "uint64_t", "128",
+               "Maximum callee non-parameter static stack bytes allowed for heuristic inlining">,
+        Option<"maxInlineDepth", "max-inline-depth", "unsigned", "6",
+               "Maximum transitive inline depth">,
+        Option<"maxCallerOps", "max-caller-ops", "unsigned", "900",
+               "Maximum op count of caller after inlining for heuristic inlines">,
+        Option<"maxInlinesPerFunc", "max-inlines-per-func", "unsigned", "32",
+               "Maximum heuristic inline expansions per caller function">
+    ];
+    let dependentDialects = ["mlir::go::GoDialect", "mlir::LLVM::LLVMDialect"];
+}
+
 def HeapEscapePass : Pass<"go-heap-escape-pass", "::mlir::ModuleOp"> {
     let summary = "Analyzes stack allocations that escape the stack.";
     let description = [{

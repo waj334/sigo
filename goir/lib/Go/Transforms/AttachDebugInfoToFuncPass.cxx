@@ -74,6 +74,42 @@ struct AttachDebugInfoToFuncPass final
         {},
         {});
       op->setLoc(FusedLoc::get(context, { op.getLoc() }, subprogramAttr));
+
+      // Stamp every operation inside this function with its resolved LLVM
+      // DIScopeAttr (DILexicalBlockAttr from go::ScopeAttr, or this function's
+      // DISubprogramAttr) before inlining runs. When GoInlinePass clones ops
+      // into a caller via CallSiteLoc(calleeOpLoc, callSiteLoc), MLIR's
+      // DebugTranslation preserves this callee scope with `inlinedAt` pointing
+      // to the caller, emitting valid DWARF DW_TAG_inlined_subroutine entries.
+      const auto zeroLoc = FileLineColLoc::get(loc.getFilename(), 0, 0);
+      op.getBody().walk(
+        [&](Operation* childOp)
+        {
+          if (childOp->getLoc()->findInstanceOf<FusedLocWith<LLVM::DIScopeAttr>>())
+          {
+            return;
+          }
+          mlir::Location baseLoc = childOp->getLoc();
+          if (mlir::isa<UnknownLoc>(baseLoc))
+          {
+            if (!mlir::isa<CallOp>(childOp))
+            {
+              return;
+            }
+            baseLoc = zeroLoc;
+          }
+          LLVM::DIScopeAttr scope = subprogramAttr;
+          if (const auto locScope =
+                baseLoc->findInstanceOf<FusedLocWith<mlir::go::ScopeAttr>>())
+          {
+            if (const auto lexicalScope =
+                  resolveLexicalScope(locScope.getMetadata(), subprogramAttr, fileAttr))
+            {
+              scope = lexicalScope;
+            }
+          }
+          childOp->setLoc(FusedLoc::get(context, { baseLoc }, scope));
+        });
     }
   }
 };

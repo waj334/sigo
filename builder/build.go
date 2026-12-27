@@ -778,6 +778,8 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		pipeline.SetNilGuard(mlirModule, nilGuardSize)
 	}
 
+	pipeline.SetOptimizationLevel(mlirModule, targetMeta.Optimization)
+
 	// Verify the initial IR.
 	if !mlirModule.Operation().Verify() {
 		fmt.Fprintf(options.stderr(), "\n\nThe compiler produced invalid IR. The resulting binary may not be valid!\n"+

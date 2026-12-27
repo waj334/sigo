@@ -1164,12 +1164,12 @@ func (b *Builder) createPromotedMethodTrampoline(
 	return symbol
 }
 
-// bindReadOnlyParam binds a parameter or receiver of an alwaysinline function
+// bindReadOnlyParam binds a parameter or receiver of an inline function
 // that the body only reads to its argument value, with no stack slot. Once
 // such a helper is inlined, at -O0 too, the stores and loads of a slot would
 // stay behind at every call. It reports whether it bound obj.
 func (b *Builder) bindReadOnlyParam(ctx context.Context, data *funcData, obj types.Object, arg mlir.Value) bool {
-	if !slices.Contains(data.attributes, "alwaysinline") || data.body == nil {
+	if !slices.Contains(data.attributes, "inline") || data.body == nil {
 		return false
 	}
 	if !paramIsReadOnly(currentInfo(ctx), data.body, obj) {

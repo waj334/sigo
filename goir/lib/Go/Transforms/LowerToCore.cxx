@@ -176,7 +176,9 @@ struct BrOpLowering : public OpConversionPattern<BranchOp>
     OpAdaptor adaptor,
     ConversionPatternRewriter& rewriter) const override
   {
-    rewriter.replaceOpWithNewOp<cf::BranchOp>(op, op.getDest(), adaptor.getDestOperands());
+    SmallVector<Value> destOperands =
+      convertBlockArgs(rewriter, op.getLoc(), adaptor.getDestOperands(), op.getDest());
+    rewriter.replaceOpWithNewOp<cf::BranchOp>(op, op.getDest(), destOperands);
     return success();
   }
 };
@@ -1041,6 +1043,20 @@ struct NegIOpLowering : public OpConversionPattern<NegIOp>
   }
 };
 
+struct DebugValueOpLowering : public OpConversionPattern<DebugValueOp>
+{
+  using OpConversionPattern::OpConversionPattern;
+
+  mlir::LogicalResult matchAndRewrite(
+    DebugValueOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    rewriter.replaceOpWithNewOp<DebugValueOp>(op, adaptor.getValue());
+    return success();
+  }
+};
+
 struct NotOpLowering : public OpConversionPattern<NotOp>
 {
   using OpConversionPattern::OpConversionPattern;
@@ -1087,6 +1103,7 @@ void populateGoToCoreConversionPatterns(
             transforms::core::ComplementOpLowering,
             transforms::core::CondBrOpLowering,
             transforms::core::ConstantOpLowering,
+            transforms::core::DebugValueOpLowering,
             transforms::core::DivFOpLowering,
             transforms::core::FloatExtendOpLowering,
             transforms::core::FloatToSignedIntOpLowering,

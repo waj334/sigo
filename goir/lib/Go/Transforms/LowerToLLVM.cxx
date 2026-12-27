@@ -602,12 +602,12 @@ class AllocaOpLowering : public ConvertOpToLLVMPattern<AllocaOp>
           ArrayRef<mlir::LLVM::DIExpressionElemAttr>{ mlir::LLVM::DIExpressionElemAttr::get(
             rewriter.getContext(), llvm::dwarf::DW_OP_deref, ArrayRef<uint64_t>{}) });
         mlir::LLVM::DbgDeclareOp::create(
-          rewriter, fusedLoc, slot, fusedLoc.getMetadata(), deref);
+          rewriter, loc, slot, fusedLoc.getMetadata(), deref);
       }
       else
       {
         mlir::LLVM::DbgDeclareOp::create(
-          rewriter, fusedLoc, allocValue, fusedLoc.getMetadata(), mlir::LLVM::DIExpressionAttr());
+          rewriter, loc, allocValue, fusedLoc.getMetadata(), mlir::LLVM::DIExpressionAttr());
       }
     }
 
@@ -1945,8 +1945,8 @@ struct ConstantDeclOpLowering : ConvertOpToLLVMPattern<ConstantDeclOp>
         const auto i8T = rewriter.getI8Type();
         const uint64_t bval = intAttr.getValue().isZero() ? 0 : 1;
         const mlir::Value cval =
-          mlir::LLVM::ConstantOp::create(rewriter, fusedLoc, i8T, rewriter.getI8IntegerAttr(bval));
-        mlir::LLVM::DbgValueOp::create(rewriter, fusedLoc, cval, localVarAttr, emptyExpr);
+          mlir::LLVM::ConstantOp::create(rewriter, loc, i8T, rewriter.getI8IntegerAttr(bval));
+        mlir::LLVM::DbgValueOp::create(rewriter, loc, cval, localVarAttr, emptyExpr);
       }
       else
       {
@@ -1966,8 +1966,8 @@ struct ConstantDeclOpLowering : ConvertOpToLLVMPattern<ConstantDeclOp>
         llvm::APInt apVal = isSignedInt ? intAttr.getValue().sextOrTrunc(bitWidth)
                                         : intAttr.getValue().zextOrTrunc(bitWidth);
         const mlir::Value cval = mlir::LLVM::ConstantOp::create(
-          rewriter, fusedLoc, llvmIntT, mlir::IntegerAttr::get(llvmIntT, apVal));
-        mlir::LLVM::DbgValueOp::create(rewriter, fusedLoc, cval, localVarAttr, emptyExpr);
+          rewriter, loc, llvmIntT, mlir::IntegerAttr::get(llvmIntT, apVal));
+        mlir::LLVM::DbgValueOp::create(rewriter, loc, cval, localVarAttr, emptyExpr);
       }
     }
     else if (const auto floatAttr = mlir::dyn_cast<mlir::FloatAttr>(valAttr))
@@ -1981,8 +1981,8 @@ struct ConstantDeclOpLowering : ConvertOpToLLVMPattern<ConstantDeclOp>
         llvm::APFloat::rmNearestTiesToEven,
         &losesInfo);
       const mlir::Value cval = mlir::LLVM::ConstantOp::create(
-        rewriter, fusedLoc, floatT, mlir::FloatAttr::get(floatT, apf));
-      mlir::LLVM::DbgValueOp::create(rewriter, fusedLoc, cval, localVarAttr, emptyExpr);
+        rewriter, loc, floatT, mlir::FloatAttr::get(floatT, apf));
+      mlir::LLVM::DbgValueOp::create(rewriter, loc, cval, localVarAttr, emptyExpr);
     }
     else if (const auto complexAttr = mlir::dyn_cast<ComplexNumberAttr>(valAttr))
     {
@@ -2006,13 +2006,13 @@ struct ConstantDeclOpLowering : ConvertOpToLLVMPattern<ConstantDeclOp>
         llvm::APFloat::rmNearestTiesToEven,
         &losesInfo);
       const mlir::Value realV = mlir::LLVM::ConstantOp::create(
-        rewriter, fusedLoc, elemT, mlir::FloatAttr::get(elemT, realF));
+        rewriter, loc, elemT, mlir::FloatAttr::get(elemT, realF));
       const mlir::Value imagV = mlir::LLVM::ConstantOp::create(
-        rewriter, fusedLoc, elemT, mlir::FloatAttr::get(elemT, imagF));
+        rewriter, loc, elemT, mlir::FloatAttr::get(elemT, imagF));
       mlir::LLVM::DbgValueOp::create(
-        rewriter, fusedLoc, realV, localVarAttr, makeFragExpr(0, elemBits));
+        rewriter, loc, realV, localVarAttr, makeFragExpr(0, elemBits));
       mlir::LLVM::DbgValueOp::create(
-        rewriter, fusedLoc, imagV, localVarAttr, makeFragExpr(elemBits, elemBits));
+        rewriter, loc, imagV, localVarAttr, makeFragExpr(elemBits, elemBits));
     }
     else if (const auto strAttr = mlir::dyn_cast<mlir::StringAttr>(valAttr))
     {
@@ -2023,13 +2023,13 @@ struct ConstantDeclOpLowering : ConvertOpToLLVMPattern<ConstantDeclOp>
       const llvm::StringRef str = strAttr.getValue();
       if (str.empty())
       {
-        const mlir::Value nullPtr = mlir::LLVM::ZeroOp::create(rewriter, fusedLoc, ptrT);
+        const mlir::Value nullPtr = mlir::LLVM::ZeroOp::create(rewriter, loc, ptrT);
         const mlir::Value zeroLen = mlir::LLVM::ConstantOp::create(
-          rewriter, fusedLoc, intT, rewriter.getIntegerAttr(intT, 0));
+          rewriter, loc, intT, rewriter.getIntegerAttr(intT, 0));
         mlir::LLVM::DbgValueOp::create(
-          rewriter, fusedLoc, nullPtr, localVarAttr, makeFragExpr(0, ptrBits));
+          rewriter, loc, nullPtr, localVarAttr, makeFragExpr(0, ptrBits));
         mlir::LLVM::DbgValueOp::create(
-          rewriter, fusedLoc, zeroLen, localVarAttr, makeFragExpr(ptrBits, intBits));
+          rewriter, loc, zeroLen, localVarAttr, makeFragExpr(ptrBits, intBits));
       }
       else if (auto module = op->getParentOfType<mlir::ModuleOp>())
       {
@@ -2037,17 +2037,41 @@ struct ConstantDeclOpLowering : ConvertOpToLLVMPattern<ConstantDeclOp>
         if (module.lookupSymbol(cstrName))
         {
           const mlir::Value strPtr =
-            mlir::LLVM::AddressOfOp::create(rewriter, fusedLoc, ptrT, cstrName);
+            mlir::LLVM::AddressOfOp::create(rewriter, loc, ptrT, cstrName);
           const mlir::Value lenVal = mlir::LLVM::ConstantOp::create(
-            rewriter, fusedLoc, intT, rewriter.getIntegerAttr(intT, str.size()));
+            rewriter, loc, intT, rewriter.getIntegerAttr(intT, str.size()));
           mlir::LLVM::DbgValueOp::create(
-            rewriter, fusedLoc, strPtr, localVarAttr, makeFragExpr(0, ptrBits));
+            rewriter, loc, strPtr, localVarAttr, makeFragExpr(0, ptrBits));
           mlir::LLVM::DbgValueOp::create(
-            rewriter, fusedLoc, lenVal, localVarAttr, makeFragExpr(ptrBits, intBits));
+            rewriter, loc, lenVal, localVarAttr, makeFragExpr(ptrBits, intBits));
         }
       }
     }
 
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+struct DebugValueOpLowering : ConvertOpToLLVMPattern<DebugValueOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    DebugValueOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    const auto loc = op.getLoc();
+    if (
+      const auto fusedLoc =
+        loc->findInstanceOf<mlir::FusedLocWith<mlir::LLVM::DILocalVariableAttr>>())
+    {
+      const auto emptyExpr = mlir::LLVM::DIExpressionAttr::get(
+        rewriter.getContext(), ArrayRef<mlir::LLVM::DIExpressionElemAttr>{});
+      mlir::LLVM::DbgValueOp::create(
+        rewriter, loc, adaptor.getValue(), fusedLoc.getMetadata(), emptyExpr);
+    }
     rewriter.eraseOp(op);
     return success();
   }
@@ -3317,16 +3341,17 @@ struct MapRangeOpLowering : ConvertOpToLLVMPattern<MapRangeOp>
         rewriter.setInsertionPointAfter(mapDef);
       }
       else if (auto blockArg = mlir::dyn_cast<mlir::BlockArgument>(mapValue);
-               blockArg && blockArg.getOwner() == entryBlock)
+               blockArg && blockArg.getOwner() != op->getBlock())
       {
-        // Function/region argument case.
-        rewriter.setInsertionPointToStart(entryBlock);
+        // Function argument or dominating block argument (e.g. from an inlined
+        // multi-block callee): initialize at the top of its defining block.
+        rewriter.setInsertionPointToStart(blockArg.getOwner());
       }
       else
       {
         return rewriter.notifyMatchFailure(
           op,
-          "map operand is a non-entry block argument; cannot safely place mapRangeInit");
+          "map operand is a loop-header block argument; cannot safely place mapRangeInit");
       }
 
       mlir::SmallVector<mlir::Value> initResults =
@@ -3642,15 +3667,16 @@ struct StringRangeOpLowering : public ConvertOpToLLVMPattern<StringRangeOp>
         rewriter.setInsertionPointAfter(stringDef);
       }
       else if (auto blockArg = mlir::dyn_cast<mlir::BlockArgument>(stringValue);
-               blockArg && blockArg.getOwner() == entryBlock)
+               blockArg && blockArg.getOwner() != op->getBlock())
       {
-        // Function argument: initialize at the top of the entry block.
-        rewriter.setInsertionPointToStart(entryBlock);
+        // Function argument or dominating block argument (e.g. from an inlined
+        // multi-block callee): initialize at the top of its defining block.
+        rewriter.setInsertionPointToStart(blockArg.getOwner());
       }
       else
       {
         return rewriter.notifyMatchFailure(
-          op, "string operand is a non-entry block argument; cannot safely place stringRangeInit");
+          op, "string operand is a loop-header block argument; cannot safely place stringRangeInit");
       }
 
       auto iteratorValue = createRuntimeCall(
@@ -4725,6 +4751,7 @@ void populateGoToLLVMConversionPatterns(
       transforms::LLVM::ChanSendOpLowering,
       transforms::LLVM::ChanRecvOpLowering,
       transforms::LLVM::ConstantDeclOpLowering,
+      transforms::LLVM::DebugValueOpLowering,
       transforms::LLVM::ConstantOpLowering,
       transforms::LLVM::CmpInterfaceOpLowering,
       transforms::LLVM::CmpNilOpLowering,

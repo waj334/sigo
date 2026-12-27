@@ -7,6 +7,7 @@ include "Go/IR/GoOpBase.td"
 include "Go/IR/GoEnums.td"
 include "Go/IR/GoTypes.td"
 
+include "mlir/Interfaces/CallInterfaces.td"
 include "mlir/Interfaces/InferIntRangeInterface.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
 include "mlir/IR/BuiltinAttributeInterfaces.td"
@@ -18,13 +19,16 @@ include "mlir/IR/OpBase.td"
 
 def CallOp : Go_Op<"call", [
             AttrSizedOperandSegments,
+            DeclareOpInterfaceMethods<CallOpInterface>,
             DeclareOpInterfaceMethods<UntypedTypeResolverInterface, ["resolveOperandTypes", "resolveResultTypes"]>
         ]> {
     let arguments = (ins
         OptionalAttr<FlatSymbolRefAttr>:$callee,
         Optional<Go_Struct>:$callee_value,
         OptionalAttr<TypeAttr>:$signature,
-        Variadic<Go_Type>:$call_operands);
+        Variadic<Go_Type>:$call_operands,
+        OptionalAttr<DictArrayAttr>:$arg_attrs,
+        OptionalAttr<DictArrayAttr>:$res_attrs);
     let results = (outs Variadic<Go_Type>);
     let builders = [
         OpBuilder<(ins "::mlir::TypeRange":$results, "::mlir::StringRef":$callee, CArg<"::mlir::ValueRange", "{}">:$callee_operands), [{

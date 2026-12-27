@@ -18,7 +18,7 @@ const nilGuardSize = 4096
 // checking. off is a constant at every
 // call, so inlining folds the test away.
 //
-//sigo:alwaysinline
+//go:inline
 func nilcheck(p unsafe.Pointer, off uintptr) {
 	if off >= nilGuardSize && p == nil {
 		panicmem()

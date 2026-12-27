@@ -649,12 +649,14 @@ mlir::LLVM::GlobalOp createTypeInfo(
                   auto wrapperFnType =
                     mlir::LLVM::LLVMFunctionType::get(llvmFuncType.getReturnType(), wrapperParams);
 
-                  // Create the wrapper function.
+                  // Create the wrapper function. Use an unknown location so the
+                  // synthetic thunk never inherits a caller op's DIScopeAttr.
                   mlir::OpBuilder::InsertionGuard wrapperGuard(builder);
                   builder.setInsertionPointToEnd(module.getBody());
+                  const mlir::Location thunkLoc = builder.getUnknownLoc();
 
                   auto wrapperOp =
-                    mlir::LLVM::LLVMFuncOp::create(builder, loc, wrapperName, wrapperFnType);
+                    mlir::LLVM::LLVMFuncOp::create(builder, thunkLoc, wrapperName, wrapperFnType);
                   wrapperOp.setLinkage(mlir::LLVM::Linkage::Private);
                   converter.registerSymbol(wrapperName);
 
@@ -664,7 +666,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
                   // Load the receiver value from the pointer.
                   Value recvPtr = entry->getArgument(0);
                   Value loadedRecv =
-                    mlir::LLVM::LoadOp::create(builder, loc, receiverLLVMType, recvPtr);
+                    mlir::LLVM::LoadOp::create(builder, thunkLoc, receiverLLVMType, recvPtr);
 
                   // Build call args: [loaded_receiver, arg1, arg2, ...]
                   SmallVector<Value> callArgs;
@@ -675,7 +677,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
                   // Call the actual method.
                   auto callOp = mlir::LLVM::CallOp::create(
                     builder,
-                    loc,
+                    thunkLoc,
                     llvmFuncType,
                     FlatSymbolRefAttr::get(builder.getContext(), resolvedFuncSymbol),
                     callArgs);
@@ -687,11 +689,11 @@ mlir::LLVM::GlobalOp createTypeInfo(
                   // Return results.
                   if (mlir::isa<mlir::LLVM::LLVMVoidType>(llvmFuncType.getReturnType()))
                   {
-                    mlir::LLVM::ReturnOp::create(builder, loc, ValueRange{});
+                    mlir::LLVM::ReturnOp::create(builder, thunkLoc, ValueRange{});
                   }
                   else
                   {
-                    mlir::LLVM::ReturnOp::create(builder, loc, callOp->getResults());
+                    mlir::LLVM::ReturnOp::create(builder, thunkLoc, callOp->getResults());
                   }
 
                   funcPtrSymbolStr = wrapperName;

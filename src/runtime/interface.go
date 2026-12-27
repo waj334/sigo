@@ -9,7 +9,7 @@ type _interface struct {
 	valueT *_type
 }
 
-//sigo:alwaysinline
+//go:inline
 func interfaceMake(value unsafe.Pointer, valueType *_type) _interface {
 	return _interface{
 		value:  value,
@@ -42,7 +42,7 @@ func interfaceValue(X _interface) unsafe.Pointer {
 	return X.value
 }
 
-//sigo:alwaysinline
+//go:inline
 func interfaceIsNil(X _interface) bool {
 	return X.valueT == nil
 }

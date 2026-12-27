@@ -37,8 +37,8 @@ Directives are placed immediately above a function or variable declaration (with
 | `//sigo:define <NAME> [VALUE]` | package/file | Passes `-D<NAME>[=<VALUE>]` when preprocessing linker scripts (`.ld`) and assembling `.s`/`.asm` files. `VALUE` is the rest of the line, verbatim, so it can hold a linker-script fragment. `target.yaml`'s `regions` and `linkerDefines` and the `-D` flag override it. Every build tag is also defined, as `_GO_BUILD_TAG_<tag>=1` (any character other than a letter, digit or underscore becomes `_`), so a linker script or assembly file can test one with `#ifdef _GO_BUILD_TAG_nilguard`. |
 | `//sigo:asset <path> [args...]` | `var` | Invokes SiGo's asset pipeline on `<path>` for custom binary asset embedding. |
 | `//go:embed <pattern>` | `var` (`string`, `[]byte`) | Embeds static files into read-only flash memory (`import _ "embed"`). |
-| `//go:noinline` / `//go:nosplit` / `//go:nowritebarrier` | `func` | Low-level function attributes for runtime and ISR code. |
-| `//sigo:alwaysinline` | `func` | Inlines the function at every call, at every optimization level, `-O0` included. Parameters the body only reads get no stack slot, so a debugger can't show them. For small runtime helpers. |
+| `//go:inline` / `//go:noinline` | `func` | Controls function inlining in both GoIR and LLVM (`//go:inline` inlines at all optimization levels, `-O0` included; `//go:noinline` forbids inlining and takes precedence). |
+| `//go:nosplit` / `//go:nowritebarrier` | `func` | Low-level function attributes for runtime and ISR code. |
 
 ### Examples
 

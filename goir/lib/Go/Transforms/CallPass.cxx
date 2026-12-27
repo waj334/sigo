@@ -132,9 +132,11 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
       auto signature = builder.getType<mlir::go::FunctionType>(
         mlir::SmallVector<mlir::Type>{ ptrType }, resultTypes);
 
-      // Create a new call wrapper function.
+      // Create a new call wrapper function. Use an unknown location so the
+      // synthetic wrapper never inherits the caller op's DIScopeAttr.
       {
-        auto funcOp = FuncOp::create(builder, loc, symbol, signature);
+        const mlir::Location wrapperLoc = builder.getUnknownLoc();
+        auto funcOp = FuncOp::create(builder, wrapperLoc, symbol, signature);
         auto entryBlock = funcOp.addEntryBlock();
 
         mlir::OpBuilder::InsertionGuard guard2(builder);
@@ -147,14 +149,14 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
         {
           const auto argType = calleeArgs[i].getType();
           Value callArgPtr = GetElementPointerOp::create(builder, 
-            loc,
+            wrapperLoc,
             ptrType,
             closureValue,
             ctxStructType,
             ValueRange{},
             SmallVector<int32_t>{ 0, i + 1 },
             SmallVector<bool>{ false, false });
-          callArgs[i] = LoadOp::create(builder, loc, argType, callArgPtr, UnitAttr(), UnitAttr());
+          callArgs[i] = LoadOp::create(builder, wrapperLoc, argType, callArgPtr, UnitAttr(), UnitAttr());
         }
 
         mlir::Value interfaceValue;
@@ -163,13 +165,13 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
         {
           // Unpack the interface receiver value.
           interfaceValue =
-            LoadOp::create(builder, loc, interfaceType, closureValue, UnitAttr(), UnitAttr());
+            LoadOp::create(builder, wrapperLoc, interfaceType, closureValue, UnitAttr(), UnitAttr());
         }
         else
         {
           // Unpack the callee function pointer and nil-check it.
-          funcPtr = LoadOp::create(builder, loc, ptrType, closureValue, UnitAttr(), UnitAttr());
-          NilPointerCheckOp::create(builder, loc, funcPtr);
+          funcPtr = LoadOp::create(builder, wrapperLoc, ptrType, closureValue, UnitAttr(), UnitAttr());
+          NilPointerCheckOp::create(builder, wrapperLoc, funcPtr);
         }
 
         // For defer wrappers, record the wrapper PC immediately before the direct
@@ -182,14 +184,14 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
             mlir::go::IntegerType::get(builder.getContext(), mlir::go::IntegerType::Uintptr);
           mlir::Value wrapperPC = CallOp::create(
                                     builder,
-                                    loc,
+                                    wrapperLoc,
                                     SmallVector<mlir::Type>{ uintPtrType },
                                     "runtime.callerPC",
                                     ValueRange{})
                                     .getResult(0);
           prevDeferPC = CallOp::create(
                           builder,
-                          loc,
+                          wrapperLoc,
                           SmallVector<mlir::Type>{ uintPtrType },
                           "runtime.deferBegin",
                           ValueRange{ wrapperPC })
@@ -201,24 +203,24 @@ struct CallPass : ::mlir::go::impl::CallPassBase<CallPass>
         {
           // Call the function being wrapped.
           results =
-            InterfaceCallOp::create(builder, loc, resultTypes, method, interfaceValue, callArgs)
+            InterfaceCallOp::create(builder, wrapperLoc, resultTypes, method, interfaceValue, callArgs)
               .getResults();
         }
         else
         {
           // Call the function being wrapped.
           results =
-            CallIndirectOp::create(builder, loc, resultTypes, funcPtr, callArgs).getResults();
+            CallIndirectOp::create(builder, wrapperLoc, resultTypes, funcPtr, callArgs).getResults();
         }
 
         if (isDefer)
         {
           CallOp::create(
-            builder, loc, SmallVector<mlir::Type>{}, "runtime.deferEnd", ValueRange{ prevDeferPC });
+            builder, wrapperLoc, SmallVector<mlir::Type>{}, "runtime.deferEnd", ValueRange{ prevDeferPC });
         }
 
         // Create return operation.
-        mlir::go::ReturnOp::create(builder, loc, results);
+        mlir::go::ReturnOp::create(builder, wrapperLoc, results);
       }
 
       // Cache this wrapper symbol.

@@ -51,13 +51,28 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 	// What they need of those they read from the analysis IndexSymbolsPass
 	// computes, which is added right before each nest that needs it: any
 	// module pass in between invalidates it.
+	//
+	// Attach per-function debug info (DISubprogramAttr, per-op DIScopeAttr,
+	// DILocalVariableAttr on allocas and local constants) BEFORE GoInlinePass
+	// so every inlined operation carries its original callee subprogram/scope
+	// wrapped in CallSiteLoc (producing valid DWARF DW_TAG_inlined_subroutine).
 	pm.AddOwnedPass(goir.NewIndexSymbolsPass())
-	pm.NestedUnder("go.func").
+	initFuncPM := pm.NestedUnder("go.func").
 		AddOwnedPass(goir.NewValueNormalizationFuncPass()).
-		AddOwnedPass(goir.NewEliminateRedundantNilChecksPass())
+		AddOwnedPass(goir.NewEliminateRedundantNilChecksPass()).
+		AddOwnedPass(goir.NewAttachDebugInfoToFuncPass())
+	initFuncPM.NestedUnder("go.alloca").
+		AddOwnedPass(goir.NewAttachDebugInfoToAllocaPass())
+	initFuncPM.NestedUnder("go.constant_decl").
+		AddOwnedPass(goir.NewAttachDebugInfoToLocalConstantPass())
 
 	pm.AddOwnedPass(goir.NewPreprocessingPass()).
-		AddOwnedPass(goir.NewCallPass()).
+		AddOwnedPass(goir.NewGoInlinePass())
+	pm.NestedUnder("go.func").
+		AddOwnedPass(mlir.NewTransformsCanonicalizer()).
+		AddOwnedPass(goir.NewEliminateRedundantNilChecksPass())
+
+	pm.AddOwnedPass(goir.NewCallPass()).
 		AddOwnedPass(goir.NewAttachDebugInfoToConstantPass()).
 		AddOwnedPass(goir.NewGlobalConstantsPass())
 
@@ -89,11 +104,6 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 		// A freestanding build has no GC to tell about pointer stores.
 		goFuncPM.AddOwnedPass(goir.NewInsertGCWriteBarrierPass())
 	}
-	goFuncPM.AddOwnedPass(goir.NewAttachDebugInfoToFuncPass())
-	goFuncPM.NestedUnder("go.alloca").
-		AddOwnedPass(goir.NewAttachDebugInfoToAllocaPass())
-	goFuncPM.NestedUnder("go.constant_decl").
-		AddOwnedPass(goir.NewAttachDebugInfoToLocalConstantPass())
 	goFuncPM.AddOwnedPass(mlir.NewTransformsCanonicalizer())
 
 	// Lower GoIR dialect to builtin dialects.
@@ -161,4 +171,17 @@ func SetNilGuard(module mlir.Module, size int64) {
 // IsFreestanding reports whether module was built in freestanding mode.
 func IsFreestanding(module mlir.Module) bool {
 	return !module.Operation().DiscardableAttributeByName(freestandingAttr).IsNull()
+}
+
+// optLevelAttr names the module attribute holding the optimization level
+// ("0", "1", "2", "3", "s", "z") consumed by GoIR optimization passes such as
+// GoInlinePass.
+const optLevelAttr = "go.opt_level"
+
+// SetOptimizationLevel records the requested optimization level on module so
+// GoIR optimization passes (e.g. GoInlinePass) can adapt their heuristics.
+func SetOptimizationLevel(module mlir.Module, level string) {
+	ctx := module.Context()
+	attr := mlir.NewStringAttr(ctx, level)
+	module.Operation().SetDiscardableAttributeByName(optLevelAttr, attr.AsAttribute())
 }

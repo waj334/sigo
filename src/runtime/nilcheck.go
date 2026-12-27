@@ -8,7 +8,7 @@ import "unsafe"
 // to it, always inlined, before an access whose last byte is at offset off
 // from p (all ones when no access follows the check at a known offset).
 //
-//sigo:alwaysinline
+//go:inline
 func nilcheck(p unsafe.Pointer, off uintptr) {
 	if p == nil {
 		panicmem()

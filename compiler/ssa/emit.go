@@ -1701,7 +1701,7 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 }
 
 // emitSelectFromValue reads x.f straight out of x's value when x is a local
-// with no stack slot (a read-only parameter of an alwaysinline function) and
+// with no stack slot (a read-only parameter of an inline function) and
 // reaching f follows no pointer. Going through emitSelectAddr would copy x to
 // the stack just to load the field back.
 func (b *Builder) emitSelectFromValue(ctx context.Context, expr *ast.SelectorExpr, sel *types.Selection, location mlir.LocationLike) (mlir.Value, bool) {

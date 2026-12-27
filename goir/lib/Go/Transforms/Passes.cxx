@@ -249,6 +249,8 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<MapLookupOp>();
     target.addLegalOp<MapRangeOp>();
     target.addLegalOp<NilPointerCheckOp>();
+    target.addDynamicallyLegalOp<DebugValueOp>(
+      [&](DebugValueOp op) { return typeConverter.isLegal(op.getValue().getType()); });
     target.addLegalOp<PanicOp>();
     target.addLegalOp<PointerToFunctionOp>();
     target.addLegalOp<PtrToIntOp>();
@@ -274,8 +276,10 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<TypeAssertOp>();
     target.addLegalOp<ZeroOp>();
 
+    ConversionConfig config;
+    config.allowPatternRollback = false;
     populateGoToCoreConversionPatterns(module.getContext(), typeConverter, patterns);
-    if (failed(applyFullConversion(module, target, std::move(patterns))))
+    if (failed(applyFullConversion(module, target, std::move(patterns), config)))
     {
       signalPassFailure();
     }
@@ -1672,14 +1676,19 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
     shareStringData(module);
     alignConstantGlobals(module, dataLayout);
 
-    // Runtime helpers marked //sigo:alwaysinline are inlined at every
-    // optimization level, -O0 included.
+    // Lower //go:noinline and //go:inline function attributes to LLVM.
+    // noinline always takes precedence over inline.
     module.walk(
       [](mlir::LLVM::LLVMFuncOp funcOp)
       {
-        if (funcOp->hasAttr("alwaysinline"))
+        if (funcOp->hasAttr("noinline"))
         {
-          funcOp->removeAttr("alwaysinline");
+          funcOp->removeAttr("noinline");
+          funcOp.setNoInline(true);
+        }
+        if (funcOp->hasAttr("inline"))
+        {
+          funcOp->removeAttr("inline");
           if (!funcOp.getNoInline())
             funcOp.setAlwaysInline(true);
         }
@@ -1742,6 +1751,8 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
           if (!sectionAttr.getValue().empty() && !funcOp.isExternal())
           {
             funcOp.setSection(sectionAttr.getValue());
+            funcOp.setAlwaysInline(false);
+            funcOp.setInlineHint(false);
             funcOp.setNoInline(true);
           }
           funcOp->removeAttr("go.section");

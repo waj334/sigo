@@ -146,4 +146,23 @@ def MakeInterfaceOp : Go_Op<"make.interface", [AlwaysSpeculatable]> {
     }];
 }
 
+//===----------------------------------------------------------------------===//
+// DebugValueOp
+//===----------------------------------------------------------------------===//
+
+def DebugValueOp : Go_Op<"dbg_value"> {
+    let summary = "Debug variable value binding for promoted SSA values";
+    let description = [{
+        Binds an SSA value to a `DILocalVariableAttr` attached to the op's
+        location (preserving any enclosing `CallSiteLoc` / `inlinedAt` chain).
+        Lowered to `llvm.intr.dbg.value` during LLVM lowering.
+    }];
+    let arguments = (ins
+        AnyType:$value
+    );
+    let assemblyFormat = [{
+        $value attr-dict `:` type($value)
+    }];
+}
+
 #endif // GO_OPERATIONS_VALUE_TD

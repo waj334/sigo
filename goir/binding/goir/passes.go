@@ -70,6 +70,10 @@ func NewGlobalInitializerPass() mlir.Pass {
 	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoGlobalInitializerPass().ptr))
 }
 
+func NewGoInlinePass() mlir.Pass {
+	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoGoInlinePass().ptr))
+}
+
 func NewImmutableGlobalsPass() mlir.Pass {
 	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoImmutableGlobalsPass().ptr))
 }

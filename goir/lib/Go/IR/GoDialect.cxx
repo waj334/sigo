@@ -12,6 +12,7 @@
 #include <mlir/IR/DialectImplementation.h>
 #include <mlir/IR/OpImplementation.h>
 #include <mlir/IR/Types.h>
+#include <mlir/Transforms/InliningUtils.h>
 
 #include "Go/IR/GoAttrs.h"
 #include "Go/IR/GoEnums.cpp.inc"
@@ -298,6 +299,76 @@ struct GoOpAsmDialectInterface : public mlir::OpAsmDialectInterface
       .Default([](mlir::Type) { return AliasResult::NoAlias; });
   }
 };
+
+struct GoInlinerInterface final : public mlir::DialectInlinerInterface
+{
+  using DialectInlinerInterface::DialectInlinerInterface;
+
+  bool isLegalToInline(mlir::Operation* call, mlir::Operation* callable, bool wouldBeCloned)
+    const final
+  {
+    auto callOp = mlir::dyn_cast<mlir::go::CallOp>(call);
+    auto funcOp = mlir::dyn_cast<mlir::go::FuncOp>(callable);
+    return callOp && funcOp && callOp.getCallee().has_value() && !callOp.getCalleeValue();
+  }
+
+  bool isLegalToInline(
+    mlir::Region* dest,
+    mlir::Region* src,
+    bool wouldBeCloned,
+    mlir::IRMapping& valueMapping) const final
+  {
+    return true;
+  }
+
+  bool isLegalToInline(
+    mlir::Operation* op,
+    mlir::Region* dest,
+    bool wouldBeCloned,
+    mlir::IRMapping& valueMapping) const final
+  {
+    if (mlir::isa<mlir::go::DeferOp, mlir::go::RunDefersOp, mlir::go::RecoverOp, mlir::go::PanicOp>(
+          op))
+    {
+      return false;
+    }
+    if (auto builtin = mlir::dyn_cast<mlir::go::BuiltInCallOp>(op))
+    {
+      if (builtin.getCallee() == "recover")
+      {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void handleTerminator(mlir::Operation* op, mlir::Block* newDest) const final
+  {
+    auto returnOp = mlir::dyn_cast<mlir::go::ReturnOp>(op);
+    if (!returnOp)
+    {
+      return;
+    }
+    mlir::OpBuilder builder(returnOp);
+    mlir::go::BranchOp::create(builder, returnOp.getLoc(), returnOp.getOperands(), newDest);
+    returnOp.erase();
+  }
+
+  void handleTerminator(mlir::Operation* op, mlir::ValueRange valuesToRepl) const final
+  {
+    auto returnOp = mlir::dyn_cast<mlir::go::ReturnOp>(op);
+    if (!returnOp)
+    {
+      return;
+    }
+    assert(returnOp.getNumOperands() == valuesToRepl.size());
+    for (auto [res, val] : llvm::zip(valuesToRepl, returnOp.getOperands()))
+    {
+      res.replaceAllUsesWith(val);
+    }
+    // Note: inlineRegion erases `op` immediately after handleTerminator returns.
+  }
+};
 } // namespace
 
 namespace mlir::go
@@ -336,8 +407,9 @@ void GoDialect::initialize()
 
     >();
 
-  // Print type aliases.
+  // Print type aliases and enable GoIR inlining.
   addInterface<GoOpAsmDialectInterface>();
+  addInterface<GoInlinerInterface>();
 
   this->declarePromisedInterface<RuntimeTypeModuleOpInterface, mlir::ModuleOp>();
   mlir::ModuleOp::attachInterface<mlir::go::RuntimeTypeModuleOpInterface>(*this->getContext());

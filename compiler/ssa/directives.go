@@ -76,9 +76,14 @@ var Directives = []DirectiveInfo{
 		Doc:       "Marks the function nosplit.",
 	},
 	{
-		Name: "alwaysinline", Prefixes: sigoOnly, Syntax: "", MinArgs: 0, MaxArgs: 0,
+		Name: "inline", Prefixes: sigoAndGo, Syntax: "", MinArgs: 0, MaxArgs: 0,
 		AppliesTo: []string{"func"},
-		Doc:       "Inlines the function at every call, at every optimization level, for small runtime helpers. Parameters the body only reads get no stack slot, so they can't be inspected in a debugger.",
+		Doc:       "Inlines the function at every call, at every optimization level. Parameters the body only reads get no stack slot.",
+	},
+	{
+		Name: "noinline", Prefixes: sigoAndGo, Syntax: "", MinArgs: 0, MaxArgs: 0,
+		AppliesTo: []string{"func"},
+		Doc:       "Prevents the function from being inlined by either GoIR or LLVM at any optimization level.",
 	},
 	{
 		Name: "nowritebarrier", Prefixes: sigoAndGo, Syntax: "", MinArgs: 0, MaxArgs: 0,

@@ -1129,4 +1129,35 @@ mlir::LogicalResult BuiltInCallOp::verify()
   }
   return success();
 }
+
+::mlir::CallInterfaceCallable CallOp::getCallableForCallee()
+{
+  if (auto sym = getCalleeAttr())
+  {
+    return sym;
+  }
+  return getCalleeValue();
+}
+
+void CallOp::setCalleeFromCallable(::mlir::CallInterfaceCallable callee)
+{
+  if (auto sym = mlir::dyn_cast<mlir::SymbolRefAttr>(callee))
+  {
+    setCalleeAttr(mlir::cast<mlir::FlatSymbolRefAttr>(sym));
+  }
+  else if (auto val = mlir::dyn_cast<mlir::Value>(callee))
+  {
+    getCalleeValueMutable().assign(val);
+  }
+}
+
+::mlir::Operation::operand_range CallOp::getArgOperands()
+{
+  return getCallOperands();
+}
+
+::mlir::MutableOperandRange CallOp::getArgOperandsMutable()
+{
+  return getCallOperandsMutable();
+}
 } // namespace mlir::go
