@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -194,8 +195,8 @@ func fieldEqualRoot(T *_type, a, b unsafe.Pointer, rootT *_type) bool {
 	case Chan:
 		return (*(*_channel)(a)).state == (*(*_channel)(b)).state
 	case Interface:
-		x := *(*_interface)(a)
-		y := *(*_interface)(b)
+		x := ifaceSlotToEface(T, a)
+		y := ifaceSlotToEface(T, b)
 		return interfaceCompareTo(x, y.valueT, y.value)
 	case Array:
 		ad := arrayTypeData(T)
@@ -251,58 +252,262 @@ func interfacePanicMissing() {
 	panic("no concrete implementation found")
 }
 
-// interfaceLookUpNonNil resolves method id in T's sorted flat dispatch table.
-// It returns nil when T == nil so LLVM LICM can safely hoist the lookup above
-// zero-trip loops (the call site enforces T != nil before calling the result),
-// and value-receiver thunks enforce typed-nil receiver checks so this lookup
-// reads only immutable .rodata type metadata.
-func interfaceLookUpNonNil(T *_type, id uint16) unsafe.Pointer {
-	if T == nil {
+// ifaceSlotToEface normalizes an interface value stored at slot p (whose static
+// type is T) into an empty-interface _interface holding {value, concreteType}.
+func ifaceSlotToEface(T *_type, p unsafe.Pointer) _interface {
+	raw := *(*_interface)(p)
+	if raw.valueT == nil {
+		return _interface{}
+	}
+	if T.isNonEmptyIface() {
+		tab := (*_itab)(unsafe.Pointer(raw.valueT))
+		return _interface{value: raw.value, valueT: tab.typ}
+	}
+	return raw
+}
+
+//go:inline
+func ifaceToEface(X _interface) _interface {
+	if X.valueT == nil {
+		return _interface{}
+	}
+	tab := (*_itab)(unsafe.Pointer(X.valueT))
+	return _interface{value: X.value, valueT: tab.typ}
+}
+
+//go:inline
+func itabType(tab unsafe.Pointer) unsafe.Pointer {
+	if tab == nil {
 		return nil
 	}
+	return unsafe.Pointer((*_itab)(tab).typ)
+}
+
+func efaceToIface(X _interface, inter *_type) _interface {
+	if X.valueT == nil {
+		return _interface{}
+	}
+	tab := itabLookup(X.valueT, inter)
+	return _interface{value: X.value, valueT: (*_type)(unsafe.Pointer(tab))}
+}
+
+func ifaceToIface(X _interface, inter *_type) _interface {
+	if X.valueT == nil {
+		return _interface{}
+	}
+	srcTab := (*_itab)(unsafe.Pointer(X.valueT))
+	if srcTab.inter == inter {
+		return X
+	}
+	tab := itabLookup(srcTab.typ, inter)
+	return _interface{value: X.value, valueT: (*_type)(unsafe.Pointer(tab))}
+}
+
+func interfaceAssertIface(X _interface, inter *_type, hasOk bool) (_interface, bool) {
+	if X.valueT != nil {
+		// Fast path: if (inter, X.valueT) is already in the lock-free itab cache,
+		// assignability was already verified when the entry was inserted.
+		if tbl := (*itabTable)(atomic.LoadPointer(&itabTablePtr)); tbl != nil {
+			if tab := itabCacheFind(tbl, inter, X.valueT, itabHash(inter, X.valueT)); tab != nil {
+				return _interface{value: X.value, valueT: (*_type)(unsafe.Pointer(tab))}, true
+			}
+		}
+	}
+	err := interfaceIsAssignable(X.valueT, inter)
+	if err != nil {
+		if hasOk {
+			return _interface{}, false
+		}
+		panic(err)
+	}
+	tab := itabLookup(X.valueT, inter)
+	return _interface{value: X.value, valueT: (*_type)(unsafe.Pointer(tab))}, true
+}
+
+type itabCacheEntry struct {
+	inter *_type
+	typ   *_type
+	tab   unsafe.Pointer // *_itab; published atomically last for lock-free reads
+}
+
+type itabTable struct {
+	mask    uintptr
+	count   int
+	entries []itabCacheEntry
+}
+
+var (
+	// staticItabTable is populated in .rodata by LowerToLLVMPass with pointers
+	// to all statically emitted @__itab.* globals when itabLookup is reachable.
+	staticItabTable _list
+	itabTablePtr    unsafe.Pointer // *itabTable
+	itabMu          mutex
+)
+
+//go:inline
+func itabHash(inter, typ *_type) uintptr {
+	return (uintptr(unsafe.Pointer(inter)) >> 2) ^ ((uintptr(unsafe.Pointer(typ)) >> 2) * 2654435761)
+}
+
+func itabCacheFind(tbl *itabTable, inter, typ *_type, h uintptr) *_itab {
+	if tbl == nil {
+		return nil
+	}
+	idx := h & tbl.mask
+	for {
+		e := &tbl.entries[idx]
+		tab := atomic.LoadPointer(&e.tab)
+		if tab == nil {
+			return nil
+		}
+		if e.inter == inter && e.typ == typ {
+			return (*_itab)(tab)
+		}
+		idx = (idx + 1) & tbl.mask
+	}
+}
+
+//go:noinline
+func itabCacheInsertLocked(inter, typ *_type, tab *_itab) {
+	tbl := (*itabTable)(atomic.LoadPointer(&itabTablePtr))
+	if tbl == nil || (tbl.count+1)*2 > len(tbl.entries) {
+		newCap := 16
+		if tbl != nil {
+			newCap = len(tbl.entries) * 2
+		}
+		newTbl := &itabTable{
+			mask:    uintptr(newCap - 1),
+			entries: make([]itabCacheEntry, newCap),
+		}
+		if tbl != nil {
+			for i := range tbl.entries {
+				old := &tbl.entries[i]
+				if old.tab == nil {
+					continue
+				}
+				idx := itabHash(old.inter, old.typ) & newTbl.mask
+				for newTbl.entries[idx].tab != nil {
+					idx = (idx + 1) & newTbl.mask
+				}
+				newTbl.entries[idx] = *old
+				newTbl.count++
+			}
+		}
+		idx := itabHash(inter, typ) & newTbl.mask
+		for newTbl.entries[idx].tab != nil {
+			idx = (idx + 1) & newTbl.mask
+		}
+		newTbl.entries[idx] = itabCacheEntry{
+			inter: inter,
+			typ:   typ,
+			tab:   unsafe.Pointer(tab),
+		}
+		newTbl.count++
+		atomic.StorePointer(&itabTablePtr, unsafe.Pointer(newTbl))
+		return
+	}
+
+	idx := itabHash(inter, typ) & tbl.mask
+	for {
+		e := &tbl.entries[idx]
+		if e.tab == nil {
+			e.inter = inter
+			e.typ = typ
+			atomic.StorePointer(&e.tab, unsafe.Pointer(tab))
+			tbl.count++
+			return
+		}
+		if e.inter == inter && e.typ == typ {
+			return
+		}
+		idx = (idx + 1) & tbl.mask
+	}
+}
+
+func itabLookup(concreteT *_type, interT *_type) *_itab {
+	if concreteT == nil || interT == nil {
+		return nil
+	}
+	h := itabHash(interT, concreteT)
+
+	// Lock-free fast path in RAM cache.
+	if tbl := (*itabTable)(atomic.LoadPointer(&itabTablePtr)); tbl != nil {
+		if tab := itabCacheFind(tbl, interT, concreteT, h); tab != nil {
+			return tab
+		}
+	}
+
+	return itabLookupSlow(concreteT, interT, h)
+}
+
+//go:noinline
+func itabLookupSlow(concreteT *_type, interT *_type, h uintptr) *_itab {
+	itabMu.lock()
+	if tbl := (*itabTable)(atomic.LoadPointer(&itabTablePtr)); tbl != nil {
+		if tab := itabCacheFind(tbl, interT, concreteT, h); tab != nil {
+			itabMu.unlock()
+			return tab
+		}
+	}
+
+	// Check compiler-emitted immutable .rodata itabs before allocating in RAM.
+	if staticItabTable.len > 0 && staticItabTable.data != nil {
+		staticTabs := unsafe.Slice((**_itab)(staticItabTable.data), staticItabTable.len)
+		for i := range staticTabs {
+			s := staticTabs[i]
+			if s.inter == interT && s.typ == concreteT {
+				itabCacheInsertLocked(interT, concreteT, s)
+				itabMu.unlock()
+				return s
+			}
+		}
+	}
+
+	// Build a permanent _itab from interT's sorted methods and concreteT's sorted
+	// dispatch table via a single O(N + M) merge scan.
+	interMethods := interfaceMethods(interT)
+	n := len(interMethods)
+	ptrSize := unsafe.Sizeof(uintptr(0))
+	raw := alloc((2 + uintptr(n)) * ptrSize)
+	tab := (*_itab)(raw)
+	tab.inter = interT
+	tab.typ = concreteT
 
 	isPtr := false
-	if T.kind == Pointer {
+	src := concreteT
+	if src.kind == Pointer {
 		isPtr = true
-		T = (*_type)(T.data)
+		src = (*_type)(src.data)
 	}
-
-	nd := (*_namedTypeData)(T.data)
-	var entries []_methodDispatch
-	if !isPtr && T.isDirectScalar() && nd.directDispatchData != nil {
-		entries = nd.directDispatch()
-	} else {
-		entries = nd.dispatch()
-	}
-	n := len(entries)
-
-	if n <= 6 {
-		// Small table fast path: sequential scan over contiguous 8-byte entries
-		// avoids binary-search branch mispredictions.
-		for k := 0; k < n; k++ {
-			e := &entries[k]
-			if e.id == id {
-				return e.funcPtr
-			}
-		}
-	} else {
-		// Sorted binary search: O(log M) worst-case lookup.
-		lo, hi := 0, n
-		for lo < hi {
-			mid := int(uint(lo+hi) >> 1)
-			midID := entries[mid].id
-			if midID < id {
-				lo = mid + 1
-			} else if midID > id {
-				hi = mid
-			} else {
-				return entries[mid].funcPtr
-			}
+	var srcMethods []_methodDispatch
+	if !(isPtr && src.kind == Interface) && len(src.name()) > 0 && src.kind != Interface && src.data != nil {
+		nd := (*_namedTypeData)(src.data)
+		if !isPtr && src.isDirectScalar() && nd.directDispatchData != nil {
+			srcMethods = nd.directDispatch()
+		} else {
+			srcMethods = nd.dispatch()
 		}
 	}
 
-	interfacePanicMissing()
-	return nil
+	j := 0
+	for i := 0; i < n; i++ {
+		wantID := interMethods[i].id
+		for j < len(srcMethods) && srcMethods[j].id < wantID {
+			j++
+		}
+		if j >= len(srcMethods) || srcMethods[j].id != wantID {
+			itabMu.unlock()
+			interfacePanicMissing()
+			return nil
+		}
+		slot := (*unsafe.Pointer)(unsafe.Add(raw, (2+uintptr(i))*ptrSize))
+		*slot = srcMethods[j].funcPtr
+		j++
+	}
+
+	itabCacheInsertLocked(interT, concreteT, tab)
+	itabMu.unlock()
+	return tab
 }
 
 // interfaceMethods returns the method list of an Interface-kind _type. It

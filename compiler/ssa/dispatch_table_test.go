@@ -54,23 +54,22 @@ func main() {
 		t.Errorf("expected legacy _funcData to be replaced by _methodDispatch/_methodMeta")
 	}
 
-	// Verify runtime.interfaceLookUpNonNil takes i16 dense IDs (small sequential integers).
+	// Verify O(1) itab slot loads (no runtime.interfaceLookUp calls) across 4 distinct slots.
 	callBody := extractLLVMFuncBody(t, ir, "main.callAll")
-	lookupRe := regexp.MustCompile(`@runtime\.interfaceLookUpNonNil\(ptr %\d+, i16 (\d+)\)`)
-	matches := lookupRe.FindAllStringSubmatch(callBody, -1)
-	if len(matches) != 4 {
-		t.Fatalf("expected 4 i16 runtime.interfaceLookUpNonNil calls in main.callAll, got %d:\n%s", len(matches), callBody)
+	if strings.Contains(callBody, "runtime.interfaceLookUp") {
+		t.Errorf("expected static itable dispatch without runtime.interfaceLookUp:\n%s", callBody)
 	}
-	seenIDs := map[int]bool{}
+	slotRe := regexp.MustCompile(`getelementptr inbounds (?:nuw )?ptr, ptr %\d+, i32 (\d+)`)
+	matches := slotRe.FindAllStringSubmatch(callBody, -1)
+	seenSlots := map[int]bool{}
 	for _, m := range matches {
-		id, err := strconv.Atoi(m[1])
-		if err != nil || id <= 0 || id > 500 {
-			t.Errorf("expected small dense method ID in (0, 500], got %q", m[1])
+		idx, err := strconv.Atoi(m[1])
+		if err == nil && idx >= 2 && idx <= 5 {
+			seenSlots[idx] = true
 		}
-		seenIDs[id] = true
 	}
-	if len(seenIDs) != 4 {
-		t.Errorf("expected 4 distinct dense method IDs, got %v", seenIDs)
+	if len(seenSlots) != 4 {
+		t.Errorf("expected 4 distinct itab slot GEPs (indices 2..5) in main.callAll, got %v:\n%s", seenSlots, callBody)
 	}
 
 	// Find the contiguous [4 x %llvm_struct_runtime._methodDispatch] global for main.Impl

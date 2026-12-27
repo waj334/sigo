@@ -87,3 +87,6 @@ func reflect_chanClose(ch unsafe.Pointer)
 
 //sigo:extern reflect_implements runtime.reflect_implements
 func reflect_implements(valT, ifaceT unsafe.Pointer) bool
+
+//sigo:extern reflect_itabLookup runtime.reflect_itabLookup
+func reflect_itabLookup(concreteT, interT unsafe.Pointer) unsafe.Pointer

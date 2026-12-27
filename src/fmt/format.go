@@ -1323,7 +1323,7 @@ func (f *formatter) formatABIValue(typ *abi.Type, ptr unsafe.Pointer, isDirectPt
 		}
 		f.writeHexPtr(p)
 	case abi.Interface:
-		f.formatABIInterface(ptr, flags, sharp, depth)
+		f.formatABIInterface(typ, ptr, flags, sharp, depth)
 	case abi.Chan, abi.Func:
 		p := *(*unsafe.Pointer)(ptr)
 		if sharp {
@@ -1470,11 +1470,14 @@ func (f *formatter) formatABIMap(typ *abi.Type, ptr unsafe.Pointer, sharp bool, 
 	}
 }
 
-func (f *formatter) formatABIInterface(ptr unsafe.Pointer, flags string, sharp bool, depth int) {
+func (f *formatter) formatABIInterface(typ *abi.Type, ptr unsafe.Pointer, flags string, sharp bool, depth int) {
 	in := *(*rawIface)(ptr)
 	if in.typ == nil {
 		f.writeString("<nil>")
 		return
+	}
+	if typ != nil && typ.IsNonEmptyIface() {
+		in.typ = (*abi.Itab)(unsafe.Pointer(in.typ)).Typ
 	}
 	reboxed := *(*any)(unsafe.Pointer(&in))
 	if sharp {

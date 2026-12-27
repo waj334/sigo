@@ -72,6 +72,9 @@ func (v Value) Elem() Value {
 		if eface.valueT == nil {
 			return Value{}
 		}
+		if v.typ.isNonEmptyIface() {
+			eface.valueT = (*_itab)(unsafe.Pointer(eface.valueT)).typ
+		}
 		return valueFromInterface(eface)
 	case Pointer:
 		var ptr unsafe.Pointer
@@ -148,19 +151,28 @@ func (v Value) Set(x Value) {
 		if v.Kind() != Interface || !typeImplements(x.typ, v.typ) {
 			panic("reflect: Value.Set using value of wrong type")
 		}
+		var src _interface
 		if x.Kind() == Interface {
-			*(*_interface)(v.ptr) = *(*_interface)(x.ptr)
+			src = *(*_interface)(x.ptr)
+			if src.valueT != nil && x.typ.isNonEmptyIface() {
+				src.valueT = (*_itab)(unsafe.Pointer(src.valueT)).typ
+			}
 		} else if x.typ.isDirect() && x.flag&flagIndir != 0 {
 			var val unsafe.Pointer
-			src := (*[8]byte)(x.ptr)
-			dst := (*[8]byte)(unsafe.Pointer(&val))
+			srcBytes := (*[8]byte)(x.ptr)
+			dstBytes := (*[8]byte)(unsafe.Pointer(&val))
 			for i := uintptr(0); i < x.typ.size; i++ {
-				dst[i] = src[i]
+				dstBytes[i] = srcBytes[i]
 			}
-			*(*_interface)(v.ptr) = _interface{value: val, valueT: x.typ}
+			src = _interface{value: val, valueT: x.typ}
 		} else {
-			*(*_interface)(v.ptr) = _interface{value: x.ptr, valueT: x.typ}
+			src = _interface{value: x.ptr, valueT: x.typ}
 		}
+		if src.valueT != nil && v.typ.isNonEmptyIface() {
+			tab := reflectlite_itabLookup(unsafe.Pointer(src.valueT), unsafe.Pointer(v.typ))
+			src.valueT = (*_type)(tab)
+		}
+		*(*_interface)(v.ptr) = src
 		return
 	}
 	// Copy x.size bytes from x.ptr to v.ptr.

@@ -617,7 +617,7 @@ func (v *values) render(m variable, valueKey string, frame any) {
 		if ref == 0 {
 			return
 		}
-		v.renderInterface(setValue, ref, types)
+		v.renderInterface(setValue, ref, under, types)
 	}
 }
 
@@ -805,7 +805,7 @@ func (v *values) renderChan(setValue func(string, int, int), ref int, types *goT
 	setValue(text, 0, 0)
 }
 
-func (v *values) renderInterface(setValue func(string, int, int), ref int, types *goTypes) {
+func (v *values) renderInterface(setValue func(string, int, int), ref int, under string, types *goTypes) {
 	f, err := v.members(ref)
 	if err != nil {
 		return
@@ -814,6 +814,13 @@ func (v *values) renderInterface(setValue func(string, int, int), ref int, types
 	if typ == 0 {
 		setValue("nil", 0, 0)
 		return
+	}
+	// Non-empty interfaces store *_itab {inter, typ, fun...} in slot 1; read tab.typ.
+	if strings.TrimSpace(under) != "interface {}" {
+		ps := types.ptrSize
+		if tb, err := v.readMemory(typ+uint64(ps), ps); err == nil {
+			typ = types.uint(tb, 0, ps)
+		}
 	}
 	d, err := v.typeDesc(typ, types)
 	if err != nil {

@@ -50,6 +50,17 @@ bool isDirectIfaceScalar(mlir::Type type, unsigned ptrBitWidth);
 /// unsafe.Pointer, or direct scalars).
 bool isDirectIface(mlir::Type type, unsigned ptrBitWidth);
 
+/// Reports whether `type` is a non-empty Go interface (named or unnamed) whose
+/// runtime representation carries `*_itab` in slot 1 instead of concrete `*_type`.
+inline bool isNonEmptyInterface(mlir::Type type)
+{
+  if (!type)
+    return false;
+  if (auto ifaceT = mlir::go::dyn_cast<InterfaceType>(type))
+    return !ifaceT.getMethods().empty();
+  return false;
+}
+
 /// Packs a GoIR direct-scalar value into an opaque `!go.ptr` word.
 mlir::Value packDirectIfaceScalar(
   mlir::OpBuilder& builder,

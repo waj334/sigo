@@ -101,28 +101,28 @@ func main() {
 	if strings.Contains(fastBody, "runtime.interfaceAssert") {
 		t.Errorf("-O2: expected useFastBuf to fold w.(StringWriter), still found runtime.interfaceAssert:\n%s", fastBody)
 	}
-	if strings.Contains(fastBody, "runtime.interfaceLookUp") {
-		t.Errorf("-O2: expected useFastBuf to devirtualize WriteString, still found runtime.interfaceLookUp:\n%s", fastBody)
+	if strings.Contains(fastBody, "runtime.interfaceLookUp") || strings.Contains(fastBody, "!invariant.load") {
+		t.Errorf("-O2: expected useFastBuf to devirtualize WriteString:\n%s", fastBody)
 	}
 
 	slowBody := extractLLVMFuncBody(t, irO2, "main.useSlowBuf")
 	if strings.Contains(slowBody, "runtime.interfaceAssert") {
 		t.Errorf("-O2: expected useSlowBuf to fold w.(StringWriter) to false, still found runtime.interfaceAssert:\n%s", slowBody)
 	}
-	if strings.Contains(slowBody, "runtime.interfaceLookUp") {
-		t.Errorf("-O2: expected useSlowBuf to devirtualize Write, still found runtime.interfaceLookUp:\n%s", slowBody)
+	if strings.Contains(slowBody, "runtime.interfaceLookUp") || strings.Contains(slowBody, "!invariant.load") {
+		t.Errorf("-O2: expected useSlowBuf to devirtualize Write:\n%s", slowBody)
 	}
 
 	mergeBody := extractLLVMFuncBody(t, irO2, "main.useChangeAndMerge")
-	if strings.Contains(mergeBody, "runtime.interfaceLookUp") {
-		t.Errorf("-O2: expected useChangeAndMerge to devirtualize through ChangeInterface+BlockArg, still found runtime.interfaceLookUp:\n%s", mergeBody)
+	if strings.Contains(mergeBody, "runtime.interfaceLookUp") || strings.Contains(mergeBody, "!invariant.load") {
+		t.Errorf("-O2: expected useChangeAndMerge to devirtualize through ChangeInterface+BlockArg:\n%s", mergeBody)
 	}
 
-	// At -O0, DevirtualizePass is disabled so debugging remains 1:1.
+	// At -O0, DevirtualizePass is disabled so debugging remains 1:1 (retains itab dispatch).
 	irO0 := compileToLLVMIRWithOpt(t, "devirt_local.go", src, "0")
 	helperO0 := extractLLVMFuncBody(t, irO0, "main.writeStringHelper")
-	if !strings.Contains(helperO0, "runtime.interfaceLookUp") {
-		t.Errorf("-O0: expected writeStringHelper to retain runtime.interfaceLookUp at -O0:\n%s", helperO0)
+	if !strings.Contains(helperO0, "!invariant.load") {
+		t.Errorf("-O0: expected writeStringHelper to retain indirect itab dispatch at -O0:\n%s", helperO0)
 	}
 }
 
@@ -204,32 +204,32 @@ func main() {
 
 	// ReadCloser only has 1 implementer (*R1) -> monomorphic devirtualization.
 	rcBody := extractLLVMFuncBody(t, irO2, "main.callReadCloser")
-	if strings.Contains(rcBody, "runtime.interfaceLookUp") {
-		t.Errorf("-O2: expected callReadCloser (monomorphic via subset filtering) to eliminate interfaceLookUp:\n%s", rcBody)
+	if strings.Contains(rcBody, "runtime.interfaceLookUp") || strings.Contains(rcBody, "!invariant.load") {
+		t.Errorf("-O2: expected callReadCloser (monomorphic via subset filtering) to eliminate indirect dispatch:\n%s", rcBody)
 	}
 
 	// Reader has 3 implementers (*R1, *R2, *R3) -> 3-way inline polymorphic at -O2.
 	readerO2 := extractLLVMFuncBody(t, irO2, "main.callReader")
-	if strings.Contains(readerO2, "runtime.interfaceLookUp") {
-		t.Errorf("-O2: expected callReader (3-way polymorphic) to eliminate interfaceLookUp:\n%s", readerO2)
+	if strings.Contains(readerO2, "runtime.interfaceLookUp") || strings.Contains(readerO2, "!invariant.load") {
+		t.Errorf("-O2: expected callReader (3-way polymorphic) to eliminate indirect dispatch:\n%s", readerO2)
 	}
 
-	// FourWay has 4 implementers -> exceeds K=3, keeps interfaceLookUp.
+	// FourWay has 4 implementers -> exceeds K=3, keeps O(1) itab dispatch.
 	fourBody := extractLLVMFuncBody(t, irO2, "main.callFourWay")
-	if !strings.Contains(fourBody, "runtime.interfaceLookUp") {
-		t.Errorf("-O2: expected callFourWay (4-way > K=3) to retain interfaceLookUp:\n%s", fourBody)
+	if !strings.Contains(fourBody, "!invariant.load") {
+		t.Errorf("-O2: expected callFourWay (4-way > K=3) to retain indirect itab dispatch:\n%s", fourBody)
 	}
 
 	// At -Oz, polymorphic cap is K=2: monomorphic ReadCloser still devirtualizes,
-	// while 3-way Reader keeps interfaceLookUp.
+	// while 3-way Reader keeps O(1) itab dispatch.
 	irOz := compileToLLVMIRWithOpt(t, "devirt_rta.go", src, "z")
 	rcOz := extractLLVMFuncBody(t, irOz, "main.callReadCloser")
-	if strings.Contains(rcOz, "runtime.interfaceLookUp") {
-		t.Errorf("-Oz: expected monomorphic callReadCloser to eliminate interfaceLookUp:\n%s", rcOz)
+	if strings.Contains(rcOz, "runtime.interfaceLookUp") || strings.Contains(rcOz, "!invariant.load") {
+		t.Errorf("-Oz: expected monomorphic callReadCloser to eliminate indirect dispatch:\n%s", rcOz)
 	}
 	readerOz := extractLLVMFuncBody(t, irOz, "main.callReader")
-	if !strings.Contains(readerOz, "runtime.interfaceLookUp") {
-		t.Errorf("-Oz: expected 3-way callReader to retain interfaceLookUp under -Oz cap:\n%s", readerOz)
+	if !strings.Contains(readerOz, "!invariant.load") {
+		t.Errorf("-Oz: expected 3-way callReader to retain indirect itab dispatch under -Oz cap:\n%s", readerOz)
 	}
 }
 
@@ -513,11 +513,11 @@ func main() {
 	irO2 := compileToLLVMIRWithOpt(t, "devirt_reflect.go", src, "2")
 	body := extractLLVMFuncBody(t, irO2, "main.invokePinger")
 	// Speculative guarded devirtualization at -O2 must emit BOTH a direct call
-	// to main.PingA.Ping AND a fallback call to runtime.interfaceLookUp.
+	// to main.PingA.Ping AND an indirect itab fallback for reflect soundness.
 	if !strings.Contains(body, "@main.PingA.Ping(") {
 		t.Errorf("-O2 open-world: expected speculative direct call to @main.PingA.Ping:\n%s", body)
 	}
-	if !strings.Contains(body, "@runtime.interfaceLookUpNonNil(") {
-		t.Errorf("-O2 open-world: expected fallback call to @runtime.interfaceLookUpNonNil for reflect soundness:\n%s", body)
+	if !strings.Contains(body, "!invariant.load") {
+		t.Errorf("-O2 open-world: expected fallback indirect itab dispatch for reflect soundness:\n%s", body)
 	}
 }

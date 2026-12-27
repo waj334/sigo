@@ -1448,34 +1448,36 @@ struct ChangeInterfaceOpLowering : ConvertOpToLLVMPattern<ChangeInterfaceOp>
     OpAdaptor adaptor,
     ConversionPatternRewriter& rewriter) const override
   {
-    /*
-    auto module = op->getParentOfType<ModuleOp>();
     const auto loc = op.getLoc();
-    auto resultType = this->getTypeConverter()->convertType(op.getType());
+    const mlir::Type srcType = op.getValue().getType();
+    const mlir::Type dstType = op.getType();
+    const bool srcNonEmpty = isNonEmptyInterface(srcType);
+    const bool dstNonEmpty = isNonEmptyInterface(dstType);
 
-    // Create the type information for the interface's new type
-    auto typeInfoGlobalOp = createTypeInfo(rewriter, module, op.getLoc(), op.getType(),
-    goConverter(this->getTypeConverter()));
+    if ((!srcNonEmpty && !dstNonEmpty) || srcType == dstType)
+    {
+      rewriter.replaceOp(op, adaptor.getValue());
+      return success();
+    }
 
-    Value infoValue = mlir::LLVM::AddressOfOp::create(rewriter, loc, typeInfoGlobalOp);
+    if (srcNonEmpty && !dstNonEmpty)
+    {
+      // Non-empty interface {value, *_itab} -> empty interface {value, *_type}.
+      auto results = createRuntimeCall(
+        rewriter, loc, "ifaceToEface", this->getTypeConverter(), { adaptor.getValue() });
+      rewriter.replaceOp(op, results);
+      return success();
+    }
 
-    // Get the underlying pointer value from the original interface
-    Value ptrValue = mlir::LLVM::ExtractValueOp::create(
-      rewriter, loc, getPtrType(), adaptor.getValue(), ArrayRef<int64_t>{ 0 });
+    const auto& goConv = goConverter(this->getTypeConverter());
+    const auto module = goConv.getModule();
+    auto interGlobal = createTypeInfo(rewriter, module, loc, dstType, goConv);
+    const Value interPtr = mlir::LLVM::AddressOfOp::create(rewriter, loc, interGlobal);
 
-    // Build the new interface value directly in registers (no unnecessary stack allocation)
-    Value newValue = mlir::LLVM::ZeroOp::create(rewriter, loc, resultType);
-    newValue =
-      mlir::LLVM::InsertValueOp::create(rewriter, loc, newValue, ptrValue, ArrayRef<int64_t>{ 0 });
-    newValue =
-      mlir::LLVM::InsertValueOp::create(rewriter, loc, newValue, infoValue, ArrayRef<int64_t>{ 1 });
-
-    // Replace with the new value directly
-    rewriter.replaceOp(op, newValue);
-    */
-
-    rewriter.replaceOp(op, adaptor.getValue());
-
+    const std::string helper = srcNonEmpty ? "ifaceToIface" : "efaceToIface";
+    auto results = createRuntimeCall(
+      rewriter, loc, helper, this->getTypeConverter(), { adaptor.getValue(), interPtr });
+    rewriter.replaceOp(op, results);
     return success();
   }
 };
@@ -2292,20 +2294,31 @@ struct CmpInterfaceOpLowering : ConvertOpToLLVMPattern<CmpInterfaceOp>
 
     // Determine which operand is the interface value.
     mlir::Value interfaceValue;
+    mlir::Type interfaceGoType;
     mlir::Value otherValue;
     mlir::Type otherType;
 
     if (mlir::go::isa<mlir::go::InterfaceType>(op.getLhs().getType()))
     {
       interfaceValue = adaptor.getLhs();
+      interfaceGoType = op.getLhs().getType();
       otherValue = adaptor.getRhs();
       otherType = op.getRhs().getType();
     }
     else
     {
       interfaceValue = adaptor.getRhs();
+      interfaceGoType = op.getRhs().getType();
       otherValue = adaptor.getLhs();
       otherType = op.getLhs().getType();
+    }
+
+    // Normalize non-empty interfaces ({value, *_itab}) to _eface ({value, *_type})
+    // before runtime comparison so values compare by concrete dynamic type.
+    if (isNonEmptyInterface(interfaceGoType))
+    {
+      interfaceValue = createRuntimeCall(
+        rewriter, loc, "ifaceToEface", this->getTypeConverter(), { interfaceValue })[0];
     }
 
     // Create the runtime call to compare the interface value depending on the type of the "other"
@@ -2313,6 +2326,11 @@ struct CmpInterfaceOpLowering : ConvertOpToLLVMPattern<CmpInterfaceOp>
     mlir::Value result;
     if (mlir::go::isa<mlir::go::InterfaceType>(otherType))
     {
+      if (isNonEmptyInterface(otherType))
+      {
+        otherValue = createRuntimeCall(
+          rewriter, loc, "ifaceToEface", this->getTypeConverter(), { otherValue })[0];
+      }
       // Emit the runtime call to do an interface to interface comparison.
       result = createRuntimeCall(
         rewriter,
@@ -2939,15 +2957,17 @@ struct InterfaceCallOpLowering : ConvertOpToLLVMPattern<InterfaceCallOp>
     const auto loc = op.getLoc();
     auto ptrType = this->getPtrType();
     auto ifaceValue = adaptor.getIface();
+    const auto& goConv = goConverter(this->getTypeConverter());
 
     SmallVector<mlir::Type> argTypes = { ptrType };
     SmallVector<mlir::Type> resultTypes;
 
-    // Assign dense 16-bit method ID (method name, args types, result types)
-    const auto signature = mlir::cast<FunctionType>(
-      cast<InterfaceType>(op.getIface().getType()).getMethods().at(adaptor.getCallee().str()));
-    const uint16_t methodID = goConverter(this->getTypeConverter())
-      .getOrAssignMethodID(adaptor.getCallee(), signature.getInputs(), signature.getResults());
+    // Resolve canonical slot index and dense 16-bit method ID in the interface's
+    // static itab layout: { inter *_type, typ *_type, fun [N]unsafe.Pointer }.
+    const auto ifaceType = mlir::go::cast<InterfaceType>(op.getIface().getType());
+    const auto [slotIdx, methodID] = getInterfaceMethodSlot(ifaceType, adaptor.getCallee(), goConv);
+    goConv.recordCalledInterfaceMethod(methodID);
+
     for (size_t i = 0; i < adaptor.getCalleeOperands().size(); ++i)
     {
       auto arg = adaptor.getCalleeOperands()[i];
@@ -2959,46 +2979,58 @@ struct InterfaceCallOpLowering : ConvertOpToLLVMPattern<InterfaceCallOp>
       resultTypes.push_back(this->getTypeConverter()->convertType(result.getType()));
     }
 
-    // Extract data pointer (receiver) and dynamic type descriptor pointer.
+    // Extract receiver word (slot 0) and *_itab pointer (slot 1).
     const Value receiverValue =
       mlir::LLVM::ExtractValueOp::create(rewriter, loc, ifaceValue, ArrayRef<int64_t>{ 0 });
-    const Value typePtrValue =
+    const Value tabPtrValue =
       mlir::LLVM::ExtractValueOp::create(rewriter, loc, ifaceValue, ArrayRef<int64_t>{ 1 });
 
-    // Check nil interface before dispatching (erased in freestanding mode).
-    const auto& goConv = goConverter(this->getTypeConverter());
-    if (!isFreestanding(goConv.getModule()))
+    const uint64_t ptrSize = this->getTypeConverter()->getPointerBitwidth() / 8;
+    const uint64_t slotByteOffset = (2 + slotIdx) * ptrSize;
+
+    // Check nil interface before loading the itab slot (erased in freestanding mode,
+    // and elided to 0 instructions on nilguard targets when slotByteOffset < guardSize).
+    const bool freestanding = isFreestanding(goConv.getModule());
+    if (!freestanding)
     {
       const auto intPtrType =
         mlir::IntegerType::get(rewriter.getContext(), this->getTypeConverter()->getPointerBitwidth());
-      const mlir::APInt unknownOffset = mlir::APInt::getAllOnes(intPtrType.getWidth());
       const Value offsetValue = mlir::LLVM::ConstantOp::create(
-        rewriter, loc, intPtrType, rewriter.getIntegerAttr(intPtrType, unknownOffset));
+        rewriter,
+        loc,
+        intPtrType,
+        rewriter.getIntegerAttr(intPtrType, slotByteOffset + ptrSize - 1));
       mlir::NamedAttrList nilAttrs;
       nilAttrs.set("always_inline", rewriter.getUnitAttr());
       createRuntimeCall(
-        rewriter, loc, "nilcheck", this->getTypeConverter(), { typePtrValue, offsetValue }, nilAttrs);
+        rewriter, loc, "nilcheck", this->getTypeConverter(), { tabPtrValue, offsetValue }, nilAttrs);
     }
 
-    // Create a constant i16 value for the dense method ID
-    auto constantIntOp = mlir::LLVM::ConstantOp::create(
-      rewriter, loc, rewriter.getI16Type(), rewriter.getI16IntegerAttr(methodID));
-    auto constHashValue = constantIntOp.getResult();
-
-    // Perform pure immutable-metadata lookup: memory(none) + nounwind + willreturn
-    // at the call site allows LLVM LICM and GVN to hoist and CSE the lookup across
-    // loop bodies and arbitrary memory writes.
-    auto runtimeCallResults = createRuntimeCall(
-      rewriter, loc, "interfaceLookUpNonNil", this->getTypeConverter(), { typePtrValue, constHashValue });
-    const Value fnPtrValue = runtimeCallResults[0];
-    if (auto lookupCall = fnPtrValue.getDefiningOp<mlir::LLVM::CallOp>())
+    // O(1) constant-offset itab slot load. Marked invariant so LLVM LICM/GVN
+    // hoist and CSE the function pointer load across loop iterations and calls.
+    const Value slotPtr = mlir::LLVM::GEPOp::create(
+      rewriter,
+      loc,
+      ptrType,
+      ptrType,
+      tabPtrValue,
+      ArrayRef<mlir::LLVM::GEPArg>{ static_cast<int32_t>(2 + slotIdx) },
+      mlir::LLVM::GEPNoWrapFlags::inbounds);
+    auto fnPtrLoad = mlir::LLVM::LoadOp::create(
+      rewriter,
+      loc,
+      ptrType,
+      slotPtr,
+      /*alignment=*/ptrSize,
+      /*isVolatile=*/false,
+      /*isNonTemporal=*/false,
+      /*isInvariant=*/true);
+    fnPtrLoad->setAttr(kItabCallMethodIDAttrName, rewriter.getI16IntegerAttr(methodID));
+    if (!freestanding)
     {
-      const auto noModRef = mlir::LLVM::ModRefInfo::NoModRef;
-      lookupCall.setMemoryEffectsAttr(mlir::LLVM::MemoryEffectsAttr::get(
-        rewriter.getContext(), noModRef, noModRef, noModRef, noModRef, noModRef, noModRef));
-      lookupCall.setNoUnwind(true);
-      lookupCall.setWillReturn(true);
+      fnPtrLoad->setAttr(kNilGuardedLoadAttr, rewriter.getUnitAttr());
     }
+    const Value fnPtrValue = fnPtrLoad.getResult();
 
     // Collect the call arguments
     SmallVector<mlir::Value> callArgs = { receiverValue };
@@ -3113,8 +3145,18 @@ struct InterfaceTypeOpLowering : ConvertOpToLLVMPattern<InterfaceTypeOp>
     OpAdaptor adaptor,
     ConversionPatternRewriter& rewriter) const override
   {
-    rewriter.replaceOpWithNewOp<mlir::LLVM::ExtractValueOp>(
-      op, adaptor.getIface(), ArrayRef<int64_t>{ 1 });
+    const auto loc = op.getLoc();
+    Value slot1 =
+      mlir::LLVM::ExtractValueOp::create(rewriter, loc, adaptor.getIface(), ArrayRef<int64_t>{ 1 });
+    if (isNonEmptyInterface(op.getIface().getType()))
+    {
+      // Non-empty interface stores *_itab in slot 1; extract tab.typ (or nil).
+      auto results =
+        createRuntimeCall(rewriter, loc, "itabType", this->getTypeConverter(), { slot1 });
+      rewriter.replaceOp(op, results);
+      return success();
+    }
+    rewriter.replaceOp(op, slot1);
     return success();
   }
 };
@@ -3149,11 +3191,7 @@ struct MakeInterfaceOpLowering : ConvertOpToLLVMPattern<MakeInterfaceOp>
     const auto loc = op.getLoc();
     const auto& goConv = goConverter(this->getTypeConverter());
     const auto module = goConv.getModule();
-
-    // Get information about the dynamic type.
-    auto typeInfoGlobalOp = createTypeInfo(
-      rewriter, module, op.getLoc(), op.getDynamicType(), goConv);
-    const Value infoValue = mlir::LLVM::AddressOfOp::create(rewriter, loc, typeInfoGlobalOp);
+    const auto resultType = this->getTypeConverter()->convertType(op.getType());
 
     Value dataWord = adaptor.getValue();
     const unsigned ptrBitWidth = goConv.getPointerBitwidth();
@@ -3164,11 +3202,20 @@ struct MakeInterfaceOpLowering : ConvertOpToLLVMPattern<MakeInterfaceOp>
       dataWord = packDirectScalarLLVM(rewriter, loc, loaded, ptrBitWidth, this->getPtrType());
     }
 
-    // Lower to runtime call.
-    const SmallVector<Value> args = { dataWord, infoValue };
-    const auto results =
-      createRuntimeCall(rewriter, loc, "interfaceMake", this->getTypeConverter(), args);
-    rewriter.replaceOp(op, results);
+    // Non-empty interfaces carry a static .rodata *_itab in slot 1; empty
+    // interfaces (any) carry the concrete *_type directly in slot 1.
+    mlir::LLVM::GlobalOp metaGlobalOp = isNonEmptyInterface(op.getType())
+      ? createStaticItab(rewriter, module, loc, op.getDynamicType(), op.getType(), goConv)
+      : createTypeInfo(rewriter, module, loc, op.getDynamicType(), goConv);
+    const Value metaPtr = mlir::LLVM::AddressOfOp::create(rewriter, loc, metaGlobalOp);
+
+    // Construct { dataWord, metaPtr } directly in registers (0 runtime calls).
+    Value ifaceVal = mlir::LLVM::ZeroOp::create(rewriter, loc, resultType);
+    ifaceVal =
+      mlir::LLVM::InsertValueOp::create(rewriter, loc, ifaceVal, dataWord, ArrayRef<int64_t>{ 0 });
+    ifaceVal =
+      mlir::LLVM::InsertValueOp::create(rewriter, loc, ifaceVal, metaPtr, ArrayRef<int64_t>{ 1 });
+    rewriter.replaceOp(op, ifaceVal);
     return success();
   }
 };
@@ -4208,8 +4255,15 @@ struct TypeAssertOpLowering : ConvertOpToLLVMPattern<TypeAssertOp>
     const auto loc = op.getLoc();
     const auto module = op->getParentOfType<ModuleOp>();
     const auto valueType = this->getTypeConverter()->convertType(op.getType(0));
-    SmallVector<mlir::Value> args;
-    args.push_back(adaptor.getValue());
+
+    // Normalize non-empty source interface ({value, *_itab}) to _eface ({value, *_type}).
+    mlir::Value srcEface = adaptor.getValue();
+    if (isNonEmptyInterface(op.getValue().getType()))
+    {
+      srcEface =
+        createRuntimeCall(rewriter, loc, "ifaceToEface", this->getTypeConverter(), { srcEface })[0];
+    }
+
     // Create the type information for the asserted type.
     mlir::Type assertedType = op.getType(0);
     if (auto attr = op->getAttrOfType<mlir::TypeAttr>("assertedType"))
@@ -4219,14 +4273,32 @@ struct TypeAssertOpLowering : ConvertOpToLLVMPattern<TypeAssertOp>
     auto typeInfoGlobalOp = createTypeInfo(
       rewriter, module, op.getLoc(), assertedType, goConverter(this->getTypeConverter()));
     const mlir::Value infoPtr = mlir::LLVM::AddressOfOp::create(rewriter, loc, typeInfoGlobalOp);
-    args.push_back(infoPtr);
     // Assert the hasOk flag if the second result is present.
     const mlir::Value hasOk = mlir::LLVM::ConstantOp::create(
       rewriter,
       loc,
       mlir::IntegerType::get(rewriter.getContext(), 1),
       op.getNumResults() == 2 ? 1 : 0);
-    args.push_back(hasOk);
+
+    // Non-empty interface assertion returns a freshly built/cached {value, *_itab}.
+    if (isNonEmptyInterface(op.getType(0)))
+    {
+      auto results = createRuntimeCall(
+        rewriter,
+        loc,
+        "interfaceAssertIface",
+        this->getTypeConverter(),
+        { srcEface, infoPtr, hasOk });
+      SmallVector<mlir::Value> returnValues = { results[0] };
+      if (op.getNumResults() == 2)
+      {
+        returnValues.push_back(results[1]);
+      }
+      rewriter.replaceOp(op, returnValues);
+      return success();
+    }
+
+    SmallVector<mlir::Value> args = { srcEface, infoPtr, hasOk };
     // Create a runtime call to perform the type assertion.
     // Returns (result unsafe.Pointer, load bool, ok bool).
     auto results =
@@ -4254,10 +4326,10 @@ struct TypeAssertOpLowering : ConvertOpToLLVMPattern<TypeAssertOp>
       rewriter.setInsertionPointToStart(trueDest);
       if (mlir::go::isa<mlir::go::InterfaceType>(op.getType(0)))
       {
-        // Interface-to-interface assertion preserves the concrete dynamic type
-        // stored in the source interface value.
+        // Empty interface assertion preserves the concrete dynamic type
+        // from the normalized _eface.
         mlir::LLVM::BrOp::create(
-          rewriter, loc, mlir::SmallVector<mlir::Value>{ adaptor.getValue() }, exitDest);
+          rewriter, loc, mlir::SmallVector<mlir::Value>{ srcEface }, exitDest);
       }
       else
       {

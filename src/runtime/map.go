@@ -268,9 +268,10 @@ func keyHash(h uint64, p unsafe.Pointer, T *_type, rootT *_type) uint64 {
 		state := (*_channel)(p).state
 		return fnvAdd(h, unsafe.Pointer(&state), unsafe.Sizeof(state))
 	case Interface:
-		// Hash the dynamic value. Direct-in-word values (pointers and small
-		// scalars) are held in the value slot itself; others are boxed.
-		i := (*_interface)(p)
+		// Hash the dynamic value. Non-empty interfaces hold *_itab in slot 1,
+		// so normalize to the concrete *_type first so values of different
+		// interface types holding the same concrete value hash identically.
+		i := ifaceSlotToEface(T, p)
 		if i.valueT == nil {
 			return fnvByte(h, 0)
 		}

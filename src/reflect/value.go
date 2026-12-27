@@ -109,7 +109,14 @@ func packEface(v Value) any {
 		if v.ptr == nil {
 			return nil
 		}
-		return *(*any)(v.ptr)
+		efVal := *(*rtEface)(v.ptr)
+		if efVal.typ == nil {
+			return nil
+		}
+		if v.typ.IsNonEmptyIface() {
+			efVal.typ = (*abi.Itab)(unsafe.Pointer(efVal.typ)).Typ
+		}
+		return *(*any)(unsafe.Pointer(&efVal))
 	case Pointer, UnsafePointer:
 		ef.value = v.pointer()
 		ef.typ = t
@@ -1271,7 +1278,10 @@ func (v Value) Elem() Value {
 		if ef.typ == nil {
 			return Value{}
 		}
-		x := unpackEface(*(*any)(v.ptr))
+		if v.typ.IsNonEmptyIface() {
+			ef.typ = (*abi.Itab)(unsafe.Pointer(ef.typ)).Typ
+		}
+		x := unpackEface(*(*any)(unsafe.Pointer(&ef)))
 		x.flag |= v.flag.ro()
 		return x
 	case Pointer:
@@ -1861,12 +1871,21 @@ func (v Value) assignTo(context string, dst *abi.Type, target unsafe.Pointer) Va
 			return Value{typ: dst, ptr: target, flag: flag(Interface) | flagIndir}
 		}
 		if vt.Implements(dt) {
+			var ef rtEface
 			if v.Kind() == Interface {
-				*(*rtEface)(target) = *(*rtEface)(v.ptr)
+				ef = *(*rtEface)(v.ptr)
+				if ef.typ != nil && v.typ.IsNonEmptyIface() {
+					ef.typ = (*abi.Itab)(unsafe.Pointer(ef.typ)).Typ
+				}
 			} else {
 				x := packEface(v)
-				*(*any)(target) = x
+				ef = *(*rtEface)(unsafe.Pointer(&x))
 			}
+			if ef.typ != nil && dst.IsNonEmptyIface() {
+				tab := reflect_itabLookup(unsafe.Pointer(ef.typ), unsafe.Pointer(dst))
+				ef.typ = (*abi.Type)(tab)
+			}
+			*(*rtEface)(target) = ef
 			return Value{typ: dst, ptr: target, flag: flag(Interface) | flagIndir}
 		}
 	}

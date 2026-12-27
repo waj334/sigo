@@ -4,6 +4,7 @@
 #include "Go/Util.h"
 
 #include <llvm/ADT/DenseMap.h>
+#include <llvm/ADT/DenseSet.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/StringMap.h>
 #include <llvm/ADT/StringSet.h>
@@ -124,6 +125,22 @@ namespace mlir::go {
             return it->second;
         }
 
+        void recordCalledInterfaceMethod(uint16_t id) const {
+            m_calledMethodIDs.insert(id);
+        }
+
+        const llvm::DenseSet<uint16_t>& getCalledInterfaceMethods() const {
+            return m_calledMethodIDs;
+        }
+
+        void registerStaticItab(mlir::LLVM::GlobalOp globalOp) const {
+            m_staticItabs.push_back(globalOp);
+        }
+
+        llvm::ArrayRef<mlir::LLVM::GlobalOp> getStaticItabs() const {
+            return m_staticItabs;
+        }
+
         template<typename TYPE>
         void addRuntimeTypeConversion() {
             static_assert(std::is_base_of<mlir::Type, TYPE>::value, "T must be derived from mlir::Type");
@@ -143,5 +160,7 @@ namespace mlir::go {
         mutable llvm::StringSet<> m_moduleSymbols;
         mutable llvm::StringMap<uint16_t> m_methodIDs;
         mutable uint16_t m_nextMethodID = 0;
+        mutable llvm::DenseSet<uint16_t> m_calledMethodIDs;
+        mutable llvm::SmallVector<mlir::LLVM::GlobalOp> m_staticItabs;
     };
 }

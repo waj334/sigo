@@ -34,7 +34,10 @@ const (
 	UnsafePointer
 )
 
-const typeFlagDirectIface uint8 = 1 << 0
+const (
+	typeFlagDirectIface   uint8 = 1 << 0
+	typeFlagNonEmptyIface uint8 = 1 << 1
+)
 
 // _type is a type's descriptor. Its name is a pointer to the bytes and a
 // 16-bit length, which keeps it to four words.
@@ -57,6 +60,20 @@ func (t *_type) isDirect() bool {
 // stored directly in _interface.value.
 func (t *_type) isDirectScalar() bool {
 	return t.flags&typeFlagDirectIface != 0 && t.kind != Pointer && t.kind != UnsafePointer
+}
+
+// isNonEmptyIface reports whether this type is a non-empty interface whose
+// second word holds a *_itab rather than a concrete *_type.
+func (t *_type) isNonEmptyIface() bool {
+	return t.flags&typeFlagNonEmptyIface != 0
+}
+
+// _itab is the header of a static (.rodata) or dynamic interface dispatch table.
+// N method function pointers in canonical sorted order immediately follow at
+// offset 2*sizeof(uintptr).
+type _itab struct {
+	inter *_type
+	typ   *_type
 }
 
 // name is the type's name, empty for an unnamed type.

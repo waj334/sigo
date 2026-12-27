@@ -36,7 +36,16 @@ const (
 	UnsafePointer
 )
 
-const TypeFlagDirectIface uint8 = 1 << 0
+const (
+	TypeFlagDirectIface   uint8 = 1 << 0
+	TypeFlagNonEmptyIface uint8 = 1 << 1
+)
+
+// Itab mirrors runtime._itab: the header of a non-empty interface dispatch table.
+type Itab struct {
+	Inter *Type
+	Typ   *Type
+}
 
 // Type is the runtime representation of a Go type.
 // This struct is layout-compatible with runtime._type:
@@ -65,6 +74,12 @@ func (t *Type) IsDirectIface() bool {
 // stored directly in the interface value word.
 func (t *Type) IsDirectScalar() bool {
 	return t.Flags&TypeFlagDirectIface != 0 && t.Kind_ != Pointer && t.Kind_ != UnsafePointer
+}
+
+// IsNonEmptyIface reports whether this type is a non-empty interface whose
+// second word holds a *Itab rather than a concrete *Type.
+func (t *Type) IsNonEmptyIface() bool {
+	return t.Flags&TypeFlagNonEmptyIface != 0
 }
 
 // _namedTypeData mirrors runtime._namedTypeData.

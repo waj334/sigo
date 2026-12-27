@@ -2,7 +2,10 @@ package reflectlite
 
 import "unsafe"
 
-const typeFlagDirectIface uint8 = 1 << 0
+const (
+	typeFlagDirectIface   uint8 = 1 << 0
+	typeFlagNonEmptyIface uint8 = 1 << 1
+)
 
 // _type matches the runtime's type descriptor layout exactly.
 // Field order must match runtime._type: {size, data, nameData, nameLen, kind, flags}.
@@ -17,6 +20,10 @@ type _type struct {
 
 func (t *_type) isDirect() bool {
 	return Kind(t.kind) == Pointer || Kind(t.kind) == UnsafePointer || t.flags&typeFlagDirectIface != 0
+}
+
+func (t *_type) isNonEmptyIface() bool {
+	return t.flags&typeFlagNonEmptyIface != 0
 }
 
 func (t *_type) name() string { return unsafe.String(t.nameData, t.nameLen) }

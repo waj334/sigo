@@ -19,6 +19,7 @@ constexpr int64_t constNameLenIndex = 3;
 constexpr int64_t constKindIndex = 4;
 constexpr int64_t constFlagsIndex = 5;
 constexpr uint8_t constTypeFlagDirectIface = 1 << 0;
+constexpr uint8_t constTypeFlagNonEmptyIface = 1 << 1;
 
 namespace mlir::go
 {
@@ -432,29 +433,15 @@ mlir::LLVM::GlobalOp createTypeInfo(
             converter.convertType(converter.lookupRuntimeType("interfaceMethodData"));
 
           // Assign dense 16-bit IDs, pre-create signature globals, and sort
-          // ascending by id so interfaceIsAssignable and runtimeTypesEqual use
-          // O(N + M) sorted scans over contiguous inline entries.
-          struct IfaceMethodEntry
+          // ascending by (id, name) using the canonical interface slot ordering.
+          const auto sortedMethods = getSortedInterfaceMethods(type, converter);
+          SmallVector<mlir::LLVM::GlobalOp> sigGlobals;
+          sigGlobals.reserve(sortedMethods.size());
+          for (const auto& m : sortedMethods)
           {
-            uint16_t id;
-            std::string name;
-            mlir::LLVM::GlobalOp sigGlobal;
-          };
-          SmallVector<IfaceMethodEntry> sortedMethods;
-          sortedMethods.reserve(methods.size());
-          for (const auto& [name, sigType] : methods)
-          {
-            const auto func = mlir::cast<FunctionType>(sigType);
-            const uint16_t id =
-              converter.getOrAssignMethodID(name, func.getInputs(), func.getResults());
-            auto sigGlobal = createSignatureDataGlobal(builder, module, loc, func, converter);
-            sortedMethods.push_back(IfaceMethodEntry{ id, name, sigGlobal });
+            sigGlobals.push_back(
+              createSignatureDataGlobal(builder, module, loc, m.signature, converter));
           }
-          std::sort(
-            sortedMethods.begin(),
-            sortedMethods.end(),
-            [](const IfaceMethodEntry& a, const IfaceMethodEntry& b)
-            { return a.id < b.id || (a.id == b.id && a.name < b.name); });
 
           return createGlobal(
             builder,
@@ -481,8 +468,9 @@ mlir::LLVM::GlobalOp createTypeInfo(
                   {
                     SmallVector<Value> values;
                     values.reserve(sortedMethods.size());
-                    for (const auto& m : sortedMethods)
+                    for (size_t i = 0; i < sortedMethods.size(); ++i)
                     {
+                      const auto& m = sortedMethods[i];
                       Value entry = mlir::LLVM::ZeroOp::create(builder, loc, interfaceMethodDataType);
 
                       // Field 0: dense uint16 method id.
@@ -493,7 +481,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
 
                       // Field 1: signature *_signatureTypeData.
                       Value methodSignatureDataValue =
-                        mlir::LLVM::AddressOfOp::create(builder, loc, m.sigGlobal);
+                        mlir::LLVM::AddressOfOp::create(builder, loc, sigGlobals[i]);
                       entry = mlir::LLVM::InsertValueOp::create(
                         builder, loc, entry, methodSignatureDataValue, ArrayRef<int64_t>{ 1 });
 
@@ -839,7 +827,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
             {
               // Promoted value-receiver method trampoline takes *Outer directly;
               // guard against (*Outer)(nil) via a zero-frame tail-call thunk so
-              // runtime.interfaceLookUpNonNil stays pure.
+              // O(1) itab slot dispatch stays pure.
               const std::string wrapperName = "__iface_ptr_nilcheck." + resolvedFuncSymbol;
               if (!converter.hasSymbol(wrapperName))
               {
@@ -1338,11 +1326,20 @@ mlir::LLVM::GlobalOp createTypeInfo(
       typeValue = mlir::LLVM::InsertValueOp::create(
         builder, loc, typeValue, kindValue, ArrayRef<int64_t>{ constKindIndex });
 
-      // Insert the type flags value (bit 0 = FlagDirectIface).
+      // Insert the type flags value (bit 0 = FlagDirectIface, bit 1 = FlagNonEmptyIface).
+      uint8_t typeFlags = 0;
       if (isDirectIface(T, converter.getPointerBitwidth()))
       {
-        Value flagsValue = mlir::LLVM::ConstantOp::create(
-          builder, loc, i8Type, static_cast<uint64_t>(constTypeFlagDirectIface));
+        typeFlags |= constTypeFlagDirectIface;
+      }
+      if (isNonEmptyInterface(T))
+      {
+        typeFlags |= constTypeFlagNonEmptyIface;
+      }
+      if (typeFlags != 0)
+      {
+        Value flagsValue =
+          mlir::LLVM::ConstantOp::create(builder, loc, i8Type, static_cast<uint64_t>(typeFlags));
         typeValue = mlir::LLVM::InsertValueOp::create(
           builder, loc, typeValue, flagsValue, ArrayRef<int64_t>{ constFlagsIndex });
       }
@@ -1384,5 +1381,302 @@ mlir::LLVM::GlobalOp createTypeInfo(
       // Yield the type data value.
       mlir::LLVM::ReturnOp::create(builder, loc, typeValue);
     });
+}
+
+llvm::SmallVector<SortedInterfaceMethod> getSortedInterfaceMethods(
+  mlir::go::InterfaceType ifaceType,
+  const mlir::go::LLVMTypeConverter& converter)
+{
+  const auto methods = ifaceType.getMethods();
+  llvm::SmallVector<SortedInterfaceMethod> sorted;
+  sorted.reserve(methods.size());
+  for (const auto& [name, sigType] : methods)
+  {
+    const auto func = mlir::cast<FunctionType>(sigType);
+    const uint16_t id = converter.getOrAssignMethodID(name, func.getInputs(), func.getResults());
+    sorted.push_back(SortedInterfaceMethod{ id, name, func });
+  }
+  std::sort(
+    sorted.begin(),
+    sorted.end(),
+    [](const SortedInterfaceMethod& a, const SortedInterfaceMethod& b)
+    { return a.id < b.id || (a.id == b.id && a.name < b.name); });
+  return sorted;
+}
+
+std::pair<size_t, uint16_t> getInterfaceMethodSlot(
+  mlir::go::InterfaceType ifaceType,
+  llvm::StringRef callee,
+  const mlir::go::LLVMTypeConverter& converter)
+{
+  const auto sorted = getSortedInterfaceMethods(ifaceType, converter);
+  for (size_t i = 0; i < sorted.size(); ++i)
+  {
+    if (sorted[i].name == callee)
+    {
+      return { i, sorted[i].id };
+    }
+  }
+  llvm_unreachable("callee method not found in interface type");
+}
+
+static std::string getOrCreateNoNilValThunk(
+  mlir::OpBuilder& builder,
+  mlir::ModuleOp module,
+  const std::string& resolvedFuncSymbol,
+  const CachedFuncMetadata& funcMeta,
+  const mlir::go::LLVMTypeConverter& converter)
+{
+  const std::string wrapperName = "__iface_val_thunk." + resolvedFuncSymbol;
+  if (converter.hasSymbol(wrapperName))
+  {
+    return wrapperName;
+  }
+
+  const mlir::LLVM::LLVMFunctionType llvmFuncType = funcMeta.llvmFuncType;
+  if (!llvmFuncType || llvmFuncType.getNumParams() == 0)
+  {
+    return resolvedFuncSymbol;
+  }
+
+  const auto ptrType = mlir::LLVM::LLVMPointerType::get(builder.getContext());
+  const auto receiverLLVMType = llvmFuncType.getParams()[0];
+  SmallVector<mlir::Type> wrapperParams;
+  wrapperParams.push_back(ptrType);
+  for (size_t i = 1; i < llvmFuncType.getNumParams(); i++)
+    wrapperParams.push_back(llvmFuncType.getParams()[i]);
+
+  auto wrapperFnType =
+    mlir::LLVM::LLVMFunctionType::get(llvmFuncType.getReturnType(), wrapperParams);
+
+  mlir::OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPointToEnd(module.getBody());
+  const mlir::Location thunkLoc = builder.getUnknownLoc();
+
+  auto wrapperOp = mlir::LLVM::LLVMFuncOp::create(builder, thunkLoc, wrapperName, wrapperFnType);
+  wrapperOp.setLinkage(mlir::LLVM::Linkage::Private);
+  converter.registerSymbol(wrapperName);
+
+  auto* entry = wrapperOp.addEntryBlock(builder);
+  builder.setInsertionPointToStart(entry);
+
+  // Non-pointer boxed concrete receiver is guaranteed non-nil: load and tail-call directly.
+  Value loadedRecv =
+    mlir::LLVM::LoadOp::create(builder, thunkLoc, receiverLLVMType, entry->getArgument(0));
+  SmallVector<Value> callArgs;
+  callArgs.push_back(loadedRecv);
+  for (size_t i = 1; i < entry->getNumArguments(); i++)
+    callArgs.push_back(entry->getArgument(i));
+
+  auto callOp = mlir::LLVM::CallOp::create(
+    builder,
+    thunkLoc,
+    llvmFuncType,
+    FlatSymbolRefAttr::get(builder.getContext(), resolvedFuncSymbol),
+    callArgs);
+  callOp.setTailCallKind(mlir::LLVM::tailcallkind::TailCallKind::Tail);
+  callOp.getProperties().operandSegmentSizes = {
+    { static_cast<int32_t>(callArgs.size()), 0 }
+  };
+  callOp.getProperties().op_bundle_sizes = builder.getDenseI32ArrayAttr({});
+
+  if (mlir::isa<mlir::LLVM::LLVMVoidType>(llvmFuncType.getReturnType()))
+  {
+    mlir::LLVM::ReturnOp::create(builder, thunkLoc, ValueRange{});
+  }
+  else
+  {
+    mlir::LLVM::ReturnOp::create(builder, thunkLoc, callOp->getResults());
+  }
+
+  return wrapperName;
+}
+
+mlir::LLVM::GlobalOp createStaticItab(
+  mlir::OpBuilder& builder,
+  mlir::ModuleOp module,
+  const mlir::Location& loc,
+  mlir::Type concreteType,
+  mlir::Type interfaceType,
+  const mlir::go::LLVMTypeConverter& converter)
+{
+  const std::string itabSymbol =
+    "__itab." + typeInfoSymbol(concreteType) + "." + typeInfoSymbol(interfaceType);
+  if (auto existing = converter.lookupLLVMGlobal(itabSymbol))
+  {
+    return existing;
+  }
+
+  // Ensure both interface and concrete type descriptors (and all thunks for
+  // concreteType's named base type) exist before constructing the itab.
+  auto interTypeGlobal = createTypeInfo(builder, module, loc, interfaceType, converter);
+  auto concreteTypeGlobal = createTypeInfo(builder, module, loc, concreteType, converter);
+
+  const auto ifaceT = mlir::go::cast<InterfaceType>(interfaceType);
+  const auto sortedMethods = getSortedInterfaceMethods(ifaceT, converter);
+  const size_t numMethods = sortedMethods.size();
+
+  // Map methodID -> thunk/method symbol for concreteType.
+  bool isPtr = false;
+  mlir::Type elemT = concreteType;
+  if (auto ptrT = mlir::dyn_cast<PointerType>(concreteType))
+  {
+    isPtr = true;
+    if (ptrT.getElementType().has_value())
+    {
+      elemT = *ptrT.getElementType();
+    }
+  }
+  const bool isDirectScalar = !isPtr && isDirectIfaceScalar(elemT, converter.getPointerBitwidth());
+
+  llvm::DenseMap<uint16_t, std::string> methodMap;
+  if (auto namedT = mlir::dyn_cast<NamedType>(elemT))
+  {
+    for (const auto& methodSymbol : namedT.getMethods())
+    {
+      const auto funcSymbol = cast<mlir::FlatSymbolRefAttr>(methodSymbol);
+      const CachedFuncMetadata* funcMeta = converter.lookupFuncMetadata(funcSymbol.getValue());
+      std::string resolvedFuncSymbol = funcSymbol.getValue().str();
+      if (!funcMeta)
+      {
+        if (const auto* instances = converter.lookupGenericInstances(funcSymbol.getValue()))
+        {
+          for (const auto& [instanceSymbol, candidateMeta] : *instances)
+          {
+            if (auto candidateFnT = candidateMeta.originalType)
+            {
+              if (candidateFnT.hasReceiver())
+              {
+                auto recvType = candidateFnT.getReceiver();
+                if (auto ptrT = dyn_cast<PointerType>(recvType))
+                  if (ptrT.getElementType().has_value())
+                    recvType = *ptrT.getElementType();
+                if (recvType == namedT)
+                {
+                  funcMeta = &candidateMeta;
+                  resolvedFuncSymbol = instanceSymbol;
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!funcMeta)
+      {
+        continue;
+      }
+
+      mlir::go::FunctionType fnT = funcMeta->goFuncType;
+      StringRef methodName;
+      if (funcMeta->promotedFrom)
+        methodName = funcMeta->promotedFrom.getValue();
+      else if (funcMeta->methodId)
+        methodName = funcMeta->methodId.getValue();
+      else
+      {
+        methodName = funcSymbol.getValue();
+        methodName = methodName.substr(methodName.find_last_of('.') + 1);
+      }
+      const uint16_t methodID =
+        converter.getOrAssignMethodID(methodName, fnT.getInputs(), fnT.getResults());
+
+      const bool hasPointerReceiver =
+        fnT.hasReceiver() && mlir::go::isa<mlir::go::PointerType>(fnT.getReceiver());
+      const bool isPromoted = static_cast<bool>(funcMeta->promotedFrom);
+
+      std::string slotSym;
+      if (hasPointerReceiver)
+      {
+        // Pointer-receiver method (or promoted pointer-receiver trampoline):
+        // call directly with no thunk and no nil check.
+        slotSym = resolvedFuncSymbol;
+      }
+      else if (isPromoted)
+      {
+        // Promoted value-receiver trampoline already takes *Outer.
+        if (isPtr && !isFreestanding(module))
+          slotSym = "__iface_ptr_nilcheck." + resolvedFuncSymbol;
+        else
+          slotSym = resolvedFuncSymbol;
+      }
+      else
+      {
+        // Direct value-receiver method: select optimal thunk for concreteType.
+        if (isPtr)
+          slotSym = "__iface_thunk." + resolvedFuncSymbol;
+        else if (isDirectScalar)
+          slotSym = "__iface_direct_thunk." + resolvedFuncSymbol;
+        else
+          slotSym = getOrCreateNoNilValThunk(builder, module, resolvedFuncSymbol, *funcMeta, converter);
+      }
+
+      methodMap[methodID] = std::move(slotSym);
+    }
+  }
+
+  const auto ptrType = mlir::LLVM::LLVMPointerType::get(builder.getContext());
+  const auto funArrType = mlir::LLVM::LLVMArrayType::get(ptrType, numMethods);
+  const auto itabStructType =
+    mlir::LLVM::LLVMStructType::getLiteral(builder.getContext(), { ptrType, ptrType, funArrType });
+
+  mlir::OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPointToStart(module.getBody());
+  const mlir::Location globalLoc = builder.getUnknownLoc();
+
+  auto itabGlobalOp = mlir::LLVM::GlobalOp::create(
+    builder,
+    globalLoc,
+    itabStructType,
+    /*isConstant=*/true,
+    mlir::LLVM::Linkage::Internal,
+    itabSymbol,
+    Attribute());
+  converter.registerLLVMGlobal(itabSymbol, itabGlobalOp);
+
+  {
+    mlir::OpBuilder::InsertionGuard initGuard(builder);
+    auto* initBlock = builder.createBlock(&itabGlobalOp.getInitializerRegion());
+    builder.setInsertionPointToStart(initBlock);
+
+    Value itabVal = mlir::LLVM::ZeroOp::create(builder, globalLoc, itabStructType);
+    Value interAddr = mlir::LLVM::AddressOfOp::create(builder, globalLoc, interTypeGlobal);
+    itabVal = mlir::LLVM::InsertValueOp::create(
+      builder, globalLoc, itabVal, interAddr, ArrayRef<int64_t>{ 0 });
+    Value concreteAddr = mlir::LLVM::AddressOfOp::create(builder, globalLoc, concreteTypeGlobal);
+    itabVal = mlir::LLVM::InsertValueOp::create(
+      builder, globalLoc, itabVal, concreteAddr, ArrayRef<int64_t>{ 1 });
+
+    Value funArr = mlir::LLVM::ZeroOp::create(builder, globalLoc, funArrType);
+    for (size_t i = 0; i < numMethods; ++i)
+    {
+      auto it = methodMap.find(sortedMethods[i].id);
+      if (it != methodMap.end() && !it->second.empty())
+      {
+        Value fnAddr = mlir::LLVM::AddressOfOp::create(
+          builder, globalLoc, ptrType, FlatSymbolRefAttr::get(builder.getContext(), it->second));
+        funArr = mlir::LLVM::InsertValueOp::create(
+          builder, globalLoc, funArr, fnAddr, ArrayRef<int64_t>{ static_cast<int64_t>(i) });
+      }
+    }
+    itabVal = mlir::LLVM::InsertValueOp::create(
+      builder, globalLoc, itabVal, funArr, ArrayRef<int64_t>{ 2 });
+    mlir::LLVM::ReturnOp::create(builder, globalLoc, itabVal);
+  }
+
+  SmallVector<StringRef> methodNames;
+  SmallVector<int32_t> methodIDs;
+  methodNames.reserve(numMethods);
+  methodIDs.reserve(numMethods);
+  for (const auto& m : sortedMethods)
+  {
+    methodNames.push_back(m.name);
+    methodIDs.push_back(static_cast<int32_t>(m.id));
+  }
+  itabGlobalOp->setAttr(kItabRecordAttrName, builder.getStrArrayAttr(methodNames));
+  itabGlobalOp->setAttr(kItabMethodIDsAttrName, builder.getDenseI32ArrayAttr(methodIDs));
+
+  converter.registerStaticItab(itabGlobalOp);
+  return itabGlobalOp;
 }
 } // namespace mlir::go

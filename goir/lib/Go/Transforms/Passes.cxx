@@ -1333,13 +1333,75 @@ static void pruneUncalledMethods(ModuleOp module)
   };
 
   // Find the method records inside contiguous [M x %_methodDispatch] dispatch
-  // table globals. Any whose layout is not the expected one leaves every
-  // method as it is.
+  // table globals and static .rodata @__itab.* globals. Any whose layout is not
+  // the expected one leaves every method as it is.
   SmallVector<Record> records;
   llvm::StringSet<> recordSymbols;
   bool understood = true;
   for (auto global : module.getOps<mlir::LLVM::GlobalOp>())
   {
+    if (auto itabNamesAttr = global->getAttrOfType<ArrayAttr>(kItabRecordAttrName))
+    {
+      auto itabIDsAttr = global->getAttrOfType<DenseI32ArrayAttr>(kItabMethodIDsAttrName);
+      global->removeAttr(kItabRecordAttrName);
+      global->removeAttr(kItabMethodIDsAttrName);
+      recordSymbols.insert(global.getSymName());
+
+      Block* init = global.getInitializerBlock();
+      if (!init || !itabIDsAttr || static_cast<size_t>(itabIDsAttr.size()) != itabNamesAttr.size())
+      {
+        understood = false;
+        continue;
+      }
+
+      // Locate the [N x ptr] fun array inserted at field 2 of the itab struct.
+      Value funArrVal;
+      for (auto insert : init->getOps<mlir::LLVM::InsertValueOp>())
+      {
+        if (insert.getType() == global.getGlobalType() && insert.getPosition().size() == 1 &&
+            insert.getPosition()[0] == 2)
+        {
+          funArrVal = insert.getValue();
+          break;
+        }
+      }
+      if (!funArrVal)
+      {
+        understood = false;
+        continue;
+      }
+
+      const size_t numSlots = itabNamesAttr.size();
+      SmallVector<Value> slotValues(numSlots, Value());
+      Value cur = funArrVal;
+      while (auto ins = cur.getDefiningOp<mlir::LLVM::InsertValueOp>())
+      {
+        if (ins.getPosition().size() == 1)
+        {
+          const int64_t idx = ins.getPosition()[0];
+          if (idx >= 0 && static_cast<size_t>(idx) < numSlots && !slotValues[idx])
+            slotValues[idx] = ins.getValue();
+        }
+        cur = ins.getContainer();
+      }
+
+      const auto ids = itabIDsAttr.asArrayRef();
+      for (size_t idx = 0; idx < numSlots; ++idx)
+      {
+        if (!slotValues[idx])
+          continue;
+        auto nameAttr = dyn_cast<StringAttr>(itabNamesAttr[idx]);
+        auto funcPtr = slotValues[idx].getDefiningOp<mlir::LLVM::AddressOfOp>();
+        if (!nameAttr || !funcPtr || !funcPtr->hasOneUse())
+        {
+          understood = false;
+          continue;
+        }
+        records.push_back(Record{ funcPtr, static_cast<uint32_t>(ids[idx]), nameAttr.getValue() });
+      }
+      continue;
+    }
+
     auto namesAttr = global->getAttrOfType<ArrayAttr>(kMethodRecordAttrName);
     if (!namesAttr)
       continue;
@@ -1407,6 +1469,27 @@ static void pruneUncalledMethods(ModuleOp module)
       records.push_back(Record{ funcPtr, *id, nameAttr.getValue() });
     }
   }
+  // Always strip temporary itab-call method ID markers from loads even if we
+  // bail out early, so no unknown attributes reach LLVM IR export.
+  llvm::StringMap<SmallVector<uint32_t>> itabCallLookups;
+  for (Operation& topOp : module.getBody()->getOperations())
+  {
+    auto symAttr = topOp.getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName());
+    topOp.walk(
+      [&](mlir::LLVM::LoadOp loadOp)
+      {
+        if (auto idAttr = loadOp->getAttrOfType<IntegerAttr>(kItabCallMethodIDAttrName))
+        {
+          loadOp->removeAttr(kItabCallMethodIDAttrName);
+          if (symAttr)
+          {
+            itabCallLookups[symAttr.getValue()].push_back(
+              static_cast<uint32_t>(idAttr.getValue().getZExtValue()));
+          }
+        }
+      });
+  }
+
   if (!understood || records.empty())
     return;
 
@@ -1419,6 +1502,7 @@ static void pruneUncalledMethods(ModuleOp module)
   {
     if (func->hasAttr("methodId") || func->hasAttr("promotedFrom") ||
         func.getSymName().starts_with("__iface_thunk.") ||
+        func.getSymName().starts_with("__iface_val_thunk.") ||
         func.getSymName().starts_with("__iface_direct_thunk.") ||
         func.getSymName().starts_with("__iface_ptr_nilcheck."))
       methodLike.insert(func.getSymName());
@@ -1440,7 +1524,7 @@ static void pruneUncalledMethods(ModuleOp module)
   // each function calls. A lookup of an ID that is not a constant could
   // call any method, so it leaves them all.
   llvm::StringMap<SmallVector<StringRef>> references;
-  llvm::StringMap<SmallVector<uint32_t>> lookups;
+  llvm::StringMap<SmallVector<uint32_t>> lookups = std::move(itabCallLookups);
   llvm::StringSet<> reached;
   SmallVector<StringRef> worklist;
   auto reach = [&](StringRef symbol)
@@ -1703,6 +1787,65 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
       return;
     }
 
+    // Populate @runtime.staticItabTable in .rodata with pointers to all
+    // compiler-emitted static @__itab.* globals whenever itabLookup is in the module.
+    const auto staticItabs = typeConverter.getStaticItabs();
+    if (!staticItabs.empty())
+    {
+      if (auto tableGlobal =
+            dyn_cast_or_null<mlir::LLVM::GlobalOp>(module.lookupSymbol("runtime.staticItabTable")))
+      {
+        const auto loc = module.getLoc();
+        OpBuilder modBuilder(module.getBody(), module.getBody()->begin());
+        const auto ptrType = mlir::LLVM::LLVMPointerType::get(&getContext());
+        const auto arrType = mlir::LLVM::LLVMArrayType::get(ptrType, staticItabs.size());
+        auto arrGlobal = mlir::LLVM::GlobalOp::create(
+          modBuilder,
+          loc,
+          arrType,
+          /*isConstant=*/true,
+          mlir::LLVM::Linkage::Internal,
+          "__sigo_static_itabs",
+          Attribute());
+        {
+          OpBuilder initBuilder(&getContext());
+          auto* initBlock = initBuilder.createBlock(&arrGlobal.getInitializerRegion());
+          initBuilder.setInsertionPointToStart(initBlock);
+          Value arrVal = mlir::LLVM::ZeroOp::create(initBuilder, loc, arrType);
+          for (size_t i = 0; i < staticItabs.size(); ++i)
+          {
+            Value itabAddr = mlir::LLVM::AddressOfOp::create(initBuilder, loc, staticItabs[i]);
+            arrVal = mlir::LLVM::InsertValueOp::create(
+              initBuilder, loc, arrVal, itabAddr, ArrayRef<int64_t>{ static_cast<int64_t>(i) });
+          }
+          mlir::LLVM::ReturnOp::create(initBuilder, loc, arrVal);
+        }
+
+        tableGlobal.setConstant(true);
+        tableGlobal.removeValueAttr();
+        tableGlobal.getInitializerRegion().getBlocks().clear();
+        {
+          OpBuilder initBuilder(&getContext());
+          auto* initBlock = initBuilder.createBlock(&tableGlobal.getInitializerRegion());
+          initBuilder.setInsertionPointToStart(initBlock);
+          const auto listType = mlir::cast<mlir::LLVM::LLVMStructType>(tableGlobal.getGlobalType());
+          Value listVal = mlir::LLVM::ZeroOp::create(initBuilder, loc, listType);
+          Value arrAddr = mlir::LLVM::AddressOfOp::create(initBuilder, loc, arrGlobal);
+          listVal = mlir::LLVM::InsertValueOp::create(
+            initBuilder, loc, listVal, arrAddr, ArrayRef<int64_t>{ 0 });
+          Value lenVal = mlir::LLVM::ConstantOp::create(
+            initBuilder,
+            loc,
+            listType.getBody()[1],
+            initBuilder.getIntegerAttr(
+              listType.getBody()[1], static_cast<int64_t>(staticItabs.size())));
+          listVal = mlir::LLVM::InsertValueOp::create(
+            initBuilder, loc, listVal, lenVal, ArrayRef<int64_t>{ 1 });
+          mlir::LLVM::ReturnOp::create(initBuilder, loc, listVal);
+        }
+      }
+    }
+
     // Only the roots of a freestanding build stay public, so the closing
     // SymbolDCE and the linker drop everything else that is unreachable.
     // Functions are marked nounwind, so no unwind tables are emitted.
@@ -1809,18 +1952,6 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
 
         if (funcOp.isExternal() || funcOp.getBody().empty())
           return;
-
-        // runtime.interfaceLookUpNonNil reads only immutable .rodata type
-        // metadata and returns nil on T == nil (safe to hoist speculatively).
-        if (funcOp.getSymName() == "runtime.interfaceLookUpNonNil")
-        {
-          const auto ref = mlir::LLVM::ModRefInfo::Ref;
-          const auto none = mlir::LLVM::ModRefInfo::NoModRef;
-          funcOp.setMemoryEffectsAttr(mlir::LLVM::MemoryEffectsAttr::get(
-            funcOp.getContext(), ref, ref, none, none, none, none));
-          funcOp.setNoUnwind(true);
-          funcOp.setWillReturn(true);
-        }
 
         // Mark direct forwarding calls inside promoted-method trampolines as
         // tail calls so LLVM emits a zero-frame branch when ABI permits.

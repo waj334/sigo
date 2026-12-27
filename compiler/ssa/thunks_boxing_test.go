@@ -73,10 +73,9 @@ func main() {
 	}
 }
 
-// TestInterfaceLookUpLICMAttributes verifies that runtime.interfaceLookUpNonNil
-// carries memory(read)+nounwind+willreturn on its definition and
-// memory(none)+nounwind+willreturn at InterfaceCallOp call sites so LLVM LICM
-// and GVN can hoist and CSE lookups across loops and mutations.
+// TestInterfaceLookUpLICMAttributes verifies that megamorphic interface calls
+// inside loops emit invariant itab slot loads (!invariant.load) with no runtime
+// lookup call so LLVM LICM and GVN can hoist and CSE the method pointer load.
 func TestInterfaceLookUpLICMAttributes(t *testing.T) {
 	const src = `package main
 
@@ -115,29 +114,12 @@ func main() {
 
 	ir := compileToLLVMIRWithOpt(t, "licm_lookup.go", src, "2")
 
-	// Check attribute group on runtime.interfaceLookUpNonNil definition.
-	defRe := regexp.MustCompile(`(?m)^define ptr @runtime\.interfaceLookUpNonNil\([^)]*\) #(\d+)`)
-	dm := defRe.FindStringSubmatch(ir)
-	if dm == nil {
-		t.Fatalf("expected attribute group on @runtime.interfaceLookUpNonNil definition")
-	}
-	attrRe := regexp.MustCompile(`(?m)^attributes #` + dm[1] + ` = \{([^}]*)\}`)
-	am := attrRe.FindStringSubmatch(ir)
-	if am == nil || !strings.Contains(am[1], "nounwind") || !strings.Contains(am[1], "willreturn") || !strings.Contains(am[1], "memory(read") {
-		t.Errorf("expected nounwind + willreturn + memory(read...) on @runtime.interfaceLookUpNonNil, got %v", am)
-	}
-
-	// Check call-site attribute group on call @runtime.interfaceLookUpNonNil in main.writeLoop.
 	loopBody := extractLLVMFuncBody(t, ir, "main.writeLoop")
-	callRe := regexp.MustCompile(`call ptr @runtime\.interfaceLookUpNonNil\([^)]*\) #(\d+)`)
-	cm := callRe.FindStringSubmatch(loopBody)
-	if cm == nil {
-		t.Fatalf("expected call-site attribute group on @runtime.interfaceLookUpNonNil in main.writeLoop:\n%s", loopBody)
+	if strings.Contains(loopBody, "runtime.interfaceLookUp") {
+		t.Errorf("expected megamorphic loop to use static itab slot load without runtime.interfaceLookUp:\n%s", loopBody)
 	}
-	callAttrRe := regexp.MustCompile(`(?m)^attributes #` + cm[1] + ` = \{([^}]*)\}`)
-	cam := callAttrRe.FindStringSubmatch(ir)
-	if cam == nil || !strings.Contains(cam[1], "nounwind") || !strings.Contains(cam[1], "willreturn") || !strings.Contains(cam[1], "memory(none)") {
-		t.Errorf("expected call-site nounwind + willreturn + memory(none) on @runtime.interfaceLookUpNonNil, got %v", cam)
+	if !strings.Contains(loopBody, "!invariant.load") {
+		t.Errorf("expected !invariant.load on itab slot load in main.writeLoop for LICM hoisting:\n%s", loopBody)
 	}
 }
 

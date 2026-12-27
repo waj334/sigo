@@ -155,3 +155,11 @@ func reflect_implements(valT, ifaceT unsafe.Pointer) bool {
 	}
 	return interfaceIsAssignable((*_type)(valT), (*_type)(ifaceT)) == nil
 }
+
+//sigo:export reflect_itabLookup runtime.reflect_itabLookup
+func reflect_itabLookup(concreteT, interT unsafe.Pointer) unsafe.Pointer {
+	if concreteT == nil || interT == nil {
+		return nil
+	}
+	return unsafe.Pointer(itabLookup((*_type)(concreteT), (*_type)(interT)))
+}

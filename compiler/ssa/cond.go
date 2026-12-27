@@ -509,7 +509,7 @@ func (b *Builder) emitTypeSwitchStatement(ctx context.Context, stmt *ast.TypeSwi
 	// Create the clause blocks.
 	defaultIdx := -1
 	bodyBlocks := make([]mlir.Block, len(stmt.Body.List))
-	bodyTakesConcrete := make([]bool, len(stmt.Body.List))
+	bodyTakesAsserted := make([]bool, len(stmt.Body.List))
 	for i, clause := range stmt.Body.List {
 		clause := clause.(*ast.CaseClause)
 
@@ -518,20 +518,25 @@ func (b *Builder) emitTypeSwitchStatement(ctx context.Context, stmt *ast.TypeSwi
 			defaultIdx = i
 		}
 
-		// Determine the body block argument type. Single-type concrete clauses
-		// receive the already-unboxed value produced by go.type.assert directly,
-		// so direct-in-word scalars, pointers, and boxed values all share the
-		// single TypeAssertOp lowering path.
+		// Determine the body block argument type. Single-type non-nil clauses
+		// (both concrete and interface) receive the result produced by
+		// go.type.assert directly, so direct-in-word scalars, pointers, boxed
+		// values, empty interfaces, and non-empty interfaces (with *_itab) all
+		// share the single TypeAssertOp lowering path.
 		var blockArgType mlir.TypeLike = b._interface
 		obj := b.objectOf(ctx, clause)
 		if obj != nil && len(clause.List) == 1 {
-			assertedGoType := resolveType(ctx, obj.Type())
-			if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(assertedGoType) {
-				assertedGoType = resolveTypeInTypeMap(assertedGoType, tm)
+			caseType := resolveType(ctx, b.typeOf(ctx, clause.List[0]))
+			if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(caseType) {
+				caseType = resolveTypeInTypeMap(caseType, tm)
 			}
-			if !types.IsInterface(baseType(assertedGoType)) {
+			if !isNil(caseType) {
+				assertedGoType := resolveType(ctx, obj.Type())
+				if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(assertedGoType) {
+					assertedGoType = resolveTypeInTypeMap(assertedGoType, tm)
+				}
 				blockArgType = b.GetStoredType(ctx, assertedGoType)
-				bodyTakesConcrete[i] = true
+				bodyTakesAsserted[i] = true
 			}
 		}
 
@@ -542,25 +547,16 @@ func (b *Builder) emitTypeSwitchStatement(ctx context.Context, stmt *ast.TypeSwi
 				var local *LocalValue
 				location := b.location(ctx, obj.Pos())
 				value := bodyBlocks[i].Argument(0).AsValue()
-				if len(clause.List) == 1 {
+				if bodyTakesAsserted[i] {
 					assertedGoType := resolveType(ctx, obj.Type())
 					if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(assertedGoType) {
 						assertedGoType = resolveTypeInTypeMap(assertedGoType, tm)
 					}
 					assertedType := b.GetStoredType(ctx, assertedGoType)
-
-					if types.IsInterface(baseType(assertedGoType)) {
-						// Interface target: the switch variable is the original
-						// interface value, bitcast to the target interface type.
-						value = b.bitcastTo(ctx, value, assertedType, location)
-
-						local = b.emitLocalVar(ctx, obj, assertedType, false)
-						local.Store(ctx, value, location)
-					} else {
-						// Concrete target: value is already unboxed by go.type.assert.
-						local = b.emitLocalVar(ctx, obj, assertedType, false)
-						local.Store(ctx, value, location)
-					}
+					// Target value is already unboxed or converted (with *_itab for
+					// non-empty interfaces) by go.type.assert.
+					local = b.emitLocalVar(ctx, obj, assertedType, false)
+					local.Store(ctx, value, location)
 				} else {
 					// Multi-case clauses and the default clause: per the Go
 					// spec, the variable has the type of the type-switch
@@ -634,7 +630,7 @@ func (b *Builder) emitTypeSwitchStatement(ctx context.Context, stmt *ast.TypeSwi
 				appendOperation(ctx, op)
 				res := resultsOf(op)
 				condVal = res[1]
-				if bodyTakesConcrete[i] {
+				if bodyTakesAsserted[i] {
 					bodyArg = res[0]
 				}
 			}

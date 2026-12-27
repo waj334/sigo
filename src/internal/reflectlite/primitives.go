@@ -9,6 +9,12 @@ type _interface struct {
 	valueT *_type
 }
 
+// _itab matches runtime._itab.
+type _itab struct {
+	inter *_type
+	typ   *_type
+}
+
 // _slice matches the runtime's slice header layout.
 type _slice struct {
 	array unsafe.Pointer
