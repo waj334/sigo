@@ -1,0 +1,164 @@
+name: Publish GitHub Release
+description: >-
+  Download built release-* archives and checksums from the current workflow run,
+  extract the Go language version from the Linux x64 sigoc binary, and create a
+  GitHub Release (optionally replacing an existing rolling tag/release such as
+  nightly so published_at always matches the latest build).
+
+inputs:
+  tag:
+    description: Git tag name for the release (e.g. v0.1.0 or nightly).
+    required: true
+  title:
+    description: >-
+      Release title. Defaults to the tag name, or "Nightly (YYYY-MM-DD · <sha>)"
+      when prerelease is true and tag is nightly.
+    default: ""
+  go-version:
+    description: Fallback Go toolchain version if sigoc version cannot be probed.
+    default: "1.27.4"
+  draft:
+    description: Create the release as a draft.
+    default: "false"
+  prerelease:
+    description: Mark the release as a prerelease (with --latest=false).
+    default: "false"
+  replace-existing:
+    description: >-
+      Delete any existing release and tag with the same name before creating a
+      fresh release at GITHUB_SHA (used for rolling tags like nightly).
+    default: "false"
+  generate-notes:
+    description: Pass --generate-notes to gh release create.
+    default: "false"
+  include-checksums:
+    description: Append a SHA-256 checksums section from uploaded .sha256 files.
+    default: "false"
+  notes-header:
+    description: Optional introductory text placed at the top of the release notes.
+    default: ""
+  artifacts-dir:
+    description: Directory to download release-* artifacts into.
+    default: artifacts
+  token:
+    description: GitHub token with contents:write permission.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Download release artifacts
+      uses: actions/download-artifact@v8
+      with:
+        pattern: release-*
+        path: ${{ inputs.artifacts-dir }}
+        merge-multiple: true
+
+    - name: Create GitHub Release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        TAG: ${{ inputs.tag }}
+        TITLE_INPUT: ${{ inputs.title }}
+        GO_VER: ${{ inputs.go-version }}
+        IS_DRAFT: ${{ inputs.draft }}
+        IS_PRERELEASE: ${{ inputs.prerelease }}
+        REPLACE_EXISTING: ${{ inputs.replace-existing }}
+        GENERATE_NOTES: ${{ inputs.generate-notes }}
+        INCLUDE_CHECKSUMS: ${{ inputs.include-checksums }}
+        NOTES_HEADER: ${{ inputs.notes-header }}
+        ARTIFACTS_DIR: ${{ inputs.artifacts-dir }}
+      run: |
+        set -euo pipefail
+
+        mapfile -t files < <(find "$ARTIFACTS_DIR" -type f | sort)
+        if [ ${#files[@]} -eq 0 ]; then
+          echo "::error::no release artifacts found in $ARTIFACTS_DIR"
+          exit 1
+        fi
+        ls -l "${files[@]}"
+
+        short_sha="${GITHUB_SHA::7}"
+        build_date=$(date -u +%Y-%m-%d)
+
+        title="$TITLE_INPUT"
+        if [ -z "$title" ]; then
+          if [ "$IS_PRERELEASE" = "true" ] && [ "$TAG" = "nightly" ]; then
+            title="Nightly (${build_date} · ${short_sha})"
+          else
+            title="$TAG"
+          fi
+        fi
+
+        go_lang="go${GO_VER%.*}"
+        go_ver="go${GO_VER}"
+        linux_tar=$(find "$ARTIFACTS_DIR" -maxdepth 1 -type f -name 'sigo-*-linux-amd64.tar.gz' | head -n 1 || true)
+        if [ -n "$linux_tar" ]; then
+          tmp_bin=$(mktemp -d)
+          tar -xzf "$linux_tar" -C "$tmp_bin" --wildcards '*/bin/sigoc'
+          sigoc_bin=$(find "$tmp_bin" -type f -name sigoc | head -n 1 || true)
+          if [ -n "$sigoc_bin" ] && ver_json=$("$sigoc_bin" version --json 2>/dev/null); then
+            go_lang=$(jq -r --arg d "$go_lang" '.goLangVersion // $d' <<<"$ver_json")
+            go_ver=$(jq -r --arg d "$go_ver" '.goVersion // $d' <<<"$ver_json")
+          fi
+          rm -rf "$tmp_bin"
+        fi
+
+        notes_file=$(mktemp)
+        {
+          if [ -n "$NOTES_HEADER" ]; then
+            printf '%s\n\n' "$NOTES_HEADER"
+          elif [ "$IS_PRERELEASE" = "true" ] && [ "$TAG" = "nightly" ]; then
+            echo "Automated nightly build from \`development\` (\`${short_sha}\`)."
+            echo ""
+          fi
+
+          if [ "$REPLACE_EXISTING" = "true" ]; then
+            echo "- **Commit:** \`${GITHUB_SHA}\`"
+          fi
+          echo "- **Go Language:** \`${go_lang}\` (built with \`${go_ver}\`)"
+          if [ "$REPLACE_EXISTING" = "true" ]; then
+            echo "- **Date (UTC):** ${build_date}"
+          fi
+
+          if [ "$INCLUDE_CHECKSUMS" = "true" ]; then
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo '```'
+            for f in "${files[@]}"; do
+              if [[ "$f" == *.sha256 ]]; then
+                cat "$f"
+              fi
+            done
+            echo '```'
+          fi
+        } > "$notes_file"
+
+        args=(
+          release create "$TAG" "${files[@]}"
+          --repo "$GITHUB_REPOSITORY"
+          --title "$title"
+          --notes-file "$notes_file"
+        )
+
+        if [ "$REPLACE_EXISTING" = "true" ]; then
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          fi
+          gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" >/dev/null 2>&1 || true
+          args+=(--target "$GITHUB_SHA")
+        else
+          args+=(--verify-tag)
+        fi
+
+        if [ "$IS_DRAFT" = "true" ]; then
+          args+=(--draft)
+        fi
+        if [ "$IS_PRERELEASE" = "true" ]; then
+          args+=(--prerelease --latest=false)
+        fi
+        if [ "$GENERATE_NOTES" = "true" ]; then
+          args+=(--generate-notes)
+        fi
+
+        gh "${args[@]}"

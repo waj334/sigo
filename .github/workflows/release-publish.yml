@@ -1,0 +1,102 @@
+# Reusable publish pipeline shared by release.yml (tagged releases) and
+# nightly.yml (rolling nightly pre-releases). Downloads the release-* artifacts
+# built earlier in the calling run and creates the GitHub Release.
+name: Release Publish
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Git tag name for the release (e.g. v0.1.0 or nightly).
+        type: string
+        required: true
+      title:
+        description: Optional release title override.
+        type: string
+        default: ""
+      go_version:
+        description: Fallback Go toolchain version if sigoc version cannot be probed.
+        type: string
+        default: "1.27.4"
+      draft:
+        description: Create the release as a draft.
+        type: boolean
+        default: false
+      prerelease:
+        description: Mark the release as a prerelease.
+        type: boolean
+        default: false
+      replace_existing:
+        description: Delete any existing release and tag before creating a fresh release at GITHUB_SHA.
+        type: boolean
+        default: false
+      generate_notes:
+        description: Pass --generate-notes to gh release create.
+        type: boolean
+        default: false
+      include_checksums:
+        description: Append a SHA-256 checksums section from uploaded .sha256 files.
+        type: boolean
+        default: false
+      notes_header:
+        description: Optional introductory text placed at the top of the release notes.
+        type: string
+        default: ""
+      require_approval:
+        description: Run inside the protected "release" environment (reviewer approval + v* tag rule).
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-approved:
+    name: Publish Release
+    if: inputs.require_approval
+    # The release environment holds the job for a reviewer's approval and
+    # only accepts v* tags.
+    environment: release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/actions
+          fetch-depth: 1
+
+      - uses: ./.github/actions/publish-release
+        with:
+          tag: ${{ inputs.tag }}
+          title: ${{ inputs.title }}
+          go-version: ${{ inputs.go_version }}
+          draft: ${{ inputs.draft }}
+          prerelease: ${{ inputs.prerelease }}
+          replace-existing: ${{ inputs.replace_existing }}
+          generate-notes: ${{ inputs.generate_notes }}
+          include-checksums: ${{ inputs.include_checksums }}
+          notes-header: ${{ inputs.notes_header }}
+          token: ${{ github.token }}
+
+  publish:
+    name: Publish Release
+    if: ${{ !inputs.require_approval }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/actions
+          fetch-depth: 1
+
+      - uses: ./.github/actions/publish-release
+        with:
+          tag: ${{ inputs.tag }}
+          title: ${{ inputs.title }}
+          go-version: ${{ inputs.go_version }}
+          draft: ${{ inputs.draft }}
+          prerelease: ${{ inputs.prerelease }}
+          replace-existing: ${{ inputs.replace_existing }}
+          generate-notes: ${{ inputs.generate_notes }}
+          include-checksums: ${{ inputs.include_checksums }}
+          notes-header: ${{ inputs.notes_header }}
+          token: ${{ github.token }}
