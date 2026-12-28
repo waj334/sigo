@@ -177,6 +177,24 @@ MlirOperation mlirGoCreateCmpIOperation(
   return wrap(op);
 }
 
+MlirOperation mlirGoCreateCmpArrayOperation(
+  const MlirContext context,
+  const MlirType resultType,
+  const MlirValue x,
+  const MlirValue y,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _x = unwrap(x);
+  const auto _y = unwrap(y);
+  const auto _resultType = unwrap(resultType);
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::CmpArrayOp::create(builder, _location, _resultType, _x, _y);
+  return wrap(op);
+}
+
 MlirOperation mlirGoCreateCmpInterfaceOperation(
   const MlirContext context,
   const MlirType resultType,

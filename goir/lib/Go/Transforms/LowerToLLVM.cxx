@@ -8,6 +8,7 @@
 #include <mlir/Dialect/DLTI/Traits.h>
 #include <mlir/IR/BuiltinTypes.h>
 #include <mlir/IR/IRMapping.h>
+#include <mlir/Interfaces/SideEffectInterfaces.h>
 
 #include "Go/IR/GoOps.h"
 #include "Go/Transforms/Passes.h"
@@ -2474,6 +2475,454 @@ struct CmpNilOpLowering : ConvertOpToLLVMPattern<CmpNilOp>
     // Replace the operation.
     rewriter.replaceOp(op, result);
 
+    return success();
+  }
+};
+
+static bool isNonWritingOp(Operation* cur)
+{
+  if (mlir::isa<
+        mlir::LLVM::DbgDeclareOp,
+        mlir::LLVM::DbgValueOp,
+        mlir::LLVM::DbgLabelOp,
+        mlir::LLVM::LifetimeStartOp,
+        mlir::LLVM::LifetimeEndOp,
+        mlir::UnrealizedConversionCastOp,
+        NilPointerCheckOp,
+        BoundsCheckOp,
+        DivCheckOp,
+        ShiftCheckOp,
+        SliceToArrayCheckOp,
+        ZeroOp,
+        ConstantOp,
+        LiteralOp,
+        AddressOfOp,
+        GetElementPointerOp,
+        SliceAddrOp,
+        StringAddrOp,
+        ExtractOp,
+        InsertOp,
+        BitcastOp,
+        IntToPtrOp,
+        PtrToIntOp,
+        AllocaOp,
+        DebugValueOp,
+        TypeDescriptorAddrOp>(cur))
+  {
+    return true;
+  }
+  if (auto goLoad = mlir::dyn_cast<LoadOp>(cur))
+  {
+    const bool isVol = goLoad.getIsVolatile() && *goLoad.getIsVolatile();
+    const bool isAtom = goLoad.getIsAtomic() && *goLoad.getIsAtomic();
+    return !isVol && !isAtom;
+  }
+  if (auto llvmLoad = mlir::dyn_cast<mlir::LLVM::LoadOp>(cur))
+  {
+    return !llvmLoad.getVolatile_() &&
+      llvmLoad.getOrdering() == mlir::LLVM::AtomicOrdering::not_atomic;
+  }
+  if (auto call = mlir::dyn_cast<mlir::LLVM::CallOp>(cur))
+  {
+    if (const auto callee = call.getCallee();
+        callee && (*callee == "runtime.nilcheck" || *callee == "runtime.alloc" ||
+                   *callee == "runtime.sliceIndexAddr" || *callee == "runtime.stringIndexAddr"))
+    {
+      return true;
+    }
+    return false;
+  }
+  if (mlir::isMemoryEffectFree(cur))
+    return true;
+  if (auto memIf = mlir::dyn_cast<mlir::MemoryEffectOpInterface>(cur))
+  {
+    return !memIf.hasEffect<mlir::MemoryEffects::Write>() &&
+      !memIf.hasEffect<mlir::MemoryEffects::Free>();
+  }
+  return false;
+}
+
+// Returns true if no operation strictly between `from` and `to` (within the
+// same block or across single-predecessor check-split blocks) can write to
+// memory.
+static bool hasNoInterveningWrites(Operation* from, Operation* to)
+{
+  if (!from || !to)
+    return false;
+
+  Block* fromBlock = from->getBlock();
+  Block* curBlock = to->getBlock();
+  Operation* stopBefore = to;
+
+  for (int hops = 0; hops < 8; ++hops)
+  {
+    if (curBlock == fromBlock)
+    {
+      if (!stopBefore || !from->isBeforeInBlock(stopBefore))
+        return false;
+      for (Operation* cur = from->getNextNode(); cur != stopBefore; cur = cur->getNextNode())
+      {
+        if (!isNonWritingOp(cur))
+          return false;
+      }
+      return true;
+    }
+
+    for (Operation* cur = &curBlock->front(); cur && cur != stopBefore; cur = cur->getNextNode())
+    {
+      if (!isNonWritingOp(cur))
+        return false;
+    }
+
+    Block* pred = curBlock->getSinglePredecessor();
+    if (!pred)
+      return false;
+    Operation* term = pred->getTerminator();
+    if (!mlir::isa_and_nonnull<mlir::LLVM::BrOp, mlir::LLVM::CondBrOp>(term))
+      return false;
+    curBlock = pred;
+    stopBefore = term;
+  }
+  return false;
+}
+
+// If `val` comes directly from a non-volatile LLVM::LoadOp (optionally through
+// a chain of LLVM::ExtractValueOps) with no intervening memory writes, returns
+// a pointer directly to the value in memory so large arrays do not need to be
+// spilled onto the stack.
+static Value tryGetExistingArrayPtr(
+  Value val,
+  Operation* cmpOp,
+  ConversionPatternRewriter& rewriter,
+  Location loc)
+{
+  SmallVector<int64_t, 4> indices;
+  Value cur = val;
+  while (auto extract = cur.getDefiningOp<mlir::LLVM::ExtractValueOp>())
+  {
+    const auto pos = extract.getPosition();
+    indices.insert(indices.begin(), pos.begin(), pos.end());
+    cur = extract.getContainer();
+  }
+  auto loadOp = cur.getDefiningOp<mlir::LLVM::LoadOp>();
+  if (
+    !loadOp || loadOp.getVolatile_() ||
+    loadOp.getOrdering() != mlir::LLVM::AtomicOrdering::not_atomic)
+    return Value();
+  if (!hasNoInterveningWrites(loadOp, cmpOp))
+    return Value();
+  Value basePtr = loadOp.getAddr();
+  if (indices.empty())
+    return basePtr;
+  SmallVector<mlir::LLVM::GEPArg, 6> gepArgs;
+  gepArgs.push_back(int32_t{ 0 });
+  for (const int64_t idx : indices)
+    gepArgs.push_back(static_cast<int32_t>(idx));
+  return mlir::LLVM::GEPOp::create(
+    rewriter,
+    loc,
+    basePtr.getType(),
+    loadOp.getResult().getType(),
+    basePtr,
+    gepArgs,
+    mlir::LLVM::GEPNoWrapFlags::inbounds);
+}
+
+static Value spillValueToEntryAlloca(
+  Value val,
+  Operation* cmpOp,
+  ConversionPatternRewriter& rewriter,
+  Location loc)
+{
+  auto parentFunc = cmpOp->getParentOfType<mlir::LLVM::LLVMFuncOp>();
+  const auto ptrType = mlir::LLVM::LLVMPointerType::get(rewriter.getContext());
+  Value slot;
+  {
+    mlir::OpBuilder::InsertionGuard guard(rewriter);
+    rewriter.setInsertionPointToStart(&parentFunc.getBody().front());
+    const auto funcLoc = parentFunc.getLoc();
+    Value one = mlir::LLVM::ConstantOp::create(
+      rewriter, funcLoc, rewriter.getI64Type(), rewriter.getI64IntegerAttr(1));
+    slot = mlir::LLVM::AllocaOp::create(rewriter, funcLoc, ptrType, val.getType(), one);
+  }
+  mlir::LLVM::StoreOp::create(rewriter, loc, val, slot);
+  return slot;
+}
+
+static mlir::LLVM::LLVMFunctionType getOrCreateMemIsZeroFunc(
+  mlir::OpBuilder& builder,
+  const mlir::go::LLVMTypeConverter& goConv,
+  mlir::Type intPtrType)
+{
+  auto module = goConv.getModule();
+  const auto ptrType = mlir::LLVM::LLVMPointerType::get(builder.getContext());
+  const auto i1Type = builder.getI1Type();
+  const auto i8Type = builder.getI8Type();
+  const auto fnType = mlir::LLVM::LLVMFunctionType::get(i1Type, { ptrType, intPtrType });
+
+  constexpr StringRef kName = "__sigo_memiszero";
+  if (goConv.hasSymbol(kName) || module.lookupSymbol(kName))
+    return fnType;
+
+  mlir::OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPointToStart(module.getBody());
+  const auto loc = builder.getUnknownLoc();
+  auto fn = mlir::LLVM::LLVMFuncOp::create(
+    builder, loc, kName, fnType, mlir::LLVM::Linkage::Internal);
+  goConv.registerSymbol(kName);
+
+  Block* entry = fn.addEntryBlock(builder);
+  Block* loop = builder.createBlock(&fn.getBody(), {}, { intPtrType }, { loc });
+  Block* body = builder.createBlock(&fn.getBody());
+  Block* next = builder.createBlock(&fn.getBody());
+  Block* retTrue = builder.createBlock(&fn.getBody());
+  Block* retFalse = builder.createBlock(&fn.getBody());
+
+  Value ptrArg = entry->getArgument(0);
+  Value lenArg = entry->getArgument(1);
+
+  builder.setInsertionPointToEnd(entry);
+  Value c0 = mlir::LLVM::ConstantOp::create(builder, loc, intPtrType, builder.getIntegerAttr(intPtrType, 0));
+  Value c1 = mlir::LLVM::ConstantOp::create(builder, loc, intPtrType, builder.getIntegerAttr(intPtrType, 1));
+  Value z8 = mlir::LLVM::ConstantOp::create(builder, loc, i8Type, builder.getI8IntegerAttr(0));
+  Value vTrue = mlir::LLVM::ConstantOp::create(builder, loc, i1Type, builder.getBoolAttr(true));
+  Value vFalse = mlir::LLVM::ConstantOp::create(builder, loc, i1Type, builder.getBoolAttr(false));
+  mlir::LLVM::BrOp::create(builder, loc, ValueRange{ c0 }, loop);
+
+  builder.setInsertionPointToEnd(loop);
+  Value idx = loop->getArgument(0);
+  Value done = mlir::LLVM::ICmpOp::create(builder, loc, mlir::LLVM::ICmpPredicate::uge, idx, lenArg);
+  mlir::LLVM::CondBrOp::create(builder, loc, done, retTrue, body);
+
+  builder.setInsertionPointToEnd(body);
+  Value ep = mlir::LLVM::GEPOp::create(
+    builder, loc, ptrType, i8Type, ptrArg, mlir::SmallVector<mlir::LLVM::GEPArg>{ idx },
+    mlir::LLVM::GEPNoWrapFlags::inbounds);
+  Value b = mlir::LLVM::LoadOp::create(builder, loc, i8Type, ep);
+  Value nz = mlir::LLVM::ICmpOp::create(builder, loc, mlir::LLVM::ICmpPredicate::ne, b, z8);
+  mlir::LLVM::CondBrOp::create(builder, loc, nz, retFalse, next);
+
+  builder.setInsertionPointToEnd(next);
+  Value nextIdx = mlir::LLVM::AddOp::create(builder, loc, idx, c1);
+  mlir::LLVM::BrOp::create(builder, loc, ValueRange{ nextIdx }, loop);
+
+  builder.setInsertionPointToEnd(retTrue);
+  mlir::LLVM::ReturnOp::create(builder, loc, vTrue);
+
+  builder.setInsertionPointToEnd(retFalse);
+  mlir::LLVM::ReturnOp::create(builder, loc, vFalse);
+
+  return fnType;
+}
+
+static mlir::LLVM::LLVMFunctionType getOrCreateMemEqualFunc(
+  mlir::OpBuilder& builder,
+  const mlir::go::LLVMTypeConverter& goConv,
+  mlir::Type intPtrType)
+{
+  auto module = goConv.getModule();
+  const auto ptrType = mlir::LLVM::LLVMPointerType::get(builder.getContext());
+  const auto i1Type = builder.getI1Type();
+  const auto i8Type = builder.getI8Type();
+  const auto fnType = mlir::LLVM::LLVMFunctionType::get(i1Type, { ptrType, ptrType, intPtrType });
+
+  constexpr StringRef kName = "__sigo_memequal";
+  if (goConv.hasSymbol(kName) || module.lookupSymbol(kName))
+    return fnType;
+
+  mlir::OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPointToStart(module.getBody());
+  const auto loc = builder.getUnknownLoc();
+  auto fn = mlir::LLVM::LLVMFuncOp::create(
+    builder, loc, kName, fnType, mlir::LLVM::Linkage::Internal);
+  goConv.registerSymbol(kName);
+
+  Block* entry = fn.addEntryBlock(builder);
+  Block* loop = builder.createBlock(&fn.getBody(), {}, { intPtrType }, { loc });
+  Block* body = builder.createBlock(&fn.getBody());
+  Block* next = builder.createBlock(&fn.getBody());
+  Block* retTrue = builder.createBlock(&fn.getBody());
+  Block* retFalse = builder.createBlock(&fn.getBody());
+
+  Value lhsArg = entry->getArgument(0);
+  Value rhsArg = entry->getArgument(1);
+  Value lenArg = entry->getArgument(2);
+
+  builder.setInsertionPointToEnd(entry);
+  Value c0 = mlir::LLVM::ConstantOp::create(builder, loc, intPtrType, builder.getIntegerAttr(intPtrType, 0));
+  Value c1 = mlir::LLVM::ConstantOp::create(builder, loc, intPtrType, builder.getIntegerAttr(intPtrType, 1));
+  Value vTrue = mlir::LLVM::ConstantOp::create(builder, loc, i1Type, builder.getBoolAttr(true));
+  Value vFalse = mlir::LLVM::ConstantOp::create(builder, loc, i1Type, builder.getBoolAttr(false));
+  mlir::LLVM::BrOp::create(builder, loc, ValueRange{ c0 }, loop);
+
+  builder.setInsertionPointToEnd(loop);
+  Value idx = loop->getArgument(0);
+  Value done = mlir::LLVM::ICmpOp::create(builder, loc, mlir::LLVM::ICmpPredicate::uge, idx, lenArg);
+  mlir::LLVM::CondBrOp::create(builder, loc, done, retTrue, body);
+
+  builder.setInsertionPointToEnd(body);
+  Value lp = mlir::LLVM::GEPOp::create(
+    builder, loc, ptrType, i8Type, lhsArg, mlir::SmallVector<mlir::LLVM::GEPArg>{ idx },
+    mlir::LLVM::GEPNoWrapFlags::inbounds);
+  Value rp = mlir::LLVM::GEPOp::create(
+    builder, loc, ptrType, i8Type, rhsArg, mlir::SmallVector<mlir::LLVM::GEPArg>{ idx },
+    mlir::LLVM::GEPNoWrapFlags::inbounds);
+  Value lb = mlir::LLVM::LoadOp::create(builder, loc, i8Type, lp);
+  Value rb = mlir::LLVM::LoadOp::create(builder, loc, i8Type, rp);
+  Value ne = mlir::LLVM::ICmpOp::create(builder, loc, mlir::LLVM::ICmpPredicate::ne, lb, rb);
+  mlir::LLVM::CondBrOp::create(builder, loc, ne, retFalse, next);
+
+  builder.setInsertionPointToEnd(next);
+  Value nextIdx = mlir::LLVM::AddOp::create(builder, loc, idx, c1);
+  mlir::LLVM::BrOp::create(builder, loc, ValueRange{ nextIdx }, loop);
+
+  builder.setInsertionPointToEnd(retTrue);
+  mlir::LLVM::ReturnOp::create(builder, loc, vTrue);
+
+  builder.setInsertionPointToEnd(retFalse);
+  mlir::LLVM::ReturnOp::create(builder, loc, vFalse);
+
+  return fnType;
+}
+
+static mlir::LLVM::LLVMFunctionType getOrInsertMemcmpFunc(
+  mlir::OpBuilder& builder,
+  const mlir::LLVMTypeConverter* typeConverter,
+  mlir::Type intPtrType)
+{
+  const auto& goConv = goConverter(typeConverter);
+  auto module = goConv.getModule();
+  constexpr StringRef kName = "memcmp";
+
+  if (Operation* sym = module.lookupSymbol(kName))
+  {
+    if (auto llvmFn = mlir::dyn_cast<mlir::LLVM::LLVMFuncOp>(sym))
+      return llvmFn.getFunctionType();
+    if (auto fnIf = mlir::dyn_cast<mlir::FunctionOpInterface>(sym))
+    {
+      if (auto stdFnType = mlir::dyn_cast<mlir::FunctionType>(fnIf.getFunctionType()))
+      {
+        mlir::TypeConverter::SignatureConversion sig(stdFnType.getNumInputs());
+        auto converted = typeConverter->convertFunctionSignature(stdFnType, false, false, sig);
+        return mlir::cast<mlir::LLVM::LLVMFunctionType>(converted);
+      }
+    }
+  }
+
+  const auto ptrType = mlir::LLVM::LLVMPointerType::get(builder.getContext());
+  const auto i32Type = builder.getI32Type();
+  const auto fnType = mlir::LLVM::LLVMFunctionType::get(i32Type, { ptrType, ptrType, intPtrType });
+  if (!goConv.hasSymbol(kName))
+  {
+    mlir::OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPointToStart(module.getBody());
+    mlir::LLVM::LLVMFuncOp::create(
+      builder, builder.getUnknownLoc(), kName, fnType, mlir::LLVM::Linkage::External);
+    goConv.registerSymbol(kName);
+  }
+  return fnType;
+}
+
+struct CmpArrayOpLowering : ConvertOpToLLVMPattern<CmpArrayOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    CmpArrayOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    const auto loc = op.getLoc();
+    const auto i1Type = rewriter.getI1Type();
+    const auto& goConv = goConverter(this->getTypeConverter());
+    const auto& dataLayout = goConv.getMLIRDataLayout();
+    const auto intPtrType = this->getIntPtrType();
+
+    const Value lhs = adaptor.getLhs();
+    const Value rhs = adaptor.getRhs();
+    const uint64_t totalBytes = dataLayout.getTypeSize(lhs.getType()).getFixedValue();
+
+    if (totalBytes == 0)
+    {
+      rewriter.replaceOpWithNewOp<mlir::LLVM::ConstantOp>(op, i1Type, rewriter.getBoolAttr(true));
+      return success();
+    }
+
+    const bool lhsZero = lhs.getDefiningOp<mlir::LLVM::ZeroOp>() != nullptr;
+    const bool rhsZero = rhs.getDefiningOp<mlir::LLVM::ZeroOp>() != nullptr;
+    if (lhsZero && rhsZero)
+    {
+      rewriter.replaceOpWithNewOp<mlir::LLVM::ConstantOp>(op, i1Type, rewriter.getBoolAttr(true));
+      return success();
+    }
+
+    // Fast path when comparing against an all-zero literal (e.g. `arr == [N]T{}`):
+    // scan memory for any non-zero byte without materializing an N-byte zero buffer.
+    if (lhsZero || rhsZero)
+    {
+      const Value nonZeroVal = lhsZero ? rhs : lhs;
+      Value ptr = tryGetExistingArrayPtr(nonZeroVal, op, rewriter, loc);
+      if (!ptr)
+        ptr = spillValueToEntryAlloca(nonZeroVal, op, rewriter, loc);
+
+      const auto fnType = getOrCreateMemIsZeroFunc(rewriter, goConv, intPtrType);
+      Value lenVal = mlir::LLVM::ConstantOp::create(
+        rewriter, loc, intPtrType, rewriter.getIntegerAttr(intPtrType, static_cast<int64_t>(totalBytes)));
+      auto callOp = mlir::LLVM::CallOp::create(
+        rewriter,
+        loc,
+        fnType,
+        FlatSymbolRefAttr::get(rewriter.getContext(), "__sigo_memiszero"),
+        ValueRange{ ptr, lenVal });
+      callOp.getProperties().operandSegmentSizes = { { 2, 0 } };
+      callOp.getProperties().op_bundle_sizes = rewriter.getDenseI32ArrayAttr({});
+      rewriter.replaceOp(op, callOp.getResult());
+      return success();
+    }
+
+    // Resolve both existing memory pointers before emitting any spill stores,
+    // so spilling one operand never appears as an intervening write to the other.
+    Value lhsPtr = tryGetExistingArrayPtr(lhs, op, rewriter, loc);
+    Value rhsPtr = tryGetExistingArrayPtr(rhs, op, rewriter, loc);
+    if (!lhsPtr)
+      lhsPtr = spillValueToEntryAlloca(lhs, op, rewriter, loc);
+    if (!rhsPtr)
+      rhsPtr = spillValueToEntryAlloca(rhs, op, rewriter, loc);
+
+    if (isFreestanding(goConv.getModule()))
+    {
+      const auto fnType = getOrCreateMemEqualFunc(rewriter, goConv, intPtrType);
+      Value lenVal = mlir::LLVM::ConstantOp::create(
+        rewriter, loc, intPtrType, rewriter.getIntegerAttr(intPtrType, static_cast<int64_t>(totalBytes)));
+      auto callOp = mlir::LLVM::CallOp::create(
+        rewriter,
+        loc,
+        fnType,
+        FlatSymbolRefAttr::get(rewriter.getContext(), "__sigo_memequal"),
+        ValueRange{ lhsPtr, rhsPtr, lenVal });
+      callOp.getProperties().operandSegmentSizes = { { 3, 0 } };
+      callOp.getProperties().op_bundle_sizes = rewriter.getDenseI32ArrayAttr({});
+      rewriter.replaceOp(op, callOp.getResult());
+      return success();
+    }
+
+    auto memcmpFnType = getOrInsertMemcmpFunc(rewriter, this->getTypeConverter(), intPtrType);
+    const auto lenArgType = memcmpFnType.getParams()[2];
+    Value lenVal = mlir::LLVM::ConstantOp::create(
+      rewriter, loc, lenArgType, rewriter.getIntegerAttr(lenArgType, static_cast<int64_t>(totalBytes)));
+    auto callOp = mlir::LLVM::CallOp::create(
+      rewriter,
+      loc,
+      memcmpFnType,
+      FlatSymbolRefAttr::get(rewriter.getContext(), "memcmp"),
+      ValueRange{ lhsPtr, rhsPtr, lenVal });
+    callOp.getProperties().operandSegmentSizes = { { 3, 0 } };
+    callOp.getProperties().op_bundle_sizes = rewriter.getDenseI32ArrayAttr({});
+    Value cmpRes = callOp.getResult();
+    Value zero = mlir::LLVM::ConstantOp::create(
+      rewriter, loc, cmpRes.getType(), rewriter.getIntegerAttr(cmpRes.getType(), 0));
+    Value eq = mlir::LLVM::ICmpOp::create(rewriter, loc, mlir::LLVM::ICmpPredicate::eq, cmpRes, zero);
+    rewriter.replaceOp(op, eq);
     return success();
   }
 };
@@ -5005,6 +5454,7 @@ void populateGoToLLVMConversionPatterns(
       transforms::LLVM::ConstantDeclOpLowering,
       transforms::LLVM::DebugValueOpLowering,
       transforms::LLVM::ConstantOpLowering,
+      transforms::LLVM::CmpArrayOpLowering,
       transforms::LLVM::CmpInterfaceOpLowering,
       transforms::LLVM::CmpNilOpLowering,
       transforms::LLVM::CmpStringOpLowering,

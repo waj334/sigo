@@ -274,6 +274,23 @@ def CmpIOp : Go_CompareOp<"cmpi", [NoMemoryEffect]> {
 }
 
 //===----------------------------------------------------------------------===//
+// cmp.array
+//===----------------------------------------------------------------------===//
+
+def CmpArrayOp : Go_BinOp<"cmp.array", [Commutative]> {
+    let summary = "Compares two bitwise-comparable Go arrays for equality.";
+    let arguments = (ins
+        Go_Type:$lhs,
+        Go_Type:$rhs
+    );
+    let results = (outs
+        Go_Bool:$result
+    );
+    let hasVerifier = 1;
+    let hasFolder = 1;
+}
+
+//===----------------------------------------------------------------------===//
 // cmp.interface
 //===----------------------------------------------------------------------===//
 

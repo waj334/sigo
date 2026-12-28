@@ -74,6 +74,10 @@ func NewCmpIOperation(ctx mlir.Context, resultType mlir.TypeLike, predicate mlir
 	return wrapOperation(C.mlirGoCreateCmpIOperation(unwrapContext(ctx), unwrapType(resultType), unwrapAttribute(predicate), unwrapValue(x), unwrapValue(y), unwrapLocation(location)))
 }
 
+func NewCmpArrayOperation(ctx mlir.Context, resultType mlir.TypeLike, x, y mlir.ValueLike, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateCmpArrayOperation(unwrapContext(ctx), unwrapType(resultType), unwrapValue(x), unwrapValue(y), unwrapLocation(location)))
+}
+
 func NewCmpInterfaceOperation(ctx mlir.Context, resultType mlir.TypeLike, x, y mlir.ValueLike, location mlir.LocationLike) mlir.Operation {
 	return wrapOperation(C.mlirGoCreateCmpInterfaceOperation(unwrapContext(ctx), unwrapType(resultType), unwrapValue(x), unwrapValue(y), unwrapLocation(location)))
 }

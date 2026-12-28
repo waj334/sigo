@@ -333,7 +333,7 @@ void classifyArgUses(Value root, unsigned argIdx, FuncSummary& summary)
           summary.indirectCallArgMask |= bit;
         }
       }
-      else if (mlir::isa<CmpIOp, CmpFOp, CmpCOp, CmpNilOp, CmpStringOp, CondBranchOp>(user))
+      else if (mlir::isa<CmpArrayOp, CmpIOp, CmpFOp, CmpCOp, CmpNilOp, CmpStringOp, CondBranchOp>(user))
       {
         summary.constantFoldArgMask |= bit;
       }

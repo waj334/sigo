@@ -191,15 +191,61 @@ func (b *Builder) emitStructCompare(ctx context.Context, op token.Token, X mlir.
 	return result
 }
 
+const arrayCompareUnrollLimit = 8
+
+// isBitwiseComparable reports whether two values of type T are equal in Go if
+// and only if their in-memory byte representations are identical.
+// Excludes bool (lowered to i1), floats/complex (NaN and ±0), strings,
+// interfaces, channels, funcs, and structs (which may have blank fields or
+// target-dependent padding).
+func (b *Builder) isBitwiseComparable(T types.Type) bool {
+	T = baseType(T)
+	switch t := T.(type) {
+	case *types.Basic:
+		switch t.Kind() {
+		case types.Int, types.Int8, types.Int16, types.Int32, types.Int64,
+			types.Uint, types.Uint8, types.Uint16, types.Uint32, types.Uint64,
+			types.Uintptr, types.UnsafePointer:
+			return true
+		default:
+			return false
+		}
+	case *types.Pointer:
+		return true
+	case *types.Array:
+		return b.isBitwiseComparable(t.Elem())
+	default:
+		return false
+	}
+}
+
 func (b *Builder) emitArrayCompare(ctx context.Context, op token.Token, X mlir.ValueLike, Y mlir.ValueLike, T *types.Array, location mlir.LocationLike) mlir.Value {
+	n := T.Len()
+	if n == 0 {
+		return b.emitConstBool(ctx, op == token.EQL, b.i1, location)
+	}
+
 	elemType := T.Elem()
+	if n > arrayCompareUnrollLimit {
+		if b.isBitwiseComparable(elemType) {
+			cmpOp := goir.NewCmpArrayOperation(b.ctx, b.i1, X, Y, location)
+			appendOperation(ctx, cmpOp)
+			result := resultOf(cmpOp).AsValue()
+			if op == token.NEQ {
+				result = b.emitNegation(ctx, result, location)
+			}
+			return result
+		}
+		return b.emitArrayCompareLoop(ctx, op, X, Y, T, location)
+	}
+
 	elementT := b.GetStoredType(ctx, elemType)
 
 	// Start with true (assuming arrays are equal).
 	result := b.emitConstBool(ctx, true, b.i1, location)
 
 	// Compare each element, AND-ing results together in a single block.
-	for i := int64(0); i < T.Len(); i++ {
+	for i := int64(0); i < n; i++ {
 		// Extract the array elements at the current index.
 		extractOp := goir.NewExtractOperation(b.ctx, uint64(i), elementT, X, location)
 		appendOperation(ctx, extractOp)
@@ -222,6 +268,78 @@ func (b *Builder) emitArrayCompare(ctx context.Context, op token.Token, X mlir.V
 		result = b.emitNegation(ctx, result, location)
 	}
 
+	return result
+}
+
+func (b *Builder) emitArrayCompareLoop(ctx context.Context, op token.Token, X mlir.ValueLike, Y mlir.ValueLike, T *types.Array, location mlir.LocationLike) mlir.Value {
+	elemType := T.Elem()
+	elementT := b.GetStoredType(ctx, elemType)
+	elemPtrT := b.pointerOf(ctx, elemType)
+	arrT := X.Type()
+	arrPtrT := goir.NewPointerType(arrT)
+
+	// Spill X and Y into stack slots so elements can be indexed dynamically.
+	isHeap := isGlobalContext(ctx)
+	allocaX := goir.NewAllocaOperation(b.ctx, arrPtrT, arrT, 1, isHeap, location)
+	appendOperation(ctx, allocaX)
+	ptrX := resultOf(allocaX)
+	b.emitStore(ctx, X, ptrX, location)
+
+	allocaY := goir.NewAllocaOperation(b.ctx, arrPtrT, arrT, 1, isHeap, location)
+	appendOperation(ctx, allocaY)
+	ptrY := resultOf(allocaY)
+	b.emitStore(ctx, Y, ptrY, location)
+
+	lenVal := b.emitConstInt(ctx, T.Len(), b.si, location)
+	zeroVal := b.emitConstInt(ctx, 0, b.si, location)
+	oneVal := b.emitConstInt(ctx, 1, b.si, location)
+	trueVal := b.emitConstBool(ctx, true, b.i1, location)
+	falseVal := b.emitConstBool(ctx, false, b.i1, location)
+
+	condBlock := mlir.NewBlock(b.types(b.si), b.locations(location))
+	bodyBlock := mlir.NewBlock(b.types(b.si), b.locations(location))
+	stepBlock := mlir.NewBlock(b.types(b.si), b.locations(location))
+	exitBlock := mlir.NewBlock(b.types(b.i1), b.locations(location))
+
+	appendOperation(ctx, goir.NewBranchOperation(b.ctx, condBlock, b.values(zeroVal), location))
+	appendBlock(ctx, condBlock)
+	appendBlock(ctx, bodyBlock)
+	appendBlock(ctx, stepBlock)
+	appendBlock(ctx, exitBlock)
+
+	buildBlock(ctx, condBlock, func() {
+		idx := condBlock.Argument(0)
+		cmpOp := goir.NewCmpIOperation(b.ctx, b.i1, b.cmpIPredicate(token.LSS, false), idx, lenVal, location)
+		appendOperation(ctx, cmpOp)
+		appendOperation(ctx, goir.NewCondBranchOperation(b.ctx, resultOf(cmpOp), bodyBlock, b.values(idx), exitBlock, b.values(trueVal), location))
+	})
+
+	buildBlock(ctx, bodyBlock, func() {
+		idx := bodyBlock.Argument(0)
+		gepX := goir.NewGepOperation(b.ctx, ptrX, elementT, nil, []mlir.ValueLike{idx}, []bool{true}, elemPtrT, location)
+		appendOperation(ctx, gepX)
+		Xi := b.emitLoad(ctx, resultOf(gepX), elementT, location)
+
+		gepY := goir.NewGepOperation(b.ctx, ptrY, elementT, nil, []mlir.ValueLike{idx}, []bool{true}, elemPtrT, location)
+		appendOperation(ctx, gepY)
+		Yi := b.emitLoad(ctx, resultOf(gepY), elementT, location)
+
+		cond := b.emitEqual(ctx, elemType, Xi, Yi, location)
+		appendOperation(ctx, goir.NewCondBranchOperation(b.ctx, cond, stepBlock, b.values(idx), exitBlock, b.values(falseVal), location))
+	})
+
+	buildBlock(ctx, stepBlock, func() {
+		idx := stepBlock.Argument(0)
+		addOp := goir.NewAddIOperation(b.ctx, b.si, idx, oneVal, location)
+		appendOperation(ctx, addOp)
+		appendOperation(ctx, goir.NewBranchOperation(b.ctx, condBlock, b.values(resultOf(addOp)), location))
+	})
+
+	setCurrentBlock(ctx, exitBlock)
+	result := exitBlock.Argument(0).AsValue()
+	if op == token.NEQ {
+		result = b.emitNegation(ctx, result, location)
+	}
 	return result
 }
 

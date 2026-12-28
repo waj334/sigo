@@ -224,6 +224,7 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<ChanSelectOp>();
     target.addLegalOp<ChanSendOp>();
     target.addLegalOp<func::ConstantOp>();
+    target.addLegalOp<CmpArrayOp>();
     target.addLegalOp<CmpInterfaceOp>();
     target.addLegalOp<CmpNilOp>();
     target.addLegalOp<CmpStringOp>();

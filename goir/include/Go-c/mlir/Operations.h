@@ -99,6 +99,13 @@ extern "C"
     const MlirValue y,
     const MlirLocation location);
 
+  MlirOperation mlirGoCreateCmpArrayOperation(
+    const MlirContext context,
+    const MlirType resultType,
+    const MlirValue x,
+    const MlirValue y,
+    const MlirLocation location);
+
   MlirOperation mlirGoCreateCmpInterfaceOperation(
     const MlirContext context,
     const MlirType resultType,

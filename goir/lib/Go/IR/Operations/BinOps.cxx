@@ -278,6 +278,17 @@ mlir::OpFoldResult CmpIOp::fold(FoldAdaptor adaptor)
   return mlir::BoolAttr::get(getContext(), value);
 }
 
+OpFoldResult CmpArrayOp::fold(FoldAdaptor adaptor)
+{
+  // go.cmp.array is only emitted for bitwise-comparable arrays (no NaNs), so
+  // identical SSA operands are always equal.
+  if (this->getLhs() == this->getRhs())
+  {
+    return mlir::BoolAttr::get(getContext(), true);
+  }
+  return {};
+}
+
 OpFoldResult CmpStringOp::fold(FoldAdaptor adaptor)
 {
   const auto result = getOrFold<StringAttr>(this, adaptor);
@@ -708,6 +719,21 @@ void XorOp::inferResultRanges(ArrayRef<ConstantIntRanges> argRanges, SetIntRange
   {
     return emitOpError()
       << "only `==` and `!=` operators allowed for complex numbers as they are not ordered";
+  }
+  return success();
+}
+
+mlir::LogicalResult CmpArrayOp::verify()
+{
+  const auto lhsBase = mlir::go::baseType(this->getLhs().getType());
+  const auto rhsBase = mlir::go::baseType(this->getRhs().getType());
+  if (!mlir::isa<ArrayType>(lhsBase) || !mlir::isa<ArrayType>(rhsBase))
+  {
+    return emitOpError() << "both operands MUST have array type";
+  }
+  if (lhsBase != rhsBase)
+  {
+    return emitOpError() << "operands MUST have the same array type";
   }
   return success();
 }
