@@ -37,7 +37,7 @@ SiGo gives you full standard Go with an incremental tricolor garbage collector b
 | **`package mem`** (`Box`, `Slice`, `Chan`, `Map`) | Compile-time ownership types + `-tags memcheck` poisoning/headers | Zero GC allocs; deterministic per-object `Free()` | Independent, cross-goroutine, or long-lived dynamic lifetime | Camera/display framebuffers in PSRAM/SDRAM, DMA rings, long-lived route/connection tables, audio buffers |
 | **`--gc=none`** (`gc: none` in `target.yaml`) | Manual / static discipline | Zero GC runtime, zero write barriers | Static, arena, or manual | Hard real-time cores (e.g. Cortex-M4 DSP/radio core), minimal-Flash targets |
 
-> **Start with the simplest safe tier:** Rely on automatic stack/static promotion and the GC first. Introduce `arena.Run*` on hot request/packet paths to eliminate GC churn without changing callee signatures. Reach for `mem.Box`/`Slice`/`Chan`/`Map` when large or long-lived objects cross goroutines with independent lifetimes.
+> **Start with the simplest safe tier:** Rely on automatic stack/static promotion and the GC first. Introduce `arena.Run*` on hot request/packet paths to eliminate GC churn without changing callee signatures. Reach for `mem.Box`/`Slice`/`Chan`/`Map` when large or long-lived objects cross goroutines with independent lifetimes. For compile-time borrow checking, affine RAII guards (`//sigo:affine`/`//sigo:drop`), and strict zero-GC enforcement (`--safety=strict`) with the `safe/*` standard library, see [Compile-Time Memory Safety](memory-safety.md).
 
 ---
 

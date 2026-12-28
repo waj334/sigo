@@ -39,6 +39,10 @@ Directives are placed immediately above a function or variable declaration (with
 | `//go:embed <pattern>` | `var` (`string`, `[]byte`) | Embeds static files into read-only flash memory (`import _ "embed"`). |
 | `//go:inline` / `//go:noinline` | `func` | Controls function inlining in both GoIR and LLVM (`//go:inline` inlines at all optimization levels, `-O0` included; `//go:noinline` forbids inlining and takes precedence). |
 | `//go:nosplit` / `//go:nowritebarrier` | `func` | Low-level function attributes for runtime and ISR code. |
+| `//sigo:safe` / `//sigo:trusted` | `package` or `func` | Opts code into compile-time borrow checking (`safe`) or marks a low-level hardware/FFI escape hatch (`trusted`). See [Compile-Time Memory Safety](memory-safety.md). |
+| `//sigo:affine` / `//sigo:drop` | `struct` / method | Declares a move-only (single-owner) struct and its deterministic RAII cleanup method inserted automatically at scope exit. |
+| `//sigo:ro` / `//sigo:mut` / `//sigo:move` | method / interface | Declares receiver mutability (`ro` read-only, `mut` exclusive mutable) or ownership-consuming (`move`) semantics. Inferred automatically on concrete methods with bodies. |
+| `//sigo:lifetime <map> [disjoint]` | `func` / interface | Binds returned borrow(s) to input parameter lifetime(s) (e.g. `//sigo:lifetime a\|b` or `//sigo:lifetime m, m disjoint`). |
 
 ### Examples
 
@@ -130,7 +134,7 @@ A package without `main` built to a `.flm` output is compiled freestanding, as a
 ## Supported Standard Library Packages
 
 ### Native SiGo Implementations (`src/`)
-`arena`, `asm`, `asset`, `bufio`, `cache`, `cmp`, `container/list`, `container/ring`, `crypto` (including hardware-friendly `crypto/tls` via mbedTLS), `embed`, `encoding/binary`, `event`, `encoding/hex`, `fmt`, `io`, `iter`, `log`, `mailbox`, `math`, `math/rand`, `mem`, `net` (lwIP TCP/UDP/DNS/SNTP), `nonstandard`, `os` (bare-metal env, stdio hooks, `os.Exit`), `pool`, `reflect`, `runtime`, `sort`, `sync`, `sync/atomic`, `testing`, `time`, `unsafe`, `volatile`.
+`arena`, `asm`, `asset`, `bufio`, `cache`, `cmp`, `container/list`, `container/ring`, `crypto` (including hardware-friendly `crypto/tls` via mbedTLS), `embed`, `encoding/binary`, `event`, `encoding/hex`, `fmt`, `io`, `iter`, `log`, `mailbox`, `math`, `math/rand`, `mem`, `net` (lwIP TCP/UDP/DNS/SNTP), `nonstandard`, `os` (bare-metal env, stdio hooks, `os.Exit`), `pool`, `reflect`, `runtime`, `safe/binary`, `safe/bytes`, `safe/collections`, `safe/errors`, `safe/fmt`, `safe/hash`, `safe/io`, `safe/json`, `safe/strconv`, `safe/sync`, `sort`, `sync`, `sync/atomic`, `testing`, `time`, `unsafe`, `volatile`.
 
 ### Host Go Standard Library Packages Staged Automatically (`src/index.yaml`)
 `bytes`, `cmp`, `context`, `errors`, `io`, `math`, `math/bits`, `net/netip`, `net/url`, `path`, `slices`, `strconv`, `strings`, `unicode`, `unicode/utf8`, `unique`, `weak`.

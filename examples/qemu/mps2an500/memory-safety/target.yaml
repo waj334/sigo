@@ -1,0 +1,8 @@
+cpu: mps2an500
+float: hardfp
+gc: none
+safety: strict
+opt: z
+output: build/memory-safety.elf
+flash:
+  programmer: qemu
