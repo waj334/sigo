@@ -28,6 +28,7 @@ type Config struct {
 	DisableUseAnalysis  bool
 	ForceEmitPackages   map[string]bool
 	SkipRuntimeAutoEmit bool
+	SafetyMode          string // "off", "check", or "strict"
 
 	// PathMappings maps the build's temporary directories (the staged GOROOT,
 	// writable module copies) to the directories they stand for, so source

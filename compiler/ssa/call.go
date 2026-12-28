@@ -297,7 +297,7 @@ func (b *Builder) extractCallOpArgs(ctx context.Context, expr *ast.CallExpr) cal
 						}
 
 						recvArg, _ := b.emitMethodReceiverWithIndices(ctx, Fun.X, indices, recvT, signature, location)
-						if signature.Recv() != nil && !isPointer(resolveType(ctx, signature.Recv().Type())) {
+						if signature.Recv() != nil && !isPointer(resolveType(ctx, signature.Recv().Type())) && !isNonMovingMemValueMethod(call.function) {
 							recvArg = b.emitOwnTransfer(ctx, Fun.X, recvArg, signature.Recv().Type(), true, location)
 						}
 

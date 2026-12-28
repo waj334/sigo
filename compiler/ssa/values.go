@@ -82,6 +82,7 @@ func (b *Builder) emitLocalVar(ctx context.Context, obj types.Object, T mlir.Typ
 		// The prologue stores the argument here before the body reads it.
 		op.SetAttributeByName("prologueInit", mlir.NewUnitAttr(b.ctx))
 	}
+	b.attachLocalAllocaOwnershipAttrs(ctx, op, elementT, isArg)
 
 	value := &LocalValue{
 		ptr: ptrValue,

@@ -116,3 +116,15 @@ func NewValueNormalizationFuncPass() mlir.Pass {
 func NewValueNormalizationGlobalPass() mlir.Pass {
 	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoValueNormalizationGlobalPass().ptr))
 }
+
+func NewBorrowCheckPass() mlir.Pass {
+	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoBorrowCheckPass().ptr))
+}
+
+func NewAutoDropPass() mlir.Pass {
+	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoAutoDropPass().ptr))
+}
+
+func NewStrictSafetyPass() mlir.Pass {
+	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoStrictSafetyPass().ptr))
+}

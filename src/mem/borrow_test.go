@@ -169,3 +169,78 @@ func TestUnsafeRawBridges(t *testing.T) {
 		t.Fatal("UnsafeRawMutSlice / UnsafeRawMutSlicePtr mismatch")
 	}
 }
+
+type autoDropTracker struct {
+	id uint32
+}
+
+var autoDropCount uint32
+
+//sigo:drop
+func (d *autoDropTracker) Release() {
+	autoDropCount += d.id
+}
+
+func consumeTracker(d autoDropTracker) {
+	d.Release()
+}
+
+//sigo:safe
+func runAutoDropWorkload(condMove bool) uint32 {
+	var total uint32
+
+	// 1. Straight-line Box auto-drop at return (no explicit Free).
+	b := mem.New[borrowPair]()
+	b.Mut().Set(borrowPair{Left: 10, Right: 20})
+	total += b.Ref().Load().Left
+
+	// 2. Loop-scoped Box & Slice auto-drop across 64 iterations (no defer/Free).
+	for i := uint32(0); i < 64; i++ {
+		ib := mem.New[uint32]()
+		ib.Mut().Set(i)
+		total += ib.Ref().Load()
+
+		is := mem.MakeSlice[uint32](0, 8)
+		is.Append(i, i+1)
+		total += is.Ref().At(1)
+	}
+
+	// 3. Conditional move with stack drop flag: Release must run exactly once
+	//    regardless of which branch executes.
+	tr := autoDropTracker{id: 5}
+	if condMove {
+		consumeTracker(tr)
+	}
+
+	// 4. Explicit Free must NOT be double-dropped at exit.
+	eb := mem.New[uint32]()
+	eb.Mut().Set(7)
+	total += eb.Ref().Load()
+	eb.Free()
+
+	return total
+}
+
+func TestAutoDropRuntimeNoLeaks(t *testing.T) {
+	before := mem.MemCheckStats()
+	autoDropCount = 0
+
+	sum1 := runAutoDropWorkload(true)
+	if autoDropCount != 5 {
+		t.Fatalf("after condMove=true: autoDropCount = %d, want 5", autoDropCount)
+	}
+
+	sum2 := runAutoDropWorkload(false)
+	if autoDropCount != 10 {
+		t.Fatalf("after condMove=false: autoDropCount = %d, want 10", autoDropCount)
+	}
+	if sum1 != sum2 || sum1 == 0 {
+		t.Fatalf("unexpected workload sums: %d vs %d", sum1, sum2)
+	}
+
+	after := mem.MemCheckStats()
+	if after.LiveAllocs != before.LiveAllocs || after.LiveBytes != before.LiveBytes {
+		t.Fatalf("AutoDrop leaked memory: live allocs %d->%d, bytes %d->%d",
+			before.LiveAllocs, after.LiveAllocs, before.LiveBytes, after.LiveBytes)
+	}
+}

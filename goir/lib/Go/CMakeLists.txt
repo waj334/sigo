@@ -32,6 +32,8 @@ add_mlir_dialect_library(GoIR
         Transforms/AttachDebugInfoToGlobalPass.cxx
         Transforms/AttachDebugInfoToLLVMFuncPass.cxx
         Transforms/AttachDebugInfoToLocalConstantPass.cxx
+        Transforms/AutoDropPass.cxx
+        Transforms/BorrowCheckPass.cxx
         Transforms/CallPass.cxx
         Transforms/DevirtualizePass.cxx
         Transforms/EliminateRedundantNilChecksPass.cxx
@@ -49,6 +51,7 @@ add_mlir_dialect_library(GoIR
         Transforms/ModuleSymbols.cxx
         Transforms/Passes.cxx
         Transforms/PreprocessingPass.cxx
+        Transforms/StrictSafetyPass.cxx
         Transforms/TypeConverter.cxx
         Transforms/TypeInfo.cxx
         Transforms/Util.cxx

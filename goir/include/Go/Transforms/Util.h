@@ -21,6 +21,10 @@ bool canMaterializeImmutableGlobalInitializer(
 // array of symbol names that stay public: the built package's exports.
 inline constexpr llvm::StringLiteral kFreestandingAttr = "go.freestanding";
 
+// The module attribute that selects borrow-checker safety mode:
+// "off" (default, checks only //sigo:safe functions), "check", or "strict".
+inline constexpr llvm::StringLiteral kSafetyAttr = "go.safety";
+
 /// The module attribute holding the size of the region at address 0 whose
 /// accesses fault, in a build whose nil checks rely on it (nilguard).
 inline constexpr llvm::StringLiteral kNilGuardAttr = "go.nilguard";

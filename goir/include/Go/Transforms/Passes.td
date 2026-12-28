@@ -222,6 +222,40 @@ def ValueNormalizationGlobalPass : Pass<"go-value-normalization-global-pass", ":
     let dependentDialects = ["mlir::go::GoDialect"];
 }
 
+def BorrowCheckPass : Pass<"go-borrow-check", "::mlir::ModuleOp"> {
+    let summary = "Verifies ownership moves, non-lexical borrow lifetimes, and region validity.";
+    let description = [{
+        Runs before GoInlinePass and HeapEscapePass. Infers concrete function
+        lifetime maps bottom-up, computes non-lexical borrow liveness (NLL),
+        tracks affine move/drop states across control flow and loops, and
+        enforces shared/mutable/region loan conflict rules, read-only borrow
+        and //sigo:ro receiver immutability, local-borrow escape prevention,
+        and goroutine/closure capture borrow safety.
+    }];
+    let dependentDialects = ["mlir::go::GoDialect"];
+}
+
+def AutoDropPass : Pass<"go-auto-drop", "::mlir::ModuleOp"> {
+    let summary = "Inserts deterministic scope-exit drops for unmoved affine locals with //sigo:drop.";
+    let description = [{
+        Runs immediately after BorrowCheckPass and before GoInlinePass. For
+        affine local variables whose type registers a //sigo:drop method,
+        inserts LIFO calls to the drop method on function return edges when
+        still Live, or guarded by a stack boolean drop flag when MaybeMoved
+        (conditionally moved across branches).
+    }];
+    let dependentDialects = ["mlir::go::GoDialect"];
+}
+
+def StrictSafetyPass : Pass<"go-strict-safety", "::mlir::ModuleOp"> {
+    let summary = "Enforces strict safety rules (zero implicit GC heap allocations).";
+    let description = [{
+        Runs after HeapEscapePass when module go.safety is "strict" (or on
+        //sigo:safe functions in strict mode). Rejects any go.alloca promoted
+        to heap inside non-//sigo:trusted checked functions.
+    }];
+}
+
 def LowerToCorePass : Pass<"lower-go-to-core", "::mlir::ModuleOp"> {
     let summary = "Lower Go IR to core dialects";
     let description = [{

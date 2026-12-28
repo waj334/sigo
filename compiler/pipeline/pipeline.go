@@ -66,6 +66,12 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 	initFuncPM.NestedUnder("go.constant_decl").
 		AddOwnedPass(goir.NewAttachDebugInfoToLocalConstantPass())
 
+	// Run ownership & borrow checking and deterministic auto-drop BEFORE
+	// GoInlinePass so diagnostics point at user-authored function boundaries
+	// and exact source locations.
+	pm.AddOwnedPass(goir.NewBorrowCheckPass()).
+		AddOwnedPass(goir.NewAutoDropPass())
+
 	pm.AddOwnedPass(goir.NewPreprocessingPass()).
 		AddOwnedPass(goir.NewGoInlinePass())
 	pm.NestedUnder("go.func").
@@ -102,6 +108,7 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 	// the whole module: it steps into callees, which a pass running on another
 	// go.func in parallel would be changing under it.
 	pm.AddOwnedPass(goir.NewHeapEscapePass()).
+		AddOwnedPass(goir.NewStrictSafetyPass()).
 		AddOwnedPass(goir.NewIndexSymbolsPass())
 	goFuncPM := pm.NestedUnder("go.func").
 		AddOwnedPass(goir.NewFuncPass())
@@ -205,4 +212,30 @@ func SetOptimizationLevel(module mlir.Module, level string) {
 	ctx := module.Context()
 	attr := mlir.NewStringAttr(ctx, level)
 	module.Operation().SetDiscardableAttributeByName(optLevelAttr, attr.AsAttribute())
+}
+
+// safetyAttr names the module attribute selecting borrow-checker safety mode:
+// "off" (default, checks only //sigo:safe functions), "check", or "strict".
+// Keep in step with kSafetyAttr in goir/include/Go/Transforms/Util.h.
+const safetyAttr = "go.safety"
+
+// SetSafetyMode configures borrow checking and strict safety enforcement on
+// module ("off", "check", or "strict").
+func SetSafetyMode(module mlir.Module, mode string) {
+	ctx := module.Context()
+	attr := mlir.NewStringAttr(ctx, mode)
+	module.Operation().SetDiscardableAttributeByName(safetyAttr, attr.AsAttribute())
+}
+
+// SafetyMode returns the configured safety mode on module (or "off" if unset).
+func SafetyMode(module mlir.Module) string {
+	attr := module.Operation().DiscardableAttributeByName(safetyAttr)
+	if attr.IsNull() {
+		return "off"
+	}
+	s := attr.String()
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		return s[1 : len(s)-1]
+	}
+	return s
 }

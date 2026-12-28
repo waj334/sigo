@@ -103,10 +103,12 @@ func (b *Builder) classifyOwnershipType(t types.Type) ownershipKind {
 			}
 		}
 
-		// Check for explicit //sigo:affine on this named type.
+		// Check for explicit //sigo:affine or a registered //sigo:drop method on
+		// this named type (any type with a deterministic destructor is affine).
 		if b.config.Program != nil && b.config.Program.Symbols != nil {
 			sym := qualifiedName(obj.Name(), obj.Pkg())
-			if b.config.Program.Symbols.LookupSymbolInfo(sym).IsAffine {
+			symInfo := b.config.Program.Symbols.LookupSymbolInfo(sym)
+			if symInfo.IsAffine || symInfo.DropMethod != "" {
 				return ownKindAffineUser
 			}
 		}
@@ -787,4 +789,112 @@ func (b *Builder) emitPostCallOwnershipOps(
 	}
 
 	return results
+}
+
+// isNonMovingMemValueMethod reports whether a value-receiver method on a built-in
+// mem owner handle (Box/Slice/Map/Chan) is a non-consuming accessor (e.g. Len,
+// Cap, IsNil, Get) rather than a consuming move.
+func isNonMovingMemValueMethod(sym string) bool {
+	base := baseSymbolName(sym)
+	return strings.HasPrefix(base, "mem.Box.") ||
+		strings.HasPrefix(base, "mem.Slice.") ||
+		strings.HasPrefix(base, "mem.Map.") ||
+		strings.HasPrefix(base, "mem.Chan.")
+}
+
+// resolveDropMethodSymbol returns the concrete GoIR symbol name of the
+// //sigo:drop method for goType (instantiating generic methods such as
+// mem.Box[T].Free when needed), or "" if goType has no registered drop method.
+func (b *Builder) resolveDropMethodSymbol(ctx context.Context, goType types.Type) string {
+	if goType == nil || b.config.Program == nil || b.config.Program.Symbols == nil {
+		return ""
+	}
+	t := types.Unalias(goType)
+	if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(t) {
+		t = resolveTypeInTypeMap(t, tm)
+	}
+	named, ok := t.(*types.Named)
+	if !ok || named.Obj() == nil {
+		return ""
+	}
+	typeSym := qualifiedName(named.Obj().Name(), named.Obj().Pkg())
+	dropSym := b.config.Program.Symbols.LookupSymbolInfo(typeSym).DropMethod
+	if dropSym == "" {
+		return ""
+	}
+
+	// Non-generic type: queue the drop method directly.
+	if named.TypeArgs() == nil || named.TypeArgs().Len() == 0 {
+		b.queueJob(ctx, dropSym)
+		return b.resolveSymbol(dropSym)
+	}
+
+	// Generic type (e.g. mem.Box[Link], mem.Slice[byte]): instantiate the drop
+	// method for named's concrete type arguments.
+	origin := named.Origin()
+	typeMap := make(TypeParamMap)
+	outerTypeMap := currentTypeMap(ctx)
+	for i := 0; i < origin.TypeParams().Len(); i++ {
+		targ := named.TypeArgs().At(i)
+		if containsTypeParam(targ) {
+			if outerTypeMap == nil {
+				return ""
+			}
+			targ = resolveTypeInTypeMap(targ, outerTypeMap)
+			if containsTypeParam(targ) {
+				return ""
+			}
+		}
+		typeMap[origin.TypeParams().At(i).Index()] = targ
+	}
+
+	// Locate the instantiated method signature on named.
+	dotIdx := strings.LastIndex(dropSym, ".")
+	if dotIdx < 0 {
+		return ""
+	}
+	methodName := dropSym[dotIdx+1:]
+	var instSig *types.Signature
+	for i := 0; i < named.NumMethods(); i++ {
+		if named.Method(i).Name() == methodName {
+			instSig = named.Method(i).Signature()
+			break
+		}
+	}
+	if instSig == nil {
+		return ""
+	}
+
+	genericData := b.ensureGenericFunc(ctx, dropSym)
+	if genericData == nil {
+		return ""
+	}
+	instanceData := b.findFuncInstance(genericData, typeMap)
+	if instanceData == nil {
+		instanceData = b.createFuncInstance(ctx, instSig, genericData, typeMap)
+	}
+	return instanceData.linkname
+}
+
+// attachLocalAllocaOwnershipAttrs tags local allocas inside checked functions
+// with `go.affine` and (for non-argument locals with //sigo:drop) `go.drop_fn`
+// so BorrowCheckPass and AutoDropPass can verify moves and insert deterministic
+// LIFO drops.
+func (b *Builder) attachLocalAllocaOwnershipAttrs(ctx context.Context, allocaOp mlir.Operation, goType types.Type, isArg bool) {
+	data := currentFuncData(ctx)
+	if data == nil || data.isTrusted {
+		return
+	}
+	checked := data.isSafe || b.config.SafetyMode == "check" || b.config.SafetyMode == "strict"
+	if !checked {
+		return
+	}
+	if b.isAffineType(goType) {
+		allocaOp.SetAttributeByName("go.affine", mlir.NewUnitAttr(b.ctx))
+	}
+	if !isArg {
+		if dropSym := b.resolveDropMethodSymbol(ctx, goType); dropSym != "" {
+			allocaOp.SetAttributeByName("go.drop_fn", mlir.NewFlatSymbolRefAttr(b.ctx, dropSym))
+		}
+	}
 }
