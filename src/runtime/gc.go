@@ -1447,16 +1447,19 @@ func gcAllocLocked(size uintptr) unsafe.Pointer {
 
 //go:export gcmain runtime.gcmain
 func gcmain() {
+	if !gcEnabled {
+		return
+	}
 	for {
 		// Reclaim the stacks of goroutines that exited since the last pass.
 		reapRetiredGoroutines()
 
-		if gcEnabled && gc.iterate() {
+		if gc.iterate() {
 			for range 10 {
 				gosched()
 			}
 		} else {
-			// Quiescent (or -gc=none): check back less often.
+			// Quiescent: check back less often.
 			for range 100 {
 				gosched()
 			}

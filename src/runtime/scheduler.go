@@ -76,9 +76,10 @@ type goroutine struct {
 //go:export getg runtime.getg
 
 var (
-	headGoroutine      *goroutine
-	retiredGoroutines  *goroutine
-	goroutineStackSize uintptr
+	headGoroutine        *goroutine
+	retiredGoroutines    *goroutine
+	hasRetiredGoroutines uint32
+	goroutineStackSize   uintptr
 
 	// MainStackSize overrides the default stack size for the initial main
 	// goroutine when non-zero, leaving spawned goroutines at goroutineStackSize.
@@ -91,6 +92,9 @@ func gosched()
 
 func idleLoop() {
 	for {
+		if !gcEnabled {
+			reapRetiredGoroutines()
+		}
 		c := coreID()
 		atomic.StoreUint32(&cpus[c].isIdle, 1)
 		waitForEvent()
@@ -295,6 +299,7 @@ func schedule() bool {
 				cpus[outgoing.pinnedCore].targetGoroutine = outgoing
 			}
 		case goroutineExiting:
+			slot.lastGoroutine = nil
 			unlinkGoroutine(outgoing)
 			retireGoroutine(outgoing)
 		}
@@ -350,6 +355,9 @@ func addGoroutine(f _func) {
 	}
 
 	canWait := !InInterrupt() && getg() != nil
+	if !gcEnabled && canWait {
+		reapRetiredGoroutines()
+	}
 	stack := allocGoroutineStack(stackSize, canWait)
 	if stack == nil && canWait {
 		for tries := 0; stack == nil && tries < 2_000_000 &&
@@ -604,12 +612,17 @@ func unlinkGoroutine(g *goroutine) {
 func retireGoroutine(g *goroutine) {
 	g.next = retiredGoroutines
 	retiredGoroutines = g
+	atomic.StoreUint32(&hasRetiredGoroutines, 1)
 }
 
 func reapRetiredGoroutines() {
+	if atomic.LoadUint32(&hasRetiredGoroutines) == 0 {
+		return
+	}
 	state := schedLockAcquire()
 	g := retiredGoroutines
 	retiredGoroutines = nil
+	atomic.StoreUint32(&hasRetiredGoroutines, 0)
 	schedLockRelease(state)
 
 	for g != nil {
@@ -623,6 +636,12 @@ func reapRetiredGoroutines() {
 
 			g.stack = nil
 			g.stackTop = nil
+		}
+
+		if !gcEnabled {
+			gcMu.lock()
+			free(unsafe.Pointer(g))
+			gcMu.unlock()
 		}
 
 		g = next
