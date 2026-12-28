@@ -363,11 +363,40 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
               }
 
               // Check if the value is passed as a non-receiver argument.
+              // For borrow handles (`go.own.borrow` / `go.own.reborrow` or
+              // `mem.Ref`/`Mut`/`RefSlice`/`MutSlice`), step into the callee's
+              // parameter to avoid spurious heap escapes for stack borrows.
+              // Plain Go pointer arguments preserve conservative escape rules.
+              auto isBorrowArg = [](mlir::Value v) -> bool
+              {
+                if (mlir::isa_and_nonnull<OwnBorrowOp, OwnReborrowOp>(v.getDefiningOp()))
+                {
+                  return true;
+                }
+                if (auto namedT = mlir::dyn_cast<NamedType>(v.getType()))
+                {
+                  const StringRef name = namedT.getName();
+                  return name.starts_with("mem.Ref[") || name.starts_with("mem.Mut[") ||
+                         name.starts_with("mem.RefSlice[") || name.starts_with("mem.MutSlice[");
+                }
+                return false;
+              };
+              const auto entryBlock = &calleeFuncOp.front();
               for (size_t index = argStart; index < callOp.getNumOperands(); ++index)
               {
                 if (callOp.getOperand(index) == val)
                 {
-                  return Result::EscapesToHeap;
+                  if (!isBorrowArg(val) || index >= entryBlock->getNumArguments())
+                  {
+                    return Result::EscapesToHeap;
+                  }
+                  const auto paramArg = entryBlock->getArgument(index);
+                  if (
+                    this->analyzeValue(paramArg, visited, indirectionDepth) ==
+                    Result::EscapesToHeap)
+                  {
+                    return Result::EscapesToHeap;
+                  }
                 }
               }
               return Result::DoesNotEscape;
@@ -399,6 +428,36 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                   return Result::EscapesToHeap;
                 })
           .Case([&](NoEscapeOp) { return Result::DoesNotEscape; })
+          .Case(
+            [&](OwnMoveOp ownOp)
+            {
+              if (ownOp.getValue() == val)
+              {
+                return this->analyzeValue(ownOp.getResult(), visited, indirectionDepth);
+              }
+              return Result::DoesNotEscape;
+            })
+          .Case(
+            [&](OwnBorrowOp ownOp)
+            {
+              if (ownOp.getValue() == val)
+              {
+                return this->analyzeValue(ownOp.getResult(), visited, indirectionDepth);
+              }
+              return Result::DoesNotEscape;
+            })
+          .Case(
+            [&](OwnReborrowOp ownOp)
+            {
+              if (ownOp.getValue() == val)
+              {
+                return this->analyzeValue(ownOp.getResult(), visited, indirectionDepth);
+              }
+              return Result::DoesNotEscape;
+            })
+          .Case([&](OwnDropOp) { return Result::DoesNotEscape; })
+          .Case([&](OwnRegionResetOp) { return Result::DoesNotEscape; })
+          .Case([&](OwnCheckAccessOp) { return Result::DoesNotEscape; })
           .Case([&](CallIndirectOp) { return Result::EscapesToHeap; })
           .Case([&](InterfaceCallOp) { return Result::EscapesToHeap; })
           .Case([&](DeferOp) { return Result::EscapesToHeap; })

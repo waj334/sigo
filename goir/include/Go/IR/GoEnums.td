@@ -55,6 +55,21 @@ def Go_ChanDirection : Go_I64EnumAttr<
             I64EnumAttrCase<"RecvOnly", 2>,
         ]>;
 
+def Go_BorrowKind : Go_I64EnumAttr<
+        "BorrowKind", "Ownership borrow kind",
+        [
+            I64EnumAttrCase<"Shared", 0, "shared">,
+            I64EnumAttrCase<"Mut", 1, "mut">,
+            I64EnumAttrCase<"Region", 2, "region">,
+        ]>;
+
+def Go_AccessKind : Go_I64EnumAttr<
+        "AccessKind", "Ownership access kind",
+        [
+            I64EnumAttrCase<"Read", 0, "read">,
+            I64EnumAttrCase<"Write", 1, "write">,
+        ]>;
+
 def Go_UntypedBasicKind : Go_I64EnumAttr<"UntypedBasicKind", "Untyped Basic Kind",
         [
             I64EnumAttrCase<"Complex", 0>,

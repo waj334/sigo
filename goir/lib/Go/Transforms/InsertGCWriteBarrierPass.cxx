@@ -205,6 +205,15 @@ public:
     if (auto op = dyn_cast<go::NoEscapeOp>(def))
       return memo[value] = classify(op.getValue());
 
+    if (auto op = dyn_cast<go::OwnMoveOp>(def))
+      return memo[value] = classify(op.getValue());
+
+    if (auto op = dyn_cast<go::OwnBorrowOp>(def))
+      return memo[value] = classify(op.getValue());
+
+    if (auto op = dyn_cast<go::OwnReborrowOp>(def))
+      return memo[value] = classify(op.getValue());
+
     if (auto op = dyn_cast<UnrealizedConversionCastOp>(def))
     {
       if (op.getNumOperands() == 1)

@@ -222,6 +222,11 @@ func (b *Builder) storePreparedAssign(ctx context.Context, stmt *ast.AssignStmt,
 		}
 		lhsT := b.typeOf(ctx, stmt.Lhs[i])
 		rhs := b.emitAssignableValue(ctx, lhsT, rhsTypes[i], rvals[i], location)
+		var rhsExpr ast.Expr
+		if len(stmt.Rhs) == len(rvals) {
+			rhsExpr = stmt.Rhs[i]
+		}
+		rhs = b.emitOwnTransfer(ctx, rhsExpr, rhs, lhsT, false, location)
 		if p.kind == lhsDirect {
 			p.lval.Store(ctx, rhs, location)
 		} else {
@@ -361,6 +366,11 @@ func (b *Builder) emitAssignValues(ctx context.Context, stmt *ast.AssignStmt, rv
 		}
 		if i < len(rvals) {
 			rhs := b.emitAssignableValue(ctx, lhsTypes[i], rhsTypes[i], rvals[i], location)
+			var rhsExpr ast.Expr
+			if len(stmt.Rhs) == len(rvals) {
+				rhsExpr = stmt.Rhs[i]
+			}
+			rhs = b.emitOwnTransfer(ctx, rhsExpr, rhs, lhsTypes[i], false, location)
 			lhs.Store(ctx, rhs, location)
 		}
 	}
@@ -1302,6 +1312,11 @@ func (b *Builder) evaluateReturnResults(ctx context.Context, stmt *ast.ReturnStm
 				}
 				v[ii] = b.createFunctionValue(ctx, v[ii], nil, 0, location)
 			}
+			var resExpr ast.Expr
+			if len(v) == 1 {
+				resExpr = result
+			}
+			v[ii] = b.emitOwnTransfer(ctx, resExpr, v[ii], returnType, false, location)
 			returnIdx++
 		}
 

@@ -77,6 +77,21 @@ extern "C"
   };
   typedef enum mlirGoChanDirection mlirGoChanDirection;
 
+  enum mlirGoBorrowKind
+  {
+    mlirGoBorrowKind_Shared = 0,
+    mlirGoBorrowKind_Mut = 1,
+    mlirGoBorrowKind_Region = 2
+  };
+  typedef enum mlirGoBorrowKind mlirGoBorrowKind;
+
+  enum mlirGoAccessKind
+  {
+    mlirGoAccessKind_Read = 0,
+    mlirGoAccessKind_Write = 1
+  };
+  typedef enum mlirGoAccessKind mlirGoAccessKind;
+
 
   enum mlirDISubprogramFlags
   {
@@ -137,6 +152,8 @@ extern "C"
   MlirAttribute mlirGoCreateCmpIPredicate(MlirContext context, mlirGoCmpIPredicate predicate);
   MlirAttribute mlirGoCreateCmpPredicate(MlirContext context, mlirGoCmpPredicate predicate);
   MlirAttribute mlirGoCreateChanDirection(MlirContext context, mlirGoChanDirection direction);
+  MlirAttribute mlirGoCreateBorrowKind(MlirContext context, mlirGoBorrowKind kind);
+  MlirAttribute mlirGoCreateAccessKind(MlirContext context, mlirGoAccessKind kind);
 
 #ifdef __cplusplus
 }

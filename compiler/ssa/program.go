@@ -37,6 +37,11 @@ var embedRegex = regexp.MustCompile(`^//[\t\f\v ]*go:embed[\t\f\v ]+(.+)$`)
 var defineRegex = regexp.MustCompile(`^//[\t\f\v ]*sigo:define[\t\f\v ]+([A-Za-z_][A-Za-z0-9_]*)(?:[\t\f\v ]+(.*?))?[\t\f\v ]*$`)
 var assetRegex = regexp.MustCompile(`//[ \t\f\v]*sigo:asset[ \t\f\v]+([^ \t\f\v]+)(?:[ \t\f\v]+(.*))?$`)
 
+// lifetimeRegex matches //sigo:lifetime <Mapping> [disjoint], where <Mapping>
+// uses commas and pipes (e.g. "a|b, b" or "m, m disjoint") that pragmaRegex's
+// character set intentionally excludes.
+var lifetimeRegex = regexp.MustCompile(`^//[\t\f\v ]*sigo:lifetime[\t\f\v ]+(.+?)[\t\f\v ]*$`)
+
 type ProgramConfig struct {
 	Tags []string
 	// KnownTags lists every tag some target could set (see
@@ -128,6 +133,13 @@ type Program struct {
 	// and function literals live here.
 	NodeStackSize map[ast.Node]uint64
 
+	// Ownership directive tracking for closures, files, and packages.
+	MoveClosures    map[ast.Node]bool
+	TrustedFiles    map[string]bool
+	TrustedPackages map[string]bool
+	SafeFiles       map[string]bool
+	SafePackages    map[string]bool
+
 	mainTextOffset  *uint64
 	depTextOffsets  map[string]uint64
 	defaultImporter types.Importer
@@ -158,6 +170,11 @@ func NewProgram(config *ProgramConfig) *Program {
 		Symbols:         NewSymbolInfoStore(),
 		Config:          config,
 		NodeStackSize:   map[ast.Node]uint64{},
+		MoveClosures:    map[ast.Node]bool{},
+		TrustedFiles:    map[string]bool{},
+		TrustedPackages: map[string]bool{},
+		SafeFiles:       map[string]bool{},
+		SafePackages:    map[string]bool{},
 		depTextOffsets:  map[string]uint64{},
 		defaultImporter: importer.Default(),
 		failedPackages:  map[string]bool{},
@@ -1167,9 +1184,9 @@ func (p *Program) parsePragmas(file *ast.File, pkg *types.Package) error {
 	}
 
 	// Also collect *ast.GoStmt and *ast.FuncLit candidates inside function
-	// bodies. These can carry //sigo:stacksize N pragmas. Other pragmas
-	// (extern, export, linkname, etc.) attach only to top-level decls and
-	// are not affected by this map.
+	// bodies. These can carry //sigo:stacksize N or //sigo:move pragmas.
+	// Other pragmas (extern, export, linkname, etc.) attach only to top-level
+	// decls and are not affected by this map.
 	bodyNodesByPos := make(map[token.Pos]ast.Node)
 	for _, decl := range file.Decls {
 		fd, ok := decl.(*ast.FuncDecl)
@@ -1185,8 +1202,61 @@ func (p *Program) parsePragmas(file *ast.File, pkg *types.Package) error {
 		})
 	}
 
+	// Parse ownership directives attached to interface method doc comments
+	// (//sigo:ro, //sigo:mut, //sigo:move, //sigo:lifetime) and remember those
+	// comment groups so the top-level pass does not mis-attach them to the
+	// next declaration in the file.
+	consumedComments := map[*ast.CommentGroup]bool{}
+	for _, decl := range file.Decls {
+		genDecl, ok := decl.(*ast.GenDecl)
+		if !ok || genDecl.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range genDecl.Specs {
+			ts, ok := spec.(*ast.TypeSpec)
+			if !ok {
+				continue
+			}
+			iface, ok := ts.Type.(*ast.InterfaceType)
+			if !ok || iface.Methods == nil {
+				continue
+			}
+			for _, field := range iface.Methods.List {
+				if field.Doc == nil || len(field.Names) == 0 {
+					continue
+				}
+				consumedComments[field.Doc] = true
+				methodSym := qualifiedName(ts.Name.Name+"."+field.Names[0].Name, pkg)
+				for _, comment := range field.Doc.List {
+					if matches := lifetimeRegex.FindStringSubmatch(comment.Text); len(matches) > 0 {
+						p.Symbols.GetSymbolInfo(methodSym).LifetimeSpec = strings.TrimSpace(matches[1])
+						continue
+					}
+					if matches := pragmaRegex.FindStringSubmatch(comment.Text); len(matches) > 0 {
+						parts := strings.Fields(matches[1])
+						if len(parts) == 1 {
+							switch parts[0] {
+							case "ro", "mut", "move":
+								p.Symbols.GetSymbolInfo(methodSym).ReceiverMode = parts[0]
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	var fileName string
+	if p.FileSet != nil && file.Pos().IsValid() {
+		fileName = p.FileSet.Position(file.Pos()).Filename
+	}
+
 	// Process each comment group
 	for _, commentGroup := range file.Comments {
+		if consumedComments[commentGroup] {
+			continue
+		}
+		isFileLevel := commentGroup.End() < file.Package
 		// Find the declaration immediately following this comment group
 		var targetDecl ast.Decl
 		var targetDeclPos token.Pos = token.NoPos
@@ -1222,18 +1292,25 @@ func (p *Program) parsePragmas(file *ast.File, pkg *types.Package) error {
 
 		// Extract symbol name from the target declaration if found
 		var symbolName string
-		if targetDecl != nil {
+		var recvTypeSym string
+		if targetDecl != nil && !isFileLevel {
 			switch decl := targetDecl.(type) {
 			case *ast.FuncDecl:
 				// Function declaration
 				if decl.Recv != nil && len(decl.Recv.List) > 0 {
-					// Method: extract receiver type
+					// Method: extract receiver type (unwrap *T and generic T[A, B]).
 					recvType := decl.Recv.List[0].Type
-					// Handle pointer receivers
 					if star, ok := recvType.(*ast.StarExpr); ok {
 						recvType = star.X
 					}
+					switch rt := recvType.(type) {
+					case *ast.IndexExpr:
+						recvType = rt.X
+					case *ast.IndexListExpr:
+						recvType = rt.X
+					}
 					if ident, ok := recvType.(*ast.Ident); ok {
+						recvTypeSym = qualifiedName(ident.Name, pkg)
 						symbolName = qualifiedName(ident.Name+"."+decl.Name.Name, pkg)
 					}
 				} else {
@@ -1261,6 +1338,15 @@ func (p *Program) parsePragmas(file *ast.File, pkg *types.Package) error {
 		for _, comment := range commentGroup.List {
 			if matches := defineRegex.FindStringSubmatch(comment.Text); len(matches) > 0 {
 				p.Defines[matches[1]] = matches[2]
+				continue
+			}
+
+			// Check for //sigo:lifetime directive (separate regex for comma/pipe syntax)
+			if matches := lifetimeRegex.FindStringSubmatch(comment.Text); len(matches) > 0 {
+				if symbolName != "" {
+					info := p.Symbols.GetSymbolInfo(symbolName)
+					info.LifetimeSpec = strings.TrimSpace(matches[1])
+				}
 				continue
 			}
 
@@ -1491,6 +1577,71 @@ func (p *Program) parsePragmas(file *ast.File, pkg *types.Package) error {
 					} else if targetSymbol != "" {
 						info := p.Symbols.GetSymbolInfo(targetSymbol)
 						info.StackSize = n
+					}
+				}
+			case "affine":
+				if targetSymbol != "" {
+					info := p.Symbols.GetSymbolInfo(targetSymbol)
+					info.IsAffine = true
+				}
+			case "drop":
+				if targetSymbol != "" {
+					info := p.Symbols.GetSymbolInfo(targetSymbol)
+					info.IsDrop = true
+					info.DropType = recvTypeSym
+					if recvTypeSym != "" {
+						p.Symbols.GetSymbolInfo(recvTypeSym).DropMethod = targetSymbol
+					}
+				}
+			case "ro", "mut":
+				if targetSymbol != "" {
+					info := p.Symbols.GetSymbolInfo(targetSymbol)
+					info.ReceiverMode = parts[0]
+				}
+			case "move":
+				if bodyNodeWins {
+					if p.MoveClosures == nil {
+						p.MoveClosures = map[ast.Node]bool{}
+					}
+					p.MoveClosures[targetBodyNode] = true
+				} else if targetSymbol != "" {
+					info := p.Symbols.GetSymbolInfo(targetSymbol)
+					info.ReceiverMode = "move"
+				}
+			case "trusted":
+				if !isFileLevel && targetSymbol != "" {
+					info := p.Symbols.GetSymbolInfo(targetSymbol)
+					info.IsTrusted = true
+				} else {
+					if fileName != "" {
+						if p.TrustedFiles == nil {
+							p.TrustedFiles = map[string]bool{}
+						}
+						p.TrustedFiles[fileName] = true
+					}
+					if pkg != nil {
+						if p.TrustedPackages == nil {
+							p.TrustedPackages = map[string]bool{}
+						}
+						p.TrustedPackages[pkg.Path()] = true
+					}
+				}
+			case "safe":
+				if !isFileLevel && targetSymbol != "" {
+					info := p.Symbols.GetSymbolInfo(targetSymbol)
+					info.IsSafe = true
+				} else {
+					if fileName != "" {
+						if p.SafeFiles == nil {
+							p.SafeFiles = map[string]bool{}
+						}
+						p.SafeFiles[fileName] = true
+					}
+					if pkg != nil {
+						if p.SafePackages == nil {
+							p.SafePackages = map[string]bool{}
+						}
+						p.SafePackages[pkg.Path()] = true
 					}
 				}
 			}

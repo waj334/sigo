@@ -70,7 +70,11 @@ func (b *Builder) emitLocalVar(ctx context.Context, obj types.Object, T mlir.Typ
 	//       replaced by a heap allocation.
 	location := b.location(ctx, obj.Pos())
 
-	elementT := resolveType(ctx, obj.Type())
+	elementT := obj.Type()
+	if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(elementT) {
+		elementT = resolveTypeInTypeMap(elementT, tm)
+	}
+	elementT = resolveType(ctx, elementT)
 	ptrValue, _ := b.emitNamedAlloca(ctx, obj.Name(), T, elementT, location).AsResult()
 	op := ptrValue.OwningOperation()
 	if isArg {

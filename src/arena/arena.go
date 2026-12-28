@@ -299,6 +299,8 @@ func (a *Arena) Reset() {
 
 // Free unregisters all GC root ranges, poisons slabs under -tags memcheck,
 // and releases all heap-owned slabs.
+//
+//sigo:drop
 func (a *Arena) Free() {
 	if a == nil {
 		return

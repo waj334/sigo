@@ -827,3 +827,86 @@ func NewChanSelectOp(ctx mlir.Context, hasDefault bool, send mlir.AttributeLike,
 		unwrapLocation(location),
 	))
 }
+
+//===----------------------------------------------------------------------===//
+// Ownership Operations
+//===----------------------------------------------------------------------===//
+
+func unwrapInt64Slice(values []int64) *C.int64_t {
+	if len(values) == 0 {
+		return nil
+	}
+	raw := make([]C.int64_t, len(values))
+	for i, v := range values {
+		raw[i] = C.int64_t(v)
+	}
+	return &raw[0]
+}
+
+func NewOwnMoveOperation(ctx mlir.Context, resultType mlir.TypeLike, value, place mlir.ValueLike, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateOwnMoveOperation(
+		unwrapContext(ctx),
+		unwrapType(resultType),
+		unwrapValue(value),
+		unwrapValue(place),
+		unwrapLocation(location),
+	))
+}
+
+func NewOwnBorrowOperation(ctx mlir.Context, resultType mlir.TypeLike, value, place mlir.ValueLike, kind BorrowKind, fieldIndices []int64, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateOwnBorrowOperation(
+		unwrapContext(ctx),
+		unwrapType(resultType),
+		unwrapValue(value),
+		unwrapValue(place),
+		C.mlirGoBorrowKind(kind),
+		C.int(len(fieldIndices)),
+		unwrapInt64Slice(fieldIndices),
+		unwrapLocation(location),
+	))
+}
+
+func NewOwnReborrowOperation(ctx mlir.Context, resultType mlir.TypeLike, value, parent mlir.ValueLike, kind BorrowKind, fieldIndices []int64, disjoint bool, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateOwnReborrowOperation(
+		unwrapContext(ctx),
+		unwrapType(resultType),
+		unwrapValue(value),
+		unwrapValue(parent),
+		C.mlirGoBorrowKind(kind),
+		C.int(len(fieldIndices)),
+		unwrapInt64Slice(fieldIndices),
+		C.bool(disjoint),
+		unwrapLocation(location),
+	))
+}
+
+func NewOwnDropOperation(ctx mlir.Context, place mlir.ValueLike, dropFn string, isExplicit bool, location mlir.LocationLike) mlir.Operation {
+	var dropFnRef C.MlirStringRef
+	if len(dropFn) > 0 {
+		dropFnRef = unwrapStringRef(mlir.NewStringRef(dropFn))
+	}
+	return wrapOperation(C.mlirGoCreateOwnDropOperation(
+		unwrapContext(ctx),
+		unwrapValue(place),
+		dropFnRef,
+		C.bool(isExplicit),
+		unwrapLocation(location),
+	))
+}
+
+func NewOwnRegionResetOperation(ctx mlir.Context, region mlir.ValueLike, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateOwnRegionResetOperation(
+		unwrapContext(ctx),
+		unwrapValue(region),
+		unwrapLocation(location),
+	))
+}
+
+func NewOwnCheckAccessOperation(ctx mlir.Context, target mlir.ValueLike, kind AccessKind, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateOwnCheckAccessOperation(
+		unwrapContext(ctx),
+		unwrapValue(target),
+		C.mlirGoAccessKind(kind),
+		unwrapLocation(location),
+	))
+}

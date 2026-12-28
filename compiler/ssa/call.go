@@ -297,6 +297,9 @@ func (b *Builder) extractCallOpArgs(ctx context.Context, expr *ast.CallExpr) cal
 						}
 
 						recvArg, _ := b.emitMethodReceiverWithIndices(ctx, Fun.X, indices, recvT, signature, location)
+						if signature.Recv() != nil && !isPointer(resolveType(ctx, signature.Recv().Type())) {
+							recvArg = b.emitOwnTransfer(ctx, Fun.X, recvArg, signature.Recv().Type(), true, location)
+						}
 
 						// Append the receiver value to the argument list.
 						call.args = append(call.args, recvArg)
@@ -482,7 +485,7 @@ func (b *Builder) emitCallExpr(ctx context.Context, expr *ast.CallExpr) []mlir.V
 
 			op := goir.NewCallOperation(b.ctx, symbol, opArgs.results, opArgs.args, location)
 			appendOperation(ctx, op)
-			return resultsOf(op)
+			return b.emitPostCallOwnershipOps(ctx, expr, opArgs, symbol, resultsOf(op), location)
 		default:
 			panic("unhandled")
 		}
@@ -548,6 +551,11 @@ func (b *Builder) emitCallArgs(ctx context.Context, signature *types.Signature, 
 			paramT = signature.Params().At(min(i, signature.Params().Len()-1)).Type()
 		}
 		argValues[i] = b.emitAssignableValue(ctx, paramT, argTypes[i], argValues[i], location)
+		var argExpr ast.Expr
+		if len(expr.Args) == len(argValues) {
+			argExpr = expr.Args[i]
+		}
+		argValues[i] = b.emitOwnTransfer(ctx, argExpr, argValues[i], paramT, true, location)
 	}
 
 	return b.emitVariadicArgs(ctx, signature, argTypes, argValues, hasEllipsis, location)

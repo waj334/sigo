@@ -50,8 +50,9 @@ type Builder struct {
 	diFiles      map[*token.File]mlir.LLVMDIFileAttr
 	compileUnits map[*token.File]mlir.LLVMDICompileUnitAttr
 	symbols      mlir.SymbolTable
-	declInfo     map[ast.Decl]*types.Info
-	layoutConsts map[*types.Const]bool
+	declInfo        map[ast.Decl]*types.Info
+	layoutConsts    map[*types.Const]bool
+	namedTypeOrigin map[*types.TypeName]types.Type
 
 	// Thread-unsafe structures:
 	funcDeclDataMutex sync.RWMutex
@@ -60,6 +61,7 @@ type Builder struct {
 
 	typeCache          map[types.Type]mlir.TypeLike
 	ptrTypeCache       map[types.Type]goir.PointerType
+	namedStructCache   map[string]goir.StructType
 	typeCacheMutex     sync.RWMutex
 	activeDeferredPtrs map[string]bool
 	basicTypes         [32]mlir.TypeLike
@@ -177,6 +179,7 @@ func NewBuilder(config Config) *Builder {
 		config:             config,
 		typeCache:          map[types.Type]mlir.TypeLike{},
 		ptrTypeCache:       map[types.Type]goir.PointerType{},
+		namedStructCache:   map[string]goir.StructType{},
 		activeDeferredPtrs: map[string]bool{},
 		resolvedPaths:      map[string]string{},
 		valueCache:         map[types.Object]Value{},
@@ -201,6 +204,7 @@ func NewBuilder(config Config) *Builder {
 		compileUnits:       map[*token.File]mlir.LLVMDICompileUnitAttr{},
 		initPackageCounter: map[*packages.Package]*atomic.Uint32{},
 		declInfo:           map[ast.Decl]*types.Info{},
+		namedTypeOrigin:    map[*types.TypeName]types.Type{},
 	}
 	for i := range builder.locCache {
 		builder.locCache[i].m = make(map[token.Pos]mlir.FileLineColLoc, 256)
@@ -354,6 +358,10 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 	// unsafe.Sizeof, unsafe.Alignof, or unsafe.Offsetof so neither SSA codegen
 	// nor debug info uses go/types' StdSizes-folded values.
 	b.indexLayoutConsts(pkgs)
+
+	// Record named type definition origins (`type FrameRef mem.Ref[T]`) for
+	// ownership and borrow-type classification.
+	b.indexNamedTypeOrigins(pkgs)
 
 	// Populate un-generated functions list first so global initializers can add work to the initial job queue.
 	for _, pkg := range pkgs {
@@ -839,6 +847,29 @@ func (b *Builder) addFunctionDecl(ctx context.Context, decl *ast.FuncDecl) *func
 		return nil
 	}
 
+	isTrusted := symbolInfo.IsTrusted
+	isSafe := symbolInfo.IsSafe
+	if b.config.Program != nil {
+		var declFile string
+		if b.config.Fset != nil && decl.Pos().IsValid() {
+			declFile = b.config.Fset.Position(decl.Pos()).Filename
+		}
+		var pkgPath string
+		if obj.Pkg() != nil {
+			pkgPath = obj.Pkg().Path()
+		}
+		if !isTrusted {
+			if (declFile != "" && b.config.Program.TrustedFiles[declFile]) || (pkgPath != "" && b.config.Program.TrustedPackages[pkgPath]) {
+				isTrusted = true
+			}
+		}
+		if !isSafe && !isTrusted {
+			if (declFile != "" && b.config.Program.SafeFiles[declFile]) || (pkgPath != "" && b.config.Program.SafePackages[pkgPath]) {
+				isSafe = true
+			}
+		}
+	}
+
 	data := &funcData{
 		symbol:         symbol,
 		linkname:       actualSymbol,
@@ -860,6 +891,11 @@ func (b *Builder) addFunctionDecl(ctx context.Context, decl *ast.FuncDecl) *func
 		linkage:        symbolInfo.Linkage,
 		section:        symbolInfo.Section,
 		attributes:     maps.Keys(symbolInfo.Attributes),
+		lifetimeSpec:   symbolInfo.LifetimeSpec,
+		receiverMode:   symbolInfo.ReceiverMode,
+		dropType:       symbolInfo.DropType,
+		isTrusted:      isTrusted,
+		isSafe:         isSafe,
 	}
 
 	if data.isGeneric {

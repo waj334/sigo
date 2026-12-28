@@ -99,6 +99,35 @@ func (d ChanDirection) Attribute(ctx mlir.Context) mlir.Attribute {
 	))
 }
 
+type BorrowKind C.mlirGoBorrowKind
+
+const (
+	BorrowKindShared BorrowKind = C.mlirGoBorrowKind_Shared
+	BorrowKindMut    BorrowKind = C.mlirGoBorrowKind_Mut
+	BorrowKindRegion BorrowKind = C.mlirGoBorrowKind_Region
+)
+
+func (k BorrowKind) Attribute(ctx mlir.Context) mlir.Attribute {
+	return wrapAttribute(C.mlirGoCreateBorrowKind(
+		unwrapContext(ctx),
+		C.mlirGoBorrowKind(k),
+	))
+}
+
+type AccessKind C.mlirGoAccessKind
+
+const (
+	AccessKindRead  AccessKind = C.mlirGoAccessKind_Read
+	AccessKindWrite AccessKind = C.mlirGoAccessKind_Write
+)
+
+func (k AccessKind) Attribute(ctx mlir.Context) mlir.Attribute {
+	return wrapAttribute(C.mlirGoCreateAccessKind(
+		unwrapContext(ctx),
+		C.mlirGoAccessKind(k),
+	))
+}
+
 type DISubprogramFlags C.mlirDISubprogramFlags
 
 const (

@@ -129,6 +129,8 @@ func New[T any]() Box[T] {
 // Free releases the owned allocation and clears b to nil. Calling Free on a
 // nil or already-cleared Box is a no-op; calling Free on an aliased copy of a
 // freed Box panics under -tags memcheck.
+//
+//sigo:drop
 func (b *Box[T]) Free() {
 	if b == nil || b.ptr == nil {
 		return
@@ -196,6 +198,8 @@ func MakeSlice[T any](length, capacity int) Slice[T] {
 // Free releases the owned backing buffer and clears s to nil. Because Free
 // takes a pointer receiver, `defer s.Free()` always frees the latest buffer
 // even after Append or Resize reallocates it.
+//
+//sigo:drop
 func (s *Slice[T]) Free() {
 	if s == nil || cap(s.data) == 0 {
 		if s != nil {
@@ -353,6 +357,8 @@ func MakeChan[T any](capacity int) Chan[T] {
 // Free releases the owned channel and clears c to nil. No goroutine may be
 // parked sending or receiving on c when Free is called (verified under
 // -tags memcheck).
+//
+//sigo:drop
 func (c *Chan[T]) Free() {
 	if c == nil || c.ch == nil {
 		return
@@ -417,6 +423,8 @@ func MakeMap[K comparable, V any](hint int) Map[K, V] {
 
 // Free releases the owned map and all of its entries and buckets, clearing m
 // to nil.
+//
+//sigo:drop
 func (m *Map[K, V]) Free() {
 	if m == nil || m.m == nil {
 		return

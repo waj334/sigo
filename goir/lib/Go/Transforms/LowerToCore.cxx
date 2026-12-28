@@ -1089,6 +1089,90 @@ struct NoEscapeOpLowering : public OpConversionPattern<NoEscapeOp>
   }
 };
 
+struct OwnMoveOpLowering : public OpConversionPattern<OwnMoveOp>
+{
+  using OpConversionPattern::OpConversionPattern;
+
+  mlir::LogicalResult matchAndRewrite(
+    OwnMoveOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    rewriter.replaceOp(op, adaptor.getValue());
+    return success();
+  }
+};
+
+struct OwnBorrowOpLowering : public OpConversionPattern<OwnBorrowOp>
+{
+  using OpConversionPattern::OpConversionPattern;
+
+  mlir::LogicalResult matchAndRewrite(
+    OwnBorrowOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    rewriter.replaceOp(op, adaptor.getValue());
+    return success();
+  }
+};
+
+struct OwnReborrowOpLowering : public OpConversionPattern<OwnReborrowOp>
+{
+  using OpConversionPattern::OpConversionPattern;
+
+  mlir::LogicalResult matchAndRewrite(
+    OwnReborrowOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    rewriter.replaceOp(op, adaptor.getValue());
+    return success();
+  }
+};
+
+struct OwnDropOpLowering : public OpConversionPattern<OwnDropOp>
+{
+  using OpConversionPattern::OpConversionPattern;
+
+  mlir::LogicalResult matchAndRewrite(
+    OwnDropOp op,
+    OpAdaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+struct OwnRegionResetOpLowering : public OpConversionPattern<OwnRegionResetOp>
+{
+  using OpConversionPattern::OpConversionPattern;
+
+  mlir::LogicalResult matchAndRewrite(
+    OwnRegionResetOp op,
+    OpAdaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+struct OwnCheckAccessOpLowering : public OpConversionPattern<OwnCheckAccessOp>
+{
+  using OpConversionPattern::OpConversionPattern;
+
+  mlir::LogicalResult matchAndRewrite(
+    OwnCheckAccessOp op,
+    OpAdaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 struct NotOpLowering : public OpConversionPattern<NotOp>
 {
   using OpConversionPattern::OpConversionPattern;
@@ -1155,6 +1239,12 @@ void populateGoToCoreConversionPatterns(
             transforms::core::NoEscapeOpLowering,
             transforms::core::NotOpLowering,
             transforms::core::OrOpLowering,
+            transforms::core::OwnBorrowOpLowering,
+            transforms::core::OwnCheckAccessOpLowering,
+            transforms::core::OwnDropOpLowering,
+            transforms::core::OwnMoveOpLowering,
+            transforms::core::OwnReborrowOpLowering,
+            transforms::core::OwnRegionResetOpLowering,
             transforms::core::RealOpLowering,
             transforms::core::RemFOpLowering,
             transforms::core::ReturnOpLowering,

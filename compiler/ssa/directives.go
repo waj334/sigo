@@ -115,4 +115,44 @@ var Directives = []DirectiveInfo{
 		AppliesTo: []string{"var"},
 		Doc:       "Embeds files matching the patterns, as in standard Go.",
 	},
+	{
+		Name: "affine", Prefixes: sigoOnly, Syntax: "", MinArgs: 0, MaxArgs: 0,
+		AppliesTo: []string{"type"},
+		Doc:       "Marks a custom struct or type as affine (move-only): assignments and by-value calls move ownership instead of copying.",
+	},
+	{
+		Name: "drop", Prefixes: sigoOnly, Syntax: "", MinArgs: 0, MaxArgs: 0,
+		AppliesTo: []string{"func"},
+		Doc:       "Registers a pointer-receiver method (such as Free or Drop) as the deterministic drop method for its receiver type.",
+	},
+	{
+		Name: "lifetime", Prefixes: sigoOnly, Syntax: "<Mapping> [disjoint]", MinArgs: 1, MaxArgs: -1,
+		AppliesTo: []string{"func", "interface-method"},
+		Doc:       "Declares which input parameter(s) each returned borrow derives from, positionally separated by commas (use | for unions, _ for non-borrow returns, and trailing disjoint for non-overlapping mutable outputs).",
+	},
+	{
+		Name: "ro", Prefixes: sigoOnly, Syntax: "", MinArgs: 0, MaxArgs: 0,
+		AppliesTo: []string{"func", "interface-method"},
+		Doc:       "Marks a pointer receiver or interface method receiver as read-only (&self); writes through the receiver are rejected by the borrow checker.",
+	},
+	{
+		Name: "mut", Prefixes: sigoOnly, Syntax: "", MinArgs: 0, MaxArgs: 0,
+		AppliesTo: []string{"func", "interface-method"},
+		Doc:       "Marks a pointer receiver or interface method receiver as exclusive mutable (&mut self).",
+	},
+	{
+		Name: "move", Prefixes: sigoOnly, Syntax: "", MinArgs: 0, MaxArgs: 0,
+		AppliesTo: []string{"func", "interface-method", "closure"},
+		Doc:       "Marks an interface method as consuming (self, moving the receiver) or forces a closure literal to capture referenced variables by value.",
+	},
+	{
+		Name: "trusted", Prefixes: sigoOnly, Syntax: "", MinArgs: 0, MaxArgs: 0,
+		AppliesTo: []string{"func", "file"},
+		Doc:       "Marks a function or file/package as trusted, permitting mem.UnsafeRaw*, unsafe, and raw MMIO inside verified wrappers.",
+	},
+	{
+		Name: "safe", Prefixes: sigoOnly, Syntax: "", MinArgs: 0, MaxArgs: 0,
+		AppliesTo: []string{"func", "file"},
+		Doc:       "Opts a function or file/package into strict borrow checking and zero-implicit-GC-allocation enforcement.",
+	},
 }

@@ -26,6 +26,16 @@ type SymbolInfo struct {
 	// `runtime.newcoro`. Set by `//sigo:stacksize N` on the function
 	// declaration.
 	StackSize uint64
+
+	// Ownership & borrow-checking metadata populated by //sigo:* directives.
+	IsAffine     bool   // //sigo:affine on a type declaration
+	IsDrop       bool   // //sigo:drop on a method declaration
+	DropType     string // qualified receiver type name for a //sigo:drop method
+	DropMethod   string // qualified drop method symbol recorded on a type
+	LifetimeSpec string // raw //sigo:lifetime mapping expression
+	ReceiverMode string // "ro", "mut", or "move" from //sigo:ro / //sigo:mut / //sigo:move
+	IsTrusted    bool   // //sigo:trusted on a function
+	IsSafe       bool   // //sigo:safe on a function
 }
 
 type SymbolInfoStore struct {

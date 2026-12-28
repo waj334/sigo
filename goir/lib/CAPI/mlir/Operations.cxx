@@ -2203,3 +2203,154 @@ MlirOperation mlirGoCreateChanSelectOp(
     builder, _location, _hasDefault, _send, _chans, _defaultDest, _exitDest, _cases);
   return wrap(op);
 }
+
+static ::mlir::go::BorrowKind convertBorrowKind(mlirGoBorrowKind kind)
+{
+  switch (kind)
+  {
+    case mlirGoBorrowKind_Shared:
+      return ::mlir::go::BorrowKind::Shared;
+    case mlirGoBorrowKind_Mut:
+      return ::mlir::go::BorrowKind::Mut;
+    case mlirGoBorrowKind_Region:
+      return ::mlir::go::BorrowKind::Region;
+  }
+  llvm_unreachable("unknown BorrowKind value");
+}
+
+static ::mlir::go::AccessKind convertAccessKind(mlirGoAccessKind kind)
+{
+  switch (kind)
+  {
+    case mlirGoAccessKind_Read:
+      return ::mlir::go::AccessKind::Read;
+    case mlirGoAccessKind_Write:
+      return ::mlir::go::AccessKind::Write;
+  }
+  llvm_unreachable("unknown AccessKind value");
+}
+
+MlirOperation mlirGoCreateOwnMoveOperation(
+  const MlirContext context,
+  const MlirType resultType,
+  const MlirValue value,
+  const MlirValue place,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _resultType = unwrap(resultType);
+  const auto _value = unwrap(value);
+  const auto _place = mlirValueIsNull(place) ? mlir::Value() : unwrap(place);
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op =
+    ::mlir::go::OwnMoveOp::create(builder, _location, _resultType, _value, _place);
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateOwnBorrowOperation(
+  const MlirContext context,
+  const MlirType resultType,
+  const MlirValue value,
+  const MlirValue place,
+  const mlirGoBorrowKind kind,
+  const int nFieldIndices,
+  const int64_t* fieldIndices,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _resultType = unwrap(resultType);
+  const auto _value = unwrap(value);
+  const auto _place = unwrap(place);
+  const auto _kind = ::mlir::go::BorrowKindAttr::get(_context, convertBorrowKind(kind));
+  const auto _fieldIndices = nFieldIndices > 0
+    ? mlir::DenseI64ArrayAttr::get(_context, llvm::ArrayRef<int64_t>(fieldIndices, nFieldIndices))
+    : mlir::DenseI64ArrayAttr();
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::OwnBorrowOp::create(
+    builder, _location, _resultType, _value, _place, _kind, _fieldIndices);
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateOwnReborrowOperation(
+  const MlirContext context,
+  const MlirType resultType,
+  const MlirValue value,
+  const MlirValue parent,
+  const mlirGoBorrowKind kind,
+  const int nFieldIndices,
+  const int64_t* fieldIndices,
+  const bool disjoint,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _resultType = unwrap(resultType);
+  const auto _value = unwrap(value);
+  const auto _parent = unwrap(parent);
+  const auto _kind = ::mlir::go::BorrowKindAttr::get(_context, convertBorrowKind(kind));
+  const auto _fieldIndices = nFieldIndices > 0
+    ? mlir::DenseI64ArrayAttr::get(_context, llvm::ArrayRef<int64_t>(fieldIndices, nFieldIndices))
+    : mlir::DenseI64ArrayAttr();
+  const auto _disjoint = disjoint ? mlir::UnitAttr::get(_context) : mlir::UnitAttr();
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::OwnReborrowOp::create(
+    builder, _location, _resultType, _value, _parent, _kind, _fieldIndices, _disjoint);
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateOwnDropOperation(
+  const MlirContext context,
+  const MlirValue place,
+  const MlirStringRef dropFn,
+  const bool isExplicit,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _place = unwrap(place);
+  const auto _dropFn = (dropFn.data != nullptr && dropFn.length > 0)
+    ? mlir::FlatSymbolRefAttr::get(_context, unwrap(dropFn))
+    : mlir::FlatSymbolRefAttr();
+  const auto _isExplicit = isExplicit ? mlir::UnitAttr::get(_context) : mlir::UnitAttr();
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op =
+    ::mlir::go::OwnDropOp::create(builder, _location, _place, _dropFn, _isExplicit);
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateOwnRegionResetOperation(
+  const MlirContext context,
+  const MlirValue region,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _region = unwrap(region);
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::OwnRegionResetOp::create(builder, _location, _region);
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateOwnCheckAccessOperation(
+  const MlirContext context,
+  const MlirValue target,
+  const mlirGoAccessKind kind,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _target = unwrap(target);
+  const auto _kind = ::mlir::go::AccessKindAttr::get(_context, convertAccessKind(kind));
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op =
+    ::mlir::go::OwnCheckAccessOp::create(builder, _location, _target, _kind);
+  return wrap(op);
+}

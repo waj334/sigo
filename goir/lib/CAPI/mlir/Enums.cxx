@@ -82,3 +82,25 @@ MlirAttribute mlirGoCreateChanDirection(MlirContext context, mlirGoChanDirection
     }
     llvm_unreachable("unknown ChanDirection value");
 }
+
+MlirAttribute mlirGoCreateBorrowKind(MlirContext context, mlirGoBorrowKind kind) {
+    switch (kind) {
+        case mlirGoBorrowKind_Shared:
+            return wrap(::mlir::go::BorrowKindAttr::get(unwrap(context), ::mlir::go::BorrowKind::Shared));
+        case mlirGoBorrowKind_Mut:
+            return wrap(::mlir::go::BorrowKindAttr::get(unwrap(context), ::mlir::go::BorrowKind::Mut));
+        case mlirGoBorrowKind_Region:
+            return wrap(::mlir::go::BorrowKindAttr::get(unwrap(context), ::mlir::go::BorrowKind::Region));
+    }
+    llvm_unreachable("unknown BorrowKind value");
+}
+
+MlirAttribute mlirGoCreateAccessKind(MlirContext context, mlirGoAccessKind kind) {
+    switch (kind) {
+        case mlirGoAccessKind_Read:
+            return wrap(::mlir::go::AccessKindAttr::get(unwrap(context), ::mlir::go::AccessKind::Read));
+        case mlirGoAccessKind_Write:
+            return wrap(::mlir::go::AccessKindAttr::get(unwrap(context), ::mlir::go::AccessKind::Write));
+    }
+    llvm_unreachable("unknown AccessKind value");
+}

@@ -5,6 +5,8 @@
 #include <mlir-c/IR.h>
 #include <mlir-c/Support.h>
 
+#include "Go-c/mlir/Enums.h"
+
 #include <stdbool.h>
 
 #ifdef __cplusplus
@@ -944,6 +946,56 @@ extern "C"
     const MlirBlock exitDest,
     const int nCases,
     const MlirBlock* cases,
+    const MlirLocation location);
+
+  //===----------------------------------------------------------------------===//
+  // Ownership Operations
+  //===----------------------------------------------------------------------===//
+
+  MlirOperation mlirGoCreateOwnMoveOperation(
+    const MlirContext context,
+    const MlirType resultType,
+    const MlirValue value,
+    const MlirValue place,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateOwnBorrowOperation(
+    const MlirContext context,
+    const MlirType resultType,
+    const MlirValue value,
+    const MlirValue place,
+    const mlirGoBorrowKind kind,
+    const int nFieldIndices,
+    const int64_t* fieldIndices,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateOwnReborrowOperation(
+    const MlirContext context,
+    const MlirType resultType,
+    const MlirValue value,
+    const MlirValue parent,
+    const mlirGoBorrowKind kind,
+    const int nFieldIndices,
+    const int64_t* fieldIndices,
+    const bool disjoint,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateOwnDropOperation(
+    const MlirContext context,
+    const MlirValue place,
+    const MlirStringRef dropFn,
+    const bool isExplicit,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateOwnRegionResetOperation(
+    const MlirContext context,
+    const MlirValue region,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateOwnCheckAccessOperation(
+    const MlirContext context,
+    const MlirValue target,
+    const mlirGoAccessKind kind,
     const MlirLocation location);
 
 #ifdef __cplusplus

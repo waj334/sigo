@@ -95,7 +95,20 @@ func (b *Builder) getTypeImpl(ctx context.Context, T types.Type) (result mlir.Ty
 			}
 		}
 	}
-	if !useInstCache {
+	// Named structs carry an identifier from their enclosing *types.Named in
+	// ctx. Because `type Named OtherStruct` shares the exact same underlying
+	// *types.Struct pointer as OtherStruct in go/types, caching them by T in
+	// b.typeCache would alias distinct named struct identifiers together. Skip
+	// b.typeCache for named structs; createStructType caches them by
+	// identifier instead.
+	hasNamedIdent := false
+	if len(currentIdentifier(ctx)) > 0 {
+		if _, isStruct := T.(*types.Struct); isStruct {
+			hasNamedIdent = true
+		}
+	}
+
+	if !useInstCache && !hasNamedIdent {
 		if cached, ok := b.typeCache[T]; ok {
 			return cached
 		}
@@ -169,7 +182,7 @@ func (b *Builder) getTypeImpl(ctx context.Context, T types.Type) (result mlir.Ty
 
 	if useInstCache {
 		instCache[T] = result
-	} else {
+	} else if !hasNamedIdent {
 		b.typeCache[T] = result
 		if instCache == nil {
 			if ptr, isPtr := T.(*types.Pointer); isPtr {
@@ -801,10 +814,13 @@ func (b *Builder) createStructType(ctx context.Context, T *types.Struct) goir.St
 
 	var structType goir.StructType
 	if len(identifier) > 0 {
+		if cached, ok := b.namedStructCache[identifier]; ok {
+			return cached
+		}
 		structType = goir.NewNamedStructType(b.ctx, identifier)
 
-		// Prevent infinite recursion when mutually recursive types are encountered
-		b.typeCache[T] = structType
+		// Prevent infinite recursion when mutually recursive types are encountered.
+		b.namedStructCache[identifier] = structType
 	}
 
 	// Create the struct field types

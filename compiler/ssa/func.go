@@ -53,6 +53,13 @@ type funcData struct {
 
 	attributes []string
 
+	// Ownership metadata carried from //sigo:* directives onto go.func attrs.
+	lifetimeSpec string
+	receiverMode string
+	dropType     string
+	isTrusted    bool
+	isSafe       bool
+
 	// bodyContextHook, if set, runs after emitFunc has prepared the entry
 	// block (params bound, captures resolved, labeled blocks created) and
 	// before the body is emitted. It returns the context that is used for
@@ -420,6 +427,8 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 		state.AddAttributes(b.namedOf("go.section", mlir.NewStringAttr(b.ctx, data.section)))
 	}
 
+	b.attachOwnershipFuncAttrs(ctx, state, data)
+
 	if data.isPackageInit {
 		state.AddAttributes(
 			b.namedOf("package_initializer", mlir.NewUnitAttr(b.ctx)),
@@ -559,6 +568,11 @@ func (b *Builder) createFuncInstance(ctx context.Context, signature *types.Signa
 		info:           data.info,
 		section:        data.section,
 		attributes:     data.attributes,
+		lifetimeSpec:   data.lifetimeSpec,
+		receiverMode:   data.receiverMode,
+		dropType:       data.dropType,
+		isTrusted:      data.isTrusted,
+		isSafe:         data.isSafe,
 	}
 
 	// Create the instantiated function type.
