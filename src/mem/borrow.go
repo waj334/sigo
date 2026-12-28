@@ -112,22 +112,29 @@ func (m Mut[T]) Reborrow() Mut[T] {
 // --------------------------------------------------------------------------
 
 // Len returns the number of elements in r.
+//
+//sigo:inline
 func (r RefSlice[T]) Len() int {
 	return len(r.data)
 }
 
 // IsNil reports whether r wraps a nil slice.
+//
+//sigo:inline
 func (r RefSlice[T]) IsNil() bool {
 	return r.data == nil
 }
 
 // At returns the element at index i.
+//
+//sigo:inline
 func (r RefSlice[T]) At(i int) T {
 	return r.data[i]
 }
 
 // BorrowAt returns a shared borrow of element i bounded by r's lifetime.
 //
+//sigo:inline
 //sigo:lifetime r
 func (r RefSlice[T]) BorrowAt(i int) Ref[T] {
 	return Ref[T]{ptr: &r.data[i]}
@@ -135,6 +142,7 @@ func (r RefSlice[T]) BorrowAt(i int) Ref[T] {
 
 // Sub returns a sub-borrow covering r[lo:hi], bounded by r's lifetime.
 //
+//sigo:inline
 //sigo:lifetime r
 func (r RefSlice[T]) Sub(lo, hi int) RefSlice[T] {
 	if lo < 0 || hi < lo || hi > len(r.data) {
@@ -148,27 +156,36 @@ func (r RefSlice[T]) Sub(lo, hi int) RefSlice[T] {
 // --------------------------------------------------------------------------
 
 // Len returns the number of elements in m.
+//
+//sigo:inline
 func (m MutSlice[T]) Len() int {
 	return len(m.data)
 }
 
 // IsNil reports whether m wraps a nil slice.
+//
+//sigo:inline
 func (m MutSlice[T]) IsNil() bool {
 	return m.data == nil
 }
 
 // At returns the element at index i.
+//
+//sigo:inline
 func (m MutSlice[T]) At(i int) T {
 	return m.data[i]
 }
 
 // Set writes v to element i.
+//
+//sigo:inline
 func (m MutSlice[T]) Set(i int, v T) {
 	m.data[i] = v
 }
 
 // BorrowAt returns a mutable borrow of element i bounded by m's lifetime.
 //
+//sigo:inline
 //sigo:lifetime m
 func (m MutSlice[T]) BorrowAt(i int) Mut[T] {
 	return Mut[T]{ptr: &m.data[i]}
@@ -176,6 +193,7 @@ func (m MutSlice[T]) BorrowAt(i int) Mut[T] {
 
 // Ref downgrades m to a shared slice borrow bounded by m's lifetime.
 //
+//sigo:inline
 //sigo:lifetime m
 func (m MutSlice[T]) Ref() RefSlice[T] {
 	n := len(m.data)
@@ -184,6 +202,7 @@ func (m MutSlice[T]) Ref() RefSlice[T] {
 
 // Reborrow creates a shorter-lived mutable slice sub-loan bounded by m.
 //
+//sigo:inline
 //sigo:lifetime m
 func (m MutSlice[T]) Reborrow() MutSlice[T] {
 	n := len(m.data)
@@ -192,6 +211,7 @@ func (m MutSlice[T]) Reborrow() MutSlice[T] {
 
 // Sub returns a mutable sub-borrow covering m[lo:hi], bounded by m's lifetime.
 //
+//sigo:inline
 //sigo:lifetime m
 func (m MutSlice[T]) Sub(lo, hi int) MutSlice[T] {
 	if lo < 0 || hi < lo || hi > len(m.data) {

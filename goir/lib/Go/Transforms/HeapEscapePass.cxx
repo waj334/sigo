@@ -84,6 +84,61 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
   static constexpr uint64_t kMaxStackSliceBytes = 256;
   static constexpr uint64_t kMaxFuncStackSliceBytes = 512;
 
+  struct AddrInfo
+  {
+    bool escapes = true;
+    Operation* baseAddrOp = nullptr;
+    int64_t storedField = -1;
+  };
+
+  using VisitedKey = std::tuple<mlir::Value, unsigned, uint64_t>;
+
+  static uint64_t packFieldStack(ArrayRef<int64_t> fieldStack)
+  {
+    uint64_t packed = 0;
+    const size_t n = std::min<size_t>(fieldStack.size(), 9);
+    for (size_t i = 0; i < n; ++i)
+    {
+      const int64_t f = fieldStack[i];
+      const uint64_t enc = (f >= 0 && f < 127) ? static_cast<uint64_t>(f + 1) : 0ULL;
+      packed |= (enc << (7 * i));
+    }
+    return packed;
+  }
+
+  /// Classifies a GEP with respect to the outermost struct field of its base
+  /// pointer:
+  /// - returns -2 if the GEP is an identity offset `[0]` (preserves field info);
+  /// - returns `k >= 0` if the base type is a struct and the GEP accesses
+  ///   constant field `k` via `[0, k, ...]`;
+  /// - returns -1 otherwise (dynamic, non-zero base offset, or non-struct).
+  static int64_t classifyStructGep(GetElementPointerOp gepOp)
+  {
+    const auto flags = gepOp.getIndexFlags();
+    const auto consts = gepOp.getConstIndices();
+    if (flags.empty())
+    {
+      return -2;
+    }
+    if (flags.size() == 1)
+    {
+      if (!flags[0] && !consts.empty() && consts[0] == 0)
+      {
+        return -2;
+      }
+      return -1;
+    }
+    if (!go::isa<GoStructType>(baseType(gepOp.getBaseType())))
+    {
+      return -1;
+    }
+    if (!flags[0] && !flags[1] && consts.size() >= 2 && consts[0] == 0 && consts[1] >= 0)
+    {
+      return static_cast<int64_t>(consts[1]);
+    }
+    return -1;
+  }
+
   static std::optional<int64_t> extractConstInt(mlir::Value value)
   {
     if (!value)
@@ -228,10 +283,14 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
         continue;
       }
 
-      DenseSet<std::pair<mlir::Value, unsigned>> visited;
+      DenseSet<VisitedKey> visited;
       rootBlock = candidate->getBlock();
       rootFunc = funcOp;
-      if (analyzeValue(candidate->getResult(0), visited, 0) != Result::DoesNotEscape)
+      SmallVector<CallOp, 8> callStack;
+      SmallVector<int64_t, 9> fieldStack = { -1 };
+      if (
+        analyzeValue(candidate->getResult(0), visited, 0, callStack, fieldStack) !=
+        Result::DoesNotEscape)
       {
         continue;
       }
@@ -260,10 +319,14 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
           return;
         }
 
-        DenseSet<std::pair<mlir::Value, unsigned>> visited;
+        DenseSet<VisitedKey> visited;
+        SmallVector<CallOp, 8> callStack;
+        SmallVector<int64_t, 9> fieldStack = { -1 };
         rootBlock = allocaOp->getBlock();
         rootFunc = allocaOp->getParentOfType<FuncOp>();
-        if (analyzeValue(allocaOp.getResult(), visited, 0) == Result::EscapesToHeap)
+        if (
+          analyzeValue(allocaOp.getResult(), visited, 0, callStack, fieldStack) ==
+          Result::EscapesToHeap)
         {
           // This stack allocation has been determined to escape to the heap.
           allocaOp.setHeap(true);
@@ -273,17 +336,19 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
 
   Result analyzeValue(
     mlir::Value val,
-    DenseSet<std::pair<mlir::Value, unsigned>>& visited,
-    unsigned indirectionDepth = 0)
+    DenseSet<VisitedKey>& visited,
+    unsigned indirectionDepth,
+    SmallVectorImpl<CallOp>& callStack,
+    ArrayRef<int64_t> fieldStack)
   {
-    // Cap tracked pointer indirection depth to guarantee termination across
-    // recursive call graphs.
-    if (indirectionDepth > 8)
+    // Cap tracked pointer indirection depth and interprocedural call depth to
+    // guarantee termination across recursive call graphs.
+    if (indirectionDepth > 8 || callStack.size() > 8)
     {
       return Result::EscapesToHeap;
     }
 
-    const std::pair<mlir::Value, unsigned> key{ val, indirectionDepth };
+    const VisitedKey key{ val, indirectionDepth, packFieldStack(fieldStack) };
     if (!val || visited.contains(key))
     {
       return Result::DoesNotEscape;
@@ -354,9 +419,11 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                 // The next section shouldn't consider the receiver argument value.
                 argStart = 1;
 
-                if (
-                  this->analyzeValue(receiverArg, visited, indirectionDepth) ==
-                  Result::EscapesToHeap)
+                callStack.push_back(callOp);
+                const Result recvRes = this->analyzeValue(
+                  receiverArg, visited, indirectionDepth, callStack, fieldStack);
+                callStack.pop_back();
+                if (recvRes == Result::EscapesToHeap)
                 {
                   return Result::EscapesToHeap;
                 }
@@ -382,18 +449,21 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                 return false;
               };
               const auto entryBlock = &calleeFuncOp.front();
+              const bool calleeIsSafe = calleeFuncOp->hasAttr("go.safe");
               for (size_t index = argStart; index < callOp.getNumOperands(); ++index)
               {
                 if (callOp.getOperand(index) == val)
                 {
-                  if (!isBorrowArg(val) || index >= entryBlock->getNumArguments())
+                  if ((!isBorrowArg(val) && !calleeIsSafe) || index >= entryBlock->getNumArguments())
                   {
                     return Result::EscapesToHeap;
                   }
                   const auto paramArg = entryBlock->getArgument(index);
-                  if (
-                    this->analyzeValue(paramArg, visited, indirectionDepth) ==
-                    Result::EscapesToHeap)
+                  callStack.push_back(callOp);
+                  const Result paramRes = this->analyzeValue(
+                    paramArg, visited, indirectionDepth, callStack, fieldStack);
+                  callStack.pop_back();
+                  if (paramRes == Result::EscapesToHeap)
                   {
                     return Result::EscapesToHeap;
                   }
@@ -411,7 +481,8 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                   }
                   if (callee == "unsafe.SliceData")
                   {
-                    return this->analyzeValue(builtInOp.getResult(0), visited, indirectionDepth);
+                    return this->analyzeValue(
+                      builtInOp.getResult(0), visited, indirectionDepth, callStack, fieldStack);
                   }
                   if (callee == "append")
                   {
@@ -421,7 +492,8 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                     if (builtInOp.getNumOperands() > 0 &&
                         builtInOp.getOperand(0) == val)
                     {
-                      return this->analyzeValue(builtInOp.getResult(0), visited, indirectionDepth);
+                      return this->analyzeValue(
+                        builtInOp.getResult(0), visited, indirectionDepth, callStack, fieldStack);
                     }
                     return Result::DoesNotEscape;
                   }
@@ -433,7 +505,8 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
             {
               if (ownOp.getValue() == val)
               {
-                return this->analyzeValue(ownOp.getResult(), visited, indirectionDepth);
+                return this->analyzeValue(
+                  ownOp.getResult(), visited, indirectionDepth, callStack, fieldStack);
               }
               return Result::DoesNotEscape;
             })
@@ -442,7 +515,8 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
             {
               if (ownOp.getValue() == val)
               {
-                return this->analyzeValue(ownOp.getResult(), visited, indirectionDepth);
+                return this->analyzeValue(
+                  ownOp.getResult(), visited, indirectionDepth, callStack, fieldStack);
               }
               return Result::DoesNotEscape;
             })
@@ -451,7 +525,8 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
             {
               if (ownOp.getValue() == val)
               {
-                return this->analyzeValue(ownOp.getResult(), visited, indirectionDepth);
+                return this->analyzeValue(
+                  ownOp.getResult(), visited, indirectionDepth, callStack, fieldStack);
               }
               return Result::DoesNotEscape;
             })
@@ -480,42 +555,271 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
               return Result::DoesNotEscape;
             })
           .Case([&](YieldOp) { return Result::EscapesToHeap; })
-          .Case([&](GetElementPointerOp gepOp)
-                { return this->analyzeValue(gepOp.getResult(), visited, indirectionDepth); })
-          .Case([&](SliceOp sliceOp)
-                { return this->analyzeValue(sliceOp.getResult(), visited, indirectionDepth); })
-          .Case([&](SliceAddrOp sliceAddrOp)
-                { return this->analyzeValue(sliceAddrOp.getResult(), visited, indirectionDepth); })
-          .Case([&](SliceToArrayOp staOp)
-                { return this->analyzeValue(staOp.getResult(), visited, indirectionDepth); })
-          .Case([&](BitcastOp bitcastOp)
-                { return this->analyzeValue(bitcastOp.getResult(), visited, indirectionDepth); })
-          .Case([&](ExtractOp extractOp)
-                { return this->analyzeValue(extractOp.getResult(), visited, indirectionDepth); })
-          .Case([&](InsertOp insertOp)
-                { return this->analyzeValue(insertOp.getResult(), visited, indirectionDepth); })
+          .Case(
+            [&](GetElementPointerOp gepOp)
+            {
+              if (gepOp.getValue() != val)
+              {
+                return Result::DoesNotEscape;
+              }
+              SmallVector<int64_t, 9> nextFields(fieldStack.begin(), fieldStack.end());
+              if (indirectionDepth > 0)
+              {
+                const int64_t gepKind = classifyStructGep(gepOp);
+                if (gepKind >= 0)
+                {
+                  const int64_t pointeeField = nextFields[indirectionDepth - 1];
+                  if (pointeeField >= 0 && pointeeField != gepKind)
+                  {
+                    // Disjoint struct field cannot hold the tracked value.
+                    return Result::DoesNotEscape;
+                  }
+                  nextFields[indirectionDepth - 1] = -1;
+                  nextFields[indirectionDepth] = -1;
+                }
+                else if (gepKind == -1)
+                {
+                  nextFields[indirectionDepth - 1] = -1;
+                  nextFields[indirectionDepth] = -1;
+                }
+                // gepKind == -2 (identity [0]) preserves field constraints.
+              }
+              return this->analyzeValue(
+                gepOp.getResult(), visited, indirectionDepth, callStack, nextFields);
+            })
+          .Case(
+            [&](SliceOp sliceOp)
+            {
+              if (sliceOp.getInput() != val)
+              {
+                return Result::DoesNotEscape;
+              }
+              return this->analyzeValue(
+                sliceOp.getResult(), visited, indirectionDepth, callStack, fieldStack);
+            })
+          .Case(
+            [&](SliceAddrOp sliceAddrOp)
+            {
+              if (sliceAddrOp.getSlice() != val)
+              {
+                return Result::DoesNotEscape;
+              }
+              SmallVector<int64_t, 9> nextFields(fieldStack.begin(), fieldStack.end());
+              nextFields.back() = -1;
+              if (indirectionDepth > 0)
+              {
+                nextFields[indirectionDepth - 1] = -1;
+              }
+              return this->analyzeValue(
+                sliceAddrOp.getResult(), visited, indirectionDepth, callStack, nextFields);
+            })
+          .Case(
+            [&](SliceToArrayOp staOp)
+            {
+              return this->analyzeValue(
+                staOp.getResult(), visited, indirectionDepth, callStack, fieldStack);
+            })
+          .Case(
+            [&](BitcastOp bitcastOp)
+            {
+              SmallVector<int64_t, 9> nextFields(fieldStack.begin(), fieldStack.end());
+              nextFields.back() = -1;
+              if (indirectionDepth > 0)
+              {
+                nextFields[indirectionDepth - 1] = -1;
+              }
+              return this->analyzeValue(
+                bitcastOp.getResult(), visited, indirectionDepth, callStack, nextFields);
+            })
+          .Case(
+            [&](ExtractOp extractOp)
+            {
+              if (!typeHasPointers(extractOp.getResult().getType()))
+              {
+                return Result::DoesNotEscape;
+              }
+              SmallVector<int64_t, 9> nextFields(fieldStack.begin(), fieldStack.end());
+              if (go::isa<GoStructType>(baseType(extractOp.getAggregate().getType())))
+              {
+                const int64_t activeField = nextFields.back();
+                const int64_t idx = static_cast<int64_t>(extractOp.getIndex());
+                if (activeField >= 0 && activeField != idx)
+                {
+                  return Result::DoesNotEscape;
+                }
+              }
+              nextFields.back() = -1;
+              return this->analyzeValue(
+                extractOp.getResult(), visited, indirectionDepth, callStack, nextFields);
+            })
+          .Case(
+            [&](InsertOp insertOp)
+            {
+              SmallVector<int64_t, 9> nextFields(fieldStack.begin(), fieldStack.end());
+              if (go::isa<GoStructType>(baseType(insertOp.getResult().getType())))
+              {
+                const bool isVal = insertOp.getValue() == val;
+                const bool isAgg = insertOp.getAggregate() == val;
+                if (isVal && !isAgg)
+                {
+                  const int64_t idx = static_cast<int64_t>(insertOp.getIndex());
+                  nextFields.back() = (idx >= 0 && idx < 127) ? idx : -1;
+                }
+                else if (isVal && isAgg)
+                {
+                  nextFields.back() = -1;
+                }
+                // If only isAgg, keep nextFields.back() unchanged.
+              }
+              else
+              {
+                nextFields.back() = -1;
+              }
+              return this->analyzeValue(
+                insertOp.getResult(), visited, indirectionDepth, callStack, nextFields);
+            })
           .Case(
             [&](LoadOp loadOp)
             {
+              if (!typeHasPointers(loadOp.getResult().getType()))
+              {
+                return Result::DoesNotEscape;
+              }
               if (indirectionDepth > 0)
               {
-                return this->analyzeValue(loadOp.getResult(), visited, indirectionDepth - 1);
+                SmallVector<int64_t, 9> nextFields(fieldStack.begin(), fieldStack.end());
+                nextFields.pop_back();
+                return this->analyzeValue(
+                  loadOp.getResult(), visited, indirectionDepth - 1, callStack, nextFields);
               }
               return Result::DoesNotEscape;
             })
-          .Case([&](MakeInterfaceOp makeOp)
-                { return this->analyzeValue(makeOp.getResult(), visited, indirectionDepth); })
-          .Case([&](InterfaceDataOp dataOp)
-                { return this->analyzeValue(dataOp.getResult(), visited, indirectionDepth); })
+          .Case(
+            [&](MakeInterfaceOp makeOp)
+            {
+              return this->analyzeValue(
+                makeOp.getResult(), visited, indirectionDepth, callStack, fieldStack);
+            })
+          .Case(
+            [&](InterfaceDataOp dataOp)
+            {
+              return this->analyzeValue(
+                dataOp.getResult(), visited, indirectionDepth, callStack, fieldStack);
+            })
           .Case([&](InterfaceTypeOp) { return Result::DoesNotEscape; })
-          .Case([&](ChangeInterfaceOp changeOp)
-                { return this->analyzeValue(changeOp.getResult(), visited, indirectionDepth); })
-          .Case([&](TypeAssertOp taOp)
-                { return this->analyzeValue(taOp.getResult(), visited, indirectionDepth); })
+          .Case(
+            [&](ChangeInterfaceOp changeOp)
+            {
+              return this->analyzeValue(
+                changeOp.getResult(), visited, indirectionDepth, callStack, fieldStack);
+            })
+          .Case(
+            [&](TypeAssertOp taOp)
+            {
+              return this->analyzeValue(
+                taOp.getResult(), visited, indirectionDepth, callStack, fieldStack);
+            })
           .Case([&](PanicOp) { return Result::EscapesToHeap; })
-          .Case([&](BranchOp) { return Result::EscapesToHeap; })
-          .Case([&](CondBranchOp) { return Result::EscapesToHeap; })
-          .Case([&](ReturnOp) { return Result::EscapesToHeap; })
+          .Case(
+            [&](BranchOp brOp)
+            {
+              Block* dest = brOp.getDest();
+              const auto operands = brOp.getDestOperands();
+              for (size_t i = 0; i < operands.size(); ++i)
+              {
+                if (operands[i] == val)
+                {
+                  if (
+                    i >= dest->getNumArguments() ||
+                    this->analyzeValue(
+                      dest->getArgument(i), visited, indirectionDepth, callStack, fieldStack) ==
+                      Result::EscapesToHeap)
+                  {
+                    return Result::EscapesToHeap;
+                  }
+                }
+              }
+              return Result::DoesNotEscape;
+            })
+          .Case(
+            [&](CondBranchOp cbrOp)
+            {
+              Block* trueDest = cbrOp.getTrueDest();
+              const auto trueOps = cbrOp.getTrueDestOperands();
+              for (size_t i = 0; i < trueOps.size(); ++i)
+              {
+                if (trueOps[i] == val)
+                {
+                  if (
+                    i >= trueDest->getNumArguments() ||
+                    this->analyzeValue(
+                      trueDest->getArgument(i),
+                      visited,
+                      indirectionDepth,
+                      callStack,
+                      fieldStack) == Result::EscapesToHeap)
+                  {
+                    return Result::EscapesToHeap;
+                  }
+                }
+              }
+              Block* falseDest = cbrOp.getFalseDest();
+              const auto falseOps = cbrOp.getFalseDestOperands();
+              for (size_t i = 0; i < falseOps.size(); ++i)
+              {
+                if (falseOps[i] == val)
+                {
+                  if (
+                    i >= falseDest->getNumArguments() ||
+                    this->analyzeValue(
+                      falseDest->getArgument(i),
+                      visited,
+                      indirectionDepth,
+                      callStack,
+                      fieldStack) == Result::EscapesToHeap)
+                  {
+                    return Result::EscapesToHeap;
+                  }
+                }
+              }
+              return Result::DoesNotEscape;
+            })
+          .Case(
+            [&](ReturnOp retOp)
+            {
+              // Returning from the analyzed root function escapes to the caller.
+              if (callStack.empty())
+              {
+                return Result::EscapesToHeap;
+              }
+              // Returning from a stepped-into callee flows into the caller's
+              // CallOp result(s) instead of immediately escaping to the heap.
+              CallOp callerCall = callStack.pop_back_val();
+              Result retRes = Result::DoesNotEscape;
+              for (unsigned rIdx = 0; rIdx < retOp.getNumOperands(); ++rIdx)
+              {
+                if (retOp.getOperand(rIdx) != val)
+                  continue;
+                if (rIdx >= callerCall.getNumResults())
+                {
+                  retRes = Result::EscapesToHeap;
+                  break;
+                }
+                if (
+                  this->analyzeValue(
+                    callerCall.getResult(rIdx),
+                    visited,
+                    indirectionDepth,
+                    callStack,
+                    fieldStack) == Result::EscapesToHeap)
+                {
+                  retRes = Result::EscapesToHeap;
+                  break;
+                }
+              }
+              callStack.push_back(callerCall);
+              return retRes;
+            })
           .Case(
             [&](StoreOp storeOp)
             {
@@ -537,28 +841,31 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                     alloca->getParentOfType<FuncOp>() ==
                       val.getParentRegion()->getParentOfType<FuncOp>())
                 {
-                  return this->analyzeValue(alloca.getResult(), visited, indirectionDepth + 1);
+                  SmallVector<int64_t, 9> nextFields(fieldStack.begin(), fieldStack.end());
+                  nextFields.push_back(-1);
+                  return this->analyzeValue(
+                    alloca.getResult(), visited, indirectionDepth + 1, callStack, nextFields);
                 }
               }
 
               // Evaluate whether the address being stored to will cause the value to escape the
               // current function.
-              auto [escapes, baseAddrOp] = this->isEscapingAddress(storeOp.getAddr());
-              if (escapes)
+              const AddrInfo addrInfo = this->isEscapingAddress(storeOp.getAddr());
+              if (addrInfo.escapes)
               {
                 // The address is known to cause an escape.
                 return Result::EscapesToHeap;
               }
 
-              if (baseAddrOp)
+              if (addrInfo.baseAddrOp)
               {
                 // A container in this function that outlives a loop iteration
                 // in which the analyzed variable is declared again (e.g. &x
                 // for a loop-body x stored into an array declared before the
                 // loop) must see a distinct variable per iteration.
                 if (
-                  rootBlock && baseAddrOp->getParentOfType<FuncOp>() == rootFunc &&
-                  cyclesAvoiding(rootBlock, baseAddrOp->getBlock()))
+                  rootBlock && addrInfo.baseAddrOp->getParentOfType<FuncOp>() == rootFunc &&
+                  cyclesAvoiding(rootBlock, addrInfo.baseAddrOp->getBlock()))
                 {
                   return Result::EscapesToHeap;
                 }
@@ -566,7 +873,18 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                 // Storing `val` into another local allocation adds one level of pointer
                 // indirection: loading from `baseAddrOp` recovers `val` at its current
                 // indirectionDepth.
-                return this->analyzeValue(baseAddrOp->getResult(0), visited, indirectionDepth + 1);
+                SmallVector<int64_t, 9> nextFields(fieldStack.begin(), fieldStack.end());
+                if (addrInfo.storedField >= 0 && addrInfo.storedField < 127)
+                {
+                  nextFields.back() = addrInfo.storedField;
+                }
+                nextFields.push_back(-1);
+                return this->analyzeValue(
+                  addrInfo.baseAddrOp->getResult(0),
+                  visited,
+                  indirectionDepth + 1,
+                  callStack,
+                  nextFields);
               }
 
               return Result::DoesNotEscape;
@@ -580,96 +898,112 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
     return Result::DoesNotEscape;
   }
 
-  std::pair<bool, Operation*> isEscapingAddress(const mlir::Value addr) const
+  AddrInfo isEscapingAddress(const mlir::Value addr) const
   {
     Operation* defOp = addr.getDefiningOp();
     if (!defOp)
     {
       // Block argument (e.g. function parameter pointer): storing into it escapes.
-      return { true, nullptr };
+      return { true, nullptr, -1 };
     }
-    return mlir::TypeSwitch<Operation*, std::pair<bool, Operation*>>(defOp)
+    return mlir::TypeSwitch<Operation*, AddrInfo>(defOp)
       .Case(
-        [&](GetElementPointerOp gepOp) -> std::pair<bool, Operation*>
+        [&](GetElementPointerOp gepOp) -> AddrInfo
         {
-          // Analyze the base address.
-          return this->isEscapingAddress(gepOp.getValue());
+          // Analyze the base address and preserve the outermost struct field
+          // index directly on the root AllocaOp when statically known.
+          AddrInfo inner = this->isEscapingAddress(gepOp.getValue());
+          if (inner.escapes || !inner.baseAddrOp)
+          {
+            return inner;
+          }
+          if (gepOp.getValue().getDefiningOp() == inner.baseAddrOp)
+          {
+            const int64_t gepKind = classifyStructGep(gepOp);
+            if (gepKind >= 0)
+            {
+              inner.storedField = gepKind;
+            }
+            else if (gepKind == -1)
+            {
+              inner.storedField = -1;
+            }
+          }
+          return inner;
         })
       .Case(
-        [&](BitcastOp bitcastOp) -> std::pair<bool, Operation*>
-        { return this->isEscapingAddress(bitcastOp.getValue()); })
+        [&](BitcastOp bitcastOp) -> AddrInfo
+        {
+          AddrInfo inner = this->isEscapingAddress(bitcastOp.getValue());
+          inner.storedField = -1;
+          return inner;
+        })
       .Case(
-        [&](AddressOfOp addressOp) -> std::pair<bool, Operation*>
+        [&](AddressOfOp) -> AddrInfo
         {
           // This is a global.
-          return { true, nullptr };
+          return { true, nullptr, -1 };
         })
       .Case(
-        [&](SliceOfArrayOp soaOp) -> std::pair<bool, Operation*>
-        { return this->isEscapingAddress(soaOp.getArray()); })
+        [&](SliceOfArrayOp soaOp) -> AddrInfo
+        {
+          AddrInfo inner = this->isEscapingAddress(soaOp.getArray());
+          inner.storedField = -1;
+          return inner;
+        })
       .Case(
-        [&](SliceAddrOp sliceAddrOp) -> std::pair<bool, Operation*>
-        { return this->isEscapingAddress(sliceAddrOp.getSlice()); })
+        [&](SliceAddrOp sliceAddrOp) -> AddrInfo
+        {
+          AddrInfo inner = this->isEscapingAddress(sliceAddrOp.getSlice());
+          inner.storedField = -1;
+          return inner;
+        })
       .Case(
-        [&](SliceOp sliceOp) -> std::pair<bool, Operation*>
-        { return this->isEscapingAddress(sliceOp.getInput()); })
+        [&](SliceOp sliceOp) -> AddrInfo
+        {
+          AddrInfo inner = this->isEscapingAddress(sliceOp.getInput());
+          inner.storedField = -1;
+          return inner;
+        })
       .Case(
-        [&](SliceToArrayOp staOp) -> std::pair<bool, Operation*>
-        { return this->isEscapingAddress(staOp.getValue()); })
+        [&](SliceToArrayOp staOp) -> AddrInfo
+        {
+          AddrInfo inner = this->isEscapingAddress(staOp.getValue());
+          inner.storedField = -1;
+          return inner;
+        })
+      .Case([&](MapAddrOp) -> AddrInfo { return { true, nullptr, -1 }; })
+      .Case([&](CallOp) -> AddrInfo { return { true, nullptr, -1 }; })
+      .Case([&](CallIndirectOp) -> AddrInfo { return { true, nullptr, -1 }; })
+      .Case([&](InterfaceCallOp) -> AddrInfo { return { true, nullptr, -1 }; })
       .Case(
-        [&](MapAddrOp) -> std::pair<bool, Operation*>
-        { return { true, nullptr }; })
-      .Case(
-        [&](CallOp) -> std::pair<bool, Operation*>
-        { return { true, nullptr }; })
-      .Case(
-        [&](CallIndirectOp) -> std::pair<bool, Operation*>
-        { return { true, nullptr }; })
-      .Case(
-        [&](InterfaceCallOp) -> std::pair<bool, Operation*>
-        { return { true, nullptr }; })
-      .Case(
-        [&](BuiltInCallOp builtInOp) -> std::pair<bool, Operation*>
+        [&](BuiltInCallOp builtInOp) -> AddrInfo
         {
           if (builtInOp.getCallee() == "unsafe.SliceData" && builtInOp.getNumOperands() == 1)
           {
-            return this->isEscapingAddress(builtInOp.getOperand(0));
+            AddrInfo inner = this->isEscapingAddress(builtInOp.getOperand(0));
+            inner.storedField = -1;
+            return inner;
           }
-          return { true, nullptr };
+          return { true, nullptr, -1 };
         })
       .Case(
-        [&](LoadOp loadOp) -> std::pair<bool, Operation*>
+        [&](LoadOp) -> AddrInfo
         {
-          // Loading a pointer from a local/heap/param and storing through it:
-          // conservatively assume the dereferenced pointer may escape unless it
-          // comes from a non-escaping local alloca whose own users don't escape.
-          auto [esc, base] = this->isEscapingAddress(loadOp.getOperand());
-          if (esc)
-          {
-            return { true, nullptr };
-          }
-          if (auto alloca = dyn_cast_or_null<AllocaOp>(base))
-          {
-            if (alloca.getHeapAttr() || alloca->hasAttr("isArgument"))
-            {
-              return { true, nullptr };
-            }
-            // A pointer loaded from a local variable might point to heap/caller memory.
-            return { true, nullptr };
-          }
-          return { true, nullptr };
+          // A pointer loaded from memory may point to heap/caller storage.
+          return { true, nullptr, -1 };
         })
       .Case(
-        [&](AllocaOp allocaOp) -> std::pair<bool, Operation*>
+        [&](AllocaOp allocaOp) -> AddrInfo
         {
           if (allocaOp.getHeapAttr() || allocaOp->hasAttr("isArgument"))
           {
             // The address is on the heap or derived from a function argument.
-            return { true, nullptr };
+            return { true, nullptr, -1 };
           }
-          return { false, allocaOp };
+          return { false, allocaOp, -1 };
         })
-      .Default([&](auto op) -> std::pair<bool, Operation*> { return { true, nullptr }; });
+      .Default([&](auto) -> AddrInfo { return { true, nullptr, -1 }; });
   }
 
   void getDependentDialects(DialectRegistry& registry) const override

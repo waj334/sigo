@@ -788,6 +788,32 @@ func (b *Builder) emitPostCallOwnershipOps(
 		}
 	}
 
+	// General method receiver-elision borrow emission: any pointer-receiver
+	// method returning a borrow handle (e.g., MutexGuard.Ref/Mut,
+	// bytes.Buffer.Bytes, io.SliceWriter.Bytes, FrameBuf.TrimPrefix) anchors
+	// the returned borrow handle to its pointer receiver!
+	if opArgs.signature != nil && opArgs.signature.Recv() != nil &&
+		len(opArgs.args) >= 1 && isGoPointerValue(opArgs.args[0]) {
+		resTuple := opArgs.signature.Results()
+		for i := 0; i < len(results) && resTuple != nil && i < resTuple.Len(); i++ {
+			resT := resTuple.At(i).Type()
+			if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(resT) {
+				resT = resolveTypeInTypeMap(resT, tm)
+			}
+			if !b.isBorrowType(resT) {
+				continue
+			}
+			kind := goir.BorrowKindShared
+			if b.isMutBorrowType(resT) {
+				kind = goir.BorrowKindMut
+			}
+			op := goir.NewOwnBorrowOperation(
+				b.ctx, results[i].Type(), results[i], opArgs.args[0], kind, nil, location)
+			appendOperation(ctx, op)
+			results[i] = resultOf(op)
+		}
+	}
+
 	return results
 }
 
