@@ -240,13 +240,13 @@ func NewBuilder(config Config) *Builder {
 	builder.uiptr = builder.GetType(context.Background(), types.Typ[types.Uintptr]).(goir.IntegerType)
 	builder.str = builder.GetType(context.Background(), types.Typ[types.String]).(goir.StringType)
 
+	builder._func = builder.GetType(context.Background(), config.Program.LookupType("runtime", "_func"))
+	builder._funcPtr = builder.GetType(context.Background(), types.NewPointer(config.Program.LookupType("runtime", "_func")))
 	builder._chan = builder.GetType(context.Background(), config.Program.LookupType("runtime", "_channel"))
 	builder._interface = builder.GetType(context.Background(), config.Program.LookupType("runtime", "_interface"))
 	builder._map = builder.GetType(context.Background(), config.Program.LookupType("runtime", "_map"))
 	builder._slice = builder.GetType(context.Background(), config.Program.LookupType("runtime", "_slice"))
 	builder._string = builder.GetType(context.Background(), config.Program.LookupType("runtime", "_string"))
-	builder._func = builder.GetType(context.Background(), config.Program.LookupType("runtime", "_func"))
-	builder._funcPtr = builder.GetType(context.Background(), types.NewPointer(config.Program.LookupType("runtime", "_func")))
 	builder._any = builder.GetType(context.Background(), types.NewInterfaceType(nil, nil).Complete())
 	if assetGoType := config.Program.LookupType("asset", "Asset"); assetGoType != nil {
 		builder._asset = builder.GetType(context.Background(), assetGoType)

@@ -1668,7 +1668,7 @@ struct ChanSelectOpLowering : ConvertOpToLLVMPattern<ChanSelectOp>
       rewriter.setInsertionPointToStart(&op->getParentRegion()->front());
       arrSize = mlir::LLVM::ConstantOp::create(rewriter, loc, intType, op.getChannel().size());
       const mlir::Value waiterWords =
-        mlir::LLVM::ConstantOp::create(rewriter, loc, intType, 1 + op.getChannel().size() * 4);
+        mlir::LLVM::ConstantOp::create(rewriter, loc, intType, 1 + op.getChannel().size() * 6);
       chanArr = mlir::LLVM::AllocaOp::create(rewriter, loc, ptrType, chanType, arrSize);
       sendArr = mlir::LLVM::AllocaOp::create(rewriter, loc, ptrType, boolType, arrSize);
       readyArr = mlir::LLVM::AllocaOp::create(rewriter, loc, ptrType, intType, arrSize);

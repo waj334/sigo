@@ -55,6 +55,9 @@ type goroutine struct {
 	waitAddr     unsafe.Pointer
 	condWaitNext *goroutine
 	condWaitAddr unsafe.Pointer
+	runNext      *goroutine
+	inRunQ       bool
+	chanSudog    sudog
 	sleepEntry   goroutineSleepEntry
 	alloc        *_arenaState
 }
@@ -77,6 +80,8 @@ type goroutine struct {
 
 var (
 	headGoroutine        *goroutine
+	runHead              *goroutine
+	runTail              *goroutine
 	retiredGoroutines    *goroutine
 	hasRetiredGoroutines uint32
 	goroutineStackSize   uintptr
@@ -85,6 +90,100 @@ var (
 	// goroutine when non-zero, leaving spawned goroutines at goroutineStackSize.
 	MainStackSize uintptr
 )
+
+// runqPush appends g to the O(1) global runnable queue.
+// PRECONDITION: schedLock (or schedulerSpinAcquire) is held.
+//
+//go:nosplit
+//go:nowritebarrier
+func runqPush(g *goroutine) {
+	if g == nil || g.inRunQ {
+		return
+	}
+	g.runNext = nil
+	g.inRunQ = true
+	if runTail == nil {
+		runHead = g
+		runTail = g
+		return
+	}
+	runTail.runNext = g
+	runTail = g
+}
+
+// runqRemove unlinks g from the runnable queue if present.
+// PRECONDITION: schedLock (or schedulerSpinAcquire) is held.
+//
+//go:nosplit
+//go:nowritebarrier
+func runqRemove(g *goroutine) {
+	if g == nil || !g.inRunQ {
+		return
+	}
+	var prev *goroutine
+	for cur := runHead; cur != nil; cur = cur.runNext {
+		if cur == g {
+			if prev == nil {
+				runHead = cur.runNext
+			} else {
+				prev.runNext = cur.runNext
+			}
+			if runTail == cur {
+				runTail = prev
+			}
+			cur.runNext = nil
+			cur.inRunQ = false
+			return
+		}
+		prev = cur
+	}
+	g.runNext = nil
+	g.inRunQ = false
+}
+
+// runqPopForCore pops the first runnable goroutine permitted to run on myCore.
+// In the common (unpinned) case this is O(1) from runHead.
+// PRECONDITION: schedLock (or schedulerSpinAcquire) is held.
+//
+//go:nosplit
+//go:nowritebarrier
+func runqPopForCore(myCore uint32) *goroutine {
+	var prev *goroutine
+	for cur := runHead; cur != nil; {
+		next := cur.runNext
+		if canScheduleOnCore(cur, myCore) {
+			if prev == nil {
+				runHead = next
+			} else {
+				prev.runNext = next
+			}
+			if runTail == cur {
+				runTail = prev
+			}
+			cur.runNext = nil
+			cur.inRunQ = false
+			return cur
+		}
+		if cur.state != goroutineNotStarted && cur.state != goroutineReady {
+			// Prune stale non-runnable entry defensively.
+			if prev == nil {
+				runHead = next
+			} else {
+				prev.runNext = next
+			}
+			if runTail == cur {
+				runTail = prev
+			}
+			cur.runNext = nil
+			cur.inRunQ = false
+			cur = next
+			continue
+		}
+		prev = cur
+		cur = next
+	}
+	return nil
+}
 
 func initGoroutine(unsafe.Pointer)
 func alignStack(n uintptr) uintptr
@@ -163,6 +262,7 @@ func canScheduleOnCore(g *goroutine, myCore uint32) bool {
 //
 // PendSV has already disabled local interrupts (cpsid i) and saved outgoing's
 // complete software context to outgoing.stackTop before calling schedule.
+//go:nowritebarrier
 func schedule() bool {
 	schedulerSpinAcquire()
 
@@ -170,7 +270,6 @@ func schedule() bool {
 	slot := &cpus[myCore]
 	outgoing := slot.currentGoroutine
 	idleG := slot.idleGoroutine
-	maxProcs := activeMaxProcs()
 
 	if headGoroutine == nil && idleG == nil {
 		slot.targetGoroutine = nil
@@ -189,40 +288,16 @@ func schedule() bool {
 		}
 	}
 
-	allowUserWork := myCore == 0 || myCore < maxProcs
+	allowUserWork := true
+	if smpEnabled && myCore != 0 {
+		allowUserWork = myCore < activeMaxProcs()
+	}
 	var next *goroutine
 
 	if allowUserWork && headGoroutine != nil {
-		if outgoing == nil || outgoing == idleG {
-			if slot.targetGoroutine != nil {
-				target := slot.targetGoroutine
-				slot.targetGoroutine = nil
-				if canScheduleOnCore(target, myCore) {
-					next = target
-				}
-			}
-			if next == nil {
-				// Offset starting point by core index to reduce lockstep scans.
-				start := headGoroutine
-				for i := uint32(0); i < myCore && start.next != nil; i++ {
-					start = start.next
-				}
-				candidate := start
-				for {
-					if canScheduleOnCore(candidate, myCore) {
-						next = candidate
-						break
-					}
-					candidate = candidate.next
-					if candidate == start {
-						break
-					}
-				}
-			}
-		} else if slot.targetGoroutine != nil {
-			target := slot.targetGoroutine
+		// Fast path 1: direct handoff via this core's targetGoroutine hint.
+		if target := slot.targetGoroutine; target != nil {
 			slot.targetGoroutine = nil
-
 			if target == outgoing {
 				if outgoing.pinnedCore < 0 || uint32(outgoing.pinnedCore) == myCore {
 					if outgoing.state == goroutineReady {
@@ -234,39 +309,23 @@ func schedule() bool {
 						return false
 					}
 				}
-			} else if canScheduleOnCore(target, myCore) &&
-				(outgoing.state == goroutineParked ||
-					outgoing.state == goroutineExiting ||
-					(outgoing.pinnedCore >= 0 && uint32(outgoing.pinnedCore) != myCore)) {
+			} else if canScheduleOnCore(target, myCore) {
+				runqRemove(target)
 				next = target
 			}
 		}
 
-		if next == nil && outgoing != nil && outgoing != idleG {
-			candidate := outgoing.next
-			if candidate == nil {
-				candidate = headGoroutine
-			}
-			if candidate != nil {
-				start := candidate
-				for {
-					if candidate != outgoing && canScheduleOnCore(candidate, myCore) {
-						next = candidate
-						break
-					}
-					candidate = candidate.next
-					if candidate == start {
-						break
-					}
-				}
-			}
+		// Fast path 2: O(1) pop from the runnable queue (skips all parked goroutines).
+		if next == nil {
+			next = runqPopForCore(myCore)
+		}
 
-			// Keep outgoing only if it is still runnable AND permitted on myCore.
-			if next == nil &&
-				(outgoing.state == goroutineRunning || outgoing.state == goroutineReady) &&
-				(outgoing.pinnedCore < 0 || uint32(outgoing.pinnedCore) == myCore) {
-				next = outgoing
-			}
+		// Keep outgoing if nothing else is runnable and outgoing is still runnable
+		// and permitted on myCore.
+		if next == nil && outgoing != nil && outgoing != idleG &&
+			(outgoing.state == goroutineRunning || outgoing.state == goroutineReady) &&
+			(outgoing.pinnedCore < 0 || uint32(outgoing.pinnedCore) == myCore) {
+			next = outgoing
 		}
 	}
 
@@ -294,9 +353,12 @@ func schedule() bool {
 		switch outgoing.state {
 		case goroutineRunning:
 			outgoing.state = goroutineReady
-			if outgoing.pinnedCore >= 0 && uint32(outgoing.pinnedCore) != myCore {
-				migratedTarget = outgoing.pinnedCore
-				cpus[outgoing.pinnedCore].targetGoroutine = outgoing
+			if outgoing != idleG {
+				runqPush(outgoing)
+				if outgoing.pinnedCore >= 0 && uint32(outgoing.pinnedCore) != myCore {
+					migratedTarget = outgoing.pinnedCore
+					cpus[outgoing.pinnedCore].targetGoroutine = outgoing
+				}
 			}
 		case goroutineExiting:
 			slot.lastGoroutine = nil
@@ -411,6 +473,7 @@ func addGoroutine(f _func) {
 		oldHead.prev.next = headGoroutine
 		oldHead.prev = headGoroutine
 	}
+	runqPush(newGoroutine)
 	myCore := coreID()
 
 	schedLockRelease(state)
@@ -421,6 +484,7 @@ func addGoroutine(f _func) {
 }
 
 // removeGoroutine terminates the currently executing goroutine.
+//go:nowritebarrier
 func removeGoroutine(ptr unsafe.Pointer) {
 	g := (*goroutine)(ptr)
 
@@ -446,6 +510,7 @@ func removeGoroutine(ptr unsafe.Pointer) {
 	}
 }
 
+//go:nowritebarrier
 func gopark(ptr unsafe.Pointer) {
 	state := schedLockAcquire()
 	goparkRestore(ptr, state)
@@ -453,6 +518,7 @@ func gopark(ptr unsafe.Pointer) {
 
 // goparkRestore parks a goroutine while schedLock is already held, releases
 // schedLock (restoring the caller's interrupt state), and yields until resumed.
+//go:nowritebarrier
 func goparkRestore(ptr unsafe.Pointer, state uint32) {
 	g := (*goroutine)(ptr)
 	g.state = goroutineParked
@@ -464,6 +530,7 @@ func goparkRestore(ptr unsafe.Pointer, state uint32) {
 	}
 }
 
+//go:nowritebarrier
 func goready(ptr unsafe.Pointer) bool {
 	state := schedLockAcquire()
 	localSched, wakeTarget := goreadyLockedWake(ptr)
@@ -474,7 +541,33 @@ func goready(ptr unsafe.Pointer) bool {
 	return localSched
 }
 
+// goreadyBatch wakes every goroutine in a singly-linked sudog-like wakeup list
+// under a single schedLock acquisition.
+//go:nowritebarrier
+func goreadyWakeSlice(gs []*goroutine) {
+	if len(gs) == 0 {
+		return
+	}
+	state := schedLockAcquire()
+	var wakeMask uint32
+	for _, g := range gs {
+		_, wt := goreadyLockedWake(unsafe.Pointer(g))
+		if wt >= 0 {
+			wakeMask |= uint32(1) << uint32(wt)
+		}
+	}
+	schedLockRelease(state)
+	if wakeMask != 0 {
+		for c := uint32(0); c < maxCores; c++ {
+			if (wakeMask & (uint32(1) << c)) != 0 {
+				wakeCore(c)
+			}
+		}
+	}
+}
+
 // goreadyLocked requires schedLock to be held.
+//go:nowritebarrier
 func goreadyLocked(ptr unsafe.Pointer) bool {
 	localSched, wakeTarget := goreadyLockedWake(ptr)
 	if wakeTarget >= 0 {
@@ -485,6 +578,7 @@ func goreadyLocked(ptr unsafe.Pointer) bool {
 
 // goreadyLockedWake transitions a parked goroutine to ready while schedLock is
 // held and returns (pendLocalSchedule, remoteCoreToWake).
+//go:nowritebarrier
 func goreadyLockedWake(ptr unsafe.Pointer) (bool, int8) {
 	g := (*goroutine)(ptr)
 	if g == nil || g.state != goroutineParked {
@@ -502,6 +596,7 @@ func goreadyLockedWake(ptr unsafe.Pointer) (bool, int8) {
 	}
 
 	g.state = goroutineReady
+	runqPush(g)
 
 	if g.pinnedCore >= 0 {
 		dst := uint32(g.pinnedCore)
@@ -526,6 +621,7 @@ func goreadyLockedWake(ptr unsafe.Pointer) (bool, int8) {
 	return true, -1
 }
 
+//go:nowritebarrier
 func goresume(ptr unsafe.Pointer) {
 	if goready(ptr) {
 		gosched()
@@ -605,6 +701,7 @@ func unlinkGoroutine(g *goroutine) {
 		}
 	}
 
+	runqRemove(g)
 	g.next = nil
 	g.prev = nil
 }

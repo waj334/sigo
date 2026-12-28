@@ -1455,13 +1455,26 @@ func gcmain() {
 		reapRetiredGoroutines()
 
 		if gc.iterate() {
-			for range 10 {
-				gosched()
+			if smpEnabled {
+				for range 500 {
+					gosched()
+				}
+			} else {
+				for range 10 {
+					gosched()
+				}
 			}
 		} else {
 			// Quiescent: check back less often.
-			for range 100 {
-				gosched()
+			if smpEnabled {
+				for range 10 {
+					waitForEvent()
+					gosched()
+				}
+			} else {
+				for range 100 {
+					gosched()
+				}
 			}
 		}
 	}

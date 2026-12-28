@@ -37,8 +37,13 @@ func (m *Mutex) TryLock() bool {
 
 // Unlock unlocks m.
 //
-// The runtime handles both the uncontended release and direct handoff to a
-// parked waiter. It panics if m is not locked.
+// The uncontended fast path clears mutexLocked atomically without entering the
+// scheduler. Contended releases hand off ownership directly to the oldest
+// parked waiter. Panics if m is not locked.
 func (m *Mutex) Unlock() {
+	if atomic.CompareAndSwapUint32(&m.state, mutexLocked, 0) {
+		return
+	}
+
 	runtimeMutexUnlock(&m.state)
 }
