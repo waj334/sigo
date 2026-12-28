@@ -105,12 +105,14 @@ bool isReadOnlyMemAccessor(StringRef sym)
   return base == "mem.Ref.Load" || base == "mem.Ref.Ptr" || base == "mem.Ref.IsNil" ||
          base == "mem.RefSlice.Len" || base == "mem.RefSlice.IsNil" ||
          base == "mem.RefSlice.At" || base == "mem.RefSlice.BorrowAt" ||
-         base == "mem.RefSlice.Sub" || base == "mem.Mut.Load" || base == "mem.Mut.Ptr" ||
+         base == "mem.RefSlice.Sub" || base == "mem.RefSlice.From" || base == "mem.RefSlice.To" ||
+         base == "mem.Mut.Load" || base == "mem.Mut.Ptr" ||
          base == "mem.Mut.IsNil" || base == "mem.Mut.Ref" || base == "mem.Mut.Reborrow" ||
          base == "mem.MutSlice.Len" || base == "mem.MutSlice.IsNil" ||
          base == "mem.MutSlice.At" || base == "mem.MutSlice.BorrowAt" ||
          base == "mem.MutSlice.Ref" || base == "mem.MutSlice.Reborrow" ||
-         base == "mem.MutSlice.Sub" || base == "mem.MutSlice.SplitAt" ||
+         base == "mem.MutSlice.Sub" || base == "mem.MutSlice.From" || base == "mem.MutSlice.To" ||
+         base == "mem.MutSlice.SplitAt" ||
          base == "mem.Box.Ref" || base == "mem.Box.Get" || base == "mem.Box.Value" ||
          base == "mem.Box.IsNil" || base == "mem.Slice.Ref" || base == "mem.Slice.Len" ||
          base == "mem.Slice.Cap" || base == "mem.Slice.IsNil" || base == "mem.Slice.Get" ||
@@ -129,7 +131,10 @@ bool isMutatingMemMethod(StringRef sym)
          base == "mem.Slice.Free" || base == "mem.Map.Set" || base == "mem.Map.Delete" ||
          base == "mem.Map.Clear" || base == "mem.Map.Free" || base == "mem.Chan.Send" ||
          base == "mem.Chan.Close" || base == "mem.Chan.Free" ||
-         base == "mem.Mut.Set" || base == "mem.MutSlice.Set" || base == "mem.Replace" ||
+         base == "mem.Mut.Set" || base == "mem.MutSlice.Set" ||
+         base == "mem.MutSlice.Clear" || base == "mem.MutSlice.Fill" ||
+         base == "mem.MutSlice.CopyFrom" || base == "mem.Replace" ||
+         base == "mem.CopySlice" || base == "mem.ClearSlice" ||
          base == "arena.Arena.Reset" || base == "arena.Arena.Free";
 }
 

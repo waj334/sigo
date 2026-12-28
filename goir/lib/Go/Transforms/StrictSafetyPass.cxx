@@ -81,7 +81,9 @@ struct StrictSafetyPass : impl::StrictSafetyPassBase<StrictSafetyPass>
       if (!fn->hasAttr("go.safe"))
       {
         const StringRef sym = fn.getSymName();
-        if (sym.starts_with("pkg.si-go.dev/chip/"))
+        if (sym.starts_with("pkg.si-go.dev/chip/") ||
+            sym.starts_with("pkg.si-go.dev/board/") ||
+            sym.starts_with("pkg.si-go.dev/drivers/"))
           continue;
         if (auto fileLoc = fn.getLoc()->findInstanceOf<FileLineColLoc>())
         {

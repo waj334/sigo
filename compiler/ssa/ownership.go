@@ -712,7 +712,7 @@ func (b *Builder) emitPostCallOwnershipOps(
 		}
 		return results
 
-	case "mem.RefSlice.Sub", "mem.RefSlice.BorrowAt":
+	case "mem.RefSlice.Sub", "mem.RefSlice.From", "mem.RefSlice.To", "mem.RefSlice.BorrowAt":
 		if len(results) == 1 && len(opArgs.args) >= 1 {
 			op := goir.NewOwnReborrowOperation(
 				b.ctx, results[0].Type(), results[0], opArgs.args[0], goir.BorrowKindShared, []int64{-1}, false, location)
@@ -721,7 +721,7 @@ func (b *Builder) emitPostCallOwnershipOps(
 		}
 		return results
 
-	case "mem.MutSlice.Sub", "mem.MutSlice.BorrowAt":
+	case "mem.MutSlice.Sub", "mem.MutSlice.From", "mem.MutSlice.To", "mem.MutSlice.BorrowAt":
 		if len(results) == 1 && len(opArgs.args) >= 1 {
 			op := goir.NewOwnReborrowOperation(
 				b.ctx, results[0].Type(), results[0], opArgs.args[0], goir.BorrowKindMut, []int64{-1}, false, location)
@@ -750,7 +750,7 @@ func (b *Builder) emitPostCallOwnershipOps(
 		}
 		return results
 
-	case "mem.Mut.Set", "mem.MutSlice.Set", "mem.Replace":
+	case "mem.Mut.Set", "mem.MutSlice.Set", "mem.MutSlice.Clear", "mem.MutSlice.Fill", "mem.MutSlice.CopyFrom", "mem.Replace", "mem.CopySlice", "mem.ClearSlice":
 		if len(opArgs.args) >= 1 {
 			appendOperation(ctx, goir.NewOwnCheckAccessOperation(b.ctx, opArgs.args[0], goir.AccessKindWrite, location))
 		}

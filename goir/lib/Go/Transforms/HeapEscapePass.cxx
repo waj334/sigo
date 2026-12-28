@@ -449,7 +449,10 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
                 return false;
               };
               const auto entryBlock = &calleeFuncOp.front();
-              const bool calleeIsSafe = calleeFuncOp->hasAttr("go.safe");
+              const StringRef calleeSym = calleeFuncOp.getSymName();
+              const bool calleeIsSafe = calleeFuncOp->hasAttr("go.safe") ||
+                                        calleeSym == "arena.New" ||
+                                        calleeSym == "arena.FromBuffer";
               for (size_t index = argStart; index < callOp.getNumOperands(); ++index)
               {
                 if (callOp.getOperand(index) == val)

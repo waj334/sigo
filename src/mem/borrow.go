@@ -151,6 +151,29 @@ func (r RefSlice[T]) Sub(lo, hi int) RefSlice[T] {
 	return RefSlice[T]{data: r.data[lo:hi:hi]}
 }
 
+// From returns a sub-borrow covering r[lo:], bounded by r's lifetime.
+//
+//sigo:inline
+//sigo:lifetime r
+func (r RefSlice[T]) From(lo int) RefSlice[T] {
+	if lo < 0 || lo > len(r.data) {
+		panic("mem.RefSlice.From: slice bounds out of range")
+	}
+	n := len(r.data)
+	return RefSlice[T]{data: r.data[lo:n:n]}
+}
+
+// To returns a sub-borrow covering r[:hi], bounded by r's lifetime.
+//
+//sigo:inline
+//sigo:lifetime r
+func (r RefSlice[T]) To(hi int) RefSlice[T] {
+	if hi < 0 || hi > len(r.data) {
+		panic("mem.RefSlice.To: slice bounds out of range")
+	}
+	return RefSlice[T]{data: r.data[:hi:hi]}
+}
+
 // --------------------------------------------------------------------------
 // MutSlice[T] methods
 // --------------------------------------------------------------------------
@@ -220,6 +243,52 @@ func (m MutSlice[T]) Sub(lo, hi int) MutSlice[T] {
 	return MutSlice[T]{data: m.data[lo:hi:hi]}
 }
 
+// From returns a mutable sub-borrow covering m[lo:], bounded by m's lifetime.
+//
+//sigo:inline
+//sigo:lifetime m
+func (m MutSlice[T]) From(lo int) MutSlice[T] {
+	if lo < 0 || lo > len(m.data) {
+		panic("mem.MutSlice.From: slice bounds out of range")
+	}
+	n := len(m.data)
+	return MutSlice[T]{data: m.data[lo:n:n]}
+}
+
+// To returns a mutable sub-borrow covering m[:hi], bounded by m's lifetime.
+//
+//sigo:inline
+//sigo:lifetime m
+func (m MutSlice[T]) To(hi int) MutSlice[T] {
+	if hi < 0 || hi > len(m.data) {
+		panic("mem.MutSlice.To: slice bounds out of range")
+	}
+	return MutSlice[T]{data: m.data[:hi:hi]}
+}
+
+// Clear zeroes all elements of m.
+//
+//sigo:inline
+func (m MutSlice[T]) Clear() {
+	clear(m.data)
+}
+
+// Fill sets every element of m to v.
+//
+//sigo:inline
+func (m MutSlice[T]) Fill(v T) {
+	for i := range m.data {
+		m.data[i] = v
+	}
+}
+
+// CopyFrom copies elements from src into m and returns the number copied.
+//
+//sigo:inline
+func (m MutSlice[T]) CopyFrom(src RefSlice[T]) int {
+	return copy(m.data, src.data)
+}
+
 // SplitAt splits m at index i into two disjoint mutable slice borrows covering
 // m[:i] and m[i:], both bounded by m's lifetime.
 //
@@ -283,6 +352,20 @@ func Replace[T any](dst Mut[T], v T) T {
 	old := *dst.ptr
 	*dst.ptr = v
 	return old
+}
+
+// CopySlice copies elements from src into dst and returns the number copied.
+//
+//sigo:inline
+func CopySlice[T any](dst MutSlice[T], src RefSlice[T]) int {
+	return copy(dst.data, src.data)
+}
+
+// ClearSlice zeroes all elements of dst.
+//
+//sigo:inline
+func ClearSlice[T any](dst MutSlice[T]) {
+	clear(dst.data)
 }
 
 // --------------------------------------------------------------------------
