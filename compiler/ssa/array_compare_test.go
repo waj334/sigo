@@ -17,6 +17,7 @@ type Big [71680]byte
 type Small [32]byte
 type Floats [32]float64
 type Strings [32]string
+type AnyArr [32]any
 
 var (
 	bigA, bigB Big
@@ -25,6 +26,7 @@ var (
 	floatsB    Floats
 	strsA      Strings
 	strsB      Strings
+	anyA       AnyArr
 )
 
 //go:noinline
@@ -63,6 +65,16 @@ func eqSliceElems(s []Big, i, j int) bool {
 	return s[i] == s[j]
 }
 
+//sigo:export
+func eqNamedAndUnnamedAny(a *AnyArr, b *[32]any) bool {
+	return *a == *b
+}
+
+//sigo:export
+func eqNamedAndUnnamedBytes(a *Small, b *[32]byte) bool {
+	return *a == *b
+}
+
 func main() {
 	println(eqBig(&bigA, &bigB))
 	println(eqZero(&bigA))
@@ -70,6 +82,10 @@ func main() {
 	println(eqFloats(&floatsA, &floatsB))
 	println(eqStrings(&strsA, &strsB))
 	println(eqSliceElems([]Big{bigA, bigB}, 0, 1))
+	var unnamedAny [32]any
+	var unnamedBytes [32]byte
+	println(eqNamedAndUnnamedAny(&anyA, &unnamedAny))
+	println(eqNamedAndUnnamedBytes(&smallA, &unnamedBytes))
 }
 `
 

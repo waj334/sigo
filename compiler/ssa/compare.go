@@ -275,17 +275,20 @@ func (b *Builder) emitArrayCompareLoop(ctx context.Context, op token.Token, X ml
 	elemType := T.Elem()
 	elementT := b.GetStoredType(ctx, elemType)
 	elemPtrT := b.pointerOf(ctx, elemType)
-	arrT := X.Type()
-	arrPtrT := goir.NewPointerType(arrT)
+	arrTX := X.Type()
+	arrPtrTX := goir.NewPointerType(arrTX)
+	arrTY := Y.Type()
+	arrPtrTY := goir.NewPointerType(arrTY)
 
-	// Spill X and Y into stack slots so elements can be indexed dynamically.
+	// Spill X and Y into stack slots using each operand's own type (one may be
+	// a named array type and the other its unnamed underlying array type).
 	isHeap := isGlobalContext(ctx)
-	allocaX := goir.NewAllocaOperation(b.ctx, arrPtrT, arrT, 1, isHeap, location)
+	allocaX := goir.NewAllocaOperation(b.ctx, arrPtrTX, arrTX, 1, isHeap, location)
 	appendOperation(ctx, allocaX)
 	ptrX := resultOf(allocaX)
 	b.emitStore(ctx, X, ptrX, location)
 
-	allocaY := goir.NewAllocaOperation(b.ctx, arrPtrT, arrT, 1, isHeap, location)
+	allocaY := goir.NewAllocaOperation(b.ctx, arrPtrTY, arrTY, 1, isHeap, location)
 	appendOperation(ctx, allocaY)
 	ptrY := resultOf(allocaY)
 	b.emitStore(ctx, Y, ptrY, location)
