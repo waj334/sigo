@@ -45,12 +45,12 @@ type Builder struct {
 	ctx mlir.Context
 
 	// Thread-safe structures (No async writes):
-	config       Config
-	program      *Program
-	genericFuncs map[string]*funcData
-	diFiles      map[*token.File]mlir.LLVMDIFileAttr
-	compileUnits map[*token.File]mlir.LLVMDICompileUnitAttr
-	symbols      mlir.SymbolTable
+	config          Config
+	program         *Program
+	genericFuncs    map[string]*funcData
+	diFiles         map[*token.File]mlir.LLVMDIFileAttr
+	compileUnits    map[*token.File]mlir.LLVMDICompileUnitAttr
+	symbols         mlir.SymbolTable
 	declInfo        map[ast.Decl]*types.Info
 	layoutConsts    map[*types.Const]bool
 	namedTypeOrigin map[*types.TypeName]types.Type

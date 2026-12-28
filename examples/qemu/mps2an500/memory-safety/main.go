@@ -100,11 +100,11 @@ func readSensorSample(bus mem.Mut[BusController], seq uint16, tempMilli int32, q
 // ---------------------------------------------------------------------------
 
 type SensorStats struct {
-	Count     uint32
-	LastSeq   uint16
-	MaxMilli  int32
-	BestQual  uint8
-	SumMilli  int64
+	Count    uint32
+	LastSeq  uint16
+	MaxMilli int32
+	BestQual uint8
+	SumMilli int64
 }
 
 //sigo:mut
@@ -156,12 +156,13 @@ func splitHeaderAndBody(frame mem.MutSlice[byte], headerLen int) (mem.MutSlice[b
 // ---------------------------------------------------------------------------
 
 // Frame layout (15 bytes):
-//   [0..2)   magic    uint16 LE ("SG")
-//   [2..4)   seq      uint16 LE
-//   [4..8)   temp     int32  LE (milli-degrees C)
-//   [8..9)   quality  uint8
-//   [9..11)  avgMilli int16  LE (deci-degrees C)
-//   [11..15) crc32    uint32 LE (IEEE CRC over bytes [0..11))
+//
+//	[0..2)   magic    uint16 LE ("SG")
+//	[2..4)   seq      uint16 LE
+//	[4..8)   temp     int32  LE (milli-degrees C)
+//	[8..9)   quality  uint8
+//	[9..11)  avgMilli int16  LE (deci-degrees C)
+//	[11..15) crc32    uint32 LE (IEEE CRC over bytes [0..11))
 const telemetryFrameLen = 15
 
 func encodeTelemetryFrame(dst mem.MutSlice[byte], sample Sample, avgMilli int32) (int, errors.Err) {
