@@ -575,6 +575,225 @@ void inferConcreteLifetimes(
 }
 
 // ---------------------------------------------------------------------------
+// Bottom-up concrete pointer-receiver mutability inference (//sigo:ro vs mut)
+// ---------------------------------------------------------------------------
+
+void inferReceiverModes(ModuleOp module, const llvm::StringMap<FuncOp>& funcMap)
+{
+  // Monotonically grow the set of proven read-only pointer-receiver methods,
+  // seeded with explicit //sigo:ro methods and known read-only mem/arena methods.
+  llvm::StringSet<> roFuncs;
+  for (const auto& entry : funcMap)
+  {
+    FuncOp fn = entry.getValue();
+    if (auto modeAttr = fn->getAttrOfType<StringAttr>("go.receiver_mode"))
+    {
+      if (modeAttr.getValue() == "ro" && !fn->hasAttr("go.receiver_inferred"))
+        roFuncs.insert(entry.getKey());
+    }
+  }
+
+  auto isPointerReceiverFunc = [](FuncOp fn) -> bool
+  {
+    if (fn.isExternal() || fn.getBody().empty())
+      return false;
+    auto fnType = fn.getFunctionType();
+    if (!fnType.getReceiver())
+      return false;
+    Block& entry = fn.getBody().front();
+    if (entry.getNumArguments() == 0)
+      return false;
+    return go::isa<PointerType>(entry.getArgument(0).getType());
+  };
+
+  bool changed = true;
+  unsigned rounds = 0;
+  while (changed && rounds < 6)
+  {
+    changed = false;
+    ++rounds;
+
+    for (const auto& entry : funcMap)
+    {
+      FuncOp fn = entry.getValue();
+      if (!isPointerReceiverFunc(fn))
+        continue;
+      if (fn->hasAttr("go.receiver_mode") && !fn->hasAttr("go.receiver_inferred"))
+        continue;
+      if (roFuncs.contains(entry.getKey()))
+        continue;
+
+      Block& entryBlock = fn.getBody().front();
+      Value recvArg = entryBlock.getArgument(0);
+
+      // Collect the receiver's local stack slot (if spilled) and all pointer
+      // values derived from the receiver.
+      SmallPtrSet<Value, 16> recvPtrs;
+      SmallPtrSet<Operation*, 4> recvSlots;
+      recvPtrs.insert(recvArg);
+
+      bool ptrsChanged = true;
+      while (ptrsChanged)
+      {
+        ptrsChanged = false;
+        fn.walk(
+          [&](Operation* op)
+          {
+            if (auto store = mlir::dyn_cast<StoreOp>(op))
+            {
+              if (store.getValue() == recvArg)
+              {
+                if (auto slot = store.getAddr().getDefiningOp<AllocaOp>())
+                {
+                  if (recvSlots.insert(slot).second)
+                    ptrsChanged = true;
+                }
+              }
+            }
+            else if (auto load = mlir::dyn_cast<LoadOp>(op))
+            {
+              if (auto slot = load.getOperand().getDefiningOp<AllocaOp>();
+                  slot && recvSlots.contains(slot))
+              {
+                if (recvPtrs.insert(load.getResult()).second)
+                  ptrsChanged = true;
+              }
+            }
+            else if (auto gep = mlir::dyn_cast<GetElementPointerOp>(op))
+            {
+              if (recvPtrs.contains(gep.getValue()) && recvPtrs.insert(gep.getResult()).second)
+                ptrsChanged = true;
+            }
+            else if (auto cast = mlir::dyn_cast<BitcastOp>(op))
+            {
+              if (recvPtrs.contains(cast.getValue()) && recvPtrs.insert(cast.getResult()).second)
+                ptrsChanged = true;
+            }
+            else if (auto noEsc = mlir::dyn_cast<NoEscapeOp>(op))
+            {
+              if (recvPtrs.contains(noEsc.getValue()) && recvPtrs.insert(noEsc.getResult()).second)
+                ptrsChanged = true;
+            }
+            else if (auto borrow = mlir::dyn_cast<OwnBorrowOp>(op))
+            {
+              if (recvPtrs.contains(borrow.getValue()) && recvPtrs.insert(borrow.getResult()).second)
+                ptrsChanged = true;
+            }
+            else if (auto reborrow = mlir::dyn_cast<OwnReborrowOp>(op))
+            {
+              if (recvPtrs.contains(reborrow.getValue()) &&
+                  recvPtrs.insert(reborrow.getResult()).second)
+                ptrsChanged = true;
+            }
+          });
+      }
+
+      bool mutates = false;
+      fn.walk(
+        [&](Operation* op)
+        {
+          if (mutates)
+            return;
+          if (auto store = mlir::dyn_cast<StoreOp>(op))
+          {
+            if (recvPtrs.contains(store.getAddr()))
+            {
+              mutates = true;
+            }
+            else if (
+              store.getValue() != recvArg && recvPtrs.contains(store.getValue()))
+            {
+              // Storing a receiver-derived pointer elsewhere may allow mutation.
+              mutates = true;
+            }
+          }
+          else if (auto borrow = mlir::dyn_cast<OwnBorrowOp>(op))
+          {
+            if (borrow.getKind() == BorrowKind::Mut && recvPtrs.contains(borrow.getValue()))
+              mutates = true;
+          }
+          else if (auto reborrow = mlir::dyn_cast<OwnReborrowOp>(op))
+          {
+            if (reborrow.getKind() == BorrowKind::Mut && recvPtrs.contains(reborrow.getValue()))
+              mutates = true;
+          }
+          else if (auto check = mlir::dyn_cast<OwnCheckAccessOp>(op))
+          {
+            if (check.getKind() == AccessKind::Write && recvPtrs.contains(check.getTarget()))
+              mutates = true;
+          }
+          else if (auto drop = mlir::dyn_cast<OwnDropOp>(op))
+          {
+            if (recvPtrs.contains(drop.getPlace()))
+              mutates = true;
+          }
+          else if (auto reset = mlir::dyn_cast<OwnRegionResetOp>(op))
+          {
+            if (recvPtrs.contains(reset.getRegion()))
+              mutates = true;
+          }
+          else if (auto call = mlir::dyn_cast<CallOp>(op))
+          {
+            auto symOpt = call.getCallee();
+            for (unsigned i = 0; i < call.getNumOperands(); ++i)
+            {
+              Value arg = call.getOperand(i);
+              if (!recvPtrs.contains(arg))
+                continue;
+              if (!symOpt)
+              {
+                mutates = true;
+                break;
+              }
+              StringRef calleeSym = *symOpt;
+              if (i == 0 && (isReadOnlyMemAccessor(calleeSym) || roFuncs.contains(calleeSym)))
+              {
+                continue;
+              }
+              if (isReadOnlyBorrowType(arg.getType()))
+              {
+                continue;
+              }
+              mutates = true;
+              break;
+            }
+          }
+          else if (mlir::isa<CallIndirectOp, InterfaceCallOp, InlineAsmOp>(op))
+          {
+            for (Value arg : op->getOperands())
+            {
+              if (recvPtrs.contains(arg))
+              {
+                mutates = true;
+                break;
+              }
+            }
+          }
+        });
+
+      if (!mutates)
+      {
+        roFuncs.insert(entry.getKey());
+        changed = true;
+      }
+    }
+  }
+
+  MLIRContext* ctx = module.getContext();
+  for (const auto& entry : funcMap)
+  {
+    FuncOp fn = entry.getValue();
+    if (!isPointerReceiverFunc(fn))
+      continue;
+    if (fn->hasAttr("go.receiver_mode") && !fn->hasAttr("go.receiver_inferred"))
+      continue;
+    const StringRef mode = roFuncs.contains(entry.getKey()) ? "ro" : "mut";
+    fn->setAttr("go.receiver_mode", StringAttr::get(ctx, mode));
+    fn->setAttr("go.receiver_inferred", UnitAttr::get(ctx));
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Per-function Borrow Checker (NLL Liveness + MoveState + ActiveLoans)
 // ---------------------------------------------------------------------------
 
@@ -2098,9 +2317,11 @@ struct BorrowCheckPass : impl::BorrowCheckPassBase<BorrowCheckPass>
     if (toCheck.empty())
       return;
 
-    // Infer lifetimes bottom-up across concrete functions before checking callers.
+    // Infer lifetimes and pointer-receiver mutability bottom-up across concrete
+    // functions before checking callers.
     llvm::StringMap<LifetimeInfo> lifetimeCache;
     inferConcreteLifetimes(module, funcMap, lifetimeCache);
+    inferReceiverModes(module, funcMap);
 
     bool anyFailed = false;
     for (FuncOp fn : toCheck)

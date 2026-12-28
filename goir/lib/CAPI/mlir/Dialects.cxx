@@ -6,6 +6,7 @@
 #include <llvm/DebugInfo/DWARF/DWARFCompileUnit.h>
 #include <llvm/IR/DataLayout.h>
 #include <llvm/Support/FileSystem.h>
+#include <llvm/Support/JSON.h>
 #include <llvm/Support/ToolOutputFile.h>
 #include <llvm/Support/raw_os_ostream.h>
 
@@ -588,4 +589,253 @@ mlirGoScopeAttrGet(MlirContext context, MlirAttribute parent, MlirLocation start
   const auto _start = unwrap(start);
   const auto _end = unwrap(end);
   return wrap(mlir::go::ScopeAttr::get(_context, _parent, _start, _end));
+}
+
+namespace
+{
+
+struct ResolvedSourceLoc
+{
+  std::string file;
+  int64_t line = 0;
+  int64_t column = 0;
+};
+
+ResolvedSourceLoc resolveSourceLoc(mlir::Location loc)
+{
+  ResolvedSourceLoc out;
+  if (auto flc = mlir::dyn_cast<mlir::FileLineColLoc>(loc))
+  {
+    out.file = flc.getFilename().str();
+    out.line = static_cast<int64_t>(flc.getLine());
+    out.column = static_cast<int64_t>(flc.getColumn());
+    return out;
+  }
+  if (auto fused = mlir::dyn_cast<mlir::FusedLoc>(loc))
+  {
+    for (mlir::Location sub : fused.getLocations())
+    {
+      auto r = resolveSourceLoc(sub);
+      if (!r.file.empty())
+        return r;
+    }
+  }
+  if (auto callSite = mlir::dyn_cast<mlir::CallSiteLoc>(loc))
+  {
+    auto r = resolveSourceLoc(callSite.getCallee());
+    if (!r.file.empty())
+      return r;
+    return resolveSourceLoc(callSite.getCaller());
+  }
+  if (auto named = mlir::dyn_cast<mlir::NameLoc>(loc))
+  {
+    return resolveSourceLoc(named.getChildLoc());
+  }
+  return out;
+}
+
+const char* severityName(mlir::DiagnosticSeverity sev)
+{
+  switch (sev)
+  {
+    case mlir::DiagnosticSeverity::Error:
+      return "error";
+    case mlir::DiagnosticSeverity::Warning:
+      return "warning";
+    case mlir::DiagnosticSeverity::Note:
+      return "note";
+    case mlir::DiagnosticSeverity::Remark:
+      return "remark";
+  }
+  return "error";
+}
+
+struct CapturedDiagNote
+{
+  ResolvedSourceLoc loc;
+  std::string message;
+};
+
+struct CapturedDiag
+{
+  ResolvedSourceLoc loc;
+  std::string severity;
+  std::string message;
+  std::vector<CapturedDiagNote> notes;
+};
+
+struct DiagnosticCaptureState
+{
+  mlir::DiagnosticEngine::HandlerID handlerId = 0;
+  std::vector<CapturedDiag> diagnostics;
+};
+
+MlirStringRef copyStdStringToMlirStringRef(const std::string& s)
+{
+  char* buf = static_cast<char*>(malloc(s.size() + 1));
+  memcpy(buf, s.data(), s.size());
+  buf[s.size()] = '\0';
+  return mlirStringRefCreate(buf, s.size());
+}
+
+} // namespace
+
+void* mlirGoDiagnosticCaptureBegin(MlirContext context)
+{
+  auto* ctx = unwrap(context);
+  auto* state = new DiagnosticCaptureState();
+  state->handlerId = ctx->getDiagEngine().registerHandler(
+    [state](mlir::Diagnostic& diag) -> mlir::LogicalResult
+    {
+      CapturedDiag entry;
+      entry.loc = resolveSourceLoc(diag.getLocation());
+      entry.severity = severityName(diag.getSeverity());
+      entry.message = diag.str();
+      for (const mlir::Diagnostic& note : diag.getNotes())
+      {
+        CapturedDiagNote n;
+        n.loc = resolveSourceLoc(note.getLocation());
+        n.message = note.str();
+        entry.notes.push_back(std::move(n));
+      }
+      state->diagnostics.push_back(std::move(entry));
+      return mlir::success();
+    });
+  return static_cast<void*>(state);
+}
+
+MlirStringRef mlirGoDiagnosticCaptureEnd(MlirContext context, void* handle)
+{
+  if (!handle)
+    return copyStdStringToMlirStringRef("[]");
+  auto* ctx = unwrap(context);
+  auto* state = static_cast<DiagnosticCaptureState*>(handle);
+  ctx->getDiagEngine().eraseHandler(state->handlerId);
+
+  std::string jsonStr;
+  llvm::raw_string_ostream os(jsonStr);
+  llvm::json::OStream j(os);
+  j.array(
+    [&]()
+    {
+      for (const auto& d : state->diagnostics)
+      {
+        j.object(
+          [&]()
+          {
+            if (!d.loc.file.empty())
+              j.attribute("file", d.loc.file);
+            if (d.loc.line > 0)
+              j.attribute("line", d.loc.line);
+            if (d.loc.column > 0)
+              j.attribute("column", d.loc.column);
+            j.attribute("severity", d.severity);
+            j.attribute("message", d.message);
+            if (!d.notes.empty())
+            {
+              j.attributeArray(
+                "notes",
+                [&]()
+                {
+                  for (const auto& n : d.notes)
+                  {
+                    j.object(
+                      [&]()
+                      {
+                        if (!n.loc.file.empty())
+                          j.attribute("file", n.loc.file);
+                        if (n.loc.line > 0)
+                          j.attribute("line", n.loc.line);
+                        if (n.loc.column > 0)
+                          j.attribute("column", n.loc.column);
+                        j.attribute("message", n.message);
+                      });
+                  }
+                });
+            }
+          });
+      }
+    });
+  os.flush();
+  delete state;
+  return copyStdStringToMlirStringRef(jsonStr);
+}
+
+MlirStringRef mlirGoExtractOwnershipMetadata(MlirModule module)
+{
+  auto mod = unwrap(module);
+  std::string jsonStr;
+  llvm::raw_string_ostream os(jsonStr);
+  llvm::json::OStream j(os);
+  j.array(
+    [&]()
+    {
+      for (mlir::Operation& op : mod.getBody()->getOperations())
+      {
+        auto fn = mlir::dyn_cast<mlir::go::FuncOp>(&op);
+        if (!fn || fn.isExternal())
+          continue;
+        auto loc = resolveSourceLoc(fn->getLoc());
+        j.object(
+          [&]()
+          {
+            j.attribute("symbol", fn.getSymName());
+            if (!loc.file.empty())
+              j.attribute("file", loc.file);
+            if (loc.line > 0)
+              j.attribute("line", loc.line);
+            if (loc.column > 0)
+              j.attribute("column", loc.column);
+            if (fn->hasAttr("go.safe"))
+              j.attribute("safe", true);
+            if (fn->hasAttr("go.trusted"))
+              j.attribute("trusted", true);
+            if (auto dropAttr = fn->getAttrOfType<mlir::StringAttr>("go.drop_type"))
+              j.attribute("dropType", dropAttr.getValue());
+            if (auto recvAttr = fn->getAttrOfType<mlir::StringAttr>("go.receiver_mode"))
+            {
+              j.attributeObject(
+                "receiver",
+                [&]()
+                {
+                  j.attribute("mode", recvAttr.getValue());
+                  j.attribute("explicit", !fn->hasAttr("go.receiver_inferred"));
+                });
+            }
+            if (auto mapAttr = fn->getAttrOfType<mlir::ArrayAttr>("go.lifetime_map"))
+            {
+              j.attributeObject(
+                "lifetime",
+                [&]()
+                {
+                  j.attribute("explicit", !fn->hasAttr("go.lifetime_inferred"));
+                  j.attribute("disjoint", fn->hasAttr("go.lifetime_disjoint"));
+                  j.attributeArray(
+                    "pairs",
+                    [&]()
+                    {
+                      for (mlir::Attribute entry : mapAttr)
+                      {
+                        auto pairAttr = mlir::dyn_cast<mlir::ArrayAttr>(entry);
+                        if (!pairAttr || pairAttr.size() != 2)
+                          continue;
+                        auto rAttr = mlir::dyn_cast<mlir::IntegerAttr>(pairAttr[0]);
+                        auto pAttr = mlir::dyn_cast<mlir::IntegerAttr>(pairAttr[1]);
+                        if (!rAttr || !pAttr)
+                          continue;
+                        j.object(
+                          [&]()
+                          {
+                            j.attribute("result", rAttr.getInt());
+                            j.attribute("param", pAttr.getInt());
+                          });
+                      }
+                    });
+                });
+            }
+          });
+      }
+    });
+  os.flush();
+  return copyStdStringToMlirStringRef(jsonStr);
 }

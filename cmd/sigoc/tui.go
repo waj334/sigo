@@ -678,6 +678,9 @@ func buildOptionsFromDashboardParams(params tui.BuildRequestParams, env builder.
 				opts.BuildTags = append(opts.BuildTags, "nogc")
 			}
 		}
+		if s := strings.ToLower(strings.TrimSpace(cfg.Safety)); s == "check" || s == "strict" || s == "off" {
+			opts.SafetyMode = s
+		}
 	}
 	return opts, outPath, nil
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -49,6 +50,16 @@ func TestParseDiagnostic(t *testing.T) {
 			want: diagnostic{File: spaced, Line: 3, Column: 1, Severity: "error", Message: "expected declaration"},
 			ok:   true,
 		},
+		{
+			line: `loc("/src/app/frame.go":48:5): error: cannot mutate buf while it is borrowed`,
+			want: diagnostic{File: "/src/app/frame.go", Line: 48, Column: 5, Severity: "error", Message: "cannot mutate buf while it is borrowed"},
+			ok:   true,
+		},
+		{
+			line: `loc(fused<#go<scope[loc("/src/app/frame.go":40:1) : loc("/src/app/frame.go":55:1)]>>["/src/app/frame.go":45:12]): note: shared borrow starts here`,
+			want: diagnostic{File: "/src/app/frame.go", Line: 45, Column: 12, Severity: "warning", Message: "shared borrow starts here"},
+			ok:   true,
+		},
 		{line: "Linking firmware.elf...", ok: false},
 		{line: "flash: 12.5 KiB of 1 MiB", ok: false},
 	}
@@ -58,9 +69,40 @@ func TestParseDiagnostic(t *testing.T) {
 			t.Errorf("parseDiagnostic(%q) ok = %v, want %v", tt.line, ok, tt.ok)
 			continue
 		}
-		if ok && got != tt.want {
+		if ok && !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("parseDiagnostic(%q)\n got %+v\nwant %+v", tt.line, got, tt.want)
 		}
+	}
+}
+
+func TestEventStreamDiagnosticNotes(t *testing.T) {
+	var buf bytes.Buffer
+	s := &eventStream{out: &buf, restore: func() {}}
+	s.diagnostic("cm7", diagnostic{
+		File:     "/src/app/frame.go",
+		Line:     48,
+		Column:   5,
+		Severity: "error",
+		Message:  "cannot mutate `buf` while it has an active shared borrow",
+		Notes: []diagnosticNote{
+			{File: "/src/app/frame.go", Line: 45, Column: 12, Message: "shared borrow starts here"},
+			{File: "/src/app/frame.go", Line: 50, Column: 15, Message: "shared borrow is later used here"},
+		},
+	})
+	var e map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &e); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if e["event"] != "diagnostic" || e["severity"] != "error" || e["core"] != "cm7" {
+		t.Fatalf("unexpected diagnostic event: %v", e)
+	}
+	notes, ok := e["notes"].([]any)
+	if !ok || len(notes) != 2 {
+		t.Fatalf("expected 2 notes, got %v", e["notes"])
+	}
+	n0 := notes[0].(map[string]any)
+	if n0["message"] != "shared borrow starts here" || int(n0["line"].(float64)) != 45 {
+		t.Fatalf("unexpected note[0]: %v", n0)
 	}
 }
 

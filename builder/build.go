@@ -721,6 +721,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		Module:       mlirModule,
 		Program:      program,
 		PathMappings: pathMappings,
+		SafetyMode:   options.SafetyMode,
 	})
 
 	// Generate the SSA.
@@ -782,10 +783,28 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		pipeline.SetNoGC(mlirModule)
 	}
 
+	if options.SafetyMode != "" {
+		pipeline.SetSafetyMode(mlirModule, options.SafetyMode)
+	}
+
 	pipeline.SetOptimizationLevel(mlirModule, targetMeta.Optimization)
 
+	emitCapturedDiags := func(diags []goir.Diagnostic) {
+		rewriteDiagnosticPaths(diags, goRootStaging, sigoRoot, origGoRoot)
+		for _, d := range diags {
+			if options.OnDiagnostic != nil {
+				options.OnDiagnostic(d)
+			}
+			fmt.Fprint(options.stderr(), FormatDiagnostic(d))
+		}
+	}
+
 	// Verify the initial IR.
-	if !mlirModule.Operation().Verify() {
+	verifyCap := goir.BeginDiagnosticCapture(mlirCtx)
+	verifyOK := mlirModule.Operation().Verify()
+	verifyDiags := verifyCap.End()
+	if !verifyOK {
+		emitCapturedDiags(verifyDiags)
 		fmt.Fprintf(options.stderr(), "\n\nThe compiler produced invalid IR. The resulting binary may not be valid!\n"+
 			"Please submit a bug ticket.\n\n")
 		return ErrCodeGeneratorError
@@ -797,12 +816,19 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	}
 	phaseStart = time.Now()
 	options.emit(BuildEvent{Phase: "Optimizing Go IR", Status: PhaseStarted})
-	if runOptimizerPass(mlirModule, options.DebugLowering).IsFailure() {
+	optCap := goir.BeginDiagnosticCapture(mlirCtx)
+	optFailed := runOptimizerPass(mlirModule, options.DebugLowering).IsFailure()
+	optDiags := optCap.End()
+	if optFailed {
 		if !options.Quiet {
 			fmt.Println()
 		}
+		emitCapturedDiags(optDiags)
 		options.emit(BuildEvent{Phase: "Optimizing Go IR", Status: PhaseFailed, Duration: time.Since(phaseStart)})
 		return errors.Join(ErrCodeGeneratorError, err, errors.New("optimization passes failed"))
+	}
+	if len(optDiags) > 0 {
+		emitCapturedDiags(optDiags)
 	}
 	optGoIRDur := time.Since(phaseStart)
 	if !options.Quiet {

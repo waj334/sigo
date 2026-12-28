@@ -26,8 +26,9 @@ type schemaGen struct {
 // fieldEnums are the closed value sets of string fields, by YAML key path
 // (core fields share the top-level paths). The loader rejects anything else.
 var fieldEnums = map[string][]any{
-	"float": {"softfp", "hardfp"},
-	"gc":    {"default", "none"},
+	"float":  {"softfp", "hardfp"},
+	"gc":     {"default", "none"},
+	"safety": {"off", "check", "strict"},
 }
 
 // fieldExamples are the usual values of string fields that also take other

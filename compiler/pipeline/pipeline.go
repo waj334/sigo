@@ -151,6 +151,29 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 	return pm.Run(module.Operation())
 }
 
+// RunOwnershipAnalysis runs only the front half of the GoIR pipeline needed
+// for IDE ownership/lifetime/receiver metadata queries and fast borrow
+// checking (stopping before GoInlinePass, HeapEscapePass, and LLVM lowering).
+func RunOwnershipAnalysis(module mlir.Module) mlir.LogicalResult {
+	moduleOpName := module.Operation().Name().String()
+	pm := mlir.NewPassManagerOnOperation(module.Context(), moduleOpName).
+		EnableVerifier(true)
+	defer pm.Destroy()
+
+	pm.AddOwnedPass(goir.NewIndexSymbolsPass())
+	initFuncPM := pm.NestedUnder("go.func").
+		AddOwnedPass(goir.NewValueNormalizationFuncPass()).
+		AddOwnedPass(goir.NewEliminateRedundantNilChecksPass()).
+		AddOwnedPass(goir.NewAttachDebugInfoToFuncPass())
+	initFuncPM.NestedUnder("go.alloca").
+		AddOwnedPass(goir.NewAttachDebugInfoToAllocaPass())
+	initFuncPM.NestedUnder("go.constant_decl").
+		AddOwnedPass(goir.NewAttachDebugInfoToLocalConstantPass())
+
+	pm.AddOwnedPass(goir.NewBorrowCheckPass())
+	return pm.Run(module.Operation())
+}
+
 // freestandingAttr names the module attribute that selects freestanding mode.
 // Its value lists the symbols that stay public. Keep it in step with
 // kFreestandingAttr in goir/include/Go/Transforms/Util.h.

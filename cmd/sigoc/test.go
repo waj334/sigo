@@ -89,6 +89,7 @@ func init() {
 	testCmd.Flags().BoolVar(&opts.dumpIR, "dump-ir", false, "dump the IR")
 	testCmd.Flags().StringVarP(&opts.tags, "tags", "t", "", "build tags")
 	testCmd.Flags().StringVar(&opts.gc, "gc", "default", "garbage collector mode (default, none)")
+	testCmd.Flags().StringVar(&opts.safety, "safety", "off", "borrow-checker safety mode (off, check, strict)")
 	testCmd.Flags().IntVarP(&opts.jobs, "jobs", "j", runtime.NumCPU(), "number of concurrent builds")
 	testCmd.Flags().StringVarP(&opts.optimize, "opt", "O", "0", "optimization level")
 	testCmd.Flags().IntVarP(&opts.stackSize, "stack-size", "s", 16384, "stack size of each goroutine")
@@ -852,6 +853,21 @@ func runTestCommand(cmd *cobra.Command, args []string, ev *eventStream) error {
 		return fmt.Errorf("invalid --gc mode %q (expected \"default\" or \"none\")", gcMode)
 	}
 
+	safetyMode := ""
+	if cmd.Flags().Changed("safety") {
+		safetyMode = testOpts.safety
+	} else if cfg != nil && cfg.Safety != "" {
+		safetyMode = cfg.Safety
+	}
+	safetyMode = strings.ToLower(strings.TrimSpace(safetyMode))
+	switch safetyMode {
+	case "", "off":
+		safetyMode = "off"
+	case "check", "strict":
+	default:
+		return fmt.Errorf("invalid --safety mode %q (expected \"off\", \"check\", or \"strict\")", safetyMode)
+	}
+
 	pkgDirs, err := expandTestPackageDirs(remainingArgs)
 	if err != nil {
 		return err
@@ -946,6 +962,7 @@ func runTestCommand(cmd *cobra.Command, args []string, ev *eventStream) error {
 			Float:             floatMode,
 			NumJobs:           testOpts.jobs,
 			Optimization:      testOpts.optimize,
+			SafetyMode:        safetyMode,
 			StackSize:         testOpts.stackSize,
 			CoroStackSize:     testOpts.coroStackSize,
 			KeepWorkDir:       testOpts.keepWorkDir,

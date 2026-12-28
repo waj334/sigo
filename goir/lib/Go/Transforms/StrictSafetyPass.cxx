@@ -74,11 +74,15 @@ struct StrictSafetyPass : impl::StrictSafetyPassBase<StrictSafetyPass>
         continue;
       if (fn->hasAttr("go.trusted"))
         continue;
-      // Skip functions coming from host Go stdlib / SiGo stdlib unless explicitly
-      // marked //sigo:safe (so strict mode on an application doesn't fail on
-      // unported upstream Go stdlib helpers like io.discard.ReadFrom).
+      // Skip functions coming from host Go stdlib / SiGo stdlib / chip BSP
+      // runtime layers unless explicitly marked //sigo:safe (so strict mode on
+      // an application doesn't fail on unported upstream stdlib or fault-dump
+      // platform code).
       if (!fn->hasAttr("go.safe"))
       {
+        const StringRef sym = fn.getSymName();
+        if (sym.starts_with("pkg.si-go.dev/chip/"))
+          continue;
         if (auto fileLoc = fn.getLoc()->findInstanceOf<FileLineColLoc>())
         {
           const StringRef fname = fileLoc.getFilename().getValue();

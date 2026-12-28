@@ -5,6 +5,7 @@ import (
 	"os"
 	"time"
 
+	"pkg.si-go.dev/sigo/goir/binding/goir"
 	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
 
@@ -39,6 +40,7 @@ type BuildOptions struct {
 	Float             string
 	NumJobs           int
 	Optimization      string
+	SafetyMode        string
 	StackSize         int
 	CoroStackSize     int
 	NoBootloader      bool
@@ -50,9 +52,10 @@ type BuildOptions struct {
 
 	// Quiet suppresses direct stdout progress printing in Build so a TUI can
 	// render progress from OnEvent without interleaved output.
-	Quiet     bool
-	LogWriter io.Writer
-	OnEvent   func(BuildEvent)
+	Quiet        bool
+	LogWriter    io.Writer
+	OnEvent      func(BuildEvent)
+	OnDiagnostic func(goir.Diagnostic)
 }
 
 func (o BuildOptions) stderr() io.Writer {

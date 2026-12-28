@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"pkg.si-go.dev/sigo/builder"
+	"pkg.si-go.dev/sigo/goir/binding/goir"
 	"pkg.si-go.dev/sigo/programmer"
 	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
@@ -80,9 +81,15 @@ func (s *eventStream) progress(core, phase, status string, d time.Duration, deta
 
 // logLine emits a log line, and a diagnostic too when it reads as one.
 func (s *eventStream) logLine(core, stream, line string) {
+	s.logLineWithDiag(core, stream, line, true)
+}
+
+func (s *eventStream) logLineWithDiag(core, stream, line string, parseDiag bool) {
 	s.emit(withCore(event{"event": "log", "stream": stream, "line": line}, core))
-	if d, ok := parseDiagnostic(line); ok && d.Severity == "warning" {
-		s.diagnostic(core, d)
+	if parseDiag {
+		if d, ok := parseDiagnostic(line); ok && d.Severity == "warning" {
+			s.diagnostic(core, d)
+		}
 	}
 }
 
@@ -90,6 +97,23 @@ func (s *eventStream) diagnostic(core string, d diagnostic) {
 	e := event{"event": "diagnostic", "file": d.File, "line": d.Line, "severity": d.Severity, "message": d.Message}
 	if d.Column > 0 {
 		e["column"] = d.Column
+	}
+	if len(d.Notes) > 0 {
+		notes := make([]event, len(d.Notes))
+		for i, n := range d.Notes {
+			ne := event{"message": n.Message}
+			if n.File != "" {
+				ne["file"] = absPath(n.File)
+			}
+			if n.Line > 0 {
+				ne["line"] = n.Line
+			}
+			if n.Column > 0 {
+				ne["column"] = n.Column
+			}
+			notes[i] = ne
+		}
+		e["notes"] = notes
 	}
 	s.emit(withCore(e, core))
 }
@@ -129,11 +153,12 @@ func (s *eventStream) finish(core string, err error) {
 
 // lineWriter turns writes into log events, a line at a time.
 type lineWriter struct {
-	s      *eventStream
-	core   string
-	stream string
-	mu     sync.Mutex
-	buf    bytes.Buffer
+	s            *eventStream
+	core         string
+	stream       string
+	suppressDiag bool
+	mu           sync.Mutex
+	buf          bytes.Buffer
 }
 
 func (w *lineWriter) Write(p []byte) (int, error) {
@@ -147,7 +172,7 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 		}
 		line := strings.TrimRight(string(w.buf.Next(i+1)), "\r\n")
 		if strings.TrimSpace(line) != "" {
-			w.s.logLine(w.core, w.stream, line)
+			w.s.logLineWithDiag(w.core, w.stream, line, !w.suppressDiag)
 		}
 	}
 }
@@ -156,7 +181,7 @@ func (w *lineWriter) Flush() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if line := strings.TrimSpace(w.buf.String()); line != "" {
-		w.s.logLine(w.core, w.stream, line)
+		w.s.logLineWithDiag(w.core, w.stream, line, !w.suppressDiag)
 	}
 	w.buf.Reset()
 }
@@ -174,6 +199,38 @@ func (s *eventStream) build(ctx context.Context, core string, opts builder.Build
 			s.progress(core, ev.Phase, string(ev.Status), ev.Duration, ev.Detail)
 		}
 	}
+	emittedStructured := false
+	opts.OnDiagnostic = func(d goir.Diagnostic) {
+		emittedStructured = true
+		lw.mu.Lock()
+		lw.suppressDiag = true
+		lw.mu.Unlock()
+		sev := d.Severity
+		if sev == "" {
+			sev = "error"
+		}
+		var notes []diagnosticNote
+		for _, n := range d.Notes {
+			notes = append(notes, diagnosticNote{
+				File:    n.File,
+				Line:    n.Line,
+				Column:  n.Column,
+				Message: n.Message,
+			})
+		}
+		file := d.File
+		if file != "" {
+			file = absPath(file)
+		}
+		s.diagnostic(core, diagnostic{
+			File:     file,
+			Line:     d.Line,
+			Column:   d.Column,
+			Severity: sev,
+			Message:  d.Message,
+			Notes:    notes,
+		})
+	}
 	outPath := builder.OutputPath(opts)
 	err := builder.BuildPackages(ctx, opts)
 	lw.Flush()
@@ -183,8 +240,10 @@ func (s *eventStream) build(ctx context.Context, core string, opts builder.Build
 	}
 	// Report this core's diagnostics now, tagged with the core: finish
 	// only sees the error after the command has wrapped it.
-	for _, d := range parseDiagnostics(err.Error()) {
-		s.diagnostic(core, d)
+	if !emittedStructured {
+		for _, d := range parseDiagnostics(err.Error()) {
+			s.diagnostic(core, d)
+		}
 	}
 	return reportedError{err}
 }
@@ -194,20 +253,49 @@ type reportedError struct{ error }
 
 func (e reportedError) Unwrap() error { return e.error }
 
+type diagnosticNote struct {
+	File    string
+	Line    int
+	Column  int
+	Message string
+}
+
 type diagnostic struct {
 	File     string
 	Line     int
 	Column   int
 	Severity string
 	Message  string
+	Notes    []diagnosticNote
 }
 
 // diagRe matches "file:line[:col]: message". The file is the shortest prefix
 // ending in an extension, so it may hold spaces and a drive letter.
 var diagRe = regexp.MustCompile(`^(.+?\.[A-Za-z0-9]+):(\d+)(?::(\d+))?: ?(.*)$`)
 
+// mlirLocDiagRe matches MLIR's raw diagnostic format such as:
+// loc("file.go":48:5): error: msg
+// loc(fused<...>["file.go":48:5]): error: msg
+var mlirLocDiagRe = regexp.MustCompile(`^loc\(.*"([^"]+)":(\d+)(?::(\d+))?[^)]*\): ?(.*)$`)
+
 func parseDiagnostic(line string) (diagnostic, bool) {
-	m := diagRe.FindStringSubmatch(strings.TrimSpace(line))
+	trimmed := strings.TrimSpace(line)
+	if m := mlirLocDiagRe.FindStringSubmatch(trimmed); m != nil {
+		d := diagnostic{File: absPath(m[1]), Severity: "error", Message: m[4]}
+		d.Line, _ = strconv.Atoi(m[2])
+		d.Column, _ = strconv.Atoi(m[3])
+		for _, sev := range []string{"warning", "error", "note"} {
+			if rest, ok := strings.CutPrefix(d.Message, sev+": "); ok {
+				d.Severity, d.Message = sev, rest
+				break
+			}
+		}
+		if d.Severity == "note" {
+			d.Severity = "warning"
+		}
+		return d, true
+	}
+	m := diagRe.FindStringSubmatch(trimmed)
 	if m == nil {
 		return diagnostic{}, false
 	}

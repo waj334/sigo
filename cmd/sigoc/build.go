@@ -27,6 +27,7 @@ type buildFlagValues struct {
 	float         string
 	tags          string
 	gc            string
+	safety        string
 	jobs          int
 	optimize      string
 	stackSize     int
@@ -211,6 +212,7 @@ func bindBuildFlags(cmd *cobra.Command, opts *buildFlagValues) {
 	cmd.Flags().BoolVar(&opts.dumpIR, "dump-ir", false, "dump the IR")
 	cmd.Flags().StringVarP(&opts.tags, "tags", "t", "", "build tags")
 	cmd.Flags().StringVar(&opts.gc, "gc", "default", "garbage collector mode (default, none)")
+	cmd.Flags().StringVar(&opts.safety, "safety", "off", "borrow-checker safety mode (off, check, strict)")
 	cmd.Flags().IntVarP(&opts.jobs, "jobs", "j", runtime.NumCPU(), "number of concurrent builds")
 	cmd.Flags().StringVarP(&opts.optimize, "opt", "O", "0", "optimization level")
 	// fmt formats numbers through picolibc's snprintf, which needs about 3KB of
@@ -460,6 +462,22 @@ func resolveBuildOptions(
 		}
 	default:
 		return builder.BuildOptions{}, fmt.Errorf("invalid --gc mode %q (expected \"default\" or \"none\")", gcMode)
+	}
+
+	safetyMode := ""
+	if cmd.Flags().Changed("safety") {
+		safetyMode = opts.safety
+	} else if cfg != nil && cfg.Safety != "" {
+		safetyMode = cfg.Safety
+	}
+	safetyMode = strings.ToLower(strings.TrimSpace(safetyMode))
+	switch safetyMode {
+	case "", "off":
+		builderOptions.SafetyMode = "off"
+	case "check", "strict":
+		builderOptions.SafetyMode = safetyMode
+	default:
+		return builder.BuildOptions{}, fmt.Errorf("invalid --safety mode %q (expected \"off\", \"check\", or \"strict\")", safetyMode)
 	}
 
 	effectiveArgs := args

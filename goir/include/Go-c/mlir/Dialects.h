@@ -91,6 +91,12 @@ extern "C"
     MlirLocation start,
     MlirLocation end);
 
+  void* mlirGoDiagnosticCaptureBegin(MlirContext context);
+
+  MlirStringRef mlirGoDiagnosticCaptureEnd(MlirContext context, void* handle);
+
+  MlirStringRef mlirGoExtractOwnershipMetadata(MlirModule module);
+
 #ifdef __cplusplus
 }
 #endif

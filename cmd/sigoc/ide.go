@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,7 +117,147 @@ at the top level; every core is listed under "cores".`,
 			runJSON(func() (any, error) { return resolveIDEInfo(cmd, args) })
 		},
 	}
+
+	ideOwnershipOpts struct {
+		buildFlagValues
+		allPackages bool
+	}
+
+	ideOwnershipCmd = &cobra.Command{
+		Use:   "ownership [target.yaml] [package]",
+		Short: "Report inferred and explicit lifetimes, receiver mutability, and affine/drop types",
+		Long: `Analyze a package through GoIR's BorrowCheckPass (without running LLVM
+lowering or linking) and emit per-function lifetimes, pointer-receiver
+mutability (ro vs mut), affine/copy type classifications, drop methods,
+and any borrow-checker diagnostics as JSON for IDE inlay hints and quick docs.`,
+		Args: cobra.MaximumNArgs(2),
+		Run: func(cmd *cobra.Command, args []string) {
+			runJSON(func() (any, error) { return resolveIDEOwnership(cmd, args) })
+		},
+	}
 )
+
+type ideOwnershipResult struct {
+	IDEInterface int `json:"ideInterface"`
+	*builder.OwnershipReport
+}
+
+func resolveIDEOwnership(cmd *cobra.Command, args []string) (*ideOwnershipResult, error) {
+	env, err := builder.Environment()
+	if err != nil {
+		return nil, fmt.Errorf("toolchain error: %w", err)
+	}
+	opts := &ideOwnershipOpts.buildFlagValues
+	yamlPath, pkgArgs, err := extractYAMLArg(opts, args)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := loadOptionalTargetYAML(yamlPath, pkgArgs)
+	if err != nil {
+		return nil, err
+	}
+	var coreCfg *programmer.TargetConfigFile
+	if cfg != nil {
+		cores, err := cfg.ExpandCores(opts.coreName)
+		if err != nil {
+			return nil, err
+		}
+		if len(cores) > 0 {
+			coreCfg = cores[0]
+		}
+	}
+
+	changed := cmd.Flags().Changed
+	cpu := opts.cpu
+	if !changed("cpu") && coreCfg != nil && coreCfg.CPU != "" {
+		cpu = coreCfg.CPU
+	}
+	floatMode := opts.float
+	if !changed("float") && coreCfg != nil && coreCfg.Float != "" {
+		floatMode = coreCfg.Float
+	}
+	var tags []string
+	if changed("tags") {
+		for _, t := range strings.Split(opts.tags, ",") {
+			if tr := strings.TrimSpace(t); tr != "" {
+				tags = append(tags, strings.ToLower(tr))
+			}
+		}
+	} else if coreCfg != nil {
+		for _, t := range coreCfg.Tags {
+			if tr := strings.TrimSpace(t); tr != "" {
+				tags = append(tags, strings.ToLower(tr))
+			}
+		}
+	}
+	gcMode := ""
+	if changed("gc") {
+		gcMode = opts.gc
+	} else if coreCfg != nil && coreCfg.GC != "" {
+		gcMode = coreCfg.GC
+	}
+	if strings.EqualFold(strings.TrimSpace(gcMode), "none") {
+		tags = append(tags, "nogc")
+	}
+	safetyMode := ""
+	if changed("safety") {
+		safetyMode = opts.safety
+	} else if coreCfg != nil && coreCfg.Safety != "" {
+		safetyMode = coreCfg.Safety
+	}
+	safetyMode = strings.ToLower(strings.TrimSpace(safetyMode))
+	switch safetyMode {
+	case "", "off", "check", "strict":
+	default:
+		return nil, fmt.Errorf("invalid --safety mode %q (expected \"off\", \"check\", or \"strict\")", safetyMode)
+	}
+	noBootloader := coreCfg != nil && coreCfg.Bootloader != nil && !*coreCfg.Bootloader
+	if changed("no-bootloader") {
+		noBootloader = opts.noBootloader
+	}
+
+	pkgDir := ""
+	switch {
+	case len(pkgArgs) > 0:
+		pkgDir = pkgArgs[0]
+	case coreCfg != nil && coreCfg.Package != "":
+		pkgDir = coreCfg.ResolvePackagePath(coreCfg.Package)
+	case coreCfg != nil && coreCfg.FallbackDir != "":
+		pkgDir = coreCfg.FallbackDir
+	default:
+		pkgDir, _ = os.Getwd()
+	}
+	if abs, aErr := filepath.Abs(pkgDir); aErr == nil {
+		pkgDir = abs
+	}
+	moduleDir, err := findModuleRoot(pkgDir)
+	if err != nil {
+		moduleDir = pkgDir
+	}
+	relPkg := "."
+	if rel, rErr := filepath.Rel(moduleDir, pkgDir); rErr == nil && rel != "" && rel != "." && !strings.HasPrefix(rel, "..") {
+		relPkg = "./" + filepath.ToSlash(rel)
+	}
+
+	report, err := builder.AnalyzeOwnership(context.Background(), builder.OwnershipAnalysisOptions{
+		ModuleDir:    moduleDir,
+		PackageDir:   relPkg,
+		Environment:  env,
+		Cpu:          cpu,
+		Float:        floatMode,
+		BuildTags:    tags,
+		NoBootloader: noBootloader,
+		SafetyMode:   safetyMode,
+		AllPackages:  ideOwnershipOpts.allPackages,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &ideOwnershipResult{
+		IDEInterface:    ideInterfaceVersion,
+		OwnershipReport: report,
+	}, nil
+}
 
 // ideInfo is what 'sigoc ide info' prints.
 type ideInfo struct {
@@ -141,6 +282,7 @@ type ideInfo struct {
 	// architecture, which select GOOS/GOARCH-suffixed files (_arm.go).
 	GOOS   string        `json:"goos,omitempty"`
 	GOARCH string        `json:"goarch,omitempty"`
+	Safety string        `json:"safety,omitempty"`
 	Cores  []ideCoreInfo `json:"cores"`
 	// TargetError says why no target resolved, such as no cpu given or a
 	// broken target.yaml; the fields above it are still valid.
@@ -159,6 +301,7 @@ type ideCoreInfo struct {
 	GOARCH string `json:"goarch"`
 	// Float is the float mode in effect: softfp on a part without an FPU.
 	Float      string           `json:"float"`
+	Safety     string           `json:"safety,omitempty"`
 	ActiveTags []string         `json:"activeTags"`
 	OutputELF  string           `json:"outputElf,omitempty"`
 	Programmer string           `json:"programmer,omitempty"`
@@ -241,6 +384,7 @@ func resolveIDETargets(cmd *cobra.Command, args []string, env builder.Env, info 
 	info.ActiveTags = info.Cores[selected].ActiveTags
 	info.GOOS = info.Cores[selected].GOOS
 	info.GOARCH = info.Cores[selected].GOARCH
+	info.Safety = info.Cores[selected].Safety
 	return nil
 }
 
@@ -281,6 +425,21 @@ func resolveIDECore(cmd *cobra.Command, opts *buildFlagValues, env builder.Env, 
 	}
 	if strings.EqualFold(strings.TrimSpace(gcMode), "none") {
 		tags = append(tags, "nogc")
+	}
+	safetyMode := ""
+	if changed("safety") {
+		safetyMode = opts.safety
+	} else if cfg != nil && cfg.Safety != "" {
+		safetyMode = cfg.Safety
+	}
+	safetyMode = strings.ToLower(strings.TrimSpace(safetyMode))
+	switch safetyMode {
+	case "", "off":
+		core.Safety = "off"
+	case "check", "strict":
+		core.Safety = safetyMode
+	default:
+		return core, fmt.Errorf("invalid --safety mode %q (expected \"off\", \"check\", or \"strict\")", safetyMode)
 	}
 	noBootloader := cfg != nil && cfg.Bootloader != nil && !*cfg.Bootloader
 	if changed("no-bootloader") {
@@ -342,7 +501,7 @@ func resolveIDECore(cmd *cobra.Command, opts *buildFlagValues, env builder.Env, 
 }
 
 func init() {
-	for _, c := range []*cobra.Command{ideVersionCmd, ideDirectivesCmd, ideInfoCmd} {
+	for _, c := range []*cobra.Command{ideVersionCmd, ideDirectivesCmd, ideInfoCmd, ideOwnershipCmd} {
 		c.Flags().Bool("json", true, "print JSON (always on)")
 		ideCmd.AddCommand(c)
 	}
@@ -351,10 +510,23 @@ func init() {
 	f.StringVar(&ideInfoOpts.float, "float", "softfp", "floating-point mode (softfp, hardfp)")
 	f.StringVarP(&ideInfoOpts.tags, "tags", "t", "", "build tags (overrides target.yaml)")
 	f.StringVar(&ideInfoOpts.gc, "gc", "default", "garbage collector mode (default, none)")
+	f.StringVar(&ideInfoOpts.safety, "safety", "off", "borrow-checker safety mode (off, check, strict)")
 	f.StringVarP(&ideInfoOpts.output, "output", "o", "", "output file (overrides target.yaml)")
 	f.BoolVar(&ideInfoOpts.noBootloader, "no-bootloader", false, "build for bare flash origin (adds the no_bootloader tag)")
 	f.StringVarP(&ideInfoOpts.configPath, "config", "c", "", "path to target YAML configuration file")
 	f.StringVar(&ideInfoOpts.targetPath, "target", "", "path to target YAML configuration file (alias for --config)")
 	f.StringVar(&ideInfoOpts.coreName, "core", "", "core whose tags to report at the top level (multi-core target.yaml)")
+
+	of := ideOwnershipCmd.Flags()
+	of.StringVar(&ideOwnershipOpts.cpu, "cpu", "", "target cpu (overrides target.yaml)")
+	of.StringVar(&ideOwnershipOpts.float, "float", "softfp", "floating-point mode (softfp, hardfp)")
+	of.StringVarP(&ideOwnershipOpts.tags, "tags", "t", "", "build tags (overrides target.yaml)")
+	of.StringVar(&ideOwnershipOpts.gc, "gc", "default", "garbage collector mode (default, none)")
+	of.StringVar(&ideOwnershipOpts.safety, "safety", "check", "borrow-checker safety mode (off, check, strict)")
+	of.BoolVar(&ideOwnershipOpts.noBootloader, "no-bootloader", false, "build for bare flash origin (adds the no_bootloader tag)")
+	of.StringVarP(&ideOwnershipOpts.configPath, "config", "c", "", "path to target YAML configuration file")
+	of.StringVar(&ideOwnershipOpts.targetPath, "target", "", "path to target YAML configuration file (alias for --config)")
+	of.StringVar(&ideOwnershipOpts.coreName, "core", "", "select a single core by name from a multi-core target.yaml")
+	of.BoolVar(&ideOwnershipOpts.allPackages, "all-packages", false, "include imported packages in ownership output")
 	sigoCmd.AddCommand(ideCmd)
 }

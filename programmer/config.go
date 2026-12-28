@@ -21,6 +21,7 @@ type TargetConfigFile struct {
 	Float         string   `yaml:"float,omitempty" desc:"Floating-point mode: hardfp uses the FPU, softfp doesn't. A part without an FPU always builds softfp."`
 	Optimization  string   `yaml:"opt,omitempty" desc:"Optimization level: 0, 1, 2, 3, s or z."`
 	GC            string   `yaml:"gc,omitempty" desc:"Garbage collector mode: default (incremental GC) or none (disable GC and write barriers; adds the nogc tag)."`
+	Safety        string   `yaml:"safety,omitempty" desc:"Borrow-checker safety mode: off (check only //sigo:safe functions), check (borrow-check functions using mem/arena/affine types), or strict (also reject implicit GC heap allocations and untrusted unsafe)."`
 	Debug         *bool    `yaml:"debug,omitempty" desc:"Generate DWARF debug information (-g)."`
 	StackSize     ByteSize `yaml:"stackSize,omitempty" desc:"Default goroutine stack size: bytes, or with a unit such as 16K."`
 	CoroStackSize ByteSize `yaml:"coroStackSize,omitempty" desc:"Default coroutine (iter.Pull) stack size: bytes, or with a unit such as 512 or 2K."`
@@ -60,6 +61,7 @@ type CoreTargetYAMLConfig struct {
 	Float         string            `yaml:"float,omitempty" desc:"Floating-point mode: hardfp uses the FPU, softfp doesn't. A part without an FPU always builds softfp."`
 	Optimization  string            `yaml:"opt,omitempty" desc:"Optimization level: 0, 1, 2, 3, s or z."`
 	GC            string            `yaml:"gc,omitempty" desc:"Garbage collector mode: default (incremental GC) or none (disable GC and write barriers; adds the nogc tag)."`
+	Safety        string            `yaml:"safety,omitempty" desc:"Borrow-checker safety mode: off (check only //sigo:safe functions), check (borrow-check functions using mem/arena/affine types), or strict (also reject implicit GC heap allocations and untrusted unsafe)."`
 	Debug         *bool             `yaml:"debug,omitempty" desc:"Generate DWARF debug information (-g)."`
 	StackSize     ByteSize          `yaml:"stackSize,omitempty" desc:"Default goroutine stack size: bytes, or with a unit such as 16K."`
 	CoroStackSize ByteSize          `yaml:"coroStackSize,omitempty" desc:"Default coroutine (iter.Pull) stack size: bytes, or with a unit such as 512 or 2K."`
@@ -285,6 +287,7 @@ func (c *TargetConfigFile) ExpandCores(coreFilter string) ([]*TargetConfigFile, 
 			Float:         c.Float,
 			Optimization:  c.Optimization,
 			GC:            c.GC,
+			Safety:        c.Safety,
 			Debug:         c.Debug,
 			StackSize:     c.StackSize,
 			CoroStackSize: c.CoroStackSize,
@@ -313,6 +316,9 @@ func (c *TargetConfigFile) ExpandCores(coreFilter string) ([]*TargetConfigFile, 
 		}
 		if core.GC != "" {
 			merged.GC = core.GC
+		}
+		if core.Safety != "" {
+			merged.Safety = core.Safety
 		}
 		if core.Debug != nil {
 			merged.Debug = core.Debug
