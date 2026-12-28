@@ -189,15 +189,36 @@ func initGoroutine(unsafe.Pointer)
 func alignStack(n uintptr) uintptr
 func gosched()
 
+//go:nosplit
+//go:nowritebarrier
+func hasRunnableForCore(myCore uint32) bool {
+	if target := cpus[myCore].targetGoroutine; canScheduleOnCore(target, myCore) {
+		return true
+	}
+	for cur := runHead; cur != nil; cur = cur.runNext {
+		if canScheduleOnCore(cur, myCore) {
+			return true
+		}
+	}
+	return false
+}
+
 func idleLoop() {
 	for {
 		if !gcEnabled {
 			reapRetiredGoroutines()
 		}
 		c := coreID()
-		atomic.StoreUint32(&cpus[c].isIdle, 1)
-		waitForEvent()
-		atomic.StoreUint32(&cpus[c].isIdle, 0)
+		state := schedLockAcquire()
+		hasWork := hasRunnableForCore(c)
+		if !hasWork {
+			atomic.StoreUint32(&cpus[c].isIdle, 1)
+		}
+		schedLockRelease(state)
+		if !hasWork {
+			waitForEvent()
+			atomic.StoreUint32(&cpus[c].isIdle, 0)
+		}
 		gosched()
 	}
 }
@@ -348,6 +369,7 @@ func schedule() bool {
 	slot.currentGoroutine = next
 
 	var migratedTarget int8 = -1
+	var gcWakeTarget int8 = -1
 	if outgoing != nil {
 		outgoing.activeCore = -1
 		switch outgoing.state {
@@ -364,6 +386,9 @@ func schedule() bool {
 			slot.lastGoroutine = nil
 			unlinkGoroutine(outgoing)
 			retireGoroutine(outgoing)
+			if gcEnabled {
+				gcWakeTarget = gcWakeLocked()
+			}
 		}
 	}
 
@@ -377,6 +402,9 @@ func schedule() bool {
 
 	if migratedTarget >= 0 {
 		wakeCore(uint32(migratedTarget))
+	}
+	if gcWakeTarget >= 0 && gcWakeTarget != migratedTarget {
+		wakeCore(uint32(gcWakeTarget))
 	}
 	return true
 }

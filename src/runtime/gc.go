@@ -371,10 +371,13 @@ type _gc struct {
 	numSlots    uintptr
 
 	// Pacing: a new mark cycle starts only after at least triggerBytes of
-	// allocation since the previous cycle began. Both fields are protected
-	// by gcMu.
+	// allocation since the previous cycle began; while active, mutators wake
+	// gcmain every paceBytes allocated (in addition to scheduler ticks). All
+	// fields are protected by gcMu.
 	bytesAllocated uintptr
+	bytesSinceWake uintptr
 	triggerBytes   uintptr
+	paceBytes      uintptr
 
 	phase gcPhase
 
@@ -1206,29 +1209,26 @@ func (gc *_gc) fullGC() {
 // --------------------------------------------------------------------------
 
 // iterate performs one increment of GC work. It reports whether the collector
-// is (still) active, so gcmain can back off while the heap is quiescent.
+// is (still) active.
 func (gc *_gc) iterate() bool {
 	gcMu.lock()
 	phase := gc.phase
-	if phase == gcIdle && gc.bytesAllocated < gc.triggerBytes {
-		// Not enough allocation since the last cycle to justify a new one.
-		// Collecting anyway would keep the write barrier active (taxing every
-		// heap store) and burn CPU/power re-marking an unchanged heap.
-		gcMu.unlock()
-		return false
-	}
-	gcMu.unlock()
-
-	switch phase {
-	case gcIdle:
-		// Start a new cycle.
+	if phase == gcIdle {
+		if gc.bytesAllocated < gc.triggerBytes {
+			// Not enough allocation since the last cycle to justify a new one.
+			// Collecting anyway would keep the write barrier active (taxing every
+			// heap store) and burn CPU/power re-marking an unchanged heap.
+			gcMu.unlock()
+			return false
+		}
+		// Start a new cycle while still holding gcMu.
 		//
 		// Set the phase first so any heap stores that happen after this point
 		// use the write barrier.
-		gcMu.lock()
 		gc.phase = gcMark
 		gc.grayList = nil
 		gc.bytesAllocated = 0
+		gc.bytesSinceWake = 0
 
 		// Bumping the epoch makes every existing object read as white via
 		// colorOf on its next check, without the O(live heap) pass of
@@ -1245,7 +1245,11 @@ func (gc *_gc) iterate() bool {
 		gc.sweepCurr = nil
 		gc.sweepPrev = nil
 		gcMu.unlock()
+		return true
+	}
+	gcMu.unlock()
 
+	switch phase {
 	case gcMark:
 		gc.markStep()
 
@@ -1295,11 +1299,17 @@ func initgc() {
 
 	// Start a collection cycle after 1/16th of the heap has been allocated
 	// since the previous cycle (at least 1 KiB so tiny heaps don't collect
-	// on every allocation).
+	// on every allocation). While a cycle is active, wake gcmain every
+	// triggerBytes/8 allocated (in addition to scheduler ticks).
 	gc.bytesAllocated = 0
+	gc.bytesSinceWake = 0
 	gc.triggerBytes = (gc.heapEnd - gc.heapBase) / 16
 	if gc.triggerBytes < 1024 {
 		gc.triggerBytes = 1024
+	}
+	gc.paceBytes = gc.triggerBytes / 8
+	if gc.paceBytes < 1024 {
+		gc.paceBytes = 1024
 	}
 }
 
@@ -1342,7 +1352,15 @@ func allocGC(size uintptr) unsafe.Pointer {
 
 	gcMu.lock()
 	ptr := gcAllocLocked(size)
+	wakeGC := (gc.phase == gcIdle && gc.bytesAllocated >= gc.triggerBytes) ||
+		(gc.phase != gcIdle && gc.bytesSinceWake >= gc.paceBytes)
+	if wakeGC {
+		gc.bytesSinceWake = 0
+	}
 	gcMu.unlock()
+	if wakeGC {
+		gcWake()
+	}
 	return ptr
 }
 
@@ -1410,6 +1428,7 @@ func gcAllocLocked(size uintptr) unsafe.Pointer {
 
 	allocSize := gcObjectSize + size
 	gc.bytesAllocated += allocSize
+	gc.bytesSinceWake += allocSize
 
 	ptr := malloc(allocSize)
 	if ptr == nil {
@@ -1445,38 +1464,95 @@ func gcAllocLocked(size uintptr) unsafe.Pointer {
 	return dataPtr
 }
 
+var (
+	gcmainG       *goroutine
+	gcmainParked  uint32
+	gcWakePending uint32
+)
+
+// gcPark parks gcmain until woken by allocation pacing, a retired goroutine,
+// or a scheduler tick while a cycle is active. When no other goroutine is
+// runnable, the core drops cleanly into idleLoop()'s WFE/WFI sleep.
+//
+//go:nowritebarrier
+func gcPark() {
+	state := schedLockAcquire()
+	if atomic.LoadUint32(&gcWakePending) != 0 || atomic.LoadUint32(&hasRetiredGoroutines) != 0 {
+		atomic.StoreUint32(&gcWakePending, 0)
+		schedLockRelease(state)
+		return
+	}
+	atomic.StoreUint32(&gcmainParked, 1)
+	goparkRestore(unsafe.Pointer(getg()), state)
+}
+
+// gcWakeLocked readies gcmain while schedLock / schedulerSpinLock is already
+// held, returning the remote core to wake (or -1).
+//
+//go:nosplit
+//go:nowritebarrier
+func gcWakeLocked() int8 {
+	atomic.StoreUint32(&gcWakePending, 1)
+	g := gcmainG
+	if !gcEnabled || g == nil || atomic.LoadUint32(&gcmainParked) == 0 {
+		return -1
+	}
+	atomic.StoreUint32(&gcmainParked, 0)
+	atomic.StoreUint32(&gcWakePending, 0)
+	_, wakeTarget := goreadyLockedWake(unsafe.Pointer(g))
+	return wakeTarget
+}
+
+// gcWake readies gcmain if it is currently parked. Safe to call from both
+// normal goroutine context and interrupt handlers.
+//
+//go:nosplit
+//go:nowritebarrier
+func gcWake() {
+	atomic.StoreUint32(&gcWakePending, 1)
+	if atomic.LoadUint32(&gcmainParked) == 0 {
+		return
+	}
+	state := schedLockAcquire()
+	wakeTarget := gcWakeLocked()
+	schedLockRelease(state)
+	if wakeTarget >= 0 {
+		wakeCore(uint32(wakeTarget))
+	}
+}
+
+// gctick is called from the platform scheduler tick ISR to drive an active GC
+// cycle (or pending goroutine stack reaping) forward without busy-spinning.
+// When the heap is quiescent, gctick leaves gcmain parked so idle cores stay
+// in WFE/WFI.
+//
+//go:export gctick runtime.gctick
+//go:nosplit
+//go:nowritebarrier
+func gctick() {
+	if !gcEnabled {
+		return
+	}
+	if gc.phase != gcIdle || atomic.LoadUint32(&hasRetiredGoroutines) != 0 {
+		gcWake()
+	}
+}
+
 //go:export gcmain runtime.gcmain
 func gcmain() {
 	if !gcEnabled {
 		return
 	}
+	gcmainG = getg()
 	for {
 		// Reclaim the stacks of goroutines that exited since the last pass.
 		reapRetiredGoroutines()
 
-		if gc.iterate() {
-			if smpEnabled {
-				for range 500 {
-					gosched()
-				}
-			} else {
-				for range 10 {
-					gosched()
-				}
-			}
-		} else {
-			// Quiescent: check back less often.
-			if smpEnabled {
-				for range 10 {
-					waitForEvent()
-					gosched()
-				}
-			} else {
-				for range 100 {
-					gosched()
-				}
-			}
-		}
+		gc.iterate()
+
+		// Park until allocation pacing, a retired goroutine, or a scheduler
+		// tick wakes us. Idle cores enter WFE/WFI instead of spinning on gcMu.
+		gcPark()
 	}
 }
 

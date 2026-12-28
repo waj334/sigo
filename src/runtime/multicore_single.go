@@ -48,10 +48,22 @@ func wakeCore(_ uint32) {}
 //go:nowritebarrier
 func wakeIdlePeerCore(_ uint32) {}
 
+// archWaitForEvent puts an idle core into a low-power wait state until an
+// interrupt or event arrives. Platform packages override this weak default
+// with WFE/WFI.
+//
+//sigo:export archWaitForEvent runtime.archWaitForEvent
+//sigo:linkage archWaitForEvent weak
+//go:nosplit
+//go:nowritebarrier
+func archWaitForEvent() {}
+
 //go:inline
 //go:nosplit
 //go:nowritebarrier
-func waitForEvent() {}
+func waitForEvent() {
+	archWaitForEvent()
+}
 
 //go:inline
 //go:nosplit
