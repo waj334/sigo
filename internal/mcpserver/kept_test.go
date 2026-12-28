@@ -93,3 +93,42 @@ func TestKeptServerRefused(t *testing.T) {
 		t.Errorf("log %q", out.Lines)
 	}
 }
+
+func TestKeptServerReapsIdleSameProbe(t *testing.T) {
+	f := newFake(t, "", true)
+	s := f.server
+	s.SetKeepServers(true)
+	ctx := context.Background()
+	dir := f.root + "/app"
+
+	// Start idle kept servers on probe A (cm7) and probe B.
+	s.keptConfig(ctx, 1, dir, launchConfig{Command: "launch", Args: []string{"target.yaml", "--core", "cm7", "--device-id", "PROBE-A"}})
+	s.keptConfig(ctx, 2, dir, launchConfig{Command: "launch", Args: []string{"target.yaml", "--core", "cm7", "--device-id", "PROBE-B"}})
+	if len(s.keptInfo()) != 2 {
+		t.Fatalf("keptInfo = %+v, want 2", s.keptInfo())
+	}
+
+	// Switching probe A to cm4 stops probe A's idle cm7 server while leaving
+	// probe B's idle server alone.
+	s.keptConfig(ctx, 3, dir, launchConfig{Command: "launch", Args: []string{"target.yaml", "--core", "cm4", "--device-id", "PROBE-A"}})
+	info := s.keptInfo()
+	if len(info) != 2 {
+		t.Fatalf("after core switch keptInfo = %+v, want 2 (cm4 on PROBE-A and cm7 on PROBE-B)", info)
+	}
+	if !slices.ContainsFunc(info, func(k KeptServerInfo) bool { return strings.Contains(k.Board, "core cm4") }) {
+		t.Errorf("missing cm4 kept server in %+v", info)
+	}
+	s.SetKeepServers(false)
+}
+
+func TestSessionEndReasonTargetLost(t *testing.T) {
+	m := newManager()
+	s := &Session{ID: 1, mgr: m, state: stateRunning, changed: make(chan struct{})}
+	code := 0
+	s.exitCode = &code
+	s.appendConsole("Lost connection to the target (probe returned 0xFFFFFFFF), ending the debug session.\n")
+	s.end("", nil)
+	if got := s.Info().Reason; got != "lost connection to the target" {
+		t.Errorf("end reason = %q, want %q", got, "lost connection to the target")
+	}
+}

@@ -719,6 +719,7 @@ type Session struct {
 	partialLine string
 	serverGone  bool
 	gdbGone     bool
+	targetLost  bool
 	warning     string
 	bpDirty     bool // breakpoints changed while launching
 	initialized chan struct{}
@@ -933,6 +934,9 @@ func (s *Session) appendConsole(text string) {
 		if strings.HasPrefix(l, "GDB exited") {
 			s.gdbGone = true
 		}
+		if strings.HasPrefix(l, "Lost connection to the target") {
+			s.targetLost = true
+		}
 		if strings.HasPrefix(l, dap.ImageMismatchWarning) {
 			s.warning = strings.TrimPrefix(l, "Warning: ")
 		}
@@ -963,9 +967,13 @@ func (s *Session) end(reason string, actor *Client) {
 		switch {
 		case reason != "" && s.serverGone:
 			reason = "the GDB server exited"
+		case reason != "" && s.targetLost:
+			reason = "lost connection to the target"
 		case reason != "":
 		case s.serverGone:
 			reason = "the GDB server exited"
+		case s.targetLost:
+			reason = "lost connection to the target"
 		case s.gdbGone:
 			reason = "GDB exited"
 		case s.exitCode != nil:

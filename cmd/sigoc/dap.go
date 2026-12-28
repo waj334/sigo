@@ -153,6 +153,7 @@ func dapLaunch(ctx context.Context, command string, args dap.LaunchArguments, ou
 		return nil, err
 	}
 
+	targetLost := make(chan string, 1)
 	var handlerFactory func() forward.SessionHandler
 	if o.noGoroutines {
 		handlerFactory = func() forward.SessionHandler { return forward.PassthroughHandler{} }
@@ -165,6 +166,12 @@ func dapLaunch(ctx context.Context, command string, args dap.LaunchArguments, ou
 		handlerFactory = func() forward.SessionHandler {
 			h := middleware.NewHandler(syms)
 			h.ResumeOnDetach = resume
+			h.OnTargetLost = func(reason string) {
+				select {
+				case targetLost <- reason:
+				default:
+				}
+			}
 			return h
 		}
 	}
@@ -211,6 +218,7 @@ func dapLaunch(ctx context.Context, command string, args dap.LaunchArguments, ou
 		ServerLogs: srv.ChildLogs,
 		// QEMU ends with a semihosting program.
 		ServerEndsWithProgram: normalizeGDBBackendName(sess.backend) == "qemu",
+		TargetLost:            targetLost,
 		MainPrefix:            dap.MainPrefix(sess.elfPath),
 		ResetCommand:          gdbResetCommand(sess.backend),
 		Load:                  sess.load,

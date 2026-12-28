@@ -14,9 +14,19 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"pkg.si-go.dev/sigo/debugger/rsp"
 )
+
+// ErrTargetLost is returned by ServeSession when the upstream probe has lost
+// communication with the target (e.g. J-Link returning 0xFFFFFFFF for every
+// core register while failing memory reads) and leaves the TCP connection open.
+var ErrTargetLost = errors.New("target connection lost")
+
+// haltRetryDelay is the pause between 'monitor halt' retries when J-Link
+// answers a stop reply while the CPU is still running (all regs 0xDEADBEEF).
+var haltRetryDelay = 50 * time.Millisecond
 
 const (
 	maxGoroutinesWalk = 256
@@ -90,6 +100,10 @@ type Handler struct {
 	// halted after the session ends.
 	ResumeOnDetach bool
 
+	// OnTargetLost, if set, is called before ServeSession exits with
+	// ErrTargetLost when the probe has lost communication with the target.
+	OnTargetLost func(reason string)
+
 	client   *rsp.Conn
 	upstream *rsp.Conn
 	clientCh chan rxEvent
@@ -104,10 +118,12 @@ type Handler struct {
 	memMapXML string
 
 	// Reassembled qXfer:features:read XML documents keyed by annex name.
-	annexPartial map[string][]byte
-	annexXML     map[string]string
-	parsedRegMap *RegMap
-	lastLiveG    []byte
+	annexPartial   map[string][]byte
+	annexXML       map[string]string
+	parsedRegMap   *RegMap
+	lastLiveG      []byte
+	lastLiveGFresh bool
+	memReadFailed  bool
 
 	// Hardware thread IDs reported by upstream (for SMP cores).
 	hwTIDs          []string
@@ -315,6 +331,8 @@ func (h *Handler) invalidateSnapshot() {
 	h.goroutines = nil
 	h.byTID = nil
 	h.threadListCursor = 0
+	h.lastLiveGFresh = false
+	h.memReadFailed = false
 }
 
 func (h *Handler) callUpstream(ctx context.Context, payload []byte, streamConsoleToClient bool) ([]byte, error) {
@@ -846,6 +864,9 @@ func (h *Handler) onTargetStopReply(ctx context.Context, pkt string) (string, er
 	if err := h.refreshSnapshot(ctx, stoppedCore); err != nil {
 		return pkt, err
 	}
+	if err := h.verifyStoppedTarget(ctx, stoppedCore); err != nil {
+		return "", err
+	}
 	h.selectedTID = h.activeTID
 
 	sig := pkt[1:3]
@@ -976,21 +997,32 @@ func (h *Handler) refreshSnapshot(ctx context.Context, stoppedCore int) error {
 	coreCurrent := make([]uint64, numCores)
 	coreIdle := make([]uint64, numCores)
 	anyCoreActive := false
+	readErrors := 0
 	if h.syms.CPUs != 0 {
 		for c := 0; c < numCores; c++ {
 			slotBase := h.syms.CPUs + uint64(c*h.syms.CPUSlot.SlotSize)
-			if cur, err := h.readUintPtr(ctx, slotBase+uint64(h.syms.CPUSlot.CurrentGoroutine)); err == nil && cur != 0 {
-				coreCurrent[c] = cur
-				anyCoreActive = true
+			if cur, err := h.readUintPtr(ctx, slotBase+uint64(h.syms.CPUSlot.CurrentGoroutine)); err == nil {
+				if cur != 0 {
+					coreCurrent[c] = cur
+					anyCoreActive = true
+				}
+			} else {
+				readErrors++
 			}
 			if idle, err := h.readUintPtr(ctx, slotBase+uint64(h.syms.CPUSlot.IdleGoroutine)); err == nil {
 				coreIdle[c] = idle
+			} else {
+				readErrors++
 			}
 		}
 	} else if h.syms.CurrentGoroutine != 0 {
-		if cur, err := h.readUintPtr(ctx, h.syms.CurrentGoroutine); err == nil && cur != 0 {
-			coreCurrent[0] = cur
-			anyCoreActive = true
+		if cur, err := h.readUintPtr(ctx, h.syms.CurrentGoroutine); err == nil {
+			if cur != 0 {
+				coreCurrent[0] = cur
+				anyCoreActive = true
+			}
+		} else {
+			readErrors++
 		}
 	}
 
@@ -998,12 +1030,14 @@ func (h *Handler) refreshSnapshot(ctx context.Context, stoppedCore int) error {
 	// still executing early startup code on MSP. Keep TID 1 bound to the live
 	// boot context so registers match MSP and main still claims TID 1 once scheduled.
 	if !anyCoreActive {
+		h.memReadFailed = readErrors > 0
 		h.setFallbackBootSnapshot()
 		return nil
 	}
 
 	headAddr, err := h.readUintPtr(ctx, h.syms.HeadGoroutine)
 	if err != nil {
+		h.memReadFailed = true
 		h.setFallbackBootSnapshot()
 		return nil
 	}
@@ -1309,7 +1343,93 @@ func (h *Handler) fetchLiveGBytes(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	h.lastLiveG = decoded
+	h.lastLiveGFresh = true
 	return decoded, nil
+}
+
+// isAllWord32 reports whether the first up to 68 bytes of b (at least 16 bytes
+// and a multiple of 4, covering the core integer/status registers on Cortex-M,
+// RISC-V and Xtensa) consist solely of the 32-bit little-endian word want.
+func isAllWord32(b []byte, want uint32) bool {
+	n := min(len(b), 68)
+	if n < 16 || n%4 != 0 {
+		return false
+	}
+	for i := 0; i < n; i += 4 {
+		if binary.LittleEndian.Uint32(b[i:i+4]) != want {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Handler) reportTargetLost(reason string) {
+	if h.OnTargetLost != nil {
+		h.OnTargetLost(reason)
+	}
+}
+
+// verifyStoppedTarget checks for two J-Link GDB server failure modes after a
+// stop reply:
+//  1. Target connection lost: memory reads failed and/or every core register
+//     reads as 0xFFFFFFFF. J-Link leaves the TCP socket open and bounces every
+//     subsequent continue straight back as stopped, wedging GDB and the IDE.
+//     Returning ErrTargetLost tears down the broken RSP link so the session
+//     ends cleanly and any kept server can respawn.
+//  2. CPU could not be halted: J-Link sent a stop reply while the CPU stayed
+//     running (e.g. during WFI/WFE) and returns 0xDEADBEEF for every register.
+//     Retrying 'monitor halt' a few times usually halts the core cleanly.
+func (h *Handler) verifyStoppedTarget(ctx context.Context, stoppedCore int) error {
+	if !h.lastLiveGFresh && (h.memReadFailed || h.interruptRequested) {
+		gBytes, err := h.fetchLiveGBytes(ctx)
+		if err != nil && h.memReadFailed {
+			h.reportTargetLost("the probe can no longer read target registers or memory")
+			return ErrTargetLost
+		}
+		if err == nil && isAllWord32(gBytes, 0xFFFFFFFF) {
+			h.reportTargetLost("the probe returned 0xFFFFFFFF for all core registers")
+			return ErrTargetLost
+		}
+	}
+	if !h.lastLiveGFresh {
+		return nil
+	}
+	if isAllWord32(h.lastLiveG, 0xFFFFFFFF) {
+		h.reportTargetLost("the probe returned 0xFFFFFFFF for all core registers")
+		return ErrTargetLost
+	}
+	if !isAllWord32(h.lastLiveG, 0xDEADBEEF) {
+		return nil
+	}
+	haltCmd := []byte("qRcmd," + hex.EncodeToString([]byte("halt")))
+	for range 5 {
+		if _, err := h.callUpstream(ctx, haltCmd, false); err != nil {
+			return err
+		}
+		if haltRetryDelay > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(haltRetryDelay):
+			}
+		}
+		gBytes, err := h.fetchLiveGBytes(ctx)
+		if err != nil {
+			continue
+		}
+		if isAllWord32(gBytes, 0xFFFFFFFF) {
+			h.reportTargetLost("the probe returned 0xFFFFFFFF for all core registers")
+			return ErrTargetLost
+		}
+		if !isAllWord32(gBytes, 0xDEADBEEF) {
+			h.invalidateSnapshot()
+			h.lastLiveG = gBytes
+			h.lastLiveGFresh = true
+			return h.refreshSnapshot(ctx, stoppedCore)
+		}
+	}
+	_ = h.sendConsoleText("Warning: debug probe could not halt the CPU (target is still running).\n")
+	return nil
 }
 
 func replaceUnknownRegHex(s string) string {
@@ -1372,6 +1492,11 @@ func (h *Handler) handleReadAllRegs(ctx context.Context) error {
 		if !strings.HasPrefix(rep, "E") && rep != "" {
 			if decoded, dErr := rsp.DecodeHex(replaceUnknownRegHex(rep)); dErr == nil {
 				h.lastLiveG = decoded
+				h.lastLiveGFresh = true
+				if isAllWord32(decoded, 0xFFFFFFFF) {
+					h.reportTargetLost("the probe returned 0xFFFFFFFF for all core registers")
+					return ErrTargetLost
+				}
 			}
 		}
 		return h.client.SendPacketString(rep)

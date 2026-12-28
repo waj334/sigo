@@ -83,6 +83,10 @@ func fakeGDB(logPath string) {
 		case "evaluate":
 			var args struct{ Expression string }
 			_ = json.Unmarshal(m.Arguments, &args)
+			if args.Expression == "__test_fatal_stderr__" {
+				_, _ = io.WriteString(os.Stderr, "Cannot remove breakpoints because program is no longer writable.\nFurther execution is probably impossible.\n")
+				continue
+			}
 			if strings.HasPrefix(args.Expression, "break ") {
 				bpNum++
 				body, _ := json.Marshal(map[string]any{"result": fmt.Sprintf("Breakpoint %d at 0x%x", bpNum, 0x1000*bpNum), "variablesReference": 0})

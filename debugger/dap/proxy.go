@@ -57,6 +57,10 @@ type Backend struct {
 	// it. GDB reports both alike, as the program's exit: it sees only the
 	// connection close.
 	ServerEndsWithProgram bool
+	// TargetLost, if not nil, delivers a reason when the RSP middleware detects
+	// that the probe lost communication with the target while the server stayed
+	// open. The proxy ends the session with that explanation.
+	TargetLost <-chan string
 	// HardwareBreakpoints, if not 0, is how many breakpoints the target can
 	// have, each one a hardware breakpoint: an ESP32's two per core, when
 	// its OpenOCD can't place software breakpoints in flash. Exception
@@ -147,6 +151,12 @@ type Proxy struct {
 	// set to how.
 	serverGone chan struct{}
 	serverErr  error
+	// targetLost is set once target communication is unrecoverably lost;
+	// targetLostDone closes at the same time so gdbEvent can suppress GDB's
+	// misleading exit event without racing watchTargetLost.
+	targetLost     bool
+	targetLostDone chan struct{}
+	disconnecting  bool
 	// Whether the IDE asked for a pause that hasn't stopped yet.
 	pausing bool
 	// Whether the target was last resumed and hasn't stopped since.
@@ -178,16 +188,17 @@ type pendingRequest struct {
 // NewProxy returns a proxy speaking DAP on ide/ideOut.
 func NewProxy(ide io.Reader, ideOut io.Writer, launcher Launcher) *Proxy {
 	p := &Proxy{
-		launcher:     launcher,
-		ide:          NewReader(ide),
-		ideOut:       NewWriter(ideOut),
-		pending:      map[int]*pendingRequest{},
-		exceptionBPs: map[int]string{},
-		userBPs:      map[string]int{},
-		exceptionOff: map[int]bool{},
-		hitConds:     map[int]hitCondition{},
-		hits:         map[int]int{},
-		done:         make(chan struct{}),
+		launcher:       launcher,
+		ide:            NewReader(ide),
+		ideOut:         NewWriter(ideOut),
+		pending:        map[int]*pendingRequest{},
+		exceptionBPs:   map[int]string{},
+		userBPs:        map[string]int{},
+		exceptionOff:   map[int]bool{},
+		hitConds:       map[int]hitCondition{},
+		hits:           map[int]int{},
+		targetLostDone: make(chan struct{}),
+		done:           make(chan struct{}),
 	}
 	p.values = newValues(p)
 	return p
@@ -406,6 +417,9 @@ func (p *Proxy) launch(ctx context.Context, m *Message) {
 		p.mu.Unlock()
 		go p.watchServer(backend, gone)
 	}
+	if backend.TargetLost != nil {
+		go p.watchTargetLost(backend.TargetLost)
+	}
 
 	init := gdbInitArgs(p.initArgs)
 	if r := p.call("initialize", init, 30*time.Second); r == nil || r.Success == nil || !*r.Success {
@@ -499,6 +513,71 @@ func (p *Proxy) serverEndsSession() bool {
 	}
 }
 
+// watchTargetLost ends the session when the RSP middleware reports that the
+// probe lost contact with the target while the GDB server stayed open.
+func (p *Proxy) watchTargetLost(ch <-chan string) {
+	select {
+	case <-p.done:
+		return
+	case reason, ok := <-ch:
+		if !ok {
+			return
+		}
+		p.endTargetLost(reason)
+	}
+}
+
+// endTargetLost ends the session once target communication is unrecoverably
+// lost (for example J-Link losing SWD contact and returning 0xFFFFFFFF
+// registers / failing breakpoint removal while keeping its TCP socket open).
+func (p *Proxy) endTargetLost(reason string) {
+	p.mu.Lock()
+	if p.targetLost || p.disconnecting {
+		p.mu.Unlock()
+		return
+	}
+	p.targetLost = true
+	close(p.targetLostDone)
+	p.mu.Unlock()
+	select {
+	case <-p.done:
+		return
+	default:
+	}
+	text := "Lost connection to the target"
+	if reason != "" {
+		text += " (" + reason + ")"
+	}
+	text += ", ending the debug session.\n"
+	p.Output("stderr", text)
+	p.failPending("lost connection to the target")
+	p.shutdown()
+	p.sendEvent("terminated", nil)
+}
+
+// targetLostEndsSession reports whether watchTargetLost is ending the session
+// when GDB reports an exited/terminated event after the middleware closed the
+// RSP connection on target loss.
+func (p *Proxy) targetLostEndsSession() bool {
+	p.mu.Lock()
+	lost, b, done := p.targetLost, p.backend, p.targetLostDone
+	p.mu.Unlock()
+	if lost {
+		return true
+	}
+	if b == nil || b.TargetLost == nil || b.ServerEndsWithProgram {
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	case <-p.done:
+		return false
+	case <-time.After(100 * time.Millisecond):
+		return false
+	}
+}
+
 // lastLines returns the last n lines of s.
 func lastLines(s string, n int) string {
 	lines := strings.Split(s, "\n")
@@ -531,6 +610,9 @@ func messageOf(r *Message) string {
 }
 
 func (p *Proxy) disconnect(m *Message) {
+	p.mu.Lock()
+	p.disconnecting = true
+	p.mu.Unlock()
 	if p.gdbWriter() != nil {
 		var args struct {
 			TerminateDebuggee bool `json:"terminateDebuggee"`
@@ -780,13 +862,19 @@ func (p *Proxy) failPending(message string) {
 }
 
 func (p *Proxy) gdbEvent(m *Message) {
+	p.mu.Lock()
+	lost := p.targetLost
+	p.mu.Unlock()
+	if lost {
+		return
+	}
 	switch m.Event {
 	case "continued":
 		p.setRunning(true)
 	case "exited", "terminated":
 		p.setRunning(false)
-		if p.serverEndsSession() {
-			return // watchServer says why and ends it
+		if p.serverEndsSession() || p.targetLostEndsSession() {
+			return // watchServer / watchTargetLost says why and ends it
 		}
 	}
 	if m.Event == "stopped" {
@@ -922,12 +1010,38 @@ func (p *Proxy) sendEvent(event string, body any) {
 	_ = p.ideOut.Write(m)
 }
 
-// consoleWriter shows GDB's stderr in the debug console.
-type consoleWriter struct{ p *Proxy }
+// consoleWriter shows GDB's stderr in the debug console and watches for
+// fatal breakpoint-removal errors indicating an unrecoverable lost target
+// connection (even when middleware is disabled with --no-goroutines).
+type consoleWriter struct {
+	p       *Proxy
+	mu      sync.Mutex
+	partial string
+}
 
 func (w *consoleWriter) Write(b []byte) (int, error) {
-	w.p.Output("stderr", string(b))
+	text := string(b)
+	w.p.Output("stderr", text)
+	w.mu.Lock()
+	combined := w.partial + text
+	lines := strings.Split(combined, "\n")
+	w.partial = lines[len(lines)-1]
+	if len(w.partial) > 4096 {
+		w.partial = ""
+	}
+	w.mu.Unlock()
+	for _, line := range lines[:len(lines)-1] {
+		if isFatalTargetLossLine(line) {
+			go w.p.endTargetLost("GDB could not remove breakpoints; the target is no longer accessible")
+			break
+		}
+	}
 	return len(b), nil
+}
+
+func isFatalTargetLossLine(line string) bool {
+	return strings.Contains(line, "Cannot remove breakpoints because program is no longer writable") ||
+		strings.Contains(line, "Further execution is probably impossible")
 }
 
 // --- main package names ---

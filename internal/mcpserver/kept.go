@@ -36,6 +36,7 @@ const keptStartTimeout = 3 * time.Minute
 type keptServer struct {
 	key     string
 	label   string
+	probe   string
 	cmd     *exec.Cmd
 	exited  chan struct{}
 	addr    string
@@ -143,7 +144,10 @@ func (s *Server) keptServer(ctx context.Context, key, dir string, args []string)
 	}
 	s.kept.mu.Unlock()
 
-	label, _ := launchLabel(dir, args)
+	label, probe := launchLabel(dir, args)
+	// Stop any idle kept server holding the same probe (for example switching
+	// cores on a dual-core MCU with one J-Link) before spawning a new one.
+	s.reapKeptForProbe(probe)
 	cmdArgs := append([]string{"gdb", "--server-only", "--keep", "--no-goroutines", "--flash=false", "--listen", "127.0.0.1:0"}, args...)
 	cmd := exec.Command(s.opts.Sigoc, cmdArgs...)
 	cmd.Dir = dir
@@ -202,7 +206,7 @@ func (s *Server) keptServer(ctx context.Context, key, dir string, args []string)
 	}
 	select {
 	case k := <-ready:
-		ks := &keptServer{key: key, label: label, cmd: cmd, exited: exited, addr: k.Addr, backend: k.Backend, sessions: map[int]bool{}}
+		ks := &keptServer{key: key, label: label, probe: probe, cmd: cmd, exited: exited, addr: k.Addr, backend: k.Backend, sessions: map[int]bool{}}
 		s.kept.mu.Lock()
 		s.kept.servers[key] = ks
 		s.kept.mu.Unlock()
@@ -218,6 +222,42 @@ func (s *Server) keptServer(ctx context.Context, key, dir string, args []string)
 		return fail("its server didn't start in time", false)
 	case <-ctx.Done():
 		return fail(ctx.Err().Error(), false)
+	}
+}
+
+// reapKeptForProbe stops idle kept servers that may hold the same probe
+// (matching probe serial, or either side unnamed) so another target/core on
+// the same probe can open it cleanly.
+func (s *Server) reapKeptForProbe(probe string) {
+	s.kept.mu.Lock()
+	var stop []*keptServer
+	for key, ks := range s.kept.servers {
+		select {
+		case <-ks.exited:
+			delete(s.kept.servers, key)
+			continue
+		default:
+		}
+		if probe != "" && ks.probe != "" && !strings.EqualFold(probe, ks.probe) {
+			continue
+		}
+		inUse := false
+		for id := range ks.sessions {
+			if sess := s.mgr.Get(id); sess != nil && sess.State() != stateEnded {
+				inUse = true
+			} else if !s.mgr.isRestarting(id) {
+				delete(ks.sessions, id)
+			}
+		}
+		if !inUse {
+			delete(s.kept.servers, key)
+			stop = append(stop, ks)
+		}
+	}
+	s.kept.mu.Unlock()
+	for _, ks := range stop {
+		s.logs.line(sourceSigoc, "sigoc: stopping the idle GDB server kept for "+ks.label+" (reusing probe)")
+		_ = killGroup(ks.cmd, ks.exited)
 	}
 }
 
