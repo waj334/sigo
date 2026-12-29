@@ -191,7 +191,7 @@ func translateBuiltin(name string, c *ast.CallExpr, args []string, typeOf func(s
 			if name == "cap" {
 				return a + ".capacity", nil
 			}
-			return fmt.Sprintf("(%s.state == 0 ? 0 : %s.state->count)", a, a), nil
+			return fmt.Sprintf("(%s.state == 0 ? 0 : %s.state->qcount)", a, a), nil
 		}
 		return "", fmt.Errorf("invalid argument: %s (%s) for %s", args[0], t, name)
 	case "real", "imag":

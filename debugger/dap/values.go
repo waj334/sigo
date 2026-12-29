@@ -798,7 +798,8 @@ func (v *values) renderChan(setValue func(string, int, int), ref int, types *goT
 		setValue("<"+err.Error()+">", 0, 0)
 		return
 	}
-	text := fmt.Sprintf("len: %d, cap: %d", types.int(b, layout.offset("count"), types.ptrSize), capacity)
+	qcount := types.uint(b, layout.offset("qcount"), 4)
+	text := fmt.Sprintf("len: %d, cap: %d", qcount, capacity)
 	if off := layout.offset("closed"); off >= 0 && int(off) < len(b) && b[off] != 0 {
 		text += ", closed"
 	}
@@ -873,7 +874,7 @@ func (v *values) renderMap(setValue func(string, int, int), ref int, mapType str
 		return
 	}
 	stateLayout, ok1 := types.layout("runtime.mapState")
-	entryLayout, ok2 := types.layout("runtime.mapEntry")
+	hdrLayout, ok2 := types.layout("runtime.mapBucketHdr")
 	if !ok1 || !ok2 {
 		return
 	}
@@ -888,34 +889,43 @@ func (v *values) renderMap(setValue func(string, int, int), ref int, mapType str
 		setValue(fmt.Sprintf("len: %d", size), 0, 0)
 		return
 	}
-	bucketsOff := stateLayout.offset("data")
-	buckets := types.uint(b, bucketsOff, types.ptrSize)
-	nBuckets := types.int(b, bucketsOff+int64(types.ptrSize), types.ptrSize)
+	buckets := types.uint(b, stateLayout.offset("buckets"), types.ptrSize)
+	nBuckets := types.uint(b, stateLayout.offset("numBuckets"), 4)
+	bucketSize := types.uint(b, stateLayout.offset("bucketSize"), types.ptrSize)
+	keyOff := types.uint(b, stateLayout.offset("keyOff"), types.ptrSize)
+	valOff := types.uint(b, stateLayout.offset("valOff"), types.ptrSize)
+	keyStride := types.uint(b, stateLayout.offset("keyStride"), types.ptrSize)
+	valStride := types.uint(b, stateLayout.offset("valStride"), types.ptrSize)
+	tophashOff := hdrLayout.offset("tophash")
+	overflowOff := hdrLayout.offset("overflow")
+
+	const mapBucketSlots = 8
+	const mapTopMin = 2
 
 	type entry struct{ key, value uint64 }
 	var entries []entry
 	var once sync.Once
 	var onceErr error
 	collect := func() {
-		raw, err := v.readMemory(buckets, int(nBuckets)*types.ptrSize)
-		if err != nil {
-			onceErr = err
+		if buckets == 0 || nBuckets == 0 || bucketSize < uint64(hdrLayout.size) {
 			return
 		}
-		for i := int64(0); i < nBuckets && len(entries) < maxElements; i++ {
-			for e := types.uint(raw, i*int64(types.ptrSize), types.ptrSize); e != 0 && len(entries) < maxElements; {
-				eb, err := v.readMemory(e, int(entryLayout.size))
+		for i := uint64(0); i < nBuckets && len(entries) < maxElements; i++ {
+			for bkt := buckets + i*bucketSize; bkt != 0 && len(entries) < maxElements; {
+				hb, err := v.readMemory(bkt, int(hdrLayout.size))
 				if err != nil {
 					onceErr = err
 					return
 				}
-				if del := entryLayout.offset("deleted"); del < 0 || eb[del] == 0 {
-					entries = append(entries, entry{
-						key:   types.uint(eb, entryLayout.offset("key"), types.ptrSize),
-						value: types.uint(eb, entryLayout.offset("value"), types.ptrSize),
-					})
+				for s := uint64(0); s < mapBucketSlots && len(entries) < maxElements; s++ {
+					if int(tophashOff+int64(s)) < len(hb) && hb[tophashOff+int64(s)] >= mapTopMin {
+						entries = append(entries, entry{
+							key:   bkt + keyOff + s*keyStride,
+							value: bkt + valOff + s*valStride,
+						})
+					}
 				}
-				e = types.uint(eb, entryLayout.offset("next"), types.ptrSize)
+				bkt = types.uint(hb, overflowOff, types.ptrSize)
 			}
 		}
 	}

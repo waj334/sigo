@@ -554,44 +554,49 @@ func channelSend(c _channel, val unsafe.Pointer) {
 
 	elemSize, hasPtrs := s.ensureMeta(c)
 
-	// Fast path 1: hand off directly to a waiting receiver (works for both
-	// unbuffered channels and empty buffered channels).
-	if sg := s.recvq.dequeue(); sg != nil {
-		if sg.selectDone == nil {
-			if elemSize > 0 && sg.elem != nil {
-				chanCopyElem(sg.elem, val, elemSize, hasPtrs)
+	// Fast path 1: empty channel (unbuffered or empty buffered) — hand off
+	// directly to a waiting receiver, or deposit into slot 0 and wake a
+	// blocking-select receiver. Must check s.qcount == 0 so a buffered channel
+	// with queued elements never overflows its ring buffer or breaks FIFO when
+	// multiple blocking-select receivers are still queued on recvq.
+	if s.qcount == 0 {
+		if sg := s.recvq.dequeue(); sg != nil {
+			if sg.selectDone == nil {
+				if elemSize > 0 && sg.elem != nil {
+					chanCopyElem(sg.elem, val, elemSize, hasPtrs)
+				}
+				sg.flags |= sudogFlagSuccess
+				peer := sg.g
+				s.unlockAndWakePeer(irq, peer, capU == 0)
+				return
 			}
-			sg.flags |= sudogFlagSuccess
-			peer := sg.g
-			s.unlockAndWakePeer(irq, peer, capU == 0)
+			// Won a blocking-select receiver (whose caseDest will execute <-c).
+			if capU > 0 {
+				// Buffered channel: deposit in ring buffer and wake the select receiver.
+				if elemSize > 0 {
+					chanCopyElem(s.slot(s.sendx), val, elemSize, hasPtrs)
+				}
+				s.sendx++
+				if s.sendx == capU {
+					s.sendx = 0
+				}
+				s.qcount++
+				peer := sg.g
+				s.unlockAndWakePeer(irq, peer, false)
+				return
+			}
+			// Unbuffered channel: queue our real sudog at the front of sendq and
+			// hand off execution to the winning select receiver.
+			g := getg()
+			mySg := &g.chanSudog
+			*mySg = sudog{g: g, elem: val}
+			s.sendq.enqueueFront(mySg)
+			chanParkAndWake(s, irq, g, sg.g)
+			if mySg.flags&sudogFlagSuccess == 0 {
+				panic(errChanSendClosed)
+			}
 			return
 		}
-		// Won a blocking-select receiver (whose caseDest will execute <-c).
-		if capU > 0 {
-			// Buffered channel: deposit in ring buffer and wake the select receiver.
-			if elemSize > 0 {
-				chanCopyElem(s.slot(s.sendx), val, elemSize, hasPtrs)
-			}
-			s.sendx++
-			if s.sendx == capU {
-				s.sendx = 0
-			}
-			s.qcount++
-			peer := sg.g
-			s.unlockAndWakePeer(irq, peer, false)
-			return
-		}
-		// Unbuffered channel: queue our real sudog at the front of sendq and
-		// hand off execution to the winning select receiver.
-		g := getg()
-		mySg := &g.chanSudog
-		*mySg = sudog{g: g, elem: val}
-		s.sendq.enqueueFront(mySg)
-		chanParkAndWake(s, irq, g, sg.g)
-		if mySg.flags&sudogFlagSuccess == 0 {
-			panic(errChanSendClosed)
-		}
-		return
 	}
 
 	// Fast path 2: space available in buffered channel ring.
@@ -604,6 +609,30 @@ func channelSend(c _channel, val unsafe.Pointer) {
 			s.sendx = 0
 		}
 		s.qcount++
+		// If a receiver is still queued on recvq (e.g. additional blocking-select
+		// waiters remaining after a previous send woke the head), wake one now.
+		if sg := s.recvq.dequeue(); sg != nil {
+			if sg.selectDone == nil {
+				// Preserve FIFO by delivering the oldest buffered element.
+				slotPtr := s.slot(s.recvx)
+				if elemSize > 0 {
+					if sg.elem != nil {
+						chanCopyElem(sg.elem, slotPtr, elemSize, hasPtrs)
+					}
+					if gcEnabled && hasPtrs {
+						chanZeroFast(slotPtr, elemSize)
+					}
+				}
+				s.recvx++
+				if s.recvx == capU {
+					s.recvx = 0
+				}
+				s.qcount--
+				sg.flags |= sudogFlagSuccess
+			}
+			s.unlockAndWakePeer(irq, sg.g, false)
+			return
+		}
 		s.unlockChan(irq)
 		return
 	}

@@ -130,7 +130,7 @@ func TestTranslateBuiltins(t *testing.T) {
 		"cap(arr)":           "3",
 		"len(pa)":            "4",
 		"len(m)":             "((m).state == 0 ? 0 : (m).state->size)",
-		"len(ch)":            "((ch).state == 0 ? 0 : (ch).state->count)",
+		"len(ch)":            "((ch).state == 0 ? 0 : (ch).state->qcount)",
 		"cap(ch)":            "(ch).capacity",
 		`len("héllo")`:       "6",
 		"real(c) + imag(c)":  "$_creal(c) + $_cimag(c)",

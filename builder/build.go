@@ -1614,4 +1614,5 @@ var deadDebugRelocArgs = []string{
 	"-z", "dead-reloc-in-nonalloc=.debug_line=0xffffffff",
 	"-z", "dead-reloc-in-nonalloc=.debug_frame=0xffffffff",
 	"-z", "dead-reloc-in-nonalloc=.debug_aranges=0xffffffff",
+	"-z", "dead-reloc-in-nonalloc=.debug_addr=0xffffffff",
 }

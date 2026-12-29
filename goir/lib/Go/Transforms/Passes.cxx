@@ -197,7 +197,6 @@ void internalizeWholeProgramSymbols(ModuleOp module)
       if (!wholeProgram)
         continue;
 
-      funcOp.setNoUnwind(true);
       if (funcOp.isExternal() || exported)
         continue;
       if (funcOp.getLinkage() != mlir::LLVM::Linkage::External)
