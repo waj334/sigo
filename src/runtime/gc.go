@@ -1604,7 +1604,7 @@ func gcGoroutineStackIncremental(g *goroutine) (low, high uintptr) {
 	} else if smpEnabled && g.activeCore >= 0 {
 		return high, high
 	} else {
-		low = uintptr(g.stackTop)
+		low = uintptr(g.stackTop) &^ stackTopTagMask
 	}
 	if low < base {
 		low = base
@@ -1626,7 +1626,7 @@ func gcGoroutineStackAtomic(g *goroutine) (low, high uintptr) {
 	} else if smpEnabled && g.activeCore >= 0 && uint32(g.activeCore) < maxCores {
 		low = cpus[g.activeCore].stwSavedPSP
 	} else {
-		low = uintptr(g.stackTop)
+		low = uintptr(g.stackTop) &^ stackTopTagMask
 	}
 	if low < base {
 		low = base

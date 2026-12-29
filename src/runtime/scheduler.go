@@ -20,6 +20,18 @@ const (
 
 const idleGoroutineStackSize uintptr = 1024
 
+// Low tag bits stored in goroutine.stackTop by voluntary cooperative switches
+// (runtime.archCoopSwitch / runtime.archCoopSwitchToPendSV). Stack pointers
+// are at least 4-byte aligned on all supported ISAs (ARM, RISC-V, Xtensa), so
+// bits [1:0] distinguish cooperative frames from full trap/exception frames (0):
+//   - stackTopTagCoop: saved cooperatively (callee-saved registers only)
+//   - stackTopTagFP:   callee-saved FP registers are included in the frame
+const (
+	stackTopTagCoop uintptr = 1 << 0
+	stackTopTagFP   uintptr = 1 << 1
+	stackTopTagMask uintptr = stackTopTagCoop | stackTopTagFP
+)
+
 type _func struct {
 	f         unsafe.Pointer
 	args      unsafe.Pointer
@@ -85,6 +97,12 @@ var (
 	retiredGoroutines    *goroutine
 	hasRetiredGoroutines uint32
 	goroutineStackSize   uintptr
+
+	// coopSwitchScratch provides a tiny per-core scratch stack used only during
+	// archCoopSwitchToPendSV's trap entry so exception stacking never touches
+	// either the outgoing goroutine's stack (already released on SMP) or the
+	// core's idle goroutine stack.
+	coopSwitchScratch [maxCores][128]uintptr
 
 	// MainStackSize overrides the default stack size for the initial main
 	// goroutine when non-zero, leaving spawned goroutines at goroutineStackSize.
@@ -203,6 +221,21 @@ func hasRunnableForCore(myCore uint32) bool {
 	return false
 }
 
+// archIdleWait puts an idle core to sleep until woken by a scheduler interrupt
+// or cross-core IPI, then restores savedState. Targets with interrupt-driven
+// IPIs override this with WFI while interrupts remain masked so an IPI arriving
+// after releasing schedLock stays pending and wakes WFI immediately, while SEV
+// from peer spinlocks does not spuriously wake idle cores.
+//
+//sigo:export archIdleWait runtime.archIdleWait
+//sigo:linkage archIdleWait weak
+//go:nosplit
+//go:nowritebarrier
+func archIdleWait(savedState uint32) {
+	EnableInterrupts(savedState)
+	waitForEvent()
+}
+
 func idleLoop() {
 	for {
 		if !gcEnabled {
@@ -214,11 +247,15 @@ func idleLoop() {
 		if !hasWork {
 			atomic.StoreUint32(&cpus[c].isIdle, 1)
 		}
-		schedLockRelease(state)
-		if !hasWork {
-			waitForEvent()
-			atomic.StoreUint32(&cpus[c].isIdle, 0)
+		if smpEnabled {
+			schedulerSpinRelease()
 		}
+		if !hasWork {
+			archIdleWait(state)
+			atomic.StoreUint32(&cpus[c].isIdle, 0)
+			continue
+		}
+		EnableInterrupts(state)
 		gosched()
 	}
 }
@@ -279,6 +316,87 @@ func canScheduleOnCore(g *goroutine, myCore uint32) bool {
 	return true
 }
 
+// archCoopSwitchReady reports whether the target architecture implements
+// voluntary cooperative goroutine switching (runtime.archCoopSwitch /
+// runtime.archCoopSwitchToPendSV). Targets override these weak defaults in
+// assembly (e.g. chip/arm/cortexm/goroutine.S).
+//
+//sigo:export archCoopSwitchReady runtime.archCoopSwitchReady
+//sigo:linkage archCoopSwitchReady weak
+//go:nosplit
+//go:nowritebarrier
+func archCoopSwitchReady() bool {
+	return false
+}
+
+//sigo:export archCoopSwitch runtime.archCoopSwitch
+//sigo:linkage archCoopSwitch weak
+//go:nosplit
+//go:nowritebarrier
+func archCoopSwitch(outgoing, next *goroutine, savedPrimask uint32, activeCorePtr *int8) bool {
+	return false
+}
+
+//sigo:export archCoopSwitchToPendSV runtime.archCoopSwitchToPendSV
+//sigo:linkage archCoopSwitchToPendSV weak
+//go:nosplit
+//go:nowritebarrier
+func archCoopSwitchToPendSV(outgoing *goroutine, slot *cpuSlot, idleScratchSP uintptr, activeCorePtr *int8) bool {
+	return false
+}
+
+// setTargetGoroutine places g in cpus[dst].targetGoroutine, pushing any
+// displaced target onto the global runnable queue so it is never lost.
+// PRECONDITION: schedLock (or schedulerSpinAcquire) is held.
+//
+//go:nosplit
+//go:nowritebarrier
+func setTargetGoroutine(dst uint32, g *goroutine) {
+	old := cpus[dst].targetGoroutine
+	if old != nil && old != g {
+		runqPush(old)
+	}
+	cpus[dst].targetGoroutine = g
+}
+
+// popNextForCore selects the next runnable user goroutine for myCore in O(1)
+// time: first from this core's owned targetGoroutine slot, then from runHead,
+// and on SMP by stealing an eligible targetGoroutine from a peer core.
+// PRECONDITION: schedLock (or schedulerSpinAcquire) is held.
+//
+//go:nosplit
+//go:nowritebarrier
+func popNextForCore(myCore uint32, slot *cpuSlot) *goroutine {
+	if target := slot.targetGoroutine; target != nil {
+		slot.targetGoroutine = nil
+		if canScheduleOnCore(target, myCore) {
+			if target.inRunQ {
+				runqRemove(target)
+			}
+			return target
+		}
+	}
+	if next := runqPopForCore(myCore); next != nil {
+		return next
+	}
+	if smpEnabled {
+		limit := activeMaxProcs()
+		for c := uint32(0); c < limit; c++ {
+			if c == myCore {
+				continue
+			}
+			if t := cpus[c].targetGoroutine; canScheduleOnCore(t, myCore) {
+				cpus[c].targetGoroutine = nil
+				if t.inRunQ {
+					runqRemove(t)
+				}
+				return t
+			}
+		}
+	}
+	return nil
+}
+
 // schedule selects the context PendSV should restore on the calling core.
 //
 // PendSV has already disabled local interrupts (cpsid i) and saved outgoing's
@@ -316,7 +434,7 @@ func schedule() bool {
 	var next *goroutine
 
 	if allowUserWork && headGoroutine != nil {
-		// Fast path 1: direct handoff via this core's targetGoroutine hint.
+		// Fast path 1: owned targetGoroutine slot (no runqPush/runqRemove round-trip).
 		if target := slot.targetGoroutine; target != nil {
 			slot.targetGoroutine = nil
 			if target == outgoing {
@@ -331,14 +449,32 @@ func schedule() bool {
 					}
 				}
 			} else if canScheduleOnCore(target, myCore) {
-				runqRemove(target)
+				if target.inRunQ {
+					runqRemove(target)
+				}
 				next = target
 			}
 		}
 
-		// Fast path 2: O(1) pop from the runnable queue (skips all parked goroutines).
+		// Fast path 2: O(1) pop from runnable queue or SMP peer target steal.
 		if next == nil {
 			next = runqPopForCore(myCore)
+		}
+		if next == nil && smpEnabled {
+			limit := activeMaxProcs()
+			for c := uint32(0); c < limit; c++ {
+				if c == myCore {
+					continue
+				}
+				if t := cpus[c].targetGoroutine; canScheduleOnCore(t, myCore) {
+					cpus[c].targetGoroutine = nil
+					if t.inRunQ {
+						runqRemove(t)
+					}
+					next = t
+					break
+				}
+			}
 		}
 
 		// Keep outgoing if nothing else is runnable and outgoing is still runnable
@@ -347,6 +483,13 @@ func schedule() bool {
 			(outgoing.state == goroutineRunning || outgoing.state == goroutineReady) &&
 			(outgoing.pinnedCore < 0 || uint32(outgoing.pinnedCore) == myCore) {
 			next = outgoing
+		}
+	} else if !allowUserWork && slot.targetGoroutine != nil {
+		// Evict any target left on a core above GOMAXPROCS back to runq.
+		t := slot.targetGoroutine
+		slot.targetGoroutine = nil
+		if t.state == goroutineReady || t.state == goroutineNotStarted {
+			runqPush(t)
 		}
 	}
 
@@ -376,10 +519,11 @@ func schedule() bool {
 		case goroutineRunning:
 			outgoing.state = goroutineReady
 			if outgoing != idleG {
-				runqPush(outgoing)
 				if outgoing.pinnedCore >= 0 && uint32(outgoing.pinnedCore) != myCore {
 					migratedTarget = outgoing.pinnedCore
-					cpus[outgoing.pinnedCore].targetGoroutine = outgoing
+					setTargetGoroutine(uint32(outgoing.pinnedCore), outgoing)
+				} else {
+					runqPush(outgoing)
 				}
 			}
 		case goroutineExiting:
@@ -394,7 +538,7 @@ func schedule() bool {
 
 	next.activeCore = int8(myCore)
 	next.state = goroutineRunning
-	if next != idleG {
+	if next != idleG && slot.isIdle != 0 {
 		atomic.StoreUint32(&slot.isIdle, 0)
 	}
 
@@ -544,24 +688,112 @@ func gopark(ptr unsafe.Pointer) {
 	goparkRestore(ptr, state)
 }
 
+// parkSwitchLocked parks g and switches directly to the next runnable goroutine
+// via cooperative assembly switching when available, falling back to PendSV
+// when no runnable user goroutine exists (idle) or on targets without
+// archCoopSwitch.
+//
+// PRECONDITION: schedLock is held, g.state == goroutineParked.
+// Always releases schedLock and restores savedPrimask before returning.
+//go:nowritebarrier
+func parkSwitchLocked(g *goroutine, savedPrimask uint32, wakeA int8, wakeB int8) {
+	if archCoopSwitchReady() && !InInterrupt() {
+		myCore := coreID()
+		slot := &cpus[myCore]
+		allowUserWork := !smpEnabled || myCore == 0 || myCore < activeMaxProcs()
+		var next *goroutine
+		if allowUserWork {
+			next = popNextForCore(myCore, slot)
+		}
+		if next != nil && next != g {
+			if (uintptr(next.stackTop) & stackTopTagCoop) != 0 {
+				slot.lastGoroutine = g
+				slot.currentGoroutine = next
+				next.activeCore = int8(myCore)
+				next.state = goroutineRunning
+				if slot.isIdle != 0 {
+					atomic.StoreUint32(&slot.isIdle, 0)
+				}
+				if !smpEnabled {
+					g.activeCore = -1
+				}
+				if wakeA >= 0 {
+					wakeCore(uint32(wakeA))
+				}
+				if wakeB >= 0 && wakeB != wakeA {
+					wakeCore(uint32(wakeB))
+				}
+				// archCoopSwitch saves g, sets g.activeCore = -1 and releases
+				// schedulerSpinLock on SMP, switches SP to next, restores
+				// next's callee-saved context, and restores savedPrimask.
+				archCoopSwitch(g, next, savedPrimask, &g.activeCore)
+				// When g later resumes (either via coopSwitch or PendSV
+				// promotion), ensure the caller's interrupt mask is restored.
+				if savedPrimask != 0 {
+					EnableInterrupts(savedPrimask)
+				}
+				return
+			}
+			// next has a trap/PendSV frame (first run or preempted by tick):
+			// still save g cooperatively so the very next hop enters fast
+			// coopSwitch, then hand off through the trap/PendSV path using
+			// this core's private scratch stack.
+			setTargetGoroutine(myCore, next)
+			if wakeA >= 0 {
+				wakeCore(uint32(wakeA))
+			}
+			if wakeB >= 0 && wakeB != wakeA {
+				wakeCore(uint32(wakeB))
+			}
+			scratchTop := (uintptr(unsafe.Pointer(&coopSwitchScratch[myCore][0])) + unsafe.Sizeof(coopSwitchScratch[0])) &^ 15
+			archCoopSwitchToPendSV(g, slot, scratchTop, &g.activeCore)
+			if savedPrimask != 0 {
+				EnableInterrupts(savedPrimask)
+			}
+			return
+		}
+	}
+
+	schedLockRelease(0)
+	if wakeA >= 0 {
+		wakeCore(uint32(wakeA))
+	}
+	if wakeB >= 0 && wakeB != wakeA {
+		wakeCore(uint32(wakeB))
+	}
+	for g.state == goroutineParked {
+		gosched()
+	}
+	EnableInterrupts(savedPrimask)
+}
+
 // goparkRestore parks a goroutine while schedLock is already held, releases
 // schedLock (restoring the caller's interrupt state), and yields until resumed.
 //go:nowritebarrier
 func goparkRestore(ptr unsafe.Pointer, state uint32) {
 	g := (*goroutine)(ptr)
 	g.state = goroutineParked
-
-	schedLockRelease(state)
-
-	for g.state == goroutineParked {
-		gosched()
-	}
+	parkSwitchLocked(g, state, -1, -1)
 }
 
 //go:nowritebarrier
 func goready(ptr unsafe.Pointer) bool {
 	state := schedLockAcquire()
-	localSched, wakeTarget := goreadyLockedWake(ptr)
+	localSched, wakeTarget := goreadyLockedWakeLocal(ptr, false)
+	schedLockRelease(state)
+	if wakeTarget >= 0 {
+		wakeCore(uint32(wakeTarget))
+	}
+	return localSched
+}
+
+// goreadyLocal readies a parked goroutine while preferring the calling core
+// when no other runnable work is queued locally. Used for unbuffered channel
+// handoffs so 1-to-1 ping-pong does not bounce across SMP cores via IPIs.
+//go:nowritebarrier
+func goreadyLocal(ptr unsafe.Pointer) bool {
+	state := schedLockAcquire()
+	localSched, wakeTarget := goreadyLockedWakeLocal(ptr, true)
 	schedLockRelease(state)
 	if wakeTarget >= 0 {
 		wakeCore(uint32(wakeTarget))
@@ -579,7 +811,7 @@ func goreadyWakeSlice(gs []*goroutine) {
 	state := schedLockAcquire()
 	var wakeMask uint32
 	for _, g := range gs {
-		_, wt := goreadyLockedWake(unsafe.Pointer(g))
+		_, wt := goreadyLockedWakeLocal(unsafe.Pointer(g), false)
 		if wt >= 0 {
 			wakeMask |= uint32(1) << uint32(wt)
 		}
@@ -597,7 +829,7 @@ func goreadyWakeSlice(gs []*goroutine) {
 // goreadyLocked requires schedLock to be held.
 //go:nowritebarrier
 func goreadyLocked(ptr unsafe.Pointer) bool {
-	localSched, wakeTarget := goreadyLockedWake(ptr)
+	localSched, wakeTarget := goreadyLockedWakeLocal(ptr, false)
 	if wakeTarget >= 0 {
 		wakeCore(uint32(wakeTarget))
 	}
@@ -608,6 +840,15 @@ func goreadyLocked(ptr unsafe.Pointer) bool {
 // held and returns (pendLocalSchedule, remoteCoreToWake).
 //go:nowritebarrier
 func goreadyLockedWake(ptr unsafe.Pointer) (bool, int8) {
+	return goreadyLockedWakeLocal(ptr, false)
+}
+
+// goreadyLockedWakeLocal transitions a parked goroutine to ready while
+// schedLock is held. The chosen core's targetGoroutine owns the runnable slot
+// directly (displacing any prior target to runq) to avoid runqPush+runqRemove
+// churn on 1-to-1 handoffs.
+//go:nowritebarrier
+func goreadyLockedWakeLocal(ptr unsafe.Pointer, preferLocal bool) (bool, int8) {
 	g := (*goroutine)(ptr)
 	if g == nil || g.state != goroutineParked {
 		return false, -1
@@ -624,11 +865,10 @@ func goreadyLockedWake(ptr unsafe.Pointer) (bool, int8) {
 	}
 
 	g.state = goroutineReady
-	runqPush(g)
 
 	if g.pinnedCore >= 0 {
 		dst := uint32(g.pinnedCore)
-		cpus[dst].targetGoroutine = g
+		setTargetGoroutine(dst, g)
 		if dst == myCore {
 			return true, -1
 		}
@@ -636,16 +876,20 @@ func goreadyLockedWake(ptr unsafe.Pointer) (bool, int8) {
 	}
 
 	if smpEnabled {
+		if preferLocal && cpus[myCore].targetGoroutine == nil && runHead == nil {
+			cpus[myCore].targetGoroutine = g
+			return true, -1
+		}
 		limit := activeMaxProcs()
 		for c := uint32(0); c < limit; c++ {
 			if c != myCore && atomic.LoadUint32(&cpus[c].isIdle) != 0 {
-				cpus[c].targetGoroutine = g
+				setTargetGoroutine(c, g)
 				return false, int8(c)
 			}
 		}
 	}
 
-	cpus[myCore].targetGoroutine = g
+	setTargetGoroutine(myCore, g)
 	return true, -1
 }
 
@@ -696,6 +940,7 @@ func getgSleepEntry() unsafe.Pointer {
 
 // unlinkGoroutine removes g from the runnable ring.
 // PRECONDITION: schedLock is held (or inside schedule() under schedulerSpinAcquire).
+//go:nowritebarrier
 func unlinkGoroutine(g *goroutine) {
 	if gcEnabled && gc.phase == gcMark &&
 		gc.scanState == gcScanGoroutines &&
@@ -734,6 +979,7 @@ func unlinkGoroutine(g *goroutine) {
 	g.prev = nil
 }
 
+//go:nowritebarrier
 func retireGoroutine(g *goroutine) {
 	g.next = retiredGoroutines
 	retiredGoroutines = g

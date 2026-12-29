@@ -112,8 +112,37 @@ function update() {
 //   saved_SP +36 → HW basic frame
 //   final SP = saved_SP + 68  (+ possible 4‑byte pad)
 // ─────────────────────────────────────────────────────────
-function decodeSavedRegs(sp) {
+function decodeSavedRegs(spRaw) {
     var WORD = 4;
+
+    // Bit 0 set indicates a voluntary cooperative callee-saved frame:
+    //   +0..+32  r4-r11, lr (9 words)
+    //   +36..+99 optional s16-s31 when bit 1 is set (16 words)
+    if (spRaw & 1) {
+        var sp = spRaw & ~3;
+        var p = 0;
+        var r4  = TargetInterface.peekWord(sp + p); p += WORD;
+        var r5  = TargetInterface.peekWord(sp + p); p += WORD;
+        var r6  = TargetInterface.peekWord(sp + p); p += WORD;
+        var r7  = TargetInterface.peekWord(sp + p); p += WORD;
+        var r8  = TargetInterface.peekWord(sp + p); p += WORD;
+        var r9  = TargetInterface.peekWord(sp + p); p += WORD;
+        var r10 = TargetInterface.peekWord(sp + p); p += WORD;
+        var r11 = TargetInterface.peekWord(sp + p); p += WORD;
+        var lr  = TargetInterface.peekWord(sp + p); p += WORD;
+        if (spRaw & 2) {
+            p += 16 * WORD; // skip s16-s31
+        }
+        var regs = new Array(17);
+        regs[0]  = 1;   regs[1]  = 0;   regs[2]  = 0;   regs[3]  = 0;
+        regs[4]  = r4;  regs[5]  = r5;  regs[6]  = r6;  regs[7]  = r7;
+        regs[8]  = r8;  regs[9]  = r9;  regs[10] = r10; regs[11] = r11;
+        regs[12] = 0;   regs[13] = sp + p; regs[14] = lr; regs[15] = lr & ~1;
+        regs[16] = 0x01000000;
+        return regs;
+    }
+
+    var sp = spRaw;
 
     // ── SW core block: r4‑r11 + EXC_RETURN (9 words) ──
     var p = 0;
@@ -215,7 +244,7 @@ function computeStackUsage(g, stackSize) {
     }
 
     var allocBase = g.stack;
-    var currentSP = g.stackTop;
+    var currentSP = g.stackTop & ~3;
 
     // For the running goroutine, the actual SP is in the CPU register,
     // not saved in the goroutine struct (which is stale).

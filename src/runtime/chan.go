@@ -340,43 +340,82 @@ func chanCopyElem(dst, src unsafe.Pointer, n uintptr, hasPtrs bool) {
 	}
 }
 
-// chanPark atomically marks g parked and releases mu under a single schedLock
-// critical section, preventing PendSV from parking g while mu is still held
-// and preventing lost wakeups across SMP cores.
+// lockChan acquires exclusive access to s. On single-core (!smp) builds,
+// channels cannot be used from interrupts, so masking interrupts avoids all
+// ldrex/strex/dmb overhead and lets blocking parks enter coopSwitch directly
+// without a second schedLock acquisition or mutex unlock.
+//
+//go:inline
 //go:nowritebarrier
-func chanPark(mu *mutex, g *goroutine) {
+func (s *_chanState) lockChan() uint32 {
+	if !smpEnabled {
+		return DisableInterrupts()
+	}
+	s.mu.lockShort()
+	return 0
+}
+
+//go:inline
+//go:nowritebarrier
+func (s *_chanState) unlockChan(irq uint32) {
+	if !smpEnabled {
+		EnableInterrupts(irq)
+		return
+	}
+	s.mu.unlock()
+}
+
+// chanWakePeer readies peer after unlocking s. For unbuffered channels
+// (preferLocal == true), prefers keeping peer on the local core when no other
+// work is queued locally to avoid cross-core SMP ping-pong IPI storms.
+//
+//go:inline
+//go:nowritebarrier
+func (s *_chanState) unlockAndWakePeer(irq uint32, peer *goroutine, preferLocal bool) {
+	if !smpEnabled {
+		goreadyLockedWakeLocal(unsafe.Pointer(peer), preferLocal)
+		EnableInterrupts(irq)
+		return
+	}
+	s.mu.unlock()
+	if preferLocal {
+		goreadyLocal(unsafe.Pointer(peer))
+	} else {
+		goready(unsafe.Pointer(peer))
+	}
+}
+
+// chanPark atomically marks g parked and releases the channel lock under a
+// single critical section, then switches directly to the next runnable
+// goroutine via cooperative switching when available.
+//go:nowritebarrier
+func chanPark(mu *mutex, irq uint32, g *goroutine) {
+	if !smpEnabled {
+		g.state = goroutineParked
+		parkSwitchLocked(g, irq, -1, -1)
+		return
+	}
 	state := schedLockAcquire()
 	g.state = goroutineParked
 	_, wakeTarget := mutexUnlockLocked(&mu.state)
-	schedLockRelease(0)
-	if wakeTarget >= 0 {
-		wakeCore(uint32(wakeTarget))
-	}
-	for g.state == goroutineParked {
-		gosched()
-	}
-	EnableInterrupts(state)
+	parkSwitchLocked(g, state, wakeTarget, -1)
 }
 
-// chanParkAndWake atomically marks g parked, releases mu, and readies peer
-// under a single schedLock critical section.
+// chanParkAndWake atomically marks g parked, releases the channel lock, and
+// readies peer under a single critical section.
 //go:nowritebarrier
-func chanParkAndWake(mu *mutex, g *goroutine, peer *goroutine) {
+func chanParkAndWake(mu *mutex, irq uint32, g *goroutine, peer *goroutine) {
+	if !smpEnabled {
+		g.state = goroutineParked
+		goreadyLockedWakeLocal(unsafe.Pointer(peer), true)
+		parkSwitchLocked(g, irq, -1, -1)
+		return
+	}
 	state := schedLockAcquire()
 	g.state = goroutineParked
 	_, wakeMu := mutexUnlockLocked(&mu.state)
-	_, wakePeer := goreadyLockedWake(unsafe.Pointer(peer))
-	schedLockRelease(0)
-	if wakeMu >= 0 {
-		wakeCore(uint32(wakeMu))
-	}
-	if wakePeer >= 0 && wakePeer != wakeMu {
-		wakeCore(uint32(wakePeer))
-	}
-	for g.state == goroutineParked {
-		gosched()
-	}
-	EnableInterrupts(state)
+	_, wakePeer := goreadyLockedWakeLocal(unsafe.Pointer(peer), true)
+	parkSwitchLocked(g, state, wakeMu, wakePeer)
 }
 
 func channelMake(T *_type, capacity int) _channel {
@@ -467,9 +506,9 @@ func channelFreeManual(c _channel, checkWaiters bool) {
 		panic(plainError("mem.FreeChan: channel was not allocated by mem.MakeChan"))
 	}
 	if checkWaiters {
-		c.state.mu.lock()
+		irq := c.state.lockChan()
 		hasWaiters := c.state.recvq.first != nil || c.state.sendq.first != nil
-		c.state.mu.unlock()
+		c.state.unlockChan(irq)
 		if hasWaiters {
 			panic(plainError("mem.FreeChan: channel still has active waiters"))
 		}
@@ -501,10 +540,10 @@ func channelSend(c _channel, val unsafe.Pointer) {
 
 	s := c.state
 	capU := uint32(c.capacity)
-	s.mu.lockShort()
+	irq := s.lockChan()
 
 	if s.closed != 0 {
-		s.mu.unlock()
+		s.unlockChan(irq)
 		panic(errChanSendClosed)
 	}
 
@@ -519,8 +558,7 @@ func channelSend(c _channel, val unsafe.Pointer) {
 			}
 			sg.flags |= sudogFlagSuccess
 			peer := sg.g
-			s.mu.unlock()
-			goready(unsafe.Pointer(peer))
+			s.unlockAndWakePeer(irq, peer, capU == 0)
 			return
 		}
 		// Won a blocking-select receiver (whose caseDest will execute <-c).
@@ -535,8 +573,7 @@ func channelSend(c _channel, val unsafe.Pointer) {
 			}
 			s.qcount++
 			peer := sg.g
-			s.mu.unlock()
-			goready(unsafe.Pointer(peer))
+			s.unlockAndWakePeer(irq, peer, false)
 			return
 		}
 		// Unbuffered channel: queue our real sudog at the front of sendq and
@@ -545,7 +582,7 @@ func channelSend(c _channel, val unsafe.Pointer) {
 		mySg := &g.chanSudog
 		*mySg = sudog{g: g, elem: val}
 		s.sendq.enqueueFront(mySg)
-		chanParkAndWake(&s.mu, g, sg.g)
+		chanParkAndWake(&s.mu, irq, g, sg.g)
 		if mySg.flags&sudogFlagSuccess == 0 {
 			panic(errChanSendClosed)
 		}
@@ -562,7 +599,7 @@ func channelSend(c _channel, val unsafe.Pointer) {
 			s.sendx = 0
 		}
 		s.qcount++
-		s.mu.unlock()
+		s.unlockChan(irq)
 		return
 	}
 
@@ -571,7 +608,7 @@ func channelSend(c _channel, val unsafe.Pointer) {
 	sg := &g.chanSudog
 	*sg = sudog{g: g, elem: val}
 	s.sendq.enqueue(sg)
-	chanPark(&s.mu, g)
+	chanPark(&s.mu, irq, g)
 
 	if sg.flags&sudogFlagSuccess == 0 {
 		panic(errChanSendClosed)
@@ -596,12 +633,12 @@ func channelReceive(c _channel, dst unsafe.Pointer, block bool) bool {
 
 	s := c.state
 	capU := uint32(c.capacity)
-	s.mu.lockShort()
+	irq := s.lockChan()
 
 	elemSize, hasPtrs := s.ensureMeta(c)
 
 	if s.closed != 0 && s.qcount == 0 {
-		s.mu.unlock()
+		s.unlockChan(irq)
 		if dst != nil && elemSize > 0 {
 			chanZeroFast(dst, elemSize)
 		}
@@ -640,12 +677,11 @@ func channelReceive(c _channel, dst unsafe.Pointer, block bool) bool {
 				sg.flags |= sudogFlagSuccess
 			}
 			peer := sg.g
-			s.mu.unlock()
-			goready(unsafe.Pointer(peer))
+			s.unlockAndWakePeer(irq, peer, false)
 			return true
 		}
 
-		s.mu.unlock()
+		s.unlockChan(irq)
 		return true
 	}
 
@@ -657,8 +693,7 @@ func channelReceive(c _channel, dst unsafe.Pointer, block bool) bool {
 			}
 			sg.flags |= sudogFlagSuccess
 			peer := sg.g
-			s.mu.unlock()
-			goready(unsafe.Pointer(peer))
+			s.unlockAndWakePeer(irq, peer, capU == 0)
 			return true
 		}
 		// Won a blocking-select sender on an unbuffered channel: queue our
@@ -667,7 +702,7 @@ func channelReceive(c _channel, dst unsafe.Pointer, block bool) bool {
 		mySg := &g.chanSudog
 		*mySg = sudog{g: g, elem: dst}
 		s.recvq.enqueueFront(mySg)
-		chanParkAndWake(&s.mu, g, sg.g)
+		chanParkAndWake(&s.mu, irq, g, sg.g)
 		if mySg.flags&sudogFlagSuccess == 0 {
 			if dst != nil && elemSize > 0 {
 				chanZeroFast(dst, elemSize)
@@ -678,7 +713,7 @@ func channelReceive(c _channel, dst unsafe.Pointer, block bool) bool {
 	}
 
 	if !block {
-		s.mu.unlock()
+		s.unlockChan(irq)
 		return false
 	}
 
@@ -687,7 +722,7 @@ func channelReceive(c _channel, dst unsafe.Pointer, block bool) bool {
 	sg := &g.chanSudog
 	*sg = sudog{g: g, elem: dst}
 	s.recvq.enqueue(sg)
-	chanPark(&s.mu, g)
+	chanPark(&s.mu, irq, g)
 
 	if sg.flags&sudogFlagSuccess == 0 {
 		if dst != nil && elemSize > 0 {
@@ -712,16 +747,16 @@ func channelReceiveReflect(c _channel, block bool) (unsafe.Pointer, bool) {
 	}
 
 	s := c.state
-	s.mu.lockShort()
+	irq := s.lockChan()
 	elemSize, _ := s.ensureMeta(c)
 	if !block {
 		ready := s.closed != 0 || s.qcount > 0 || s.sendq.first != nil
-		s.mu.unlock()
+		s.unlockChan(irq)
 		if !ready {
 			return nil, false
 		}
 	} else {
-		s.mu.unlock()
+		s.unlockChan(irq)
 	}
 
 	if elemSize == 0 {
@@ -748,17 +783,17 @@ func channelClose(c _channel) {
 	}
 
 	s := c.state
-	s.mu.lockShort()
+	irq := s.lockChan()
 
 	if s.closed != 0 {
-		s.mu.unlock()
+		s.unlockChan(irq)
 		panic(errChanCloseClosed)
 	}
 
 	s.closed = 1
 
 	// Drain both wait queues into a local stack-linked wakeup list while
-	// holding s.mu, then unlock s.mu before waking any goroutines.
+	// holding the channel lock, then wake all waiting goroutines.
 	var wakeHead *sudog
 	for {
 		sg := s.recvq.dequeue()
@@ -777,6 +812,17 @@ func channelClose(c _channel) {
 		wakeHead = sg
 	}
 
+	if !smpEnabled {
+		for sg := wakeHead; sg != nil; {
+			next := sg.next
+			sg.next = nil
+			goreadyLockedWakeLocal(unsafe.Pointer(sg.g), false)
+			sg = next
+		}
+		EnableInterrupts(irq)
+		return
+	}
+
 	s.mu.unlock()
 
 	if wakeHead != nil {
@@ -785,7 +831,7 @@ func channelClose(c _channel) {
 		for sg := wakeHead; sg != nil; {
 			next := sg.next
 			sg.next = nil
-			_, wt := goreadyLockedWake(unsafe.Pointer(sg.g))
+			_, wt := goreadyLockedWakeLocal(unsafe.Pointer(sg.g), false)
 			if wt >= 0 {
 				wakeMask |= uint32(1) << uint32(wt)
 			}
@@ -842,9 +888,13 @@ func selectCaseReady(c _channel, send bool) bool {
 }
 
 // lockSelectChannels locks every distinct non-nil channel in cc in ascending
-// state-pointer order, storing the sorted case indices in order.
+// state-pointer order, storing the sorted case indices in order. On single-core
+// (!smp) builds, masking interrupts once makes the entire select atomic.
 //go:nowritebarrier
-func lockSelectChannels(cc []_channel, order []int) {
+func lockSelectChannels(cc []_channel, order []int) uint32 {
+	if !smpEnabled {
+		return DisableInterrupts()
+	}
 	n := len(cc)
 	for i := 0; i < n; i++ {
 		order[i] = i
@@ -869,10 +919,15 @@ func lockSelectChannels(cc []_channel, order []int) {
 		s.mu.lockShort()
 		prev = s
 	}
+	return 0
 }
 
 //go:nowritebarrier
-func unlockSelectChannels(cc []_channel, order []int) {
+func unlockSelectChannels(cc []_channel, order []int, irq uint32) {
+	if !smpEnabled {
+		EnableInterrupts(irq)
+		return
+	}
 	var prev *_chanState
 	for i := len(order) - 1; i >= 0; i-- {
 		s := cc[order[i]].state
@@ -885,7 +940,12 @@ func unlockSelectChannels(cc []_channel, order []int) {
 }
 
 //go:nowritebarrier
-func parkAndUnlockSelectChannels(cc []_channel, order []int, g *goroutine) {
+func parkAndUnlockSelectChannels(cc []_channel, order []int, irq uint32, g *goroutine) {
+	if !smpEnabled {
+		g.state = goroutineParked
+		parkSwitchLocked(g, irq, -1, -1)
+		return
+	}
 	state := schedLockAcquire()
 	g.state = goroutineParked
 	var wakeMask uint32
@@ -901,7 +961,6 @@ func parkAndUnlockSelectChannels(cc []_channel, order []int, g *goroutine) {
 		}
 		prev = s
 	}
-	schedLockRelease(0)
 	if wakeMask != 0 {
 		for core := uint32(0); core < maxCores; core++ {
 			if (wakeMask & (uint32(1) << core)) != 0 {
@@ -909,10 +968,7 @@ func parkAndUnlockSelectChannels(cc []_channel, order []int, g *goroutine) {
 			}
 		}
 	}
-	for g.state == goroutineParked {
-		gosched()
-	}
-	EnableInterrupts(state)
+	parkSwitchLocked(g, state, -1, -1)
 }
 
 //go:nowritebarrier
@@ -938,9 +994,9 @@ func channelSelect(chanArr *_channel, sendArr *bool, readyArr *int, waiterArr un
 			return -1
 		}
 		s := c.state
-		s.mu.lockShort()
+		irq := s.lockChan()
 		if !selectCaseReady(c, ss[0]) {
-			s.mu.unlock()
+			s.unlockChan(irq)
 			return -1
 		}
 		var peer *goroutine
@@ -951,16 +1007,17 @@ func channelSelect(chanArr *_channel, sendArr *bool, readyArr *int, waiterArr un
 				peer = s.sendq.claimSelectWaiterIfNeeded()
 			}
 		}
-		s.mu.unlock()
 		if peer != nil {
-			goready(unsafe.Pointer(peer))
+			s.unlockAndWakePeer(irq, peer, true)
+		} else {
+			s.unlockChan(irq)
 		}
 		return 0
 	}
 
 	// Pass 1: Lock all distinct channels in ascending address order so the
 	// readiness check and blocking-select registration are completely atomic.
-	lockSelectChannels(cc, order)
+	irq := lockSelectChannels(cc, order)
 
 	// Pick a random starting offset so every ready case has uniform selection
 	// probability when multiple cases are ready simultaneously.
@@ -994,15 +1051,22 @@ func channelSelect(chanArr *_channel, sendArr *bool, readyArr *int, waiterArr un
 				peer = c.state.sendq.claimSelectWaiterIfNeeded()
 			}
 		}
-		unlockSelectChannels(cc, order)
+		if !smpEnabled {
+			if peer != nil {
+				goreadyLockedWakeLocal(unsafe.Pointer(peer), true)
+			}
+			EnableInterrupts(irq)
+			return chosen
+		}
+		unlockSelectChannels(cc, order, irq)
 		if peer != nil {
-			goready(unsafe.Pointer(peer))
+			goreadyLocal(unsafe.Pointer(peer))
 		}
 		return chosen
 	}
 
 	if hasDefault {
-		unlockSelectChannels(cc, order)
+		unlockSelectChannels(cc, order, irq)
 		return -1
 	}
 
@@ -1039,16 +1103,16 @@ func channelSelect(chanArr *_channel, sendArr *bool, readyArr *int, waiterArr un
 
 	if !anyRegistered {
 		// All cases are nil channels -> block forever.
-		unlockSelectChannels(cc, order)
+		unlockSelectChannels(cc, order, irq)
 		gopark(unsafe.Pointer(g))
 		return -1
 	}
 
-	parkAndUnlockSelectChannels(cc, order, g)
+	parkAndUnlockSelectChannels(cc, order, irq, g)
 
 	// Re-lock channels in ascending order to cleanly unlink every non-winning
 	// sudog and find the case that won.
-	lockSelectChannels(cc, order)
+	irq = lockSelectChannels(cc, order)
 	winner := -1
 	for i := 0; i < count; i++ {
 		if waiters[i].flags&sudogFlagWon != 0 {
@@ -1063,7 +1127,7 @@ func channelSelect(chanArr *_channel, sendArr *bool, readyArr *int, waiterArr un
 			}
 		}
 	}
-	unlockSelectChannels(cc, order)
+	unlockSelectChannels(cc, order, irq)
 	return winner
 }
 

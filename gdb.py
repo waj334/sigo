@@ -126,10 +126,12 @@ class SigoGoroutinesCommand(gdb.Command):
             st_name = self.STATES.get(st, str(st))
             act = int(g['activeCore'])
             pin = int(g['pinnedCore'])
-            sp = int(g['stackTop'])
+            sp_raw = int(g['stackTop'])
+            sp = sp_raw & ~3
+            mode = ' (coop)' if (sp_raw & 1) else ''
             gdb.write(
-                '  [{}] g=0x{:08x} state={:<10} activeCore={} pinnedCore={} stackTop=0x{:08x}\n'.format(
-                    idx, int(g), st_name, act, pin, sp
+                '  [{}] g=0x{:08x} state={:<10} activeCore={} pinnedCore={} stackTop=0x{:08x}{}\n'.format(
+                    idx, int(g), st_name, act, pin, sp, mode
                 )
             )
             idx += 1
