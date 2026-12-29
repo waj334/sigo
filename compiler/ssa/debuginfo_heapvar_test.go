@@ -60,8 +60,8 @@ func main() {
 	if !regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(slot) + ` = alloca ptr`).MatchString(body) {
 		t.Errorf("ready is declared on %s, want a ptr alloca:\n%s", slot, body)
 	}
-	// The slot holds what runtime.alloc returned.
-	allocRe := regexp.MustCompile(`(?m)^\s*(%[0-9]+) = call ptr @runtime\.alloc\(`)
+	// The slot holds what runtime.alloc / runtime.allocNoscan returned.
+	allocRe := regexp.MustCompile(`(?m)^\s*(%[0-9]+) = call ptr @runtime\.alloc(?:Noscan)?\(`)
 	stored := false
 	for _, a := range allocRe.FindAllStringSubmatch(body, -1) {
 		if strings.Contains(body, "store ptr "+a[1]+", ptr "+slot) {

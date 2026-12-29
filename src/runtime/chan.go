@@ -318,10 +318,7 @@ func chanShadePtrs(dst unsafe.Pointer, n uintptr) {
 
 	if gcBarrierTryLock() {
 		for addr := start; addr < end; addr += gcWordSize {
-			val := *(*uintptr)(unsafe.Pointer(addr))
-			if child := gc.findObject(val); child != nil {
-				gc.shade(child)
-			}
+			gc.shadeValLocked(*(*uintptr)(unsafe.Pointer(addr)))
 		}
 		gcMu.unlock()
 	} else {

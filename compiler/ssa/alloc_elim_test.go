@@ -93,8 +93,8 @@ func main() {
 		"main.stackSliceCopy",
 	} {
 		body := extractLLVMFuncBody(t, ir, fn)
-		if strings.Contains(body, "@runtime.sliceMake(") {
-			t.Errorf("expected %s to stack-promote slice without calling @runtime.sliceMake:\n%s", fn, body)
+		if strings.Contains(body, "@runtime.sliceMake(") || strings.Contains(body, "@runtime.sliceMakeNoscan(") {
+			t.Errorf("expected %s to stack-promote slice without calling @runtime.sliceMake*:\n%s", fn, body)
 		}
 	}
 
@@ -104,8 +104,8 @@ func main() {
 		"main.oversizedSliceStaysHeap",
 	} {
 		body := extractLLVMFuncBody(t, ir, fn)
-		if !strings.Contains(body, "@runtime.sliceMake(") {
-			t.Errorf("expected %s to keep slice on heap via @runtime.sliceMake:\n%s", fn, body)
+		if !strings.Contains(body, "@runtime.sliceMake(") && !strings.Contains(body, "@runtime.sliceMakeNoscan(") {
+			t.Errorf("expected %s to keep slice on heap via @runtime.sliceMake*:\n%s", fn, body)
 		}
 	}
 }

@@ -1,29 +1,39 @@
 package runtime
 
-// Map Runtime Implementation
+// Bucketed Hash Map Runtime Implementation
 //
-// This implementation provides pointer-based map access semantics:
+// Each bucket stores 8 entries inline:
+//   [8]uint8 tophash | overflow unsafe.Pointer | [8]Key | [8]Value
 //
-// - mapAddr(m, key) -> *value
-//   Returns a pointer to the value slot for the given key.
-//   If the key doesn't exist, allocates a new entry with zero value.
-//   Used by compiler for both reads (v := m[k]) and writes (m[k] = v).
+// This reduces map allocations from 3 per inserted entry (50+ objects for a
+// 16-entry map) down to 2 allocations total (mapState + contiguous bucket
+// array), eliminates 64-bit modulo in favor of power-of-2 bitmasks, and adds
+// scalar fast-paths for integer, pointer, and string keys.
 //
-// - mapLookup(m, key) -> (*value, bool)
-//   Returns pointer to value and true if key exists, nil and false otherwise.
-//   Does NOT allocate if key is missing.
-//   Used by compiler for comma-ok idiom (v, ok := m[k]).
-//
-// The compiler generates:
-//   m[k] = v    →  *mapAddr(m, &k) = v
-//   v := m[k]   →  v := *mapAddr(m, &k)
-//   v, ok := m[k] → vPtr, ok := mapLookup(m, &k); v := *vPtr (if ok)
+// Compiler ABI:
+//   m[k] = v      -> *mapAddr(m, &k) = v
+//   v := m[k]     -> v := *mapAddr(m, &k)
+//   v, ok := m[k] -> vPtr, ok := mapLookup(m, &k); v := *vPtr (if ok)
 
 import "unsafe"
 
 const (
-	loadFactor = 4
-	minBuckets = 8 // Must be of n^2
+	mapBucketSlots = 8
+	mapTopEmpty    = 0
+	mapTopMin      = 2
+	mapLoadFactor  = 6 // grow when size+1 > numBuckets * 6 (75% occupancy)
+	minMapBuckets  = 2 // power of 2
+)
+
+type mapKeyFastKind uint8
+
+const (
+	mapKeyGeneric mapKeyFastKind = iota
+	mapKeyFast1                  // 1-byte integer / bool
+	mapKeyFast2                  // 2-byte integer
+	mapKeyFast4                  // 4-byte integer / pointer / uintptr
+	mapKeyFast8                  // 8-byte integer
+	mapKeyFastStr                // string
 )
 
 type _map struct {
@@ -32,63 +42,284 @@ type _map struct {
 	valueType *_type
 }
 
+// mapBucketHdr is the fixed header at the start of every 8-slot inline bucket.
+type mapBucketHdr struct {
+	tophash  [mapBucketSlots]uint8
+	overflow unsafe.Pointer // *mapBucketHdr
+}
+
+type mapManualChunk struct {
+	ptr  unsafe.Pointer
+	root unsafe.Pointer
+	next *mapManualChunk
+}
+
 type mapState struct {
-	size     int
-	capacity int
-	clearGen uint32
-	data     []*mapEntry
-	manual   bool
-	hasPtrs  bool
+	buckets      unsafe.Pointer // contiguous array of numBuckets buckets
+	numBuckets   uint32
+	bucketMask   uint32
+	size         int
+	capacity     int
+	clearGen     uint32
+	bucketSize   uintptr
+	keyOff       uintptr
+	valOff       uintptr
+	keyStride    uintptr
+	valStride    uintptr
+	keySize      uintptr
+	valSize      uintptr
+	keyFast      mapKeyFastKind
+	keyHasPtrs   bool
+	valHasPtrs   bool
+	manual       bool
+	manualHasPtr bool
+	manualChunks *mapManualChunk
 }
 
-type mapEntry struct {
-	hash    uint64
-	key     unsafe.Pointer
-	value   unsafe.Pointer
-	next    *mapEntry
-	root    unsafe.Pointer
-	deleted bool
+//go:inline
+func mapAlignUp(n, align uintptr) uintptr {
+	if align <= 1 {
+		return n
+	}
+	return (n + align - 1) &^ (align - 1)
 }
 
-func mapManualAllocBuckets(numBuckets int) []*mapEntry {
-	raw := cCalloc(uintptr(numBuckets), unsafe.Sizeof((*mapEntry)(nil)))
+func mapClassifyKey(T *_type) mapKeyFastKind {
+	if T == nil {
+		return mapKeyGeneric
+	}
+	switch T.kind {
+	case Bool, Int8, Uint8:
+		return mapKeyFast1
+	case Int16, Uint16:
+		return mapKeyFast2
+	case Int, Uint, Int32, Uint32, Uintptr, Pointer, UnsafePointer:
+		if T.size == 4 {
+			return mapKeyFast4
+		}
+		if T.size == 8 {
+			return mapKeyFast8
+		}
+	case Int64, Uint64:
+		return mapKeyFast8
+	case String:
+		return mapKeyFastStr
+	}
+	return mapKeyGeneric
+}
+
+func mapTypeAlign(T *_type) uintptr {
+	if T == nil || T.size == 0 {
+		return 1
+	}
+	switch T.kind {
+	case Bool, Int8, Uint8:
+		return 1
+	case Int16, Uint16:
+		return 2
+	case Int64, Uint64, Float64, Complex128:
+		return 8
+	case Array:
+		if T.data != nil {
+			return mapTypeAlign(arrayTypeData(T).elementType)
+		}
+		return 8
+	case Struct:
+		if T.data != nil {
+			sd := structTypeData(T)
+			maxA := uintptr(1)
+			for _, f := range sd.fields() {
+				if a := mapTypeAlign(f.dataType); a > maxA {
+					maxA = a
+				}
+			}
+			return maxA
+		}
+		return 8
+	default:
+		return unsafe.Alignof(uintptr(0))
+	}
+}
+
+func mapInitLayout(st *mapState, keyType, valueType *_type, numBuckets uint32) {
+	keySize := uintptr(0)
+	keyAlign := uintptr(1)
+	if keyType != nil {
+		keySize = keyType.size
+		keyAlign = mapTypeAlign(keyType)
+	}
+	valSize := uintptr(0)
+	valAlign := uintptr(1)
+	if valueType != nil {
+		valSize = valueType.size
+		valAlign = mapTypeAlign(valueType)
+	}
+
+	keyStride := mapAlignUp(keySize, keyAlign)
+	valStride := mapAlignUp(valSize, valAlign)
+	keyOff := mapAlignUp(unsafe.Sizeof(mapBucketHdr{}), keyAlign)
+	valOff := mapAlignUp(keyOff+mapBucketSlots*keyStride, valAlign)
+	bucketSize := mapAlignUp(valOff+mapBucketSlots*valStride, 8)
+
+	st.numBuckets = numBuckets
+	st.bucketMask = numBuckets - 1
+	st.capacity = int(numBuckets) * mapLoadFactor
+	st.bucketSize = bucketSize
+	st.keyOff = keyOff
+	st.valOff = valOff
+	st.keyStride = keyStride
+	st.valStride = valStride
+	st.keySize = keySize
+	st.valSize = valSize
+	st.keyFast = mapClassifyKey(keyType)
+	st.keyHasPtrs = typeHasPointers(keyType)
+	st.valHasPtrs = typeHasPointers(valueType)
+}
+
+func mapBucketCountForHint(capacity int) uint32 {
+	if capacity <= 0 {
+		return minMapBuckets
+	}
+	need := (capacity + mapLoadFactor - 1) / mapLoadFactor
+	n := uint32(nextPow2(need))
+	if n < minMapBuckets {
+		n = minMapBuckets
+	}
+	return n
+}
+
+func (st *mapState) allocChunk(bytes uintptr) unsafe.Pointer {
+	if !st.manual {
+		return alloc(bytes)
+	}
+	raw := cCalloc(1, bytes)
 	if raw == nil {
 		abort()
 	}
-	return unsafe.Slice((**mapEntry)(raw), numBuckets)
+	nodeRaw := cCalloc(1, unsafe.Sizeof(mapManualChunk{}))
+	if nodeRaw == nil {
+		abort()
+	}
+	node := (*mapManualChunk)(nodeRaw)
+	node.ptr = raw
+	if st.manualHasPtr {
+		node.root = gcAddRootRange(uintptr(raw), bytes)
+	}
+	node.next = st.manualChunks
+	st.manualChunks = node
+	return raw
 }
 
-func mapManualFreeEntry(m _map, e *mapEntry) {
-	if e == nil {
-		return
+func (st *mapState) freeAllManualChunks() {
+	for cur := st.manualChunks; cur != nil; {
+		next := cur.next
+		if cur.root != nil {
+			gcRemoveRootRange(cur.root)
+		}
+		if cur.ptr != nil {
+			cFree(cur.ptr)
+		}
+		cFree(unsafe.Pointer(cur))
+		cur = next
 	}
-	if e.root != nil {
-		gcRemoveRootRange(e.root)
-		e.root = nil
+	st.manualChunks = nil
+}
+
+//go:inline
+func (st *mapState) bucketAt(idx uint32) *mapBucketHdr {
+	return (*mapBucketHdr)(unsafe.Add(st.buckets, uintptr(idx)*st.bucketSize))
+}
+
+//go:inline
+func (st *mapState) keySlot(b *mapBucketHdr, slot uintptr) unsafe.Pointer {
+	return unsafe.Add(unsafe.Pointer(b), st.keyOff+slot*st.keyStride)
+}
+
+//go:inline
+func (st *mapState) valSlot(b *mapBucketHdr, slot uintptr) unsafe.Pointer {
+	if st.valSize == 0 {
+		return unsafe.Pointer(&zerobase)
 	}
-	keySize := uintptr(m.keyType.size)
-	valSize := uintptr(m.valueType.size)
-	if keySize > 0 || valSize > 0 {
-		cFree(e.key)
+	return unsafe.Add(unsafe.Pointer(b), st.valOff+slot*st.valStride)
+}
+
+//go:inline
+func mapTopHash(h uint64) uint8 {
+	top := uint8(h >> 56)
+	if top < mapTopMin {
+		top += mapTopMin
 	}
-	cFree(unsafe.Pointer(e))
+	return top
+}
+
+//go:inline
+func mapHashFast(st *mapState, key unsafe.Pointer, keyType *_type) uint64 {
+	switch st.keyFast {
+	case mapKeyFast4:
+		v := uint64(*(*uint32)(key))
+		h := (v ^ 0x9e3779b97f4a7c15) * 0xbf58476d1ce4e5b9
+		h ^= h >> 31
+		return h
+	case mapKeyFast8:
+		v := *(*uint64)(key)
+		h := (v ^ 0x9e3779b97f4a7c15) * 0xbf58476d1ce4e5b9
+		h ^= h >> 31
+		return h
+	case mapKeyFast1:
+		v := uint64(*(*uint8)(key))
+		h := (v ^ 0x9e3779b97f4a7c15) * 0xbf58476d1ce4e5b9
+		h ^= h >> 31
+		return h
+	case mapKeyFast2:
+		v := uint64(*(*uint16)(key))
+		h := (v ^ 0x9e3779b97f4a7c15) * 0xbf58476d1ce4e5b9
+		h ^= h >> 31
+		return h
+	case mapKeyFastStr:
+		s := (*_string)(key)
+		return fnvAdd(fnvBasis, s.array, uintptr(s.len))
+	default:
+		return mapKeyHash(key, keyType)
+	}
+}
+
+//go:inline
+func mapKeyEqualFast(st *mapState, a, b unsafe.Pointer, keyType *_type) bool {
+	switch st.keyFast {
+	case mapKeyFast4:
+		return *(*uint32)(a) == *(*uint32)(b)
+	case mapKeyFast8:
+		return *(*uint64)(a) == *(*uint64)(b)
+	case mapKeyFast1:
+		return *(*uint8)(a) == *(*uint8)(b)
+	case mapKeyFast2:
+		return *(*uint16)(a) == *(*uint16)(b)
+	case mapKeyFastStr:
+		sa := (*_string)(a)
+		sb := (*_string)(b)
+		if sa.len != sb.len {
+			return false
+		}
+		if sa.len == 0 || sa.array == sb.array {
+			return true
+		}
+		return memcmp(sa.array, sb.array, uintptr(sa.len)) == 0
+	default:
+		return fieldEqual(keyType, a, b)
+	}
 }
 
 func mapMakeManual(keyType, valueType *_type, capacity int, hasPtrs bool) _map {
-	numBuckets := nextPow2(capacity)
-	if numBuckets < minBuckets {
-		numBuckets = minBuckets
-	}
-
+	numBuckets := mapBucketCountForHint(capacity)
 	rawState := cCalloc(1, unsafe.Sizeof(mapState{}))
 	if rawState == nil {
 		abort()
 	}
 	st := (*mapState)(rawState)
-	st.data = mapManualAllocBuckets(numBuckets)
-	st.capacity = numBuckets * loadFactor
 	st.manual = true
-	st.hasPtrs = hasPtrs
+	st.manualHasPtr = hasPtrs
+	mapInitLayout(st, keyType, valueType, numBuckets)
+	st.buckets = st.allocChunk(uintptr(numBuckets) * st.bucketSize)
 
 	return _map{
 		state:     st,
@@ -104,82 +335,43 @@ func mapFreeManual(m _map) {
 	if !m.state.manual {
 		panic(plainError("mem.FreeMap: map was not allocated by mem.MakeMap"))
 	}
-	for _, b := range m.state.data {
-		for e := b; e != nil; {
-			next := e.next
-			mapManualFreeEntry(m, e)
-			e = next
-		}
-	}
-	if len(m.state.data) > 0 {
-		cFree(unsafe.Pointer(unsafe.SliceData(m.state.data)))
-	}
-	m.state.data = nil
+	m.state.freeAllManualChunks()
+	m.state.buckets = nil
 	m.state.manual = false
 	cFree(unsafe.Pointer(m.state))
 }
 
 func mapMake(keyType, valueType *_type, capacity int) _map {
-	numBuckets := nextPow2(capacity)
-	if numBuckets < minBuckets {
-		numBuckets = minBuckets
-	}
+	numBuckets := mapBucketCountForHint(capacity)
+	st := &mapState{}
+	mapInitLayout(st, keyType, valueType, numBuckets)
+	st.buckets = alloc(uintptr(numBuckets) * st.bucketSize)
 
-	initialBuckets := make([]*mapEntry, numBuckets)
-	initialCapacity := numBuckets * loadFactor
-
-	m := _map{
-		state: &mapState{
-			data:     initialBuckets,
-			size:     0,
-			capacity: initialCapacity,
-		},
+	return _map{
+		state:     st,
 		keyType:   keyType,
 		valueType: valueType,
 	}
-	return m
 }
 
 func mapClear(m _map) {
-	if m.state == nil || m.state.data == nil {
+	st := m.state
+	if st == nil || st.buckets == nil {
 		return
 	}
 
-	if m.state.manual {
-		for _, b := range m.state.data {
-			for e := b; e != nil; {
-				next := e.next
-				mapManualFreeEntry(m, e)
-				e = next
-			}
-		}
-		if len(m.state.data) > 0 {
-			cFree(unsafe.Pointer(unsafe.SliceData(m.state.data)))
-		}
-		numBuckets := nextPow2(m.state.capacity / loadFactor)
-		if numBuckets < minBuckets {
-			numBuckets = minBuckets
-		}
-		m.state.data = mapManualAllocBuckets(numBuckets)
-		m.state.size = 0
-		m.state.clearGen++
+	if st.manual {
+		st.freeAllManualChunks()
+		st.buckets = st.allocChunk(uintptr(st.numBuckets) * st.bucketSize)
+		st.size = 0
+		st.clearGen++
 		return
 	}
 
-	for _, b := range m.state.data {
-		for e := b; e != nil; e = e.next {
-			e.deleted = true
-		}
-	}
-
-	numBuckets := nextPow2(m.state.capacity / loadFactor)
-	if numBuckets < minBuckets {
-		numBuckets = minBuckets
-	}
-
-	m.state.data = make([]*mapEntry, numBuckets)
-	m.state.size = 0
-	m.state.clearGen++
+	// Zero all primary buckets in place and drop any overflow chains.
+	memset(st.buckets, 0, uintptr(st.numBuckets)*st.bucketSize)
+	st.size = 0
+	st.clearGen++
 }
 
 func mapLen(m _map) int {
@@ -195,160 +387,197 @@ func mapLen(m _map) int {
 //
 //go:export mapAddr runtime.mapAddr
 func mapAddr(m _map, key unsafe.Pointer) unsafe.Pointer {
-	if m.state == nil {
+	st := m.state
+	if st == nil {
 		panic(plainError("assignment to entry in nil map"))
 	}
 
-	// Perform key lookup
-	if entry := _mapLookup(m, key); entry != nil {
-		// Key exists, return pointer to value slot
-		return entry.value
+	h := mapHashFast(st, key, m.keyType)
+	top := mapTopHash(h)
+	b := st.bucketAt(uint32(h) & st.bucketMask)
+
+	var emptyB *mapBucketHdr
+	var emptySlot uintptr
+	var lastB *mapBucketHdr
+
+	for ; b != nil; b = (*mapBucketHdr)(b.overflow) {
+		lastB = b
+		for i := uintptr(0); i < mapBucketSlots; i++ {
+			th := b.tophash[i]
+			if th == mapTopEmpty {
+				if emptyB == nil {
+					emptyB = b
+					emptySlot = i
+				}
+				continue
+			}
+			if th == top && mapKeyEqualFast(st, st.keySlot(b, i), key, m.keyType) {
+				return st.valSlot(b, i)
+			}
+		}
 	}
 
-	// Key doesn't exist - allocate a new entry
-	// Resize if necessary
-	if m.state.size+1 > m.state.capacity {
+	// Key not present: grow if adding it would exceed the load factor.
+	if st.size+1 > st.capacity {
 		mapResize(m)
+		// Re-probe in the resized table for the first empty slot.
+		b = st.bucketAt(uint32(h) & st.bucketMask)
+		emptyB = nil
+		lastB = nil
+		for ; b != nil; b = (*mapBucketHdr)(b.overflow) {
+			lastB = b
+			for i := uintptr(0); i < mapBucketSlots; i++ {
+				if b.tophash[i] == mapTopEmpty {
+					emptyB = b
+					emptySlot = i
+					break
+				}
+			}
+			if emptyB != nil {
+				break
+			}
+		}
 	}
 
-	// Calculate hash of the key
-	keyHash := mapKeyHash(key, m.keyType)
-
-	// Locate bucket to place value into
-	bucketIdx := keyHash % uint64(len(m.state.data))
-	bucket := m.state.data[bucketIdx]
-
-	// Insert a new entry into the hash map
-	var entry *mapEntry
-	if m.state.manual {
-		rawEntry := cCalloc(1, unsafe.Sizeof(mapEntry{}))
-		if rawEntry == nil {
-			abort()
-		}
-		entry = (*mapEntry)(rawEntry)
-		entry.hash = keyHash
-		entry.next = bucket
-
-		keySize := uintptr(m.keyType.size)
-		valSize := uintptr(m.valueType.size)
-		valOff := (keySize + 7) &^ 7
-		kvTotal := valOff + valSize
-		if kvTotal > 0 {
-			kvRaw := cCalloc(1, kvTotal)
-			if kvRaw == nil {
-				abort()
-			}
-			entry.key = kvRaw
-			entry.value = unsafe.Add(kvRaw, valOff)
-			if m.state.hasPtrs {
-				entry.root = gcAddRootRange(uintptr(kvRaw), kvTotal)
-			}
+	if emptyB == nil {
+		ov := (*mapBucketHdr)(st.allocChunk(st.bucketSize))
+		if !st.manual {
+			gcWriteBarrierPtr(&lastB.overflow, unsafe.Pointer(ov))
 		} else {
-			entry.key = unsafe.Pointer(&zerobase)
-			entry.value = unsafe.Pointer(&zerobase)
+			lastB.overflow = unsafe.Pointer(ov)
 		}
-	} else {
-		entry = &mapEntry{
-			hash:  keyHash,
-			key:   alloc(uintptr(m.keyType.size)),
-			value: alloc(uintptr(m.valueType.size)),
-			next:  bucket,
-		}
+		emptyB = ov
+		emptySlot = 0
 	}
 
-	// Copy the key (value starts as zero from alloc)
-	memcpy(entry.key, key, uintptr(m.keyType.size))
-
-	// Update the head of the bucket
-	m.state.data[bucketIdx] = entry
-
-	// Increase the size of the map
-	m.state.size++
-
-	// Return pointer to the value slot
-	return entry.value
+	emptyB.tophash[emptySlot] = top
+	if st.keySize > 0 {
+		chanCopyElem(st.keySlot(emptyB, emptySlot), key, st.keySize, st.keyHasPtrs && !st.manual)
+	}
+	valPtr := st.valSlot(emptyB, emptySlot)
+	if st.valSize > 0 {
+		chanZeroFast(valPtr, st.valSize)
+	}
+	st.size++
+	return valPtr
 }
 
 func mapResize(m _map) {
-	// double the number of buckets
-	oldBuckets := m.state.data
-	if m.state.manual {
-		newBuckets := mapManualAllocBuckets(2 * len(oldBuckets))
-		for _, entry := range oldBuckets {
-			for entry != nil {
-				next := entry.next
-				if !entry.deleted {
-					bucketIdx := entry.hash % uint64(len(newBuckets))
-					entry.next = newBuckets[bucketIdx]
-					newBuckets[bucketIdx] = entry
-				} else {
-					mapManualFreeEntry(m, entry)
+	st := m.state
+	oldBuckets := st.buckets
+	oldNum := st.numBuckets
+	oldChunks := st.manualChunks
+
+	newNum := oldNum * 2
+	if newNum < minMapBuckets {
+		newNum = minMapBuckets
+	}
+	newMask := newNum - 1
+
+	// Detach old manual chunks before allocating new ones so we can free the
+	// old table after rehashing.
+	if st.manual {
+		st.manualChunks = nil
+	}
+	newBuckets := st.allocChunk(uintptr(newNum) * st.bucketSize)
+
+	st.buckets = newBuckets
+	st.numBuckets = newNum
+	st.bucketMask = newMask
+	st.capacity = int(newNum) * mapLoadFactor
+
+	for bi := uint32(0); bi < oldNum; bi++ {
+		ob := (*mapBucketHdr)(unsafe.Add(oldBuckets, uintptr(bi)*st.bucketSize))
+		for ; ob != nil; ob = (*mapBucketHdr)(ob.overflow) {
+			for i := uintptr(0); i < mapBucketSlots; i++ {
+				th := ob.tophash[i]
+				if th == mapTopEmpty {
+					continue
 				}
-				entry = next
+				kPtr := st.keySlot(ob, i)
+				vPtr := st.valSlot(ob, i)
+				h := mapHashFast(st, kPtr, m.keyType)
+				dst := st.bucketAt(uint32(h) & newMask)
+
+				var placed bool
+				var lastDst *mapBucketHdr
+				for ; dst != nil; dst = (*mapBucketHdr)(dst.overflow) {
+					lastDst = dst
+					for j := uintptr(0); j < mapBucketSlots; j++ {
+						if dst.tophash[j] == mapTopEmpty {
+							dst.tophash[j] = th
+							if st.keySize > 0 {
+								chanCopyElem(st.keySlot(dst, j), kPtr, st.keySize, st.keyHasPtrs && !st.manual)
+							}
+							if st.valSize > 0 {
+								chanCopyElem(st.valSlot(dst, j), vPtr, st.valSize, st.valHasPtrs && !st.manual)
+							}
+							placed = true
+							break
+						}
+					}
+					if placed {
+						break
+					}
+				}
+				if !placed {
+					ov := (*mapBucketHdr)(st.allocChunk(st.bucketSize))
+					if !st.manual {
+						gcWriteBarrierPtr(&lastDst.overflow, unsafe.Pointer(ov))
+					} else {
+						lastDst.overflow = unsafe.Pointer(ov)
+					}
+					ov.tophash[0] = th
+					if st.keySize > 0 {
+						chanCopyElem(st.keySlot(ov, 0), kPtr, st.keySize, st.keyHasPtrs && !st.manual)
+					}
+					if st.valSize > 0 {
+						chanCopyElem(st.valSlot(ov, 0), vPtr, st.valSize, st.valHasPtrs && !st.manual)
+					}
+				}
 			}
 		}
-		if len(oldBuckets) > 0 {
-			cFree(unsafe.Pointer(unsafe.SliceData(oldBuckets)))
-		}
-		m.state.data = newBuckets
-		m.state.capacity = len(newBuckets) * loadFactor
-		return
 	}
 
-	newBuckets := make([]*mapEntry, 2*len(oldBuckets))
-
-	// rehash the entries, preserving entry.hash!
-	for _, entry := range oldBuckets {
-		for entry != nil {
-			next := entry.next
-			if !entry.deleted {
-				bucketIdx := entry.hash % uint64(len(newBuckets))
-				newBuckets[bucketIdx] = &mapEntry{
-					hash:  entry.hash,
-					key:   entry.key,
-					value: entry.value,
-					next:  newBuckets[bucketIdx],
-				}
+	if st.manual {
+		for cur := oldChunks; cur != nil; {
+			next := cur.next
+			if cur.root != nil {
+				gcRemoveRootRange(cur.root)
 			}
-			entry = next
+			if cur.ptr != nil {
+				cFree(cur.ptr)
+			}
+			cFree(unsafe.Pointer(cur))
+			cur = next
 		}
 	}
-
-	// replace the old bucket slice with the new one
-	m.state.data = newBuckets
-	m.state.capacity = len(newBuckets) * loadFactor
 }
 
 func mapDelete(m _map, key unsafe.Pointer) {
-	if m.state == nil || len(m.state.data) == 0 {
-		// Deleting from a nil map is a no-op.
+	st := m.state
+	if st == nil || st.buckets == nil || st.size == 0 {
 		return
 	}
 
-	// Calculate hash of the key
-	keyHash := mapKeyHash(key, m.keyType)
+	h := mapHashFast(st, key, m.keyType)
+	top := mapTopHash(h)
+	b := st.bucketAt(uint32(h) & st.bucketMask)
 
-	// Locate bucket to place value into
-	bucketIdx := keyHash % uint64(len(m.state.data))
-	bucket := &m.state.data[bucketIdx]
-
-	// Perform key lookup
-	var last *mapEntry
-	for entry := *bucket; entry != nil; entry = entry.next {
-		if entry.hash == keyHash && fieldEqual(m.keyType, entry.key, key) {
-			entry.deleted = true
-			if entry == *bucket {
-				*bucket = entry.next
-			} else {
-				last.next = entry.next
+	for ; b != nil; b = (*mapBucketHdr)(b.overflow) {
+		for i := uintptr(0); i < mapBucketSlots; i++ {
+			if b.tophash[i] == top && mapKeyEqualFast(st, st.keySlot(b, i), key, m.keyType) {
+				b.tophash[i] = mapTopEmpty
+				if st.keySize > 0 {
+					chanZeroFast(st.keySlot(b, i), st.keySize)
+				}
+				if st.valSize > 0 {
+					chanZeroFast(st.valSlot(b, i), st.valSize)
+				}
+				st.size--
+				return
 			}
-			m.state.size--
-			if m.state.manual {
-				mapManualFreeEntry(m, entry)
-			}
-			return
 		}
-		last = entry
 	}
 }
 
@@ -358,29 +587,23 @@ func mapDelete(m _map, key unsafe.Pointer) {
 //
 //go:export mapLookup runtime.mapLookup
 func mapLookup(m _map, key unsafe.Pointer) (unsafe.Pointer, bool) {
-	if entry := _mapLookup(m, key); entry != nil {
-		// Return the pointer to the value slot (not a copy of the value)
-		return entry.value, true
+	st := m.state
+	if st == nil || st.buckets == nil || st.size == 0 {
+		return nil, false
 	}
-	return nil, false
-}
 
-func _mapLookup(m _map, K unsafe.Pointer) *mapEntry {
-	if m.state == nil || len(m.state.data) == 0 {
-		// Lookups in a nil map find nothing.
-		return nil
-	}
-	keyHash := mapKeyHash(K, m.keyType)
-	bucketIdx := keyHash % uint64(len(m.state.data))
-	bucket := m.state.data[bucketIdx]
+	h := mapHashFast(st, key, m.keyType)
+	top := mapTopHash(h)
+	b := st.bucketAt(uint32(h) & st.bucketMask)
 
-	for entry := bucket; entry != nil; entry = entry.next {
-		// Compare the keys too, in case of a hash collision.
-		if !entry.deleted && entry.hash == keyHash && fieldEqual(m.keyType, entry.key, K) {
-			return entry
+	for ; b != nil; b = (*mapBucketHdr)(b.overflow) {
+		for i := uintptr(0); i < mapBucketSlots; i++ {
+			if b.tophash[i] == top && mapKeyEqualFast(st, st.keySlot(b, i), key, m.keyType) {
+				return st.valSlot(b, i), true
+			}
 		}
 	}
-	return nil
+	return nil, false
 }
 
 // mapKeyHash hashes the map key stored at K, of type T, such that equal keys
@@ -459,64 +682,78 @@ func floatType32() *_type { return &float32Type }
 func floatType64() *_type { return &float64Type }
 
 type _mapIterator struct {
-	m        _map
-	buckets  []*mapEntry
-	clearGen uint32
-	bucket   int
-	entry    *mapEntry
+	m          _map
+	buckets    unsafe.Pointer
+	numBuckets uint32
+	clearGen   uint32
+	bucketIdx  uint32
+	curBucket  *mapBucketHdr
+	slotIdx    uint8
 }
 
 func mapRangeInit(m _map) _mapIterator {
 	var it _mapIterator
 	it.m = m
-	if m.state != nil {
-		it.buckets = m.state.data
-		it.clearGen = m.state.clearGen
-		mapRangeNext(&it)
+	st := m.state
+	if st != nil && st.buckets != nil && st.size > 0 {
+		it.buckets = st.buckets
+		it.numBuckets = st.numBuckets
+		it.clearGen = st.clearGen
+		it.bucketIdx = 0
+		it.curBucket = (*mapBucketHdr)(st.buckets)
+		it.slotIdx = 0
 	}
 	return it
 }
 
-func mapRangeNext(it *_mapIterator) {
-	if it.m.state == nil || it.clearGen != it.m.state.clearGen {
-		it.entry = nil
-		return
-	}
-
-	for ; it.bucket < len(it.buckets); it.bucket++ {
-		for e := it.buckets[it.bucket]; e != nil; e = e.next {
-			if !e.deleted {
-				it.entry = e
-				return
-			}
-		}
-	}
-	it.entry = nil
-}
-
 func mapRange(it *_mapIterator) (unsafe.Pointer, unsafe.Pointer, bool) {
-	if it.m.state == nil || it.clearGen != it.m.state.clearGen {
-		it.entry = nil
+	st := it.m.state
+	if st == nil || it.buckets == nil || it.clearGen != st.clearGen {
+		it.curBucket = nil
 		return nil, nil, false
 	}
-	for it.entry != nil && it.entry.deleted {
-		it.entry = it.entry.next
-		if it.entry == nil {
-			it.bucket++
-			mapRangeNext(it)
+
+	grew := it.buckets != st.buckets
+	for it.curBucket != nil {
+		b := it.curBucket
+		for it.slotIdx < mapBucketSlots {
+			i := uintptr(it.slotIdx)
+			it.slotIdx++
+			if b.tophash[i] == mapTopEmpty {
+				continue
+			}
+			kPtr := st.keySlot(b, i)
+			if grew {
+				// Map grew during iteration: check whether this key is still
+				// live and return its current value pointer.
+				if liveVal, ok := mapLookup(it.m, kPtr); ok {
+					return kPtr, liveVal, true
+				}
+				// NaN keys never match mapLookup, so yield them once if the
+				// snapshot bucket still had them.
+				if !mapKeyEqualFast(st, kPtr, kPtr, it.m.keyType) {
+					return kPtr, st.valSlot(b, i), true
+				}
+				continue
+			}
+			return kPtr, st.valSlot(b, i), true
 		}
+
+		// Advance to overflow bucket or next primary bucket.
+		if b.overflow != nil {
+			it.curBucket = (*mapBucketHdr)(b.overflow)
+			it.slotIdx = 0
+			continue
+		}
+		it.bucketIdx++
+		if it.bucketIdx >= it.numBuckets {
+			it.curBucket = nil
+			break
+		}
+		it.curBucket = (*mapBucketHdr)(unsafe.Add(it.buckets, uintptr(it.bucketIdx)*st.bucketSize))
+		it.slotIdx = 0
 	}
-	if it.entry == nil {
-		return nil, nil, false
-	}
-	k := it.entry.key
-	v := it.entry.value
-	it.entry = it.entry.next
-	if it.entry == nil {
-		it.bucket++
-		mapRangeNext(it)
-	}
-	return k, v, true
+	return nil, nil, false
 }
 
 //go:inline

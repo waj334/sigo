@@ -399,7 +399,8 @@ static bool mayClobber(Operation* op, Value src)
   }
   if (auto call = dyn_cast<mlir::LLVM::CallOp>(op))
   {
-    if (const auto callee = call.getCallee(); callee && *callee == "runtime.alloc")
+    if (const auto callee = call.getCallee();
+        callee && (*callee == "runtime.alloc" || *callee == "runtime.allocNoscan"))
     {
       return false;
     }

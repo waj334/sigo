@@ -156,6 +156,7 @@ func runFanIn() {
 		}(chs[p])
 	}
 	var next [producers]uint32
+	timer := time.NewTimer(2 * time.Second)
 	for {
 		var p int
 		var v uint32
@@ -166,10 +167,18 @@ func runFanIn() {
 			p = 1
 		case v = <-chs[2]:
 			p = 2
-		case <-time.After(2 * time.Second):
+		case <-timer.C:
 			fail(fanin, "fanin: no value within 2 s")
+			timer.Reset(2 * time.Second)
 			continue
 		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(2 * time.Second)
 		if v != next[p] {
 			fail(fanin, "fanin: out of order")
 		}

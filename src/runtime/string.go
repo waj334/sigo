@@ -25,7 +25,7 @@ func stringConcat(lhs _string, rhs _string) _string {
 
 	// Allocate storage buffer for the new string
 	newLen := lhs.len + rhs.len
-	newArray := alloc(uintptr(newLen))
+	newArray := allocNoscan(uintptr(newLen))
 
 	// Copy the contents of the strings into the new buffer
 	memcpy(newArray, lhs.array, uintptr(lhs.len))
@@ -125,7 +125,7 @@ func stringSlice(str _string, low, high int) _string {
 
 func stringToSlice(str _string) _slice {
 	result := _slice{
-		array: alloc(uintptr(str.len)),
+		array: allocNoscan(uintptr(str.len)),
 		len:   str.len,
 		cap:   str.len,
 	}
@@ -140,7 +140,7 @@ func sliceToString(s _slice) _string {
 		return _string{}
 	}
 	result := _string{
-		array: alloc(uintptr(s.len)),
+		array: allocNoscan(uintptr(s.len)),
 		len:   s.len,
 	}
 	memcpy(result.array, s.array, uintptr(s.len))
@@ -154,7 +154,7 @@ func intToString(r int64) string {
 	}
 	var buf [utf8.UTFMax]byte
 	n := utf8.EncodeRune(buf[:], rune(r))
-	p := alloc(uintptr(n))
+	p := allocNoscan(uintptr(n))
 	memcpy(p, unsafe.Pointer(&buf[0]), uintptr(n))
 	return unsafe.String((*byte)(p), n)
 }
@@ -162,7 +162,7 @@ func intToString(r int64) string {
 func stringToRuneSlice(str _string) _slice {
 	if str.len == 0 {
 		return _slice{
-			array: alloc(0),
+			array: allocNoscan(0),
 			len:   0,
 			cap:   0,
 		}
@@ -174,7 +174,7 @@ func stringToRuneSlice(str _string) _slice {
 		i += size
 		n++
 	}
-	p := alloc(uintptr(n) * 4)
+	p := allocNoscan(uintptr(n) * 4)
 	out := unsafe.Slice((*rune)(p), n)
 	idx := 0
 	for i := 0; i < len(s); {
@@ -203,7 +203,7 @@ func runeSliceToString(s _slice) _string {
 		}
 		total += utf8.RuneLen(r)
 	}
-	p := alloc(uintptr(total))
+	p := allocNoscan(uintptr(total))
 	buf := unsafe.Slice((*byte)(p), total)
 	off := 0
 	for i := 0; i < len(runes); i++ {

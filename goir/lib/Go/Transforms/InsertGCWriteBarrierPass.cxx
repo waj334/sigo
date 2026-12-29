@@ -182,7 +182,8 @@ public:
     // teach the analysis of those calls here.
     if (auto call = dyn_cast<func::CallOp>(def))
     {
-      if (const StringRef callee = call.getCallee(); callee == "runtime.alloc")
+      if (const StringRef callee = call.getCallee();
+          callee == "runtime.alloc" || callee == "runtime.allocNoscan")
         return memo[value] = HeapProv::Heap;
       return memo[value] = HeapProv::Unknown;
     }
@@ -362,6 +363,7 @@ struct InsertGCWriteBarrierPass
     if (funcName.starts_with("runtime._gc.") ||
         funcName.starts_with("runtime.gc") ||
         funcName == "runtime.alloc" ||
+        funcName == "runtime.allocNoscan" ||
         funcName == "runtime.initgc")
       return false;
 

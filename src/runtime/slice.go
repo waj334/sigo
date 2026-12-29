@@ -11,6 +11,15 @@ type _slice struct {
 }
 
 func sliceMake(elemSize uintptr, n int, m int) _slice {
+	return sliceMakeWithFlag(elemSize, n, m, false)
+}
+
+func sliceMakeNoscan(elemSize uintptr, n int, m int) _slice {
+	return sliceMakeWithFlag(elemSize, n, m, true)
+}
+
+//go:inline
+func sliceMakeWithFlag(elemSize uintptr, n int, m int, noscan bool) _slice {
 	maxElems := ^uintptr(0)
 	if elemSize > 0 {
 		maxElems = (^uintptr(0) >> 1) / elemSize
@@ -28,13 +37,26 @@ func sliceMake(elemSize uintptr, n int, m int) _slice {
 	}
 
 	// Allocate the underlying array (alloc(0) returns &zerobase, non-nil).
-	result.array = alloc(uintptr(result.cap) * elemSize)
+	if noscan {
+		result.array = allocNoscan(uintptr(result.cap) * elemSize)
+	} else {
+		result.array = alloc(uintptr(result.cap) * elemSize)
+	}
 
 	// Finally, return the new slice
 	return result
 }
 
 func sliceAppend(base _slice, incoming _slice, elemSize uintptr) _slice {
+	return sliceAppendWithFlag(base, incoming, elemSize, false)
+}
+
+func sliceAppendNoscan(base _slice, incoming _slice, elemSize uintptr) _slice {
+	return sliceAppendWithFlag(base, incoming, elemSize, true)
+}
+
+//go:inline
+func sliceAppendWithFlag(base _slice, incoming _slice, elemSize uintptr, noscan bool) _slice {
 	if incoming.len == 0 {
 		return base
 	}
@@ -68,7 +90,11 @@ func sliceAppend(base _slice, incoming _slice, elemSize uintptr) _slice {
 		}
 
 		// Allocate a new underlying array
-		array = alloc(uintptr(newCap) * elemSize)
+		if noscan {
+			array = allocNoscan(uintptr(newCap) * elemSize)
+		} else {
+			array = alloc(uintptr(newCap) * elemSize)
+		}
 
 		// Copy the contents of the old array into the new array
 		if base.len > 0 && elemSize > 0 {

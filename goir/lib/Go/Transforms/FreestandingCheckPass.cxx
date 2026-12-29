@@ -48,7 +48,7 @@ std::string forbiddenReason(Operation* sym, StringRef name)
 {
   if (auto funcOp = dyn_cast<LLVM::LLVMFuncOp>(sym))
   {
-    if (name == "runtime.alloc")
+    if (name == "runtime.alloc" || name == "runtime.allocNoscan")
       return "heap allocation";
     if (isAllocator(name))
       return "call to the C allocator '" + name.str() + "'";

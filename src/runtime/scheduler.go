@@ -562,9 +562,14 @@ func schedule() bool {
 func allocGoroutineStack(size uintptr, collect bool) unsafe.Pointer {
 	gcMu.lock()
 	stack := malloc(size)
+	if stack == nil && gcEnabled {
+		gc.drainFreeSpansLocked()
+		stack = malloc(size)
+	}
 	if stack == nil && collect && gcEnabled {
 		state := gcStopWorld()
 		gc.fullGCLocked()
+		gc.drainFreeSpansLocked()
 		gcStartWorld(state)
 		stack = malloc(size)
 	}

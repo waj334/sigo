@@ -49,7 +49,7 @@ func main() {
 		what    string
 		pattern string
 	}{
-		{"backing array", `(?m)^@"main\.sl\$lit" = internal global \[4 x i16\] \[i16 32, i16 126, i16 161, i16 887\], align 2`},
+		{"backing array", `(?m)^@"main\.sl\$lit" = internal global \[4 x i16\] \[i16 32, i16 126, i16 161, i16 887\](?:, section "\.noptrdata")?, align 2`},
 		{"slice of it", `(?m)^@main\.sl = private constant %llvm_struct_runtime\._slice \{ ptr @"main\.sl\$lit", i32 4, i32 4 \}`},
 		{"sparse literal", `(?m)^@"main\.sparse\$lit" = internal global \[4 x i32\] \[i32 0, i32 0, i32 0, i32 7\]`},
 		{"&T{...}", `(?m)^@"main\._Lu\$lit1" = internal global %llvm_struct_main\.RangeTable \{ %llvm_struct_runtime\._slice \{ ptr @"main\._Lu\$lit", i32 2, i32 2 \}, i32 3 \}`},

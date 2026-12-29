@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"math/bits"
 	"sync/atomic"
 	"unsafe"
 )
@@ -28,26 +29,18 @@ var (
 	gc   _gc
 	gcMu mutex // Protects GC data structures
 
-	// Deferred barrier queue for write barriers that can't acquire gcMu
-	// (e.g. from an ISR, or while the collector holds the lock).
+	// Exported fast-path flag checked by gcWriteBarrier / gcWriteBarrierCopy.
+	// 1 while gc.phase is gcMark or gcRemark; 0 while gcIdle or gcSweep.
 	//
-	// This is a single-core ring serialized by the interrupt-disable discipline
-	// used elsewhere in the runtime, NOT a lock-free structure. Producers (the
-	// write barrier, including from ISR context) and the single consumer
-	// (gcFlushBarrierQueue, under gcMu) each touch head/tail/slot only with
-	// interrupts disabled, so the tail is never advanced before its slot value
-	// is written, and a producer can never be suspended mid-insert. This closes
-	// the publish-before-write window that previously let the consumer read a
-	// claimed-but-unwritten slot and drop a shade.
-	//
-	// barrierOverflow records a full queue. A dropped pointer is a lost shade
-	// (a black object may reference an unshaded white object), so an overflow
-	// forces the next remark to escalate to a full stop-the-world collection
-	// instead of trusting the incremental result.
-	// Per-core SPSC circular buffers of pointers needing shading (256 slots per core).
-	barrierQueues   [maxCores][256]uintptr
+	//sigo:export gcWriteBarrierEnabled runtime.gcWriteBarrierEnabled
+	gcWriteBarrierEnabled uint32
+
+	// Per-core SPSC circular buffers of pointers needing shading (512 slots per core).
+	barrierQueues   [maxCores][512]uintptr
 	barrierOverflow uint32
 )
+
+const barrierQueueMask = 511
 
 // gcDebug enables expensive internal consistency checks (e.g. verifying that
 // the sweeper never frees a live goroutine struct). The checks are O(number of
@@ -60,15 +53,106 @@ const (
 	gcObjectSize   = unsafe.Sizeof(gcObject{})
 
 	// Bounded work per incremental step.
-	// These values balance GC throughput vs. interrupt latency.
-	// Lower values = better interrupt response, but slower GC.
-	gcMarkBatch  = 64 // words to scan per root scan step
-	gcGrayBatch  = 16 // gray objects to process per step
-	gcSweepBatch = 8  // objects to sweep per step (reduced for lower latency)
+	gcMarkBatch       = 256 // words to scan per root scan step (1 KiB)
+	gcGrayBatch       = 64  // large gray objects to process per step
+	gcSweepSpanBatch  = 4   // 2 KiB slab spans to sweep per step
+	gcSweepLargeBatch = 64  // large objects to sweep per step
+
+	// Segregated small-object slab allocator (objects <= 256 bytes).
+	// Allocate 2048 - 32 = 2016 bytes per 2 KiB-aligned span so picolibc's
+	// chunk header fits within the same 2 KiB page (2 KiB stride instead of
+	// skipping an entire 2 KiB alignment gap per span).
+	slabSpanShift     = 11
+	slabSpanSize      = uintptr(1) << slabSpanShift // 2048 bytes
+	slabSpanMask      = slabSpanSize - 1
+	slabSpanAllocSize = slabSpanSize - 32 // 2016 bytes (16-byte aligned)
+	slabDataOffset    = uintptr(128)      // header <= 128 B, dataBase 128-byte aligned
+	slabMaxSize       = uintptr(256)
+	slabNumClasses    = 8
+	slabNumPools      = slabNumClasses * 2 // 0..7 = scan, 8..15 = noscan
+	slabMaxFreeCache  = 4
 )
 
+var (
+	slabClassSizes = [slabNumClasses]uint16{16, 24, 32, 48, 64, 96, 128, 256}
+	slabClassSlots = [slabNumClasses]uint16{118, 78, 59, 39, 29, 19, 14, 7}
+)
+
+//go:inline
+func slabSizeToClass(size uintptr) uint8 {
+	if size <= 16 {
+		return 0
+	}
+	if size <= 24 {
+		return 1
+	}
+	if size <= 32 {
+		return 2
+	}
+	if size <= 48 {
+		return 3
+	}
+	if size <= 64 {
+		return 4
+	}
+	if size <= 96 {
+		return 5
+	}
+	if size <= 128 {
+		return 6
+	}
+	return 7
+}
+
+// slabSlotIndex computes off / elemSize for off < slabSpanSize without integer
+// division: shifts for power-of-2 classes and exact multiply-shift reciprocals
+// for 24, 48, and 96.
+//
+//go:inline
+func slabSlotIndex(off uintptr, classIdx uint8) uintptr {
+	switch classIdx {
+	case 0:
+		return off >> 4
+	case 1:
+		return (off * 0xAAAB) >> 20
+	case 2:
+		return off >> 5
+	case 3:
+		return (off * 0xAAAB) >> 21
+	case 4:
+		return off >> 6
+	case 5:
+		return (off * 0xAAAB) >> 22
+	case 6:
+		return off >> 7
+	default:
+		return off >> 8
+	}
+}
+
+// slabSpan is the 2 KiB-aligned header at the start of every small-object span.
+// All fields fit comfortably inside slabDataOffset (128 bytes).
+type slabSpan struct {
+	next       *slabSpan
+	grayNext   *slabSpan
+	freeList   uintptr
+	dataBase   uintptr
+	allocBits  [4]uint32
+	markBits   [4]uint32
+	grayBits   [4]uint32
+	markEpoch  uint32
+	sweepEpoch uint32
+	elemSize   uint16
+	numSlots   uint16
+	freeCount  uint16
+	classIdx   uint8
+	noscan     uint8
+	inGrayList uint8
+	_pad       uint8
+}
+
 // --------------------------------------------------------------------------
-// Object header
+// Large-object header (objects > 256 bytes)
 // --------------------------------------------------------------------------
 
 type gcColor uint8
@@ -80,16 +164,13 @@ const (
 )
 
 type gcObject struct {
-	next     *gcObject // main object list
+	next     *gcObject // main large-object list
 	grayNext *gcObject // gray worklist linkage
 	size     uintptr   // user data size (excluding this header)
+	epoch    uint32    // gc.epoch at which color was last written
 	color    gcColor
-	// epoch is the gc.epoch value at which color was last written. An
-	// object whose epoch differs from the current gc.epoch is implicitly
-	// white regardless of its stored color -- see (*_gc).colorOf. This
-	// lets a new mark cycle begin by bumping gc.epoch instead of walking
-	// every live object to reset it to white.
-	epoch uint8
+	noscan   uint8
+	_pad     [2]uint8
 }
 
 // --------------------------------------------------------------------------
@@ -148,7 +229,7 @@ func gcAddRootRange(base, size uintptr) unsafe.Pointer {
 	r := (*gcRootRange)(raw)
 	r.base, r.end = gcAlignRootRange(base, size)
 
-	gcMu.lock()
+	gcMu.lockShort()
 	r.next = gcRootRanges
 	if gcRootRanges != nil {
 		gcRootRanges.prev = r
@@ -164,7 +245,7 @@ func gcUpdateRootRange(handle unsafe.Pointer, base, size uintptr) {
 	}
 	r := (*gcRootRange)(handle)
 	alignedBase, alignedEnd := gcAlignRootRange(base, size)
-	gcMu.lock()
+	gcMu.lockShort()
 	r.base = alignedBase
 	r.end = alignedEnd
 	gcMu.unlock()
@@ -175,7 +256,7 @@ func gcRemoveRootRange(handle unsafe.Pointer) {
 		return
 	}
 	r := (*gcRootRange)(handle)
-	gcMu.lock()
+	gcMu.lockShort()
 	if r.prev != nil {
 		r.prev.next = r.next
 	} else {
@@ -191,7 +272,7 @@ func gcRemoveRootRange(handle unsafe.Pointer) {
 }
 
 // --------------------------------------------------------------------------
-// Bitmap -- one bit per pointer-aligned heap slot
+// Bitmap -- one bit per pointer-aligned heap slot (used for large objects)
 // --------------------------------------------------------------------------
 
 type gcBitmap struct {
@@ -223,14 +304,11 @@ func (bm *gcBitmap) clear(slot uintptr) { bm.wordAt(slot / 32).clearBit(slot % 3
 //go:inline
 func (bm *gcBitmap) test(slot uintptr) bool { return bm.wordAt(slot / 32).testBit(slot % 32) }
 
-// setRange/clearRange update whole 32-bit words with masks: partial first and
-// last words, single stores for the interior, instead of one RMW per bit.
-
 func (bm *gcBitmap) setRange(start, count uintptr) {
 	if count == 0 {
 		return
 	}
-	end := start + count // exclusive
+	end := start + count
 	firstWord := start / 32
 	lastWord := (end - 1) / 32
 
@@ -253,7 +331,7 @@ func (bm *gcBitmap) clearRange(start, count uintptr) {
 	if count == 0 {
 		return
 	}
-	end := start + count // exclusive
+	end := start + count
 	firstWord := start / 32
 	lastWord := (end - 1) / 32
 
@@ -272,11 +350,8 @@ func (bm *gcBitmap) clearRange(start, count uintptr) {
 	w.set(w.get() &^ rangeMask(0, end-lastWord*32))
 }
 
-// rangeMask returns a mask with bits [lo, hi) set, where 0 <= lo < hi <= 32.
-//
 //go:inline
 func rangeMask(lo, hi uintptr) uint32 {
-	// (1<<hi)-1 with hi==32 must not overflow a uint32 shift.
 	high := uint32(0xFFFFFFFF)
 	if hi < 32 {
 		high = (1 << hi) - 1
@@ -319,28 +394,9 @@ func (w *gcBitmapWord) clearBit(bit uintptr) { *w &^= gcBitmapWord(1 << bit) }
 //go:inline
 func (w *gcBitmapWord) testBit(bit uintptr) bool { return (uint32(*w) & (1 << bit)) != 0 }
 
+//go:inline
 func gcHighBit(v uint32) uintptr {
-	n := uintptr(0)
-	if v&0xFFFF0000 != 0 {
-		n += 16
-		v >>= 16
-	}
-	if v&0xFF00 != 0 {
-		n += 8
-		v >>= 8
-	}
-	if v&0xF0 != 0 {
-		n += 4
-		v >>= 4
-	}
-	if v&0xC != 0 {
-		n += 2
-		v >>= 2
-	}
-	if v&0x2 != 0 {
-		n += 1
-	}
-	return n
+	return uintptr(31 - bits.LeadingZeros32(v))
 }
 
 // --------------------------------------------------------------------------
@@ -348,10 +404,18 @@ func gcHighBit(v uint32) uintptr {
 // --------------------------------------------------------------------------
 
 type _gc struct {
-	head *gcObject // main object list
+	head     *gcObject // large-object list
+	grayList *gcObject // large-object gray worklist
 
-	// Gray worklist -- singly linked via grayNext.
-	grayList *gcObject
+	// Segregated small-object slab allocator state.
+	spanDir       unsafe.Pointer // array of *slabSpan indexed by (addr-spanBase)>>11
+	spanBase      uintptr
+	numSpanPages  uintptr
+	slabActive    [slabNumPools]*slabSpan
+	slabAll       [slabNumPools]*slabSpan
+	graySpans     *slabSpan
+	freeSpans     *slabSpan
+	freeSpanCount uint32
 
 	// Incremental root scanning state.
 	scanState        gcScanState
@@ -360,41 +424,97 @@ type _gc struct {
 	currentGoroutine *goroutine
 
 	// Incremental sweep state.
-	sweepCurr *gcObject
-	sweepPrev *gcObject
+	sweepPoolIdx uint8
+	sweepSpan    *slabSpan
+	sweepSpanPrv *slabSpan
+	sweepCurr    *gcObject
+	sweepPrev    *gcObject
+	sweepLive    uintptr
 
-	// Bitmaps for O(1) object lookup.
+	// Bitmaps for O(1) large-object lookup.
 	allocBitmap gcBitmap
 	startBitmap gcBitmap
 	heapBase    uintptr
 	heapEnd     uintptr
 	numSlots    uintptr
 
-	// Pacing: a new mark cycle starts only after at least triggerBytes of
-	// allocation since the previous cycle began; while active, mutators wake
-	// gcmain every paceBytes allocated (in addition to scheduler ticks). All
-	// fields are protected by gcMu.
+	// Adaptive pacing state (protected by gcMu).
+	liveBytes      uintptr
 	bytesAllocated uintptr
 	bytesSinceWake uintptr
 	triggerBytes   uintptr
 	paceBytes      uintptr
 
 	phase gcPhase
-
-	// epoch identifies the current mark cycle. Starting a new cycle bumps
-	// it instead of walking gc.head to reset every object's color to
-	// white, which would otherwise be an O(live heap) pause on the
-	// gcIdle -> gcMark transition. See gcObject.epoch and colorOf.
-	//
-	// The counter wraps every 256 cycles. A survivor last stamped at epoch
-	// N reads as black again at epoch N+256 without being marked, so it
-	// floats for exactly one extra cycle. This is benign (never unsafe --
-	// it only delays reclamation) and not worth widening the field for.
-	epoch uint8
+	epoch uint32
 }
 
 // --------------------------------------------------------------------------
-// Bitmap registration
+// Span directory helpers
+// --------------------------------------------------------------------------
+
+//go:inline
+func (gc *_gc) spanDirSlot(page uintptr) **slabSpan {
+	return (**slabSpan)(unsafe.Add(gc.spanDir, page*unsafe.Sizeof((*slabSpan)(nil))))
+}
+
+//go:inline
+func (gc *_gc) lookupSpan(addr uintptr) *slabSpan {
+	if gc.spanDir == nil {
+		return nil
+	}
+	page := (addr - gc.spanBase) >> slabSpanShift
+	if page >= gc.numSpanPages {
+		return nil
+	}
+	return *gc.spanDirSlot(page)
+}
+
+//go:inline
+func (gc *_gc) setSpanDir(span *slabSpan, val *slabSpan) {
+	page := (uintptr(unsafe.Pointer(span)) - gc.spanBase) >> slabSpanShift
+	if page < gc.numSpanPages {
+		*gc.spanDirSlot(page) = val
+	}
+}
+
+//go:inline
+func (gc *_gc) setPhase(p gcPhase) {
+	gc.phase = p
+	if p == gcMark || p == gcRemark {
+		atomic.StoreUint32(&gcWriteBarrierEnabled, 1)
+	} else {
+		atomic.StoreUint32(&gcWriteBarrierEnabled, 0)
+	}
+}
+
+//go:inline
+func (gc *_gc) updateTriggerLocked() {
+	heapSize := gc.heapEnd - gc.heapBase
+	minTrig := heapSize / 4
+	if minTrig < 4096 {
+		minTrig = 4096
+	}
+	maxTrig := heapSize / 2
+	if maxTrig < minTrig {
+		maxTrig = minTrig
+	}
+	trig := gc.liveBytes
+	if trig < minTrig {
+		trig = minTrig
+	}
+	if trig > maxTrig {
+		trig = maxTrig
+	}
+	gc.triggerBytes = trig
+	gc.paceBytes = trig / 4
+	if gc.paceBytes < 2048 {
+		gc.paceBytes = 2048
+	}
+}
+
+// --------------------------------------------------------------------------
+// Large-object bitmap registration & lookup
 // --------------------------------------------------------------------------
 
 //go:inline
@@ -422,17 +542,9 @@ func (gc *_gc) deregisterObject(obj *gcObject) {
 	gc.allocBitmap.clearRange(startSlot, slotCount)
 }
 
-// --------------------------------------------------------------------------
-// O(1) object lookup
-// --------------------------------------------------------------------------
-
 //go:nosplit
 //go:nowritebarrier
-func (gc *_gc) findObject(val uintptr) *gcObject {
-	if val < gc.heapBase || val >= gc.heapEnd {
-		return nil
-	}
-
+func (gc *_gc) findLargeObject(val uintptr) *gcObject {
 	slot := gc.slotIndex(val)
 	if !gc.allocBitmap.test(slot) {
 		return nil
@@ -444,8 +556,6 @@ func (gc *_gc) findObject(val uintptr) *gcObject {
 	}
 
 	dataStart := gc.heapBase + startSlot*gcPointerAlign
-
-	// Guard: object header must be inside the heap.
 	if dataStart < gc.heapBase+gcObjectSize {
 		return nil
 	}
@@ -458,35 +568,9 @@ func (gc *_gc) findObject(val uintptr) *gcObject {
 }
 
 // --------------------------------------------------------------------------
-// Write barrier
+// Unified shading (slab fast path + large object fallback)
 // --------------------------------------------------------------------------
-//
-// This GC uses an incremental tricolor marking algorithm with a Dijkstra-style
-// insertion barrier. The barrier ensures that:
-//
-// 1. Any pointer stored into a heap object during marking is shaded (marked gray)
-// 2. New allocations during marking are marked black (insertion barrier)
-// 3. This maintains the tricolor invariant: no black object points to a white object
-//
-// The barrier is only active during the Mark and Remark phases. During Idle and
-// Sweep phases, stores proceed without barriers for better performance.
-//
-// NOTE: stack stores are NOT barriered (the compiler only barriers stores into
-// heap slots). With an insertion barrier this is only sound if the stack
-// re-scan at mark termination is atomic, so remark() runs fully stop-the-world.
-//
-//go:inline
-func gcBarrierActive() bool {
-	return gcEnabled && (gc.phase == gcMark || gc.phase == gcRemark)
-}
 
-// colorOf returns obj's color for the current cycle. An object stamped with
-// a stale epoch (anything from a previous cycle, including a black survivor
-// nobody has re-marked yet) reads as white without needing to be touched --
-// this is what lets a new cycle start in O(1) instead of resetting gc.head.
-//
-// PRECONDITION: gcMu is held, or interrupts are disabled (remark/fullGC).
-//
 //go:inline
 //go:nosplit
 //go:nowritebarrier
@@ -497,70 +581,115 @@ func (gc *_gc) colorOf(obj *gcObject) gcColor {
 	return obj.color
 }
 
-// PRECONDITION: gcMu is held, or interrupts are disabled (remark/fullGC).
-//
+//go:inline
 //go:nosplit
 //go:nowritebarrier
-func (gc *_gc) shade(obj *gcObject) {
+func (gc *_gc) ensureSpanEpoch(span *slabSpan) {
+	if span.markEpoch != gc.epoch {
+		span.markBits = [4]uint32{}
+		span.grayBits = [4]uint32{}
+		span.inGrayList = 0
+		span.markEpoch = gc.epoch
+	}
+}
+
+//go:nosplit
+//go:nowritebarrier
+func (gc *_gc) shadeLarge(obj *gcObject) {
 	if gc.colorOf(obj) == gcWhite {
 		obj.epoch = gc.epoch
+		if obj.noscan != 0 {
+			obj.color = gcBlack
+			return
+		}
 		obj.color = gcGray
 		obj.grayNext = gc.grayList
 		gc.grayList = obj
 	}
 }
 
+// shadeValLocked shades whichever managed heap object (slab or large)
+// contains val. PRECONDITION: gcMu is held or world is stopped.
+//
 //go:nosplit
 //go:nowritebarrier
-func (gc *_gc) shadeSafe(obj *gcObject) {
-	gcMu.lock()
-	gc.shade(obj)
-	gcMu.unlock()
+func (gc *_gc) shadeValLocked(val uintptr) {
+	if val < gc.heapBase || val >= gc.heapEnd {
+		return
+	}
+
+	if span := gc.lookupSpan(val); span != nil {
+		if val < span.dataBase {
+			return
+		}
+		slot := slabSlotIndex(val-span.dataBase, span.classIdx)
+		if slot >= uintptr(span.numSlots) {
+			return
+		}
+		w := slot >> 5
+		bit := uint32(1) << (slot & 31)
+		if (span.allocBits[w] & bit) == 0 {
+			return
+		}
+		gc.ensureSpanEpoch(span)
+		if (span.markBits[w] & bit) != 0 {
+			return
+		}
+		span.markBits[w] |= bit
+		if span.noscan == 0 {
+			span.grayBits[w] |= bit
+			if span.inGrayList == 0 {
+				span.inGrayList = 1
+				span.grayNext = gc.graySpans
+				gc.graySpans = span
+			}
+		}
+		return
+	}
+
+	if obj := gc.findLargeObject(val); obj != nil {
+		gc.shadeLarge(obj)
+	}
 }
 
-// The compiler must lower stores into GC-managed heap memory through this helper.
-//
-// slot must point at a machine-word slot in heap memory.
-// val is the word being written.
+// --------------------------------------------------------------------------
+// Write barrier
+// --------------------------------------------------------------------------
+
+//go:inline
+func gcBarrierActive() bool {
+	return gcEnabled && atomic.LoadUint32(&gcWriteBarrierEnabled) != 0
+}
+
+// The compiler lowers stores into GC-managed heap memory through this helper.
+// Kept tiny so LLVM inlines the idle fast path at -O1/-O2/-O3.
 //
 //go:export gcWriteBarrier runtime.gcWriteBarrier
 //go:nosplit
 //go:nowritebarrier
 func gcWriteBarrier(slot *uintptr, val uintptr) {
-	// Store first, THEN check the phase. Checking before the store is racy: a
-	// PendSV preemption between the check and the store can let the collector
-	// start a mark cycle and blacken the destination object, after which the
-	// resumed unbarriered store hides a white pointer inside a black object.
-	// With the store completed before the phase is observed as idle, any cycle
-	// that begins afterwards scans the destination object and finds val.
+	// Store first, THEN check the barrier flag with an atomic load so a
+	// concurrent transition into gcMark on SMP cannot miss the stored value
+	// and LLVM cannot hoist the check across loops.
 	*slot = val
-
-	if !gcBarrierActive() {
+	if atomic.LoadUint32(&gcWriteBarrierEnabled) == 0 {
 		return
 	}
+	gcWriteBarrierSlow(val)
+}
 
-	// Shade the new value to prevent it from being collected prematurely.
-	// This implements a Dijkstra-style insertion barrier.
-	//
-	// Only heap pointers need shading; skip nil, integers, and stack/global/
-	// flash addresses without touching the lock.
-	if val >= gc.heapBase && val < gc.heapEnd {
-		// Try to shade the object. If we're in an interrupt or can't get the lock,
-		// queue it for later processing.
-		if !gcTryShade(val) {
-			// Failed to shade immediately - queue for deferred processing
-			gcQueueBarrier(val)
-		}
+//go:noinline
+//go:nosplit
+//go:nowritebarrier
+func gcWriteBarrierSlow(val uintptr) {
+	if val < gc.heapBase || val >= gc.heapEnd {
+		return
+	}
+	if !gcTryShade(val) {
+		gcQueueBarrier(val)
 	}
 }
 
-// gcBarrierTryLock takes gcMu for a write barrier without blocking. It
-// refuses in exception context or with interrupts masked: gcMu.unlock goes
-// through mutexUnlock, which takes schedLock and may yield, so a barrier run
-// by schedLock's holder (schedule() in PendSV, or any schedLock critical
-// section) would deadlock on the non-reentrant lock. Callers fall back to the
-// per-core barrier queue, which needs neither lock.
-//
 //go:nosplit
 //go:nowritebarrier
 func gcBarrierTryLock() bool {
@@ -570,40 +699,20 @@ func gcBarrierTryLock() bool {
 	return gcMu.tryLock()
 }
 
-// gcTryShade attempts to shade an object without blocking.
-// Returns true if successful, false if the object needs to be queued.
-//
 //go:nosplit
 //go:nowritebarrier
 func gcTryShade(val uintptr) bool {
-	// Try to acquire the lock without blocking
 	if !gcBarrierTryLock() {
 		return false
 	}
-
-	// Find and shade the object
-	child := gc.findObject(val)
-	if child != nil {
-		gc.shade(child)
-	}
-
+	gc.shadeValLocked(val)
 	gcMu.unlock()
 	return true
 }
 
-// gcQueueBarrier queues a pointer for deferred barrier processing.
-// This is used when we can't immediately acquire the GC lock (e.g., from ISR).
-//
-// The insert is performed with interrupts disabled so that, on this single-core
-// target, the value is always written before the tail is advanced and the
-// producer can never be preempted mid-insert. The consumer therefore never
-// observes a published-but-unwritten slot.
-//
 //go:nosplit
 //go:nowritebarrier
 func gcQueueBarrier(val uintptr) {
-	// Non-heap values can never need shading; keeping them out of the queue
-	// prevents junk from forcing the overflow -> full-STW escalation path.
 	if val < gc.heapBase || val >= gc.heapEnd {
 		return
 	}
@@ -613,7 +722,7 @@ func gcQueueBarrier(val uintptr) {
 	c := coreID()
 	slot := &cpus[c]
 	tail := slot.barrierTail
-	nextTail := (tail + 1) & 255
+	nextTail := (tail + 1) & barrierQueueMask
 
 	if nextTail == atomic.LoadUint32(&slot.barrierHead) {
 		atomic.StoreUint32(&barrierOverflow, 1)
@@ -621,7 +730,6 @@ func gcQueueBarrier(val uintptr) {
 		return
 	}
 
-	// Write the value, THEN publish it with an atomic store to barrierTail.
 	barrierQueues[c][tail] = val
 	atomic.StoreUint32(&slot.barrierTail, nextTail)
 
@@ -644,11 +752,8 @@ func gcFlushBarrierQueue() {
 				break
 			}
 			val := barrierQueues[c][head]
-			atomic.StoreUint32(&slot.barrierHead, (head+1)&255)
-
-			if child := gc.findObject(val); child != nil {
-				gc.shade(child)
-			}
+			atomic.StoreUint32(&slot.barrierHead, (head+1)&barrierQueueMask)
+			gc.shadeValLocked(val)
 		}
 	}
 }
@@ -658,8 +763,7 @@ func gcWriteBarrierPtr(slot *unsafe.Pointer, val unsafe.Pointer) {
 	gcWriteBarrier((*uintptr)(unsafe.Pointer(slot)), uintptr(val))
 }
 
-// Barriered bulk copy into heap memory. The compiler should use this for bulk
-// moves/copies whose destination is in the GC heap.
+// Barriered bulk copy into heap memory.
 //
 //go:export gcWriteBarrierCopy runtime.gcWriteBarrierCopy
 //go:nosplit
@@ -669,28 +773,17 @@ func gcWriteBarrierCopy(dst, src unsafe.Pointer, n uintptr) {
 		return
 	}
 
-	// Copy first, THEN check the phase -- same ordering rule as
-	// gcWriteBarrier. If a mark cycle begins after the copy completes, the
-	// destination object has not been scanned yet and marking will see the
-	// copied values.
-	for i := uintptr(0); i < n; i++ {
-		*(*byte)(unsafe.Add(dst, i)) = *(*byte)(unsafe.Add(src, i))
-	}
+	memcpy(dst, src, n)
 
-	if !gcBarrierActive() {
+	if atomic.LoadUint32(&gcWriteBarrierEnabled) == 0 {
 		return
 	}
 
-	// Destinations outside the GC heap (stacks, globals) need no barrier:
-	// those regions are re-scanned in full during the stop-the-world remark.
 	d := uintptr(dst)
 	if d+n <= gc.heapBase || d >= gc.heapEnd {
 		return
 	}
 
-	// Shade every heap pointer now present in the destination in ONE pass.
-	// Pointers are word-aligned in memory, so only word-aligned addresses
-	// inside [d, d+n) can hold them; the unaligned head/tail bytes are data.
 	start := (d + gcWordSize - 1) &^ (gcWordSize - 1)
 	end := (d + n) &^ (gcWordSize - 1)
 	if start >= end {
@@ -698,18 +791,11 @@ func gcWriteBarrierCopy(dst, src unsafe.Pointer, n uintptr) {
 	}
 
 	if gcBarrierTryLock() {
-		// One lock acquisition covers the whole range instead of a
-		// tryLock+findObject round trip per word.
 		for addr := start; addr < end; addr += gcWordSize {
-			val := *(*uintptr)(unsafe.Pointer(addr))
-			if child := gc.findObject(val); child != nil {
-				gc.shade(child)
-			}
+			gc.shadeValLocked(*(*uintptr)(unsafe.Pointer(addr)))
 		}
 		gcMu.unlock()
 	} else {
-		// Lock unavailable (ISR, or the collector holds it): defer through
-		// the barrier queue. gcQueueBarrier filters non-heap values.
 		for addr := start; addr < end; addr += gcWordSize {
 			gcQueueBarrier(*(*uintptr)(unsafe.Pointer(addr)))
 		}
@@ -717,38 +803,11 @@ func gcWriteBarrierCopy(dst, src unsafe.Pointer, n uintptr) {
 }
 
 // --------------------------------------------------------------------------
-// Scanning primitives
+// Scanning primitives (batched lock-free scan -> single gcMu shade flush)
 // --------------------------------------------------------------------------
 
-// gcScanGuard is the number of bytes left unscanned at the very top of a stack
-// region. The conservative scanner reads one machine word at a time, but the
-// compiler is free to lower an aligned word load as `LDR Rd, [Rbase, #off]`
-// with a positive displacement, where Rbase is below the address being read.
-// Near the top of a stack whose high end is flush against the end of mapped
-// memory (on this target __stack_top == __dtcm_end == 0x20020000, the first
-// unmapped address above DTCM), such a displaced load can reach PAST the last
-// valid word and touch unmapped space, taking a precise BusFault at exactly the
-// region end. We therefore clamp every stack scan's high bound down by one
-// guard span so no read, displaced or not, can cross the boundary. This costs
-// at most a few words of conservative coverage at the extreme top of the stack
-// (which holds the oldest/return frame words, not live roots that would be
-// missed in practice).
-const gcScanGuard = 32 // bytes; >= the largest displacement the codegen emits
+const gcScanGuard = 32
 
-// gcReadWord reads a single machine word from addr without allowing the
-// compiler to fuse it into a wider or displaced access. Out of line and taking
-// the address as a uintptr, it lowers to a plain `LDR Rd, [Rbase]` with no
-// positive offset relative to addr, so the scanner can never read beyond the
-// word it is currently inspecting. This is the load that previously lowered to
-// `LDR R0, [R0, #96]` and over-ran __stack_top.
-//
-// CAUTION: the //go:noinline directive is NOT processed by the compiler (only
-// nosplit/nowritebarrier are; see program.go's pragma handling). This function
-// stays out of line today only because the standard -O0 build never inlines.
-// If builds move to -O1+ or an inliner is added, this must be enforced for
-// real (e.g. by honoring noinline as an LLVM attribute), or the displaced-load
-// fault at region ends comes back.
-//
 //go:noinline
 //go:nosplit
 //go:nowritebarrier
@@ -756,51 +815,93 @@ func gcReadWord(addr uintptr) uintptr {
 	return *(*uintptr)(unsafe.Pointer(addr))
 }
 
-// Scan loops are split at the source level: addresses more than gcScanGuard
-// below the range end are read with a direct dereference (even a load the
-// codegen displaces forward by up to gcScanGuard bytes stays below the range
-// end, and every scanned range ends at or below a mapped address); only the
-// final guard span pays the out-of-line gcReadWord call. The split must be
-// written out in each loop rather than wrapped in a helper: the compiler does
-// not process //go:inline (see program.go's pragma handling) and the standard
-// -O0 build never inlines, so a per-word helper call would put a function
-// call back on the path this split exists to avoid.
-
-// scanObject scans an object's data for heap pointers.
-// This form is used during incremental scanning with interrupts enabled.
-func (gc *_gc) scanObject(obj *gcObject) {
-	dataStart := uintptr(unsafe.Pointer(obj)) + gcObjectSize
-	dataEnd := dataStart + obj.size
-	addr := dataStart
-	for ; addr+gcScanGuard < dataEnd; addr += gcWordSize {
-		val := *(*uintptr)(unsafe.Pointer(addr))
-		if child := gc.findObject(val); child != nil {
-			gc.shadeSafe(child)
+func (gc *_gc) flushScanBatch(buf *[32]uintptr, n int, expectEpoch uint32) {
+	if n == 0 {
+		return
+	}
+	gcMu.lockShort()
+	if gc.phase == gcMark && gc.epoch == expectEpoch {
+		for i := 0; i < n; i++ {
+			gc.shadeValLocked(buf[i])
 		}
 	}
-	for ; addr < dataEnd; addr += gcWordSize {
+	gcMu.unlock()
+}
+
+// scanRangeBatched scans [low, high) outside gcMu, buffering heap-range words
+// and flushing them under a single gcMu acquisition per 32 candidates.
+func (gc *_gc) scanRangeBatched(low, high uintptr, expectEpoch uint32) {
+	var buf [32]uintptr
+	n := 0
+	base := gc.heapBase
+	end := gc.heapEnd
+
+	addr := low
+	for ; addr+gcScanGuard < high; addr += gcWordSize {
+		val := *(*uintptr)(unsafe.Pointer(addr))
+		if val >= base && val < end {
+			buf[n] = val
+			n++
+			if n == len(buf) {
+				gc.flushScanBatch(&buf, n, expectEpoch)
+				n = 0
+			}
+		}
+	}
+	for ; addr < high; addr += gcWordSize {
 		val := gcReadWord(addr)
-		if child := gc.findObject(val); child != nil {
-			gc.shadeSafe(child)
+		if val >= base && val < end {
+			buf[n] = val
+			n++
+			if n == len(buf) {
+				gc.flushScanBatch(&buf, n, expectEpoch)
+				n = 0
+			}
+		}
+	}
+	if n > 0 {
+		gc.flushScanBatch(&buf, n, expectEpoch)
+	}
+}
+
+// scanRangeAtomic scans a memory range without batching.
+// PRECONDITION: world is stopped / interrupts disabled.
+func (gc *_gc) scanRangeAtomic(low, high uintptr) {
+	base := gc.heapBase
+	end := gc.heapEnd
+	addr := low
+	for ; addr+gcScanGuard < high; addr += gcWordSize {
+		val := *(*uintptr)(unsafe.Pointer(addr))
+		if val >= base && val < end {
+			gc.shadeValLocked(val)
+		}
+	}
+	for ; addr < high; addr += gcWordSize {
+		val := gcReadWord(addr)
+		if val >= base && val < end {
+			gc.shadeValLocked(val)
 		}
 	}
 }
 
-// scanObjectAtomic scans an object while interrupts are already disabled.
-func (gc *_gc) scanObjectAtomic(obj *gcObject) {
-	dataStart := uintptr(unsafe.Pointer(obj)) + gcObjectSize
-	dataEnd := dataStart + obj.size
-	addr := dataStart
-	for ; addr+gcScanGuard < dataEnd; addr += gcWordSize {
-		val := *(*uintptr)(unsafe.Pointer(addr))
-		if child := gc.findObject(val); child != nil {
-			gc.shade(child)
-		}
+func (gc *_gc) scanLargeAtomic(obj *gcObject) {
+	if obj.noscan != 0 {
+		return
 	}
-	for ; addr < dataEnd; addr += gcWordSize {
-		val := gcReadWord(addr)
-		if child := gc.findObject(val); child != nil {
-			gc.shade(child)
+	dataStart := uintptr(unsafe.Pointer(obj)) + gcObjectSize
+	gc.scanRangeAtomic(dataStart, dataStart+obj.size)
+}
+
+func (gc *_gc) scanSpanBitsAtomic(span *slabSpan, grayBits [4]uint32) {
+	elemSize := uintptr(span.elemSize)
+	dataBase := span.dataBase
+	for w := uintptr(0); w < 4; w++ {
+		m := grayBits[w]
+		for m != 0 {
+			b := uintptr(bits.TrailingZeros32(m))
+			m &^= uint32(1) << b
+			addr := dataBase + ((w<<5)+b)*elemSize
+			gc.scanRangeAtomic(addr, addr+elemSize)
 		}
 	}
 }
@@ -809,10 +910,7 @@ func (gc *_gc) scanObjectAtomic(obj *gcObject) {
 // Incremental root scanning
 // --------------------------------------------------------------------------
 
-func (gc *_gc) scanRootsIncremental() bool {
-	// Same split as the other scan loops (see the comment above scanObject),
-	// arranged around the gcMarkBatch work budget: direct loads while the
-	// address is a guard span below the range end, gcReadWord for the tail.
+func (gc *_gc) scanRootsIncremental(expectEpoch uint32) bool {
 	addr := gc.currentAddress
 	end := gc.endAddress
 	budget := uintptr(gcMarkBatch) * gcWordSize
@@ -820,19 +918,8 @@ func (gc *_gc) scanRootsIncremental() bool {
 	if limit > end {
 		limit = end
 	}
-	for ; addr+gcScanGuard < end && addr < limit; addr += gcWordSize {
-		val := *(*uintptr)(unsafe.Pointer(addr))
-		if obj := gc.findObject(val); obj != nil {
-			gc.shadeSafe(obj)
-		}
-	}
-	for ; addr < limit; addr += gcWordSize {
-		val := gcReadWord(addr)
-		if obj := gc.findObject(val); obj != nil {
-			gc.shadeSafe(obj)
-		}
-	}
-	gc.currentAddress = addr
+	gc.scanRangeBatched(addr, limit, expectEpoch)
+	gc.currentAddress = limit
 
 	if gc.currentAddress >= gc.endAddress {
 		return gc.advanceScanState()
@@ -880,17 +967,80 @@ func (gc *_gc) advanceScanState() bool {
 }
 
 // --------------------------------------------------------------------------
-// Incremental gray processing
+// Incremental gray processing (slabs + large objects)
 // --------------------------------------------------------------------------
 
-func (gc *_gc) processGrayIncremental() bool {
-	// Pop a whole batch under ONE lock acquisition instead of a
-	// lock/flush/pop/unlock round trip per object. The popped objects are
-	// blackened immediately, so concurrent shading can never re-link them
-	// and their grayNext fields are free to chain the private batch.
-	gcMu.lock()
+func (gc *_gc) processGrayIncremental(expectEpoch uint32) bool {
+	gcMu.lockShort()
+	if gc.phase != gcMark || gc.epoch != expectEpoch {
+		gcMu.unlock()
+		return false
+	}
 	gcFlushBarrierQueue()
 
+	// Fast path: pop one whole gray slab span and scan all its gray slots.
+	if span := gc.graySpans; span != nil {
+		gc.graySpans = span.grayNext
+		span.grayNext = nil
+		span.inGrayList = 0
+		gbits := span.grayBits
+		span.grayBits = [4]uint32{}
+		elemSize := uintptr(span.elemSize)
+		dataBase := span.dataBase
+		gcMu.unlock()
+
+		var buf [32]uintptr
+		n := 0
+		base := gc.heapBase
+		end := gc.heapEnd
+		for w := uintptr(0); w < 4; w++ {
+			m := gbits[w]
+			for m != 0 {
+				b := uintptr(bits.TrailingZeros32(m))
+				m &^= uint32(1) << b
+				low := dataBase + ((w<<5)+b)*elemSize
+				high := low + elemSize
+				addr := low
+				for ; addr+gcScanGuard < high; addr += gcWordSize {
+					val := *(*uintptr)(unsafe.Pointer(addr))
+					if val >= base && val < end {
+						buf[n] = val
+						n++
+						if n == len(buf) {
+							gc.flushScanBatch(&buf, n, expectEpoch)
+							n = 0
+						}
+					}
+				}
+				for ; addr < high; addr += gcWordSize {
+					val := gcReadWord(addr)
+					if val >= base && val < end {
+						buf[n] = val
+						n++
+						if n == len(buf) {
+							gc.flushScanBatch(&buf, n, expectEpoch)
+							n = 0
+						}
+					}
+				}
+			}
+		}
+		if n > 0 {
+			gc.flushScanBatch(&buf, n, expectEpoch)
+		}
+
+		gcMu.lockShort()
+		if gc.phase != gcMark || gc.epoch != expectEpoch {
+			gcMu.unlock()
+			return false
+		}
+		gcFlushBarrierQueue()
+		done := gc.graySpans == nil && gc.grayList == nil
+		gcMu.unlock()
+		return done
+	}
+
+	// Large-object gray batch.
 	var batch, batchTail *gcObject
 	for i := 0; i < gcGrayBatch; i++ {
 		obj := gc.grayList
@@ -910,49 +1060,60 @@ func (gc *_gc) processGrayIncremental() bool {
 	}
 
 	if batch == nil {
-		// Queue flushed and nothing gray remains: marking is complete.
 		gcMu.unlock()
 		return true
 	}
 	gcMu.unlock()
 
-	// Scan outside the lock; scanObject takes gcMu per discovered child.
 	for batch != nil {
 		obj := batch
 		batch = obj.grayNext
 		obj.grayNext = nil
-		gc.scanObject(obj)
+		if obj.noscan == 0 {
+			dataStart := uintptr(unsafe.Pointer(obj)) + gcObjectSize
+			gc.scanRangeBatched(dataStart, dataStart+obj.size, expectEpoch)
+		}
 	}
 
-	gcMu.lock()
-	gcFlushBarrierQueue() // Flush again before checking if we're done
-	isEmpty := gc.grayList == nil
+	gcMu.lockShort()
+	if gc.phase != gcMark || gc.epoch != expectEpoch {
+		gcMu.unlock()
+		return false
+	}
+	gcFlushBarrierQueue()
+	done := gc.graySpans == nil && gc.grayList == nil
 	gcMu.unlock()
-	return isEmpty
+	return done
 }
 
 // --------------------------------------------------------------------------
 // Mark phase -- incremental
 // --------------------------------------------------------------------------
 
-func (gc *_gc) markStep() {
+func (gc *_gc) markStep(expectEpoch uint32) {
 	switch gc.scanState {
 	case gcScanStack, gcScanGoroutines, gcScanGlobals:
-		gc.scanRootsIncremental()
+		gc.scanRootsIncremental(expectEpoch)
 
 	case gcScanManualRoots:
-		gcMu.lock()
-		for r := gcRootRanges; r != nil; r = r.next {
-			if r.end > r.base {
-				gc.scanRangeAtomic(r.base, r.end)
+		gcMu.lockShort()
+		if gc.phase == gcMark && gc.epoch == expectEpoch {
+			for r := gcRootRanges; r != nil; r = r.next {
+				if r.end > r.base {
+					gc.scanRangeAtomic(r.base, r.end)
+				}
 			}
+			gc.scanState = gcScanGray
 		}
-		gc.scanState = gcScanGray
 		gcMu.unlock()
 
 	case gcScanGray:
-		if gc.processGrayIncremental() {
-			gc.phase = gcRemark
+		if gc.processGrayIncremental(expectEpoch) {
+			gcMu.lockShort()
+			if gc.phase == gcMark && gc.epoch == expectEpoch {
+				gc.setPhase(gcRemark)
+			}
+			gcMu.unlock()
 		}
 	}
 }
@@ -961,13 +1122,34 @@ func (gc *_gc) markStep() {
 // Remark phase -- stop-the-world final re-scan
 // --------------------------------------------------------------------------
 
-func (gc *_gc) remark() {
-	gcMu.lock()
+func (gc *_gc) drainGrayAtomic() {
+	for gc.graySpans != nil || gc.grayList != nil {
+		for gc.graySpans != nil {
+			span := gc.graySpans
+			gc.graySpans = span.grayNext
+			span.grayNext = nil
+			span.inGrayList = 0
+			gbits := span.grayBits
+			span.grayBits = [4]uint32{}
+			gc.scanSpanBitsAtomic(span, gbits)
+		}
+		for gc.grayList != nil {
+			obj := gc.grayList
+			gc.grayList = obj.grayNext
+			obj.grayNext = nil
+			obj.color = gcBlack
+			gc.scanLargeAtomic(obj)
+		}
+	}
+}
 
-	// Recovery: if the deferred barrier queue overflowed during this mark cycle,
-	// a dropped pointer may have left a black object referencing an unshaded
-	// white object. The incremental result can't be trusted, so discard it and
-	// perform a complete stop-the-world collection.
+func (gc *_gc) remark() {
+	gcMu.lockShort()
+	if gc.phase != gcRemark {
+		gcMu.unlock()
+		return
+	}
+
 	if atomic.LoadUint32(&barrierOverflow) != 0 {
 		atomic.StoreUint32(&barrierOverflow, 0)
 		state := gcStopWorld()
@@ -977,14 +1159,9 @@ func (gc *_gc) remark() {
 		return
 	}
 
-	// Remark is a true stop-the-world pause across all active cores.
 	state := gcStopWorld()
 
-	// Absorb barriers queued during the concurrent mark phase. No new entries
-	// can arrive now that peer cores are parked and local interrupts are off.
 	gcFlushBarrierQueue()
-
-	// Re-scan all roots (covers all cores' MSP stacks when NUM_CORES > 1).
 	gc.scanRangeAtomic(gcStackBottom(), gcStackTop())
 
 	if headGoroutine != nil {
@@ -1006,57 +1183,35 @@ func (gc *_gc) remark() {
 		}
 	}
 
-	// Drain the gray set to completion within the same atomic region.
-	for gc.grayList != nil {
-		obj := gc.grayList
-		gc.grayList = obj.grayNext
-		obj.grayNext = nil
-		obj.color = gcBlack
-		gc.scanObjectAtomic(obj)
-	}
+	gc.drainGrayAtomic()
 
 	gcStartWorld(state)
 
-	gc.phase = gcSweep
+	gc.setPhase(gcSweep)
+	for i := 0; i < slabNumPools; i++ {
+		gc.slabActive[i] = nil
+	}
+	gc.sweepPoolIdx = 0
+	gc.sweepSpan = gc.slabAll[0]
+	gc.sweepSpanPrv = nil
 	gc.sweepCurr = gc.head
 	gc.sweepPrev = nil
+	gc.sweepLive = 0
 	gcMu.unlock()
 }
 
-// scanRangeAtomic scans a memory range without batching.
-// PRECONDITION: interrupts are disabled.
-func (gc *_gc) scanRangeAtomic(low, high uintptr) {
-	// Split loop; see the comment above scanObject.
-	addr := low
-	for ; addr+gcScanGuard < high; addr += gcWordSize {
-		val := *(*uintptr)(unsafe.Pointer(addr))
-		if obj := gc.findObject(val); obj != nil {
-			gc.shade(obj)
-		}
-	}
-	for ; addr < high; addr += gcWordSize {
-		val := gcReadWord(addr)
-		if obj := gc.findObject(val); obj != nil {
-			gc.shade(obj)
-		}
-	}
-}
-
 // --------------------------------------------------------------------------
-// Sweep phase -- incremental
+// Sweep phase -- word-at-a-time slab sweep + large-object sweep
 // --------------------------------------------------------------------------
 
-// gcAssertNotLiveGoroutine aborts if the object about to be freed is a
-// goroutine struct still linked in the scheduler ring. Debug builds only
-// (gcDebug); walks every goroutine per freed object.
 func gcAssertNotLiveGoroutine(curr *gcObject) {
 	if headGoroutine == nil {
 		return
 	}
-	cd := uintptr(unsafe.Pointer(curr)) + gcObjectSize // curr's data ptr
+	cd := uintptr(unsafe.Pointer(curr)) + gcObjectSize
 	for g := headGoroutine; ; g = g.next {
 		if cd == uintptr(unsafe.Pointer(g)) {
-			abort() // GC is about to free a live goroutine struct
+			abort()
 		}
 		if g.next == headGoroutine {
 			break
@@ -1064,49 +1219,175 @@ func gcAssertNotLiveGoroutine(curr *gcObject) {
 	}
 }
 
-func (gc *_gc) sweep() {
-	// Process objects one at a time, releasing lock between each.
-	// This minimizes lock hold time and reduces interrupt latency.
-	gcMu.lock()
-	curr := gc.sweepCurr
-	prev := gc.sweepPrev
+// sweepSpanLocked sweeps a single 2 KiB slab span in word-at-a-time fashion.
+// Returns (liveBytes, isEmpty). PRECONDITION: gcMu is held or world stopped.
+//
+//go:nosplit
+//go:nowritebarrier
+func (gc *_gc) sweepSpanLocked(span *slabSpan) (uintptr, bool) {
+	if span.sweepEpoch == gc.epoch {
+		return 0, span.freeCount == span.numSlots
+	}
+	span.sweepEpoch = gc.epoch
+	elemSize := uintptr(span.elemSize)
+	dataBase := span.dataBase
 
-	if curr == nil {
-		// Sweep complete
-		gc.phase = gcIdle
+	if span.markEpoch != gc.epoch {
+		// Entire span had zero live objects in this mark cycle!
+		span.allocBits = [4]uint32{}
+		span.markBits = [4]uint32{}
+		span.grayBits = [4]uint32{}
+		span.inGrayList = 0
+		span.freeCount = span.numSlots
+		span.freeList = 0
+		return 0, true
+	}
+
+	liveCount := uintptr(0)
+	for w := uintptr(0); w < 4; w++ {
+		allocW := span.allocBits[w]
+		if allocW == 0 {
+			continue
+		}
+		markW := span.markBits[w]
+		liveW := allocW & markW
+		deadW := allocW &^ markW
+		if liveW != 0 {
+			liveCount += uintptr(bits.OnesCount32(liveW))
+		}
+		if deadW == 0 {
+			continue
+		}
+		span.allocBits[w] = liveW
+		for deadW != 0 {
+			b := uintptr(bits.TrailingZeros32(deadW))
+			deadW &^= uint32(1) << b
+			addr := dataBase + ((w<<5)+b)*elemSize
+			*(*uintptr)(unsafe.Pointer(addr)) = span.freeList
+			span.freeList = addr
+			span.freeCount++
+		}
+	}
+
+	return liveCount * elemSize, span.freeCount == span.numSlots
+}
+
+//go:nosplit
+//go:nowritebarrier
+func (gc *_gc) slabInitFreeList(span *slabSpan) {
+	elemSize := uintptr(span.elemSize)
+	n := uintptr(span.numSlots)
+	base := span.dataBase
+	var head uintptr
+	// Link in reverse so first pops ascend through memory (cache friendly).
+	for i := n; i > 0; i-- {
+		addr := base + (i-1)*elemSize
+		*(*uintptr)(unsafe.Pointer(addr)) = head
+		head = addr
+	}
+	span.freeList = head
+	span.freeCount = span.numSlots
+}
+
+//go:nosplit
+//go:nowritebarrier
+func (gc *_gc) drainFreeSpansLocked() {
+	for gc.freeSpans != nil {
+		s := gc.freeSpans
+		gc.freeSpans = s.next
+		gc.freeSpanCount--
+		gc.setSpanDir(s, nil)
+		free(unsafe.Pointer(s))
+	}
+}
+
+//go:nosplit
+//go:nowritebarrier
+func (gc *_gc) recycleEmptySpanLocked(span *slabSpan, allowFree bool) {
+	if gc.freeSpanCount < slabMaxFreeCache || !allowFree {
+		span.next = gc.freeSpans
+		gc.freeSpans = span
+		gc.freeSpanCount++
+		return
+	}
+	gc.setSpanDir(span, nil)
+	free(unsafe.Pointer(span))
+}
+
+func (gc *_gc) sweep() {
+	gcMu.lockShort()
+	if gc.phase != gcSweep {
 		gcMu.unlock()
 		return
 	}
 
-	// Process a small batch
-	count := 0
-	for count < gcSweepBatch && curr != nil {
-		next := curr.next
+	// 1. Sweep up to gcSweepSpanBatch slab spans per incremental step.
+	spansDone := 0
+	for gc.sweepPoolIdx < slabNumPools && spansDone < gcSweepSpanBatch {
+		poolIdx := gc.sweepPoolIdx
+		span := gc.sweepSpan
+		prev := gc.sweepSpanPrv
+		if span == nil {
+			gc.sweepPoolIdx++
+			if gc.sweepPoolIdx < slabNumPools {
+				gc.sweepSpan = gc.slabAll[gc.sweepPoolIdx]
+				gc.sweepSpanPrv = nil
+			}
+			continue
+		}
 
+		next := span.next
+		liveB, empty := gc.sweepSpanLocked(span)
+		gc.sweepLive += liveB
+		if empty {
+			if prev == nil {
+				gc.slabAll[poolIdx] = next
+			} else {
+				prev.next = next
+			}
+			if gc.slabActive[poolIdx] == span {
+				gc.slabActive[poolIdx] = nil
+			}
+			span.next = nil
+			gc.recycleEmptySpanLocked(span, true)
+			gc.sweepSpan = next
+		} else {
+			if span.freeCount > 0 && (gc.slabActive[poolIdx] == nil || gc.slabActive[poolIdx].freeList == 0) {
+				gc.slabActive[poolIdx] = span
+			}
+			gc.sweepSpanPrv = span
+			gc.sweepSpan = next
+		}
+		spansDone++
+	}
+
+	if gc.sweepPoolIdx < slabNumPools {
+		gcMu.unlock()
+		return
+	}
+
+	// 2. Sweep large objects.
+	curr := gc.sweepCurr
+	prev := gc.sweepPrev
+	count := 0
+	for count < gcSweepLargeBatch && curr != nil {
+		next := curr.next
 		if gc.colorOf(curr) == gcWhite {
-			// Object is unreachable, free it
 			if prev == nil {
 				gc.head = next
 			} else {
 				prev.next = next
 			}
 			gc.deregisterObject(curr)
-
 			if gcDebug {
 				gcAssertNotLiveGoroutine(curr)
 			}
-
 			free(unsafe.Pointer(curr))
-
-			// Don't update prev (it stays the same)
 		} else {
-			// Object survived. Its color/epoch are left as-is: the next
-			// cycle's gc.epoch bump makes it read as white again via
-			// colorOf without needing a write here.
 			curr.grayNext = nil
+			gc.sweepLive += gcObjectSize + curr.size
 			prev = curr
 		}
-
 		count++
 		curr = next
 	}
@@ -1115,7 +1396,9 @@ func (gc *_gc) sweep() {
 	gc.sweepPrev = prev
 
 	if gc.sweepCurr == nil {
-		gc.phase = gcIdle
+		gc.liveBytes = gc.sweepLive
+		gc.updateTriggerLocked()
+		gc.setPhase(gcIdle)
 	}
 	gcMu.unlock()
 }
@@ -1124,13 +1407,11 @@ func (gc *_gc) sweep() {
 // Full GC -- stop-the-world
 // --------------------------------------------------------------------------
 
-// PRECONDITION: interrupts are disabled.
+// PRECONDITION: world is stopped / interrupts disabled, gcMu is held.
 func (gc *_gc) fullGCLocked() {
-	// Bump the epoch so every existing object reads as white via colorOf
-	// (see the type above) instead of walking gc.head to reset color,
-	// which would add an O(live heap) pass to an already-atomic collection.
 	gc.epoch++
 	gc.grayList = nil
+	gc.graySpans = nil
 
 	gc.scanRangeAtomic(gcStackBottom(), gcStackTop())
 
@@ -1153,14 +1434,41 @@ func (gc *_gc) fullGCLocked() {
 		}
 	}
 
-	for gc.grayList != nil {
-		obj := gc.grayList
-		gc.grayList = obj.grayNext
-		obj.grayNext = nil
-		obj.color = gcBlack
-		gc.scanObjectAtomic(obj)
+	gc.drainGrayAtomic()
+
+	liveTotal := uintptr(0)
+
+	// Sweep all slab pools. Never call free() on spans if an incremental mark
+	// could have been interrupted on another core; instead keep them in
+	// freeSpans unless gc.phase was already idle/sweep.
+	allowFree := gc.phase != gcMark
+	for p := 0; p < slabNumPools; p++ {
+		var prev *slabSpan
+		curr := gc.slabAll[p]
+		gc.slabActive[p] = nil
+		for curr != nil {
+			next := curr.next
+			liveB, empty := gc.sweepSpanLocked(curr)
+			liveTotal += liveB
+			if empty {
+				if prev == nil {
+					gc.slabAll[p] = next
+				} else {
+					prev.next = next
+				}
+				curr.next = nil
+				gc.recycleEmptySpanLocked(curr, allowFree)
+			} else {
+				if curr.freeCount > 0 && gc.slabActive[p] == nil {
+					gc.slabActive[p] = curr
+				}
+				prev = curr
+			}
+			curr = next
+		}
 	}
 
+	// Sweep all large objects.
 	prev := (*gcObject)(nil)
 	curr := gc.head
 	for curr != nil {
@@ -1172,32 +1480,37 @@ func (gc *_gc) fullGCLocked() {
 				prev.next = next
 			}
 			gc.deregisterObject(curr)
-
 			if gcDebug {
 				gcAssertNotLiveGoroutine(curr)
 			}
-
 			free(unsafe.Pointer(curr))
 		} else {
-			// Survivor: left as-is, see the comment in sweep().
+			liveTotal += gcObjectSize + curr.size
 			prev = curr
 		}
 		curr = next
 	}
 
 	gc.grayList = nil
+	gc.graySpans = nil
 	gc.scanState = gcScanStack
 	gc.currentAddress = 0
 	gc.endAddress = 0
 	gc.currentGoroutine = nil
+	gc.sweepPoolIdx = 0
+	gc.sweepSpan = nil
+	gc.sweepSpanPrv = nil
 	gc.sweepCurr = nil
 	gc.sweepPrev = nil
-	gc.phase = gcIdle
+	gc.liveBytes = liveTotal
 	gc.bytesAllocated = 0
+	gc.bytesSinceWake = 0
+	gc.updateTriggerLocked()
+	gc.setPhase(gcIdle)
 }
 
 func (gc *_gc) fullGC() {
-	gcMu.lock()
+	gcMu.lockShort()
 	state := gcStopWorld()
 	gc.fullGCLocked()
 	gcStartWorld(state)
@@ -1205,43 +1518,32 @@ func (gc *_gc) fullGC() {
 }
 
 // --------------------------------------------------------------------------
-// GC iteration -- called by gcmain each scheduler tick
+// GC iteration -- called by gcmain
 // --------------------------------------------------------------------------
 
-// iterate performs one increment of GC work. It reports whether the collector
-// is (still) active.
 func (gc *_gc) iterate() bool {
-	gcMu.lock()
+	gcMu.lockShort()
 	phase := gc.phase
+	epoch := gc.epoch
 	if phase == gcIdle {
 		if gc.bytesAllocated < gc.triggerBytes {
-			// Not enough allocation since the last cycle to justify a new one.
-			// Collecting anyway would keep the write barrier active (taxing every
-			// heap store) and burn CPU/power re-marking an unchanged heap.
 			gcMu.unlock()
 			return false
 		}
-		// Start a new cycle while still holding gcMu.
-		//
-		// Set the phase first so any heap stores that happen after this point
-		// use the write barrier.
-		gc.phase = gcMark
+		gc.setPhase(gcMark)
 		gc.grayList = nil
+		gc.graySpans = nil
 		gc.bytesAllocated = 0
 		gc.bytesSinceWake = 0
-
-		// Bumping the epoch makes every existing object read as white via
-		// colorOf on its next check, without the O(live heap) pass of
-		// physically walking gc.head to reset color. That pass previously
-		// held gcMu for the whole heap, stalling every other allocator user
-		// for its duration -- exactly the pause an incremental collector is
-		// meant to avoid.
 		gc.epoch++
 
 		gc.scanState = gcScanStack
 		gc.currentAddress = gcStackBottom()
 		gc.endAddress = gcStackTop()
 		gc.currentGoroutine = nil
+		gc.sweepPoolIdx = 0
+		gc.sweepSpan = nil
+		gc.sweepSpanPrv = nil
 		gc.sweepCurr = nil
 		gc.sweepPrev = nil
 		gcMu.unlock()
@@ -1251,11 +1553,9 @@ func (gc *_gc) iterate() bool {
 
 	switch phase {
 	case gcMark:
-		gc.markStep()
-
+		gc.markStep(epoch)
 	case gcRemark:
 		gc.remark()
-
 	case gcSweep:
 		gc.sweep()
 	}
@@ -1271,14 +1571,24 @@ func initgc() {
 	if !gcEnabled {
 		return
 	}
-	gc.phase = gcIdle
-	gc.epoch = 0
+	gc.setPhase(gcIdle)
+	gc.epoch = 1
 	gc.grayList = nil
+	gc.graySpans = nil
 	gc.head = nil
+	gc.freeSpans = nil
+	gc.freeSpanCount = 0
+	for i := 0; i < slabNumPools; i++ {
+		gc.slabActive[i] = nil
+		gc.slabAll[i] = nil
+	}
 	gc.scanState = gcScanStack
 	gc.currentAddress = 0
 	gc.endAddress = 0
 	gc.currentGoroutine = nil
+	gc.sweepPoolIdx = 0
+	gc.sweepSpan = nil
+	gc.sweepSpanPrv = nil
 	gc.sweepCurr = nil
 	gc.sweepPrev = nil
 
@@ -1291,32 +1601,30 @@ func initgc() {
 	gc.heapBase = uintptr(unsafe.Pointer(&__heap_start))
 	heapEnd := uintptr(unsafe.Pointer(&__heap_end))
 	gc.numSlots = (heapEnd - gc.heapBase) / gcPointerAlign
-	// Slot-aligned end of the managed heap; cached so the write barrier can
-	// range-check values with two compares and no multiply.
 	gc.heapEnd = gc.heapBase + gc.numSlots*gcPointerAlign
 	gc.allocBitmap.init(gc.numSlots)
 	gc.startBitmap.init(gc.numSlots)
 
-	// Start a collection cycle after 1/16th of the heap has been allocated
-	// since the previous cycle (at least 1 KiB so tiny heaps don't collect
-	// on every allocation). While a cycle is active, wake gcmain every
-	// triggerBytes/8 allocated (in addition to scheduler ticks).
+	gc.spanBase = gc.heapBase &^ slabSpanMask
+	gc.numSpanPages = ((gc.heapEnd - gc.spanBase) + slabSpanSize - 1) >> slabSpanShift
+	dirBytes := gc.numSpanPages * unsafe.Sizeof((*slabSpan)(nil))
+	gc.spanDir = malloc(dirBytes)
+	if gc.spanDir == nil {
+		abort()
+	}
+	memset(gc.spanDir, 0, dirBytes)
+
+	gc.liveBytes = 0
 	gc.bytesAllocated = 0
 	gc.bytesSinceWake = 0
-	gc.triggerBytes = (gc.heapEnd - gc.heapBase) / 16
-	if gc.triggerBytes < 1024 {
-		gc.triggerBytes = 1024
-	}
-	gc.paceBytes = gc.triggerBytes / 8
-	if gc.paceBytes < 1024 {
-		gc.paceBytes = 1024
-	}
+	gc.updateTriggerLocked()
 }
 
 // zerobase is the shared non-nil address returned for all zero-size allocations.
 var zerobase uintptr
 
 //go:export alloc runtime.alloc
+//go:nowritebarrier
 func alloc(size uintptr) unsafe.Pointer {
 	if size == 0 {
 		return unsafe.Pointer(&zerobase)
@@ -1329,13 +1637,39 @@ func alloc(size uintptr) unsafe.Pointer {
 		return arenaAllocFast(g.alloc, size)
 	}
 
-	return allocGC(size)
+	return allocGCWithFlag(size, 0)
+}
+
+// allocNoscan allocates a pointer-free heap object (scalars, []byte, []int,
+// strings, etc.) that the collector marks black immediately without scanning.
+//
+//go:export allocNoscan runtime.allocNoscan
+//go:nowritebarrier
+func allocNoscan(size uintptr) unsafe.Pointer {
+	if size == 0 {
+		return unsafe.Pointer(&zerobase)
+	}
+	if InInterrupt() && !allowAllocFromInterrupt {
+		abort()
+	}
+
+	if g := getg(); g != nil && g.alloc != nil {
+		return arenaAllocFast(g.alloc, size)
+	}
+
+	return allocGCWithFlag(size, 1)
 }
 
 // allocGC always allocates on the GC heap (or raw heap under -gc=none),
-// bypassing any goroutine-scoped arena allocator. Used by arena.Clone* so
-// values cloned inside an arena.Run* callback land safely on the GC heap.
+// bypassing any goroutine-scoped arena allocator.
+//
+//go:nowritebarrier
 func allocGC(size uintptr) unsafe.Pointer {
+	return allocGCWithFlag(size, 0)
+}
+
+//go:nowritebarrier
+func allocGCWithFlag(size uintptr, noscan uint8) unsafe.Pointer {
 	if size == 0 {
 		return unsafe.Pointer(&zerobase)
 	}
@@ -1350,8 +1684,13 @@ func allocGC(size uintptr) unsafe.Pointer {
 		return ptr
 	}
 
-	gcMu.lock()
-	ptr := gcAllocLocked(size)
+	gcMu.lockShort()
+	var ptr unsafe.Pointer
+	if size <= slabMaxSize {
+		ptr = gc.slabAllocLocked(size, noscan)
+	} else {
+		ptr = gcAllocLargeLocked(size, noscan)
+	}
 	wakeGC := (gc.phase == gcIdle && gc.bytesAllocated >= gc.triggerBytes) ||
 		(gc.phase != gcIdle && gc.bytesSinceWake >= gc.paceBytes)
 	if wakeGC {
@@ -1364,12 +1703,136 @@ func allocGC(size uintptr) unsafe.Pointer {
 	return ptr
 }
 
+//go:inline
+//go:nosplit
+//go:nowritebarrier
+func gcZeroWords(addr, size uintptr) {
+	end := addr + size
+	for p := addr; p < end; p += gcWordSize {
+		*(*uintptr)(unsafe.Pointer(p)) = 0
+	}
+}
+
+// slabRefillLocked finds or allocates a span with at least one free slot for
+// poolIdx, performing mutator sweep-assist when in gcSweep.
+// PRECONDITION: gcMu is held.
+//
+//go:nosplit
+//go:nowritebarrier
+func (gc *_gc) slabRefillLocked(poolIdx, classIdx, noscan uint8) *slabSpan {
+	// 1. Look for an existing span in this pool with free slots (or sweep
+	// unswept spans inline during gcSweep as mutator assist).
+	for s := gc.slabAll[poolIdx]; s != nil; s = s.next {
+		if gc.phase == gcSweep && s.sweepEpoch != gc.epoch {
+			liveB, empty := gc.sweepSpanLocked(s)
+			gc.sweepLive += liveB
+			if empty {
+				gc.slabInitFreeList(s)
+			}
+		}
+		if s.freeList != 0 {
+			gc.slabActive[poolIdx] = s
+			return s
+		}
+	}
+
+	// 2. Reuse a cached empty span across classes if available.
+	var span *slabSpan
+	if gc.freeSpans != nil {
+		span = gc.freeSpans
+		gc.freeSpans = span.next
+		gc.freeSpanCount--
+	} else {
+		// 3. Allocate a fresh 2 KiB aligned span via memalign.
+		raw := memalign(slabSpanSize, slabSpanAllocSize)
+		if raw == nil {
+			// Release cached spans or run a full STW GC to reclaim memory.
+			state := gcStopWorld()
+			gc.fullGCLocked()
+			gcStartWorld(state)
+
+			// Re-check pool after fullGC before calling memalign again.
+			if s := gc.slabActive[poolIdx]; s != nil && s.freeList != 0 {
+				return s
+			}
+			if gc.freeSpans != nil {
+				span = gc.freeSpans
+				gc.freeSpans = span.next
+				gc.freeSpanCount--
+			} else {
+				raw = memalign(slabSpanSize, slabSpanAllocSize)
+				if raw == nil {
+					abort()
+				}
+				span = (*slabSpan)(raw)
+				gc.setSpanDir(span, span)
+			}
+		} else {
+			span = (*slabSpan)(raw)
+			gc.setSpanDir(span, span)
+		}
+	}
+
+	span.next = gc.slabAll[poolIdx]
+	span.grayNext = nil
+	span.dataBase = uintptr(unsafe.Pointer(span)) + slabDataOffset
+	span.allocBits = [4]uint32{}
+	span.markBits = [4]uint32{}
+	span.grayBits = [4]uint32{}
+	span.markEpoch = gc.epoch
+	span.sweepEpoch = gc.epoch
+	span.elemSize = slabClassSizes[classIdx]
+	span.numSlots = slabClassSlots[classIdx]
+	span.classIdx = classIdx
+	span.noscan = noscan
+	span.inGrayList = 0
+	gc.slabInitFreeList(span)
+
+	gc.slabAll[poolIdx] = span
+	gc.slabActive[poolIdx] = span
+	if gc.phase == gcSweep && gc.sweepPoolIdx == poolIdx && gc.sweepSpanPrv == nil && gc.sweepSpan != nil {
+		gc.sweepSpanPrv = span
+	}
+	return span
+}
+
+//go:nosplit
+//go:nowritebarrier
+func (gc *_gc) slabAllocLocked(size uintptr, noscan uint8) unsafe.Pointer {
+	classIdx := slabSizeToClass(size)
+	poolIdx := classIdx | (noscan << 3)
+	span := gc.slabActive[poolIdx]
+	if span == nil || span.freeList == 0 {
+		span = gc.slabRefillLocked(poolIdx, classIdx, noscan)
+	}
+
+	addr := span.freeList
+	span.freeList = *(*uintptr)(unsafe.Pointer(addr))
+	span.freeCount--
+
+	slot := slabSlotIndex(addr-span.dataBase, classIdx)
+	w := slot >> 5
+	bit := uint32(1) << (slot & 31)
+	span.allocBits[w] |= bit
+
+	if gc.phase == gcMark || gc.phase == gcRemark {
+		gc.ensureSpanEpoch(span)
+		span.markBits[w] |= bit
+	}
+
+	elemSize := uintptr(span.elemSize)
+	gc.bytesAllocated += elemSize
+	gc.bytesSinceWake += elemSize
+
+	gcZeroWords(addr, elemSize)
+	return unsafe.Pointer(addr)
+}
+
 // cCalloc provides a GC-safe calloc implementation for C libraries (such as
-// Mbed TLS) sharing picolibc's heap with the Go runtime. It serializes raw
-// malloc calls under gcMu, retries once after a full GC on OOM, and zeros
-// the returned block outside the lock. Returns nil on overflow or OOM.
+// Mbed TLS) sharing picolibc's heap with the Go runtime.
 //
 //go:export cCalloc runtime.cCalloc
+//go:nowritebarrier
 func cCalloc(nmemb, size uintptr) unsafe.Pointer {
 	if InInterrupt() && !allowAllocFromInterrupt {
 		abort()
@@ -1384,14 +1847,19 @@ func cCalloc(nmemb, size uintptr) unsafe.Pointer {
 		total = 1
 	}
 
-	gcMu.lock()
+	gcMu.lockShort()
 	ptr := malloc(total)
 	if ptr == nil && gcEnabled {
-		state := gcStopWorld()
-		gc.fullGCLocked()
-		gcStartWorld(state)
-
+		// Release cached empty slab spans back to picolibc first.
+		gc.drainFreeSpansLocked()
 		ptr = malloc(total)
+		if ptr == nil {
+			state := gcStopWorld()
+			gc.fullGCLocked()
+			gc.drainFreeSpansLocked()
+			gcStartWorld(state)
+			ptr = malloc(total)
+		}
 	}
 	gcMu.unlock()
 
@@ -1401,10 +1869,8 @@ func cCalloc(nmemb, size uintptr) unsafe.Pointer {
 	return ptr
 }
 
-// cFree releases memory allocated by cCalloc under gcMu so picolibc's heap
-// metadata cannot race with concurrent Go allocations or GC sweeps.
-//
 //go:export cFree runtime.cFree
+//go:nowritebarrier
 func cFree(ptr unsafe.Pointer) {
 	if ptr == nil {
 		return
@@ -1413,14 +1879,14 @@ func cFree(ptr unsafe.Pointer) {
 		abort()
 	}
 
-	gcMu.lock()
+	gcMu.lockShort()
 	free(ptr)
 	gcMu.unlock()
 }
 
 //go:nosplit
 //go:nowritebarrier
-func gcAllocLocked(size uintptr) unsafe.Pointer {
+func gcAllocLargeLocked(size uintptr, noscan uint8) unsafe.Pointer {
 	size = (size + gcPointerAlign - 1) &^ (gcPointerAlign - 1)
 	if size == 0 {
 		size = gcPointerAlign
@@ -1432,13 +1898,19 @@ func gcAllocLocked(size uintptr) unsafe.Pointer {
 
 	ptr := malloc(allocSize)
 	if ptr == nil {
-		state := gcStopWorld()
-		gc.fullGCLocked()
-		gcStartWorld(state)
-
+		// First drain cached empty spans back to picolibc before full GC.
+		gc.drainFreeSpansLocked()
 		ptr = malloc(allocSize)
 		if ptr == nil {
-			abort()
+			state := gcStopWorld()
+			gc.fullGCLocked()
+			gc.drainFreeSpansLocked()
+			gcStartWorld(state)
+
+			ptr = malloc(allocSize)
+			if ptr == nil {
+				abort()
+			}
 		}
 	}
 
@@ -1447,19 +1919,18 @@ func gcAllocLocked(size uintptr) unsafe.Pointer {
 
 	obj := (*gcObject)(ptr)
 	obj.size = size
-
-	// With an insertion barrier, new objects can be black.
-	// Stores into them during mark/remark must go through the barrier.
-	// Stamping the current epoch is what makes colorOf read this as black
-	// now rather than as an implicitly-white stale object.
 	obj.epoch = gc.epoch
 	obj.color = gcBlack
+	obj.noscan = noscan
 	obj.grayNext = nil
 
 	gc.registerObject(obj)
 
 	obj.next = gc.head
 	gc.head = obj
+	if gc.phase == gcSweep && gc.sweepPrev == nil && gc.sweepCurr != nil {
+		gc.sweepPrev = obj
+	}
 
 	return dataPtr
 }
@@ -1470,10 +1941,6 @@ var (
 	gcWakePending uint32
 )
 
-// gcPark parks gcmain until woken by allocation pacing, a retired goroutine,
-// or a scheduler tick while a cycle is active. When no other goroutine is
-// runnable, the core drops cleanly into idleLoop()'s WFE/WFI sleep.
-//
 //go:nowritebarrier
 func gcPark() {
 	state := schedLockAcquire()
@@ -1486,9 +1953,6 @@ func gcPark() {
 	goparkRestore(unsafe.Pointer(getg()), state)
 }
 
-// gcWakeLocked readies gcmain while schedLock / schedulerSpinLock is already
-// held, returning the remote core to wake (or -1).
-//
 //go:nosplit
 //go:nowritebarrier
 func gcWakeLocked() int8 {
@@ -1503,9 +1967,6 @@ func gcWakeLocked() int8 {
 	return wakeTarget
 }
 
-// gcWake readies gcmain if it is currently parked. Safe to call from both
-// normal goroutine context and interrupt handlers.
-//
 //go:nosplit
 //go:nowritebarrier
 func gcWake() {
@@ -1521,11 +1982,6 @@ func gcWake() {
 	}
 }
 
-// gctick is called from the platform scheduler tick ISR to drive an active GC
-// cycle (or pending goroutine stack reaping) forward without busy-spinning.
-// When the heap is quiescent, gctick leaves gcmain parked so idle cores stay
-// in WFE/WFI.
-//
 //go:export gctick runtime.gctick
 //go:nosplit
 //go:nowritebarrier
@@ -1545,13 +2001,8 @@ func gcmain() {
 	}
 	gcmainG = getg()
 	for {
-		// Reclaim the stacks of goroutines that exited since the last pass.
 		reapRetiredGoroutines()
-
 		gc.iterate()
-
-		// Park until allocation pacing, a retired goroutine, or a scheduler
-		// tick wakes us. Idle cores enter WFE/WFI instead of spinning on gcMu.
 		gcPark()
 	}
 }
@@ -1570,10 +2021,6 @@ func GC() {
 
 //go:inline
 func gcStackTop() uintptr {
-	// __stack_top == __dtcm_end on this target, i.e. the first unmapped address
-	// above DTCM. Keep the scan a guard span below it so a displaced load near
-	// the end can't fault off the region. The few top words skipped are the
-	// initial/return frame, not live roots.
 	return uintptr(unsafe.Pointer(&__stack_top)) - gcScanGuard
 }
 
@@ -1592,9 +2039,6 @@ func gcGlobalsEnd() uintptr {
 	return uintptr(unsafe.Pointer(&__gc_scan_end))
 }
 
-// gcGoroutineStackIncremental returns the stack range [low, high) to scan
-// during concurrent incremental marking. Goroutines actively executing on a
-// peer core are skipped here and scanned atomically during STW remark().
 func gcGoroutineStackIncremental(g *goroutine) (low, high uintptr) {
 	base := uintptr(g.stack)
 	high = base + alignStack(g.__func.stackSize) - gcScanGuard
@@ -1615,8 +2059,6 @@ func gcGoroutineStackIncremental(g *goroutine) (low, high uintptr) {
 	return
 }
 
-// gcGoroutineStackAtomic returns the live stack range [low, high) to scan
-// during a stop-the-world pause (remark or fullGCLocked).
 func gcGoroutineStackAtomic(g *goroutine) (low, high uintptr) {
 	base := uintptr(g.stack)
 	high = base + alignStack(g.__func.stackSize) - gcScanGuard

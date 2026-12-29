@@ -24,6 +24,102 @@ static inline const mlir::go::LLVMTypeConverter& goConverter(const mlir::LLVMTyp
   return static_cast<const mlir::go::LLVMTypeConverter&>(*tc);
 }
 
+// typeContainsPointers conservatively reports whether values of Go type `ty`
+// may contain GC-traced pointers. Only pure scalars and arrays/structs composed
+// solely of pure scalars return false; all pointer-bearing, interface, slice,
+// string, map, chan, function, and unknown types return true.
+static bool typeContainsPointers(mlir::Type ty)
+{
+  if (!ty)
+  {
+    return true;
+  }
+
+  ty = mlir::go::baseType(ty);
+
+  if (mlir::isa<
+        mlir::go::IntegerType,
+        mlir::go::BooleanType,
+        mlir::FloatType,
+        mlir::ComplexType,
+        mlir::IntegerType,
+        mlir::IndexType>(ty))
+  {
+    return false;
+  }
+
+  if (const auto arrTy = mlir::dyn_cast<mlir::go::ArrayType>(ty))
+  {
+    if (arrTy.getLength() == 0)
+    {
+      return false;
+    }
+    return typeContainsPointers(arrTy.getElementType());
+  }
+
+  if (const auto structTy = mlir::dyn_cast<mlir::go::GoStructType>(ty))
+  {
+    for (const mlir::Type fieldTy : structTy.getFieldTypes())
+    {
+      if (typeContainsPointers(fieldTy))
+      {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  return true;
+}
+
+static bool isZeroGlobalInitializer(GlobalOp op)
+{
+  if (op.getRegion().empty())
+  {
+    return false;
+  }
+  Block& block = op.getRegion().front();
+  if (block.empty())
+  {
+    return false;
+  }
+  Operation* term = block.getTerminator();
+  if (!term || term->getNumOperands() != 1)
+  {
+    return false;
+  }
+  Operation* def = term->getOperand(0).getDefiningOp();
+  if (!def)
+  {
+    return false;
+  }
+  if (mlir::isa<go::ZeroOp, mlir::LLVM::ZeroOp>(def))
+  {
+    return true;
+  }
+  if (auto c = mlir::dyn_cast<go::ConstantOp>(def))
+  {
+    if (!c.getValue().has_value())
+    {
+      return false;
+    }
+    const Attribute attr = *c.getValue();
+    if (auto intAttr = mlir::dyn_cast<mlir::IntegerAttr>(attr))
+    {
+      return intAttr.getValue().isZero();
+    }
+    if (auto floatAttr = mlir::dyn_cast<mlir::FloatAttr>(attr))
+    {
+      return floatAttr.getValue().isPosZero();
+    }
+    if (auto boolAttr = mlir::dyn_cast<mlir::BoolAttr>(attr))
+    {
+      return !boolAttr.getValue();
+    }
+  }
+  return false;
+}
+
 mlir::Value convert(
   mlir::OpBuilder& builder,
   const mlir::DataLayout& layout,
@@ -485,8 +581,10 @@ class AllocaOpLowering : public ConvertOpToLLVMPattern<AllocaOp>
       }
 
       // Create the runtime call to allocate memory on the heap
+      const char* allocFn =
+        typeContainsPointers(adaptor.getElement()) ? "alloc" : "allocNoscan";
       const auto runtimeCallResults =
-        createRuntimeCall(rewriter, loc, "alloc", this->getTypeConverter(), { sizeValue }, attrs);
+        createRuntimeCall(rewriter, loc, allocFn, this->getTypeConverter(), { sizeValue }, attrs);
 
       // Replace the original operation.
       rewriter.replaceOp(op, runtimeCallResults);
@@ -914,10 +1012,12 @@ struct BuiltInCallOpLowering : ConvertOpToLLVMPattern<BuiltInCallOp>
     {
       auto elementType = go::cast<SliceType>(op.getOperand(0).getType()).getElementType();
       const Value elemSizeValue = createElementSize(rewriter, loc, this->getTypeConverter(), elementType);
+      const char* appendFn =
+        typeContainsPointers(elementType) ? "sliceAppend" : "sliceAppendNoscan";
       const auto runtimeCallResults = createRuntimeCall(
         rewriter,
         loc,
-        "sliceAppend",
+        appendFn,
         this->getTypeConverter(),
         { operands[0], operands[1], elemSizeValue });
       rewriter.replaceOp(op, runtimeCallResults);
@@ -1173,8 +1273,10 @@ struct BuiltInCallOpLowering : ConvertOpToLLVMPattern<BuiltInCallOp>
               args.push_back(capacityValue);
             }
 
+            const char* makeFn =
+              typeContainsPointers(sliceType.getElementType()) ? "sliceMake" : "sliceMakeNoscan";
             const auto runtimeCallResults =
-              createRuntimeCall(rewriter, loc, "sliceMake", this->getTypeConverter(), args);
+              createRuntimeCall(rewriter, loc, makeFn, this->getTypeConverter(), args);
             rewriter.replaceOp(op, runtimeCallResults);
           });
     }
@@ -2526,6 +2628,7 @@ static bool isNonWritingOp(Operation* cur)
   {
     if (const auto callee = call.getCallee();
         callee && (*callee == "runtime.nilcheck" || *callee == "runtime.alloc" ||
+                   *callee == "runtime.allocNoscan" ||
                    *callee == "runtime.sliceIndexAddr" || *callee == "runtime.stringIndexAddr"))
     {
       return true;
@@ -3236,6 +3339,14 @@ struct GlobalOpLowering : ConvertOpToLLVMPattern<GlobalOp>
     {
       global.setSectionAttr(op.getSectionAttr());
     }
+    else if (
+      !isImmutable && !op.getRegion().empty() && !op->hasAttr("go.gc_scan") &&
+      !adaptor.getSymName().contains("$chanstate") &&
+      !typeContainsPointers(adaptor.getGlobalType()))
+    {
+      const StringRef sec = isZeroGlobalInitializer(op) ? ".noptrbss" : ".noptrdata";
+      global.setSectionAttr(rewriter.getStringAttr(sec));
+    }
 
     if (op->hasAttr(kNeedsInitAttr))
     {
@@ -3699,8 +3810,10 @@ struct MakeSliceOpLowering : ConvertOpToLLVMPattern<MakeSliceOp>
 
     // Lower to runtime call.
     const SmallVector<Value> args = { elemSizeValue, lengthValue, capacityValue };
+    const char* makeFn =
+      typeContainsPointers(sliceType.getElementType()) ? "sliceMake" : "sliceMakeNoscan";
     const auto results =
-      createRuntimeCall(rewriter, loc, "sliceMake", this->getTypeConverter(), args);
+      createRuntimeCall(rewriter, loc, makeFn, this->getTypeConverter(), args);
     rewriter.replaceOp(op, results);
     return success();
   }
