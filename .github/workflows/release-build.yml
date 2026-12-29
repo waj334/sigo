@@ -6,11 +6,13 @@
 #   nightly) with targets: all.
 # - Run directly via workflow_dispatch for one-off platform test builds.
 #
-# Linux and macOS build natively, macOS on GitHub's macOS runners (Apple
-# hardware with Xcode, as Apple's SDK license requires). Windows is
-# cross-built from Linux with llvm-mingw (release-windows-*). What they build
-# on comes from the Actions cache that llvm.yml keeps warm on development; the
-# llvm job below builds anything missing before the release builds start.
+# Linux targets build natively; Windows cross-builds on ubuntu-24.04 with
+# llvm-mingw; darwin-arm64 cross-builds on ubuntu-24.04-arm with osxcross +
+# osxcross-open-sdk and ad-hoc Apple Silicon signing via prebuilt rcodesign;
+# darwin-amd64 builds natively on macos-15-intel. Target sysroots are built
+# once on Linux and reused across every platform. What they build on comes from
+# the Actions cache that llvm.yml keeps warm on development; the llvm job below
+# builds anything missing before the release builds start.
 name: Release Build
 
 on:
@@ -72,6 +74,7 @@ jobs:
   plan:
     name: Plan
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       targets: ${{ steps.plan.outputs.targets }}
@@ -90,7 +93,7 @@ jobs:
             {"target": "linux-arm64",   "runner": "ubuntu-24.04-arm", "cross": false, "make": "CC=clang CXX=clang++ LD=lld release"},
             {"target": "windows-amd64", "runner": "ubuntu-24.04",     "cross": true,  "make": "release-windows-amd64"},
             {"target": "windows-arm64", "runner": "ubuntu-24.04",     "cross": true,  "make": "release-windows-arm64"},
-            {"target": "darwin-arm64",  "runner": "macos-15",         "cross": false, "make": "CC=clang CXX=clang++ release"},
+            {"target": "darwin-arm64",  "runner": "ubuntu-24.04-arm", "cross": true,  "make": "OSXCROSS_ROOT=/opt/osxcross release-darwin-arm64"},
             {"target": "darwin-amd64",  "runner": "macos-15-intel",   "cross": false, "make": "CC=clang CXX=clang++ release"}
           ]'
 
@@ -145,16 +148,44 @@ jobs:
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
+
+      # stage-toolchain copies thirdparty/llvm-project/llvm/LICENSE.TXT.
+      - name: Check out llvm-project metadata
+        run: git submodule update --init --depth 1 thirdparty/llvm-project
 
       - uses: ./.github/actions/setup-build-host
         with:
           free-disk: "true"
           go-version: ${{ needs.plan.outputs.go_version }}
 
-      # The host LLVM: linked into sigoc for Linux, and the source of the
-      # native tablegen tools for the cross builds.
+      - if: matrix.target == 'darwin-arm64'
+        uses: ./.github/actions/setup-osxcross
+        with:
+          deployment-target: ${{ env.MACOSX_DEPLOYMENT_TARGET }}
+
+      # Prebuilt static aarch64 rcodesign binary for ad-hoc Apple Silicon
+      # Mach-O code signing (never compiled from source via cargo).
+      - name: Install prebuilt rcodesign (aarch64-linux-musl)
+        if: matrix.target == 'darwin-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="0.29.0"
+          file="apple-codesign-${ver}-aarch64-unknown-linux-musl.tar.gz"
+          url="https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/${ver}/${file}"
+          sha256="4af92c87ddf52f5f2d1258a3b4e56c7dcb8f1b2468df744976c5f139e031961f"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL --retry 3 -o "$tmp/$file" "$url"
+          echo "${sha256}  $tmp/$file" | sha256sum -c -
+          tar -xzf "$tmp/$file" -C "$tmp"
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "$tmp/apple-codesign-${ver}-aarch64-unknown-linux-musl/rcodesign" "$HOME/.local/bin/rcodesign"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/rcodesign" --version
+
+      # The host LLVM: linked into sigoc for native builds, and the source of
+      # matching-architecture tablegen tools and llvm-config for cross builds.
       - id: host-key
         uses: ./.github/actions/llvm-cache-key
 
@@ -231,6 +262,79 @@ jobs:
           fi
           echo "archive=${archives[0]}" >> "$GITHUB_OUTPUT"
           echo "checksum=${archives[0]}.sha256" >> "$GITHUB_OUTPUT"
+
+      # Independent check on the packaged darwin/arm64 release archive: every
+      # shipped Mach-O binary must carry LC_CODE_SIGNATURE and reference only
+      # Apple system libraries (strictly libSystem + libc++ for LLVM tools),
+      # and Clang's built-in resource headers must be packaged.
+      - name: Verify darwin/arm64 Mach-O archive
+        if: matrix.target == 'darwin-arm64'
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.files.outputs.archive }}
+        run: |
+          set -euo pipefail
+          objdump="${PWD}/build/llvm/install/bin/llvm-objdump"
+          if [ ! -x "$objdump" ]; then
+            objdump=$(command -v llvm-objdump-20 || command -v llvm-objdump)
+          fi
+
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          tar -xzf "$ARCHIVE" -C "$tmp"
+          root=$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+          test -n "$root"
+
+          # Verify Clang built-in resource headers are preserved.
+          res_inc=$(find "$root/lib/clang" -maxdepth 2 -type d -name include | head -n 1 || true)
+          if [ -z "$res_inc" ] || [ ! -f "$res_inc/stddef.h" ]; then
+            echo "::error::Missing Clang built-in resource headers under $root/lib/clang/*/include"
+            exit 1
+          fi
+          echo "Verified Clang resource headers: $res_inc"
+
+          bad=0
+          for f in "$root"/bin/*; do
+            [ -f "$f" ] && [ ! -L "$f" ] || continue
+            base=$(basename "$f")
+            echo "=== $base ==="
+            "$objdump" --macho --dylibs-used "$f"
+
+            if ! "$objdump" --macho --private-headers "$f" | grep -q 'LC_CODE_SIGNATURE'; then
+              echo "::error::$base is missing LC_CODE_SIGNATURE"
+              bad=1
+            fi
+
+            while IFS= read -r dylib; do
+              [ -n "$dylib" ] || continue
+              case "$base" in
+                clang|ld.lld|llvm-objcopy)
+                  case "$dylib" in
+                    /usr/lib/libSystem.B.dylib|/usr/lib/libc++.1.dylib) ;;
+                    *)
+                      echo "::error::$base references disallowed dylib: $dylib"
+                      bad=1 ;;
+                  esac ;;
+                *)
+                  case "$dylib" in
+                    /usr/lib/libSystem.B.dylib|\
+                    /usr/lib/libc++.1.dylib|\
+                    /usr/lib/libresolv.9.dylib|\
+                    /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation|\
+                    /System/Library/Frameworks/IOKit.framework/Versions/A/IOKit|\
+                    /System/Library/Frameworks/Security.framework/Versions/A/Security) ;;
+                    *)
+                      echo "::error::$base references disallowed dylib: $dylib"
+                      bad=1 ;;
+                  esac ;;
+              esac
+            done < <("$objdump" --macho --dylibs-used "$f" | awk 'NR > 1 && NF { print $1 }')
+          done
+
+          if [ "$bad" -ne 0 ]; then
+            exit 1
+          fi
+          echo "All darwin/arm64 Mach-O binaries passed dylib and LC_CODE_SIGNATURE checks."
 
       # Wrap the archive and checksum in a store-only artifact (compression-level: 0)
       # rather than archive: false: actions/download-artifact@v8 auto-extracts raw

@@ -12,14 +12,11 @@
 # Toolchains are provisioned on demand under $(TOOLCHAIN_DIR) (build/toolchains):
 #   - Windows: downloads prebuilt llvm-mingw (UCRT + libc++) automatically
 #              unless WINDOWS_TOOLCHAIN_DIR points to an existing install.
-#   - macOS:   needs an Apple MacOSX.sdk that YOU supply: MACOS_SDK (directory),
-#              MACOS_SDK_ARCHIVE (local tarball/zip), MACOS_SDK_URL (a
-#              tarball/zip you host), or any MacOSX*.sdk* placed in
-#              $(TOOLCHAIN_DIR). Nothing is downloaded by default. Apple's
-#              Xcode and SDKs Agreement limits the SDK to Apple-branded
-#              computers and forbids redistributing it, so make sure your use
-#              is licensed (official releases build natively on macOS
-#              instead). Generates Clang + ld64.lld wrapper scripts.
+#   - macOS:   either point OSXCROSS_ROOT at an osxcross install (e.g.
+#              /opt/osxcross built with BUILD_FLAVOR=llvm + osxcross-open-sdk),
+#              which resolves OSXCROSS_TARGET and OSXCROSS_SDK dynamically via
+#              osxcross-conf; OR supply a local MacOSX.sdk via MACOS_SDK,
+#              MACOS_SDK_ARCHIVE, MACOS_SDK_URL, or $(TOOLCHAIN_DIR)/MacOSX*.sdk*.
 # ============================================================================
 
 ifndef CROSS_MK_INCLUDED
@@ -51,6 +48,20 @@ HOST_TARGET := $(HOST_GOOS)-$(HOST_GOARCH)
 
 TARGET ?= $(HOST_TARGET)
 
+MACOS_MIN_VERSION  ?= 13.0
+OSXCROSS_ROOT      ?= $(if $(wildcard /opt/osxcross/bin/osxcross-conf),/opt/osxcross)
+ifneq ($(OSXCROSS_ROOT),)
+    ifeq ($(OSXCROSS_TARGET),)
+        OSXCROSS_TARGET := $(shell test -x "$(OSXCROSS_ROOT)/bin/osxcross-conf" && eval "$$("$(OSXCROSS_ROOT)/bin/osxcross-conf")" && printf '%s' "$$OSXCROSS_TARGET")
+    endif
+    ifeq ($(OSXCROSS_SDK),)
+        OSXCROSS_SDK := $(shell test -x "$(OSXCROSS_ROOT)/bin/osxcross-conf" && eval "$$("$(OSXCROSS_ROOT)/bin/osxcross-conf")" && printf '%s' "$$OSXCROSS_SDK")
+    endif
+    _DARWIN_TRIPLE_OS := $(if $(OSXCROSS_TARGET),$(OSXCROSS_TARGET),darwin24.5)
+else
+    _DARWIN_TRIPLE_OS := darwin20.0
+endif
+
 ifeq ($(TARGET),windows-amd64)
     TARGET_OS               := windows
     TARGET_ARCH             := amd64
@@ -66,14 +77,14 @@ else ifeq ($(TARGET),windows-arm64)
 else ifeq ($(TARGET),darwin-arm64)
     TARGET_OS               := darwin
     TARGET_ARCH             := arm64
-    CROSS_TRIPLE            := arm64-apple-darwin20.0
+    CROSS_TRIPLE            := arm64-apple-$(_DARWIN_TRIPLE_OS)
     CROSS_CMAKE_SYSTEM_NAME := Darwin
     CROSS_CMAKE_PROCESSOR   := arm64
     CROSS_OSX_ARCH          := arm64
 else ifeq ($(TARGET),darwin-amd64)
     TARGET_OS               := darwin
     TARGET_ARCH             := amd64
-    CROSS_TRIPLE            := x86_64-apple-darwin20.0
+    CROSS_TRIPLE            := x86_64-apple-$(_DARWIN_TRIPLE_OS)
     CROSS_CMAKE_SYSTEM_NAME := Darwin
     CROSS_CMAKE_PROCESSOR   := x86_64
     CROSS_OSX_ARCH          := x86_64
@@ -125,7 +136,6 @@ LLVM_MINGW_URL     ?= https://github.com/mstorsjo/llvm-mingw/releases/download/$
 WINDOWS_TOOLCHAIN_DIR ?= $(TOOLCHAIN_DIR)/$(LLVM_MINGW_DIST)
 _WINDOWS_TC_STAMP  := $(WINDOWS_TOOLCHAIN_DIR)/bin/x86_64-w64-mingw32-clang
 
-MACOS_MIN_VERSION  ?= 13.0
 MACOS_SDK          ?=
 MACOS_SDK_ARCHIVE  ?=
 MACOS_SDK_URL      ?=
@@ -136,8 +146,23 @@ _DARWIN_WRAP_DIR   := $(TOOLCHAIN_DIR)/wrappers
 # Prefer clang-20 or clang-22 over clang-21 on Linux (clang-21 has a frontend crash in MLIR).
 DARWIN_CLANG   ?= $(shell for c in clang-20 clang-22 clang-19 clang-18 clang; do command -v $$c 2>/dev/null && break; done)
 DARWIN_CLANGXX ?= $(subst /clang,/clang++,$(DARWIN_CLANG))
-DARWIN_AR      ?= $(shell for a in $(subst /clang,/llvm-ar,$(DARWIN_CLANG)) llvm-ar-20 llvm-ar-22 llvm-ar; do command -v $$a 2>/dev/null && break; done)
-DARWIN_RANLIB  ?= $(shell for r in $(subst /clang,/llvm-ranlib,$(DARWIN_CLANG)) llvm-ranlib-20 llvm-ranlib-22 llvm-ranlib; do command -v $$r 2>/dev/null && break; done)
+ifeq ($(OSXCROSS_ROOT),)
+    DARWIN_AR      ?= $(shell for a in $(subst /clang,/llvm-ar,$(DARWIN_CLANG)) llvm-ar-20 llvm-ar-22 llvm-ar; do command -v $$a 2>/dev/null && break; done)
+    DARWIN_RANLIB  ?= $(shell for r in $(subst /clang,/llvm-ranlib,$(DARWIN_CLANG)) llvm-ranlib-20 llvm-ranlib-22 llvm-ranlib; do command -v $$r 2>/dev/null && break; done)
+    DARWIN_STRIP   ?= $(shell for s in $(subst /clang,/llvm-strip,$(DARWIN_CLANG)) llvm-strip-20 llvm-strip-22 llvm-strip; do command -v $$s 2>/dev/null && break; done)
+    DARWIN_NATIVE_CC  ?= $(DARWIN_CLANG)
+    DARWIN_NATIVE_CXX ?= $(DARWIN_CLANGXX)
+else
+    DARWIN_AR                ?= $(OSXCROSS_ROOT)/bin/$(CROSS_TRIPLE)-ar
+    DARWIN_RANLIB            ?= $(OSXCROSS_ROOT)/bin/$(CROSS_TRIPLE)-ranlib
+    DARWIN_STRIP             ?= $(OSXCROSS_ROOT)/bin/$(CROSS_TRIPLE)-strip
+    DARWIN_NM                ?= $(OSXCROSS_ROOT)/bin/$(CROSS_TRIPLE)-nm
+    DARWIN_OBJDUMP           ?= $(OSXCROSS_ROOT)/bin/$(CROSS_TRIPLE)-objdump
+    DARWIN_INSTALL_NAME_TOOL ?= $(OSXCROSS_ROOT)/bin/$(CROSS_TRIPLE)-install_name_tool
+    DARWIN_LIPO              ?= $(OSXCROSS_ROOT)/bin/$(CROSS_TRIPLE)-lipo
+    DARWIN_NATIVE_CC         ?= /usr/lib/llvm-20/bin/clang
+    DARWIN_NATIVE_CXX        ?= /usr/lib/llvm-20/bin/clang++
+endif
 
 # ----------------------------------------------------------------------------
 # Cross-target build tree & compiler/linker settings
@@ -242,8 +267,33 @@ ifeq ($(IS_CROSS),1)
             -DGOIR_MLIR_TABLEGEN_EXE=$(HOST_MLIR_TBLGEN) \
             -DGOIR_LLVM_TABLEGEN_EXE=$(HOST_LLVM_TBLGEN)
     else ifeq ($(TARGET_OS),darwin)
-        TARGET_CC  := $(_DARWIN_WRAP_DIR)/$(CROSS_TRIPLE)-clang
-        TARGET_CXX := $(_DARWIN_WRAP_DIR)/$(CROSS_TRIPLE)-clang++
+        ifneq ($(OSXCROSS_ROOT),)
+            TARGET_CC      := $(OSXCROSS_ROOT)/bin/$(CROSS_TRIPLE)-clang
+            TARGET_CXX     := $(OSXCROSS_ROOT)/bin/$(CROSS_TRIPLE)-clang++
+            DARWIN_SYSROOT := $(OSXCROSS_SDK)
+            _DARWIN_TOOL_CMAKE_ARGS := \
+                -DCMAKE_AR=$(DARWIN_AR) \
+                -DCMAKE_RANLIB=$(DARWIN_RANLIB) \
+                -DCMAKE_STRIP=$(DARWIN_STRIP) \
+                -DCMAKE_NM=$(DARWIN_NM) \
+                -DCMAKE_OBJDUMP=$(DARWIN_OBJDUMP) \
+                -DCMAKE_INSTALL_NAME_TOOL=$(DARWIN_INSTALL_NAME_TOOL) \
+                -DCMAKE_LIPO=$(DARWIN_LIPO)
+            LLVM_CONFIGURE_DEPS              := $(HOST_LLVM_CONFIG)
+            BUNDLED_TOOLCHAIN_CONFIGURE_DEPS :=
+            GOIR_CONFIGURE_DEPS              :=
+        else
+            TARGET_CC      := $(_DARWIN_WRAP_DIR)/$(CROSS_TRIPLE)-clang
+            TARGET_CXX     := $(_DARWIN_WRAP_DIR)/$(CROSS_TRIPLE)-clang++
+            DARWIN_SYSROOT := $$(cat $(_MACOS_SDK_STAMP))
+            _DARWIN_TOOL_CMAKE_ARGS := \
+                -DCMAKE_AR=$(DARWIN_AR) \
+                -DCMAKE_RANLIB=$(DARWIN_RANLIB) \
+                -DCMAKE_STRIP=$(DARWIN_STRIP)
+            LLVM_CONFIGURE_DEPS              := $(HOST_LLVM_CONFIG) $(TARGET_CC) $(TARGET_CXX)
+            BUNDLED_TOOLCHAIN_CONFIGURE_DEPS := $(TARGET_CC) $(TARGET_CXX)
+            GOIR_CONFIGURE_DEPS              := $(TARGET_CC) $(TARGET_CXX)
+        endif
         LLVM_CC    := $(TARGET_CC)
         LLVM_CXX   := $(TARGET_CXX)
         LLVM_LD    := DEFAULT
@@ -251,46 +301,46 @@ ifeq ($(IS_CROSS),1)
         GOIR_CXX   := $(TARGET_CXX)
         GOIR_LD    := DEFAULT
 
-        LLVM_CONFIGURE_DEPS := $(HOST_LLVM_CONFIG) $(TARGET_CC) $(TARGET_CXX)
-        GOIR_CONFIGURE_DEPS := $(TARGET_CC) $(TARGET_CXX)
-
         LLVM_EXTRA_CMAKE_ARGS := \
             $(_COMMON_CROSS_LLVM_CMAKE_ARGS) \
             -DCMAKE_OSX_ARCHITECTURES=$(CROSS_OSX_ARCH) \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=$(MACOS_MIN_VERSION) \
-            -DCMAKE_OSX_SYSROOT="$$(cat $(_MACOS_SDK_STAMP))" \
-            -DCMAKE_AR=$(DARWIN_AR) \
-            -DCMAKE_RANLIB=$(DARWIN_RANLIB) \
+            -DCMAKE_OSX_SYSROOT="$(DARWIN_SYSROOT)" \
+            $(_DARWIN_TOOL_CMAKE_ARGS) \
             -DDARWIN_LTO_LIBRARY= \
-            -DCMAKE_FIND_ROOT_PATH="$$(cat $(_MACOS_SDK_STAMP))"
+            -DLLVM_BUILD_LLVM_DYLIB=OFF \
+            -DLLVM_LINK_LLVM_DYLIB=OFF \
+            -DCMAKE_FIND_ROOT_PATH="$(DARWIN_SYSROOT)"
 
-        BUNDLED_TOOLCHAIN_CONFIGURE_DEPS := $(TARGET_CC) $(TARGET_CXX)
         BUNDLED_TOOLCHAIN_CROSS_CMAKE_ARGS := \
             $(_COMMON_BUNDLED_TOOLCHAIN_CROSS_CMAKE_ARGS) \
             -DCMAKE_OSX_ARCHITECTURES=$(CROSS_OSX_ARCH) \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=$(MACOS_MIN_VERSION) \
-            -DCMAKE_OSX_SYSROOT="$$(cat $(_MACOS_SDK_STAMP))" \
-            -DCMAKE_AR=$(DARWIN_AR) \
-            -DCMAKE_RANLIB=$(DARWIN_RANLIB) \
+            -DCMAKE_OSX_SYSROOT="$(DARWIN_SYSROOT)" \
+            $(_DARWIN_TOOL_CMAKE_ARGS) \
             -DDARWIN_LTO_LIBRARY= \
-            -DCMAKE_FIND_ROOT_PATH="$$(cat $(_MACOS_SDK_STAMP))"
+            -DLLVM_BUILD_LLVM_DYLIB=OFF \
+            -DLLVM_LINK_LLVM_DYLIB=OFF \
+            -DCROSS_TOOLCHAIN_FLAGS_NATIVE="-DCMAKE_C_COMPILER=$(DARWIN_NATIVE_CC);-DCMAKE_CXX_COMPILER=$(DARWIN_NATIVE_CXX);-DCMAKE_LINKER_TYPE=LLD" \
+            -DCMAKE_FIND_ROOT_PATH="$(DARWIN_SYSROOT)"
 
         GOIR_EXTRA_CMAKE_ARGS := \
             -DCMAKE_SYSTEM_NAME=Darwin \
             -DCMAKE_SYSTEM_PROCESSOR=$(CROSS_CMAKE_PROCESSOR) \
             -DCMAKE_OSX_ARCHITECTURES=$(CROSS_OSX_ARCH) \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=$(MACOS_MIN_VERSION) \
-            -DCMAKE_OSX_SYSROOT="$$(cat $(_MACOS_SDK_STAMP))" \
-            -DCMAKE_AR=$(DARWIN_AR) \
-            -DCMAKE_RANLIB=$(DARWIN_RANLIB) \
+            -DCMAKE_OSX_SYSROOT="$(DARWIN_SYSROOT)" \
+            $(_DARWIN_TOOL_CMAKE_ARGS) \
             -DDARWIN_LTO_LIBRARY= \
-            -DCMAKE_FIND_ROOT_PATH="$$(cat $(_MACOS_SDK_STAMP));$(LLVM_INSTALL_DIR);$(GOIR_INSTALL_DIR)" \
+            -DCMAKE_FIND_ROOT_PATH="$(DARWIN_SYSROOT);$(LLVM_INSTALL_DIR);$(GOIR_INSTALL_DIR)" \
             -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER \
             -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY \
             -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \
             -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY \
             -DGOIR_BUILD_TOOLS=OFF \
             -DGOIR_BUILD_TESTS=OFF \
+            -DHOST_MLIR_TABLEGEN=$(HOST_MLIR_TBLGEN) \
+            -DHOST_LLVM_TABLEGEN=$(HOST_LLVM_TBLGEN) \
             -DGOIR_MLIR_TABLEGEN_EXE=$(HOST_MLIR_TBLGEN) \
             -DGOIR_LLVM_TABLEGEN_EXE=$(HOST_LLVM_TBLGEN)
     endif
@@ -434,9 +484,18 @@ $(_DARWIN_WRAP_DIR)/%-clang++: $(_MACOS_SDK_STAMP)
 	} > "$@"; \
 	chmod 0755 "$@"
 
+ifneq ($(OSXCROSS_ROOT),)
+toolchain-macos:
+	@test -x "$(OSXCROSS_ROOT)/bin/osxcross-conf" || \
+		{ echo "ERROR: OSXCROSS_ROOT=$(OSXCROSS_ROOT) has no executable bin/osxcross-conf" >&2; exit 1; }
+	@test -x "$(OSXCROSS_ROOT)/bin/arm64-apple-$(_DARWIN_TRIPLE_OS)-clang" || \
+		{ echo "ERROR: osxcross compiler not found at $(OSXCROSS_ROOT)/bin/arm64-apple-$(_DARWIN_TRIPLE_OS)-clang" >&2; exit 1; }
+	@echo "macOS osxcross toolchain ready: $(OSXCROSS_ROOT) (target=$(_DARWIN_TRIPLE_OS), sdk=$(OSXCROSS_SDK))"
+else
 toolchain-macos: $(_DARWIN_WRAP_DIR)/arm64-apple-darwin20.0-clang $(_DARWIN_WRAP_DIR)/arm64-apple-darwin20.0-clang++ \
                  $(_DARWIN_WRAP_DIR)/x86_64-apple-darwin20.0-clang $(_DARWIN_WRAP_DIR)/x86_64-apple-darwin20.0-clang++
 	@echo "macOS Clang wrappers ready in $(_DARWIN_WRAP_DIR) (using $(DARWIN_CLANG))"
+endif
 
 clean-cross:
 	rm -rf "$(ROOT_DIR)/build/cross" "$(ROOT_DIR)/bin/windows-amd64" "$(ROOT_DIR)/bin/windows-arm64" "$(ROOT_DIR)/bin/darwin-arm64" "$(ROOT_DIR)/bin/darwin-amd64"

@@ -51,6 +51,12 @@ case "$runner_os" in
   *)     host_args="CC=clang CXX=clang++" ;;
 esac
 
+# Linux cross-builds of Darwin targets use osxcross + MacOSX15.5-open-sdk at
+# /opt/osxcross (see .github/actions/setup-osxcross). Passing the pinned
+# osxcross layout here keeps cache keys identical whether computed in the
+# ubuntu-24.04 plan job (before osxcross is installed) or on ubuntu-24.04-arm.
+osxcross_cfg_args="OSXCROSS_ROOT=/opt/osxcross OSXCROSS_TARGET=darwin24.5 OSXCROSS_SDK=/opt/osxcross/SDK/MacOSX15.5.sdk"
+
 case "$kind" in
   host)
     make_args="$host_args"
@@ -60,31 +66,43 @@ case "$kind" in
     path=build/llvm/install ;;
   cross-llvm)
     [ -n "$target" ] || { echo "::error::cross-llvm needs a target" >&2; exit 1; }
-    make_args=""
-    cfg TARGET="$target" print-llvm-config
+    case "$target" in
+      darwin-*)
+        make_args="OSXCROSS_ROOT=/opt/osxcross"
+        # shellcheck disable=SC2086
+        cfg TARGET="$target" $osxcross_cfg_args print-llvm-config ;;
+      *)
+        make_args=""
+        cfg TARGET="$target" print-llvm-config ;;
+    esac
     key="llvm-cross-${LLVM_KEY_VERSION}-${target}-${llvm_sha:0:12}-${cfg_hash}"
     path="build/cross/${target}/llvm-install" ;;
   toolchain)
     [ -n "$target" ] || { echo "::error::toolchain needs a target" >&2; exit 1; }
-    case "$target" in
-      windows-*) make_args="" ;;
-      *)         make_args="$host_args" ;;
+    case "$runner_os:$target" in
+      *:windows-*)
+        make_args=""
+        cfg TARGET="$target" print-toolchain-config ;;
+      Linux:darwin-*)
+        make_args="OSXCROSS_ROOT=/opt/osxcross"
+        # shellcheck disable=SC2086
+        cfg TARGET="$target" $osxcross_cfg_args print-toolchain-config ;;
+      *)
+        make_args="$host_args"
+        # shellcheck disable=SC2086
+        cfg TARGET="$target" $make_args print-toolchain-config ;;
     esac
-    # shellcheck disable=SC2086
-    cfg TARGET="$target" $make_args print-toolchain-config
     key="toolchain-${LLVM_KEY_VERSION}-${runner_os}-${target}-${llvm_sha:0:12}-${cfg_hash}"
     path="build/toolchain/${target}/install" ;;
   sysroots)
-    # macOS sysroots use SYSROOT_CC from setup-build-host.
-    case "$runner_os" in
-      Linux) make_args="$host_args" ;;
-      *)     make_args="" ;;
-    esac
+    # Bare-metal target sysroots are host-OS agnostic: build once on x64 Linux
+    # and reuse the same cache entry across Linux, Windows, and macOS releases.
+    make_args="CC=clang CXX=clang++ LD=lld"
     # Tree/commit IDs cover the sources; sysroot.mk the build flags.
     inputs=$( { git ls-tree HEAD thirdparty/picolibc thirdparty/lwip thirdparty/mbedtls \
                   thirdparty/llvm-project thirdparty/lwip-build thirdparty/mbedtls-build; \
                 cat sysroot.mk; } | shasum -a 256 | cut -c1-16)
-    key="sysroots-${SYSROOTS_KEY_VERSION}-${runner_os}-${runner_arch}-${inputs}"
+    key="sysroots-${SYSROOTS_KEY_VERSION}-Linux-X64-${inputs}"
     path=sysroots ;;
   *)
     echo "::error::unknown kind '$kind'" >&2; exit 1 ;;

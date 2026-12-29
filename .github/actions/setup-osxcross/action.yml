@@ -1,0 +1,141 @@
+name: Set up osxcross (darwin/arm64)
+description: >-
+  Install LLVM 20 (clang-20/lld-20, avoiding clang-21's MLIR frontend crash)
+  and restore or build + cache tpoechtrager/osxcross (BUILD_FLAVOR=llvm,
+  arm64) paired with the clean-room osxcross-open-sdk at /opt/osxcross.
+  Resolves OSXCROSS_TARGET and OSXCROSS_SDK dynamically via osxcross-conf and
+  exports them to the job environment.
+
+inputs:
+  deployment-target:
+    description: Minimum macOS version (DEFAULT_DEPLOYMENT_TARGET).
+    default: "13.0"
+
+outputs:
+  target:
+    description: Darwin OS version reported by osxcross-conf (e.g. darwin24.5).
+    value: ${{ steps.conf.outputs.target }}
+  triple:
+    description: Full Darwin target triple (arm64-apple-<OSXCROSS_TARGET>).
+    value: ${{ steps.conf.outputs.triple }}
+  sdk:
+    description: Path to the extracted MacOSX SDK inside /opt/osxcross.
+    value: ${{ steps.conf.outputs.sdk }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install LLVM 20 (clang-20, lld-20, llvm-20)
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ ! -x /usr/lib/llvm-20/bin/clang ]; then
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            ca-certificates curl gnupg lsb-release software-properties-common wget xz-utils
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash /tmp/llvm.sh 20
+          rm -f /tmp/llvm.sh
+          sudo apt-get install -y -q --no-install-recommends clang-20 lld-20 llvm-20
+        fi
+        /usr/lib/llvm-20/bin/clang --version | head -1
+        /usr/lib/llvm-20/bin/ld64.lld --version | head -1
+        echo "/usr/lib/llvm-20/bin" >> "$GITHUB_PATH"
+
+    - id: osxcross-meta
+      name: Compute osxcross cache key
+      shell: bash
+      env:
+        DEPLOYMENT_TARGET: ${{ inputs.deployment-target }}
+      run: |
+        set -euo pipefail
+        osxcross_commit="76d9dc15fec98fb87ec3dab9701251a8a37f3bd7"
+        open_sdk_tag="c5f472a"
+        open_sdk_file="MacOSX15.5-open-sdk-${open_sdk_tag}.tar.xz"
+        open_sdk_sha256="e99d69b2f94c5cd5be9f51bd2aa52ac32c8e2ff452d3e39f8e1d61b2a1fe7f44"
+        key="osxcross-v1-${RUNNER_OS}-${RUNNER_ARCH}-llvm20-${osxcross_commit:0:12}-${open_sdk_tag}-MacOSX15.5-arm64-min${DEPLOYMENT_TARGET}"
+        {
+          echo "commit=${osxcross_commit}"
+          echo "sdk-tag=${open_sdk_tag}"
+          echo "sdk-file=${open_sdk_file}"
+          echo "sdk-sha256=${open_sdk_sha256}"
+          echo "key=${key}"
+        } >> "$GITHUB_OUTPUT"
+        sudo mkdir -p /opt/osxcross
+        sudo chown -R "$(id -u):$(id -g)" /opt/osxcross
+
+    - id: osxcross-cache
+      name: Restore /opt/osxcross
+      uses: actions/cache/restore@v6
+      with:
+        path: /opt/osxcross
+        key: ${{ steps.osxcross-meta.outputs.key }}
+
+    - name: Build osxcross with osxcross-open-sdk
+      if: steps.osxcross-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        OSXCROSS_COMMIT: ${{ steps.osxcross-meta.outputs.commit }}
+        OPEN_SDK_TAG: ${{ steps.osxcross-meta.outputs.sdk-tag }}
+        OPEN_SDK_FILE: ${{ steps.osxcross-meta.outputs.sdk-file }}
+        OPEN_SDK_SHA256: ${{ steps.osxcross-meta.outputs.sdk-sha256 }}
+        DEPLOYMENT_TARGET: ${{ inputs.deployment-target }}
+      run: |
+        set -euo pipefail
+        export PATH="/usr/lib/llvm-20/bin:$PATH"
+        sudo apt-get update -q
+        sudo apt-get install -y -q --no-install-recommends \
+          cmake cpio curl git libxml2-dev libssl-dev make patch xz-utils zlib1g-dev
+
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+
+        git clone --filter=blob:none https://github.com/tpoechtrager/osxcross.git "$tmp/osxcross"
+        git -C "$tmp/osxcross" checkout --detach "$OSXCROSS_COMMIT"
+
+        sdk_url="https://github.com/tpoechtrager/osxcross-open-sdk/releases/download/${OPEN_SDK_TAG}/${OPEN_SDK_FILE}"
+        curl -fsSL --retry 3 -o "$tmp/osxcross/tarballs/${OPEN_SDK_FILE}" "$sdk_url"
+        echo "${OPEN_SDK_SHA256}  $tmp/osxcross/tarballs/${OPEN_SDK_FILE}" | sha256sum -c -
+
+        cd "$tmp/osxcross"
+        UNATTENDED=1 \
+        BUILD_FLAVOR=llvm \
+        ENABLE_ARCHS="arm64" \
+        ENABLE_REPLACEMENT_LIPO=0 \
+        DEFAULT_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
+        TARGET_DIR=/opt/osxcross \
+        CC=/usr/lib/llvm-20/bin/clang \
+        CXX=/usr/lib/llvm-20/bin/clang++ \
+        JOBS="$(getconf _NPROCESSORS_ONLN)" \
+        ./build.sh
+
+    - name: Save /opt/osxcross cache
+      if: steps.osxcross-cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v6
+      with:
+        path: /opt/osxcross
+        key: ${{ steps.osxcross-meta.outputs.key }}
+
+    - id: conf
+      name: Resolve osxcross target environment
+      shell: bash
+      run: |
+        set -euo pipefail
+        export PATH="/usr/lib/llvm-20/bin:/opt/osxcross/bin:$PATH"
+        eval "$(/opt/osxcross/bin/osxcross-conf)"
+        triple="arm64-apple-${OSXCROSS_TARGET}"
+        echo "Resolved osxcross triple: ${triple} (SDK: ${OSXCROSS_SDK})"
+        "/opt/osxcross/bin/${triple}-clang" --version | head -1
+        echo "/opt/osxcross/bin" >> "$GITHUB_PATH"
+        {
+          echo "OSXCROSS_ROOT=/opt/osxcross"
+          echo "OSXCROSS_TARGET=${OSXCROSS_TARGET}"
+          echo "OSXCROSS_SDK=${OSXCROSS_SDK}"
+          echo "DARWIN_TRIPLE=${triple}"
+        } >> "$GITHUB_ENV"
+        {
+          echo "target=${OSXCROSS_TARGET}"
+          echo "triple=${triple}"
+          echo "sdk=${OSXCROSS_SDK}"
+        } >> "$GITHUB_OUTPUT"

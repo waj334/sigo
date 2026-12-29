@@ -2,20 +2,18 @@
 # a long build (hours on a hosted runner), so a job only builds when its cache
 # key has no entry; otherwise it finishes in seconds.
 #
-#   host        LLVM/MLIR that GoIR and sigoc link against, for each runner
-#               that builds sigoc (CI, and the Linux and macOS releases)
-#   cross-llvm  LLVM/MLIR for the Windows release targets (cross-built on
-#               Linux with llvm-mingw)
+#   host        LLVM/MLIR that GoIR and sigoc link against, for each native
+#               runner that builds sigoc or provides native tablegen/llvm-config
+#               generators for cross builds
+#   cross-llvm  LLVM/MLIR for cross-compiled release targets (Windows on
+#               ubuntu-24.04 with llvm-mingw; darwin-arm64 on ubuntu-24.04-arm
+#               with osxcross + osxcross-open-sdk)
 #   toolchain   the bundled clang/lld/llvm-objcopy for each release target,
-#               and for each runner that builds sigoc: the Xtensa sysroots
-#               and the Xtensa tests need it (stock clang lacks the ESP32
-#               cores)
+#               and for ubuntu-24.04 (which builds the shared Xtensa sysroots
+#               and runs the Xtensa tests)
 #   sysroots    the bare-metal sysroots (picolibc, compiler-rt builtins, lwIP,
-#               Mbed TLS) for each runner that builds sigoc. Minutes, not
-#               hours, but they rarely change.
-#
-# macOS trees are built natively on GitHub's macOS runners (Apple hardware with
-# Xcode), as Apple's SDK license requires, never cross-built on Linux.
+#               Mbed TLS). Built once on ubuntu-24.04 and shared across all
+#               host OSes and release archives.
 #
 # Each build is its own job, so none of them has to fit in the same 6-hour
 # job limit as the release build that uses it.
@@ -67,6 +65,7 @@ on:
       - thirdparty/lwip-build/**
       - thirdparty/mbedtls-build/**
       - .github/actions/llvm-cache-key/**
+      - .github/actions/setup-osxcross/**
       - .github/workflows/llvm.yml
   schedule:
     - cron: "17 4 * * 1"
@@ -77,17 +76,17 @@ permissions:
 
 env:
   # Oldest macOS the release binaries run on. Matches MACOS_MIN_VERSION in
-  # cross.mk; release.yml must use the same value.
+  # cross.mk; release-build.yml must use the same value.
   MACOSX_DEPLOYMENT_TARGET: "13.0"
 
 jobs:
   # Works out which caches the scope and targets need, checks the Actions
-  # cache API on Ubuntu so warm entries don't queue hosted runners (especially
-  # macOS) just to perform a cache lookup, and emits only the missing entries
-  # as job matrices.
+  # cache API on Ubuntu so warm entries don't queue runners just to perform a
+  # cache lookup, and emits only the missing entries as job matrices.
   plan:
     name: Plan
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       host: ${{ steps.plan.outputs.host }}
       cross: ${{ steps.plan.outputs.cross }}
@@ -106,27 +105,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          # Each release target and the runner that builds it. Windows is
-          # cross-built on x64 Linux, which also needs that runner's host LLVM.
+          # Each release target and the runner that builds it.
+          # - Windows targets cross-build on ubuntu-24.04 (llvm-mingw).
+          # - darwin-arm64 cross-builds on ubuntu-24.04-arm (osxcross +
+          #   osxcross-open-sdk) using ubuntu-24.04-arm's native host LLVM
+          #   generators (never x86_64 binaries).
           all='[
-            {"target": "linux-amd64",   "runner": "ubuntu-24.04"},
-            {"target": "linux-arm64",   "runner": "ubuntu-24.04-arm"},
-            {"target": "windows-amd64", "runner": "ubuntu-24.04"},
-            {"target": "windows-arm64", "runner": "ubuntu-24.04"},
-            {"target": "darwin-arm64",  "runner": "macos-15"},
-            {"target": "darwin-amd64",  "runner": "macos-15-intel"}
+            {"target": "linux-amd64",   "runner": "ubuntu-24.04",     "cross": false},
+            {"target": "linux-arm64",   "runner": "ubuntu-24.04-arm", "cross": false},
+            {"target": "windows-amd64", "runner": "ubuntu-24.04",     "cross": true},
+            {"target": "windows-arm64", "runner": "ubuntu-24.04",     "cross": true},
+            {"target": "darwin-arm64",  "runner": "ubuntu-24.04-arm", "cross": true},
+            {"target": "darwin-amd64",  "runner": "macos-15-intel",   "cross": false}
           ]'
-          # The release target native to each runner that builds sigoc.
-          native='{
-            "ubuntu-24.04":     "linux-amd64",
-            "ubuntu-24.04-arm": "linux-arm64",
-            "macos-15":         "darwin-arm64",
-            "macos-15-intel":   "darwin-amd64"
-          }'
           if [ "$SCOPE" = host ]; then
             host='["ubuntu-24.04"]'
             cross='[]'
-            sel='[]'
+            sel='[{"target": "linux-amd64", "runner": "ubuntu-24.04", "cross": false}]'
           else
             want=$(jq -cn --arg t "$TARGETS" '$t | gsub("\\s"; "") | split(",") | map(select(. != ""))')
             unknown=$(jq -cn --argjson all "$all" --argjson want "$want" \
@@ -139,13 +134,8 @@ jobs:
               'if ($want | length) == 0 or ($want | index("all")) then $all
                else $all | map(select(.target as $t | $want | index($t))) end')
             host=$(jq -c 'map(.runner) | unique' <<<"$sel")
-            cross=$(jq -c 'map(select(.target | startswith("windows-")) | .target)' <<<"$sel")
+            cross=$(jq -c 'map(select(.cross) | {target, runner})' <<<"$sel")
           fi
-          # The selected targets' toolchains, plus each host runner's own,
-          # which its sysroots job builds the Xtensa sysroots with.
-          toolchain=$(jq -cn --argjson sel "$sel" --argjson host "$host" --argjson native "$native" \
-            '$sel + ($host | map({target: $native[.], runner: .})) | unique_by(.target)')
-          sysroots="$host"
 
           # Query existing Actions caches visible to this run (current ref,
           # default branch, and PR base branch). Fail open on any API error so
@@ -183,6 +173,26 @@ jobs:
             jq -e --arg k "$1" 'index($k) != null' <<<"$warm_keys" >/dev/null
           }
 
+          # Target sysroots are host-OS agnostic and built once on ubuntu-24.04.
+          missing_sysroots='[]'
+          sysroots_key=$(KEY_KIND=sysroots KEY_RUNNER_OS=Linux KEY_RUNNER_ARCH=X64 KEY_QUIET=1 \
+            bash .github/actions/llvm-cache-key/compute.sh)
+          if is_warm "$sysroots_key"; then
+            echo "[hit]  sysroots (ubuntu-24.04): $sysroots_key"
+          else
+            echo "[miss] sysroots (ubuntu-24.04): $sysroots_key"
+            missing_sysroots='["ubuntu-24.04"]'
+          fi
+
+          # Selected targets' toolchains, plus ubuntu-24.04's linux-amd64
+          # toolchain whenever sysroots must be built (Xtensa sysroots use it).
+          if [ "$missing_sysroots" != '[]' ]; then
+            toolchain=$(jq -cn --argjson sel "$sel" \
+              '($sel | map({target, runner})) + [{"target": "linux-amd64", "runner": "ubuntu-24.04"}] | unique_by(.target)')
+          else
+            toolchain=$(jq -c 'map({target, runner}) | unique_by(.target)' <<<"$sel")
+          fi
+
           missing_host='[]'
           while IFS= read -r r; do
             read -r ros rarch < <(runner_os_arch "$r")
@@ -197,16 +207,19 @@ jobs:
           done < <(jq -r '.[]' <<<"$host")
 
           missing_cross='[]'
-          while IFS= read -r t; do
-            key=$(KEY_KIND=cross-llvm KEY_TARGET="$t" KEY_RUNNER_OS=Linux KEY_RUNNER_ARCH=X64 KEY_QUIET=1 \
+          while IFS= read -r item; do
+            t=$(jq -r '.target' <<<"$item")
+            r=$(jq -r '.runner' <<<"$item")
+            read -r ros rarch < <(runner_os_arch "$r")
+            key=$(KEY_KIND=cross-llvm KEY_TARGET="$t" KEY_RUNNER_OS="$ros" KEY_RUNNER_ARCH="$rarch" KEY_QUIET=1 \
               bash .github/actions/llvm-cache-key/compute.sh)
             if is_warm "$key"; then
-              echo "[hit]  cross-llvm ($t): $key"
+              echo "[hit]  cross-llvm ($t on $r): $key"
             else
-              echo "[miss] cross-llvm ($t): $key"
-              missing_cross=$(jq -cn --argjson a "$missing_cross" --arg v "$t" '$a + [$v]')
+              echo "[miss] cross-llvm ($t on $r): $key"
+              missing_cross=$(jq -cn --argjson a "$missing_cross" --argjson v "$item" '$a + [$v]')
             fi
-          done < <(jq -r '.[]' <<<"$cross")
+          done < <(jq -c '.[]' <<<"$cross")
 
           missing_toolchain='[]'
           while IFS= read -r item; do
@@ -222,19 +235,6 @@ jobs:
               missing_toolchain=$(jq -cn --argjson a "$missing_toolchain" --argjson v "$item" '$a + [$v]')
             fi
           done < <(jq -c '.[]' <<<"$toolchain")
-
-          missing_sysroots='[]'
-          while IFS= read -r r; do
-            read -r ros rarch < <(runner_os_arch "$r")
-            key=$(KEY_KIND=sysroots KEY_RUNNER_OS="$ros" KEY_RUNNER_ARCH="$rarch" KEY_QUIET=1 \
-              bash .github/actions/llvm-cache-key/compute.sh)
-            if is_warm "$key"; then
-              echo "[hit]  sysroots ($r): $key"
-            else
-              echo "[miss] sysroots ($r): $key"
-              missing_sysroots=$(jq -cn --argjson a "$missing_sysroots" --arg v "$r" '$a + [$v]')
-            fi
-          done < <(jq -r '.[]' <<<"$sysroots")
 
           {
             echo "host=$missing_host"
@@ -293,8 +293,9 @@ jobs:
           path: ${{ steps.key.outputs.path }}
           key: ${{ steps.key.outputs.key }}
 
-  # Cross LLVM/MLIR for the Windows releases. Built on x64 Linux with the
-  # host LLVM's tablegen tools, so it needs the host entry first.
+  # Cross LLVM/MLIR for cross-compiled targets (Windows on ubuntu-24.04;
+  # darwin-arm64 on ubuntu-24.04-arm). Built with the matching runner's native
+  # host LLVM tablegen tools, so it waits on the host job first.
   cross-llvm:
     name: Cross LLVM/MLIR (${{ matrix.target }})
     if: >-
@@ -306,8 +307,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(needs.plan.outputs.cross) }}
-    runs-on: ubuntu-24.04
+        include: ${{ fromJSON(needs.plan.outputs.cross) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@v7
@@ -329,6 +330,11 @@ jobs:
         uses: ./.github/actions/setup-build-host
         with:
           free-disk: "true"
+
+      - if: steps.lookup.outputs.cache-hit != 'true' && startsWith(matrix.target, 'darwin-')
+        uses: ./.github/actions/setup-osxcross
+        with:
+          deployment-target: ${{ env.MACOSX_DEPLOYMENT_TARGET }}
 
       - id: host-key
         if: steps.lookup.outputs.cache-hit != 'true'
@@ -390,6 +396,11 @@ jobs:
         with:
           free-disk: "true"
 
+      - if: steps.lookup.outputs.cache-hit != 'true' && runner.os == 'Linux' && startsWith(matrix.target, 'darwin-')
+        uses: ./.github/actions/setup-osxcross
+        with:
+          deployment-target: ${{ env.MACOSX_DEPLOYMENT_TARGET }}
+
       - name: Check out llvm-project
         if: steps.lookup.outputs.cache-hit != 'true'
         run: git submodule update --init --depth 1 thirdparty/llvm-project
@@ -405,11 +416,10 @@ jobs:
           path: ${{ steps.key.outputs.path }}
           key: ${{ steps.key.outputs.key }}
 
-  # Each sysroot holds a symlink to the builder's clang builtin headers, and
-  # the libc.a / header symlinks picolibc installs are absolute paths into the
-  # workspace, so entries are per runner OS and architecture. The Windows
-  # release jobs run on x64 Linux and share the x64 Linux entry. The Xtensa
-  # sysroots build with the runner's own bundled toolchain.
+  # Bare-metal target sysroots are host-OS agnostic (only target .a archives
+  # and headers; stage-release excludes clang-resource-dir). Build them once on
+  # ubuntu-24.04 using linux-amd64's bundled toolchain for Xtensa, and reuse
+  # that single cache entry across every host OS and release archive.
   sysroots:
     name: Sysroots (${{ matrix.runner }})
     if: >-
@@ -441,8 +451,6 @@ jobs:
 
       - if: steps.lookup.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-build-host
-        with:
-          sysroot-llvm: "true"
 
       # compiler-rt's builtins come from llvm-project. --recursive pulls Mbed
       # TLS's own framework submodule, which its CMake build requires.
@@ -452,25 +460,12 @@ jobs:
           git submodule update --init --recursive --depth 1
           thirdparty/llvm-project thirdparty/picolibc thirdparty/lwip thirdparty/mbedtls
 
-      - id: native
-        if: steps.lookup.outputs.cache-hit != 'true'
-        name: Native release target
-        run: |
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64)   t=linux-amd64 ;;
-            Linux-ARM64) t=linux-arm64 ;;
-            macOS-ARM64) t=darwin-arm64 ;;
-            macOS-X64)   t=darwin-amd64 ;;
-            *) echo "::error::no release target for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
-          esac
-          echo "target=$t" >> "$GITHUB_OUTPUT"
-
       - id: toolchain-key
         if: steps.lookup.outputs.cache-hit != 'true'
         uses: ./.github/actions/llvm-cache-key
         with:
           kind: toolchain
-          target: ${{ steps.native.outputs.target }}
+          target: linux-amd64
 
       - name: Restore the toolchain
         if: steps.lookup.outputs.cache-hit != 'true'
@@ -480,8 +475,6 @@ jobs:
           key: ${{ steps.toolchain-key.outputs.key }}
           fail-on-cache-miss: true
 
-      # On macOS, setup-build-host points SYSROOT_CC at Homebrew's clang. The
-      # Xtensa sysroots use the restored toolchain's clang.
       - name: Build sysroots
         if: steps.lookup.outputs.cache-hit != 'true'
         run: make ${{ steps.key.outputs.make-args }} XTENSA_SYSROOTS=1 PRUNE_SYSROOT_BUILD=1 sysroots

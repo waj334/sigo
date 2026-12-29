@@ -179,7 +179,8 @@ else ifeq ($(TARGET_OS),darwin)
     LD_GC_SECTIONS     := -Wl,-dead_strip $(if $(or $(filter 1,$(IS_CROSS)),$(_USE_ICF)),$(_LD_ICF_FLAG))
     LLVM_CXX_STDLIB    := -lc++
     ifeq ($(IS_CROSS),1)
-        APP_LDFLAGS += -ldl -lpthread -lm
+        CGO_CFLAGS  += -mmacosx-version-min=$(MACOS_MIN_VERSION)
+        APP_LDFLAGS += -mmacosx-version-min=$(MACOS_MIN_VERSION) -ldl -lpthread -lm
     else
         ifneq ($(LD),ld)
             APP_LDFLAGS += -fuse-ld=$(patsubst ld.%,%,$(LD))
@@ -271,7 +272,7 @@ ifdef HAVE_LLVM
                    $(if $(wildcard $(LLVM_LIBDIR)/libLLVMPlugins.a),-lLLVMPlugins) \
                    $(APP_LDFLAGS)
 
-    CGO_CXXFLAGS := -std=c++17 -fno-rtti $(CGO_CFLAGS)
+    CGO_CXXFLAGS := -std=c++17 -fno-rtti -fno-exceptions $(CGO_CFLAGS)
 endif
 
 # ----------------------------------------------------------------------------
@@ -508,6 +509,63 @@ stage-release: release-bin toolchain
 ifeq ($(TARGET_OS)_$(IS_CROSS),windows_1)
 	$(call check-windows-static,$(RELEASE_STAGE_DIR)/bin)
 endif
+ifeq ($(TARGET_OS)_$(IS_CROSS),darwin_1)
+	$(call sign-darwin-release,$(RELEASE_STAGE_DIR)/bin)
+	$(call check-darwin-macho,$(RELEASE_STAGE_DIR)/bin)
+endif
+
+RCODESIGN ?= $(shell command -v rcodesign 2>/dev/null)
+_DARWIN_OBJDUMP := $(or $(wildcard $(HOST_LLVM_INSTALL_DIR)/bin/llvm-objdump),$(shell command -v llvm-objdump-20 2>/dev/null),$(shell command -v llvm-objdump 2>/dev/null))
+
+# sign-darwin-release DIR ad-hoc signs every real Mach-O binary in DIR with
+# rcodesign after all stripping steps finish (required for Apple Silicon).
+define sign-darwin-release
+	@if [ -z "$(RCODESIGN)" ]; then \
+		echo "ERROR: rcodesign is required to sign cross-built macOS binaries (install apple-codesign or set RCODESIGN=...)" >&2; exit 1; \
+	fi
+	@for f in "$(1)"/*; do \
+		[ -f "$$f" ] && [ ! -L "$$f" ] || continue; \
+		echo "  rcodesign sign $$(basename "$$f")"; \
+		"$(RCODESIGN)" sign "$$f" || exit 1; \
+	done
+endef
+
+# check-darwin-macho DIR fails if any Mach-O binary in DIR is missing
+# LC_CODE_SIGNATURE or links a non-system dylib. Bundled LLVM toolchain
+# binaries (clang, ld.lld, llvm-objcopy) may only reference libSystem and
+# libc++; Go/cgo binaries may also reference Apple's built-in libresolv and
+# IOKit/CoreFoundation/Security frameworks.
+define check-darwin-macho
+	@if [ -z "$(_DARWIN_OBJDUMP)" ]; then \
+		echo "ERROR: llvm-objdump not found to verify macOS Mach-O binaries" >&2; exit 1; \
+	fi
+	@bad=0; for f in "$(1)"/*; do \
+		[ -f "$$f" ] && [ ! -L "$$f" ] || continue; \
+		base=$$(basename "$$f"); \
+		if ! "$(_DARWIN_OBJDUMP)" --macho --private-headers "$$f" | grep -q 'LC_CODE_SIGNATURE'; then \
+			echo "$$base is missing LC_CODE_SIGNATURE" >&2; bad=1; \
+		fi; \
+		dylibs=$$("$(_DARWIN_OBJDUMP)" --macho --dylibs-used "$$f" | awk 'NR > 1 && NF { print $$1 }'); \
+		for d in $$dylibs; do \
+			case "$$base" in \
+				clang|ld.lld|llvm-objcopy) \
+					case "$$d" in \
+						/usr/lib/libSystem.B.dylib|/usr/lib/libc++.1.dylib) ;; \
+						*) echo "$$base links disallowed dylib: $$d" >&2; bad=1 ;; \
+					esac ;; \
+				*) \
+					case "$$d" in \
+						/usr/lib/libSystem.B.dylib|/usr/lib/libc++.1.dylib|/usr/lib/libresolv.9.dylib|\
+						/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation|\
+						/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit|\
+						/System/Library/Frameworks/Security.framework/Versions/A/Security) ;; \
+						*) echo "$$base links disallowed dylib: $$d" >&2; bad=1 ;; \
+					esac ;; \
+			esac; \
+		done; \
+	done; \
+	if [ $$bad -ne 0 ]; then echo "macOS Mach-O verification failed" >&2; exit 1; fi
+endef
 
 # check-windows-static DIR fails if an executable in DIR imports a C++ or
 # threading runtime DLL that Windows does not ship (libc++, libunwind,

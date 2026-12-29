@@ -18,11 +18,23 @@ option(GOIR_BUILD_TESTS "Build GoIR test targets" ON)
 # Find MLIR package
 find_package(MLIR REQUIRED CONFIG)
 
-if(GOIR_MLIR_TABLEGEN_EXE)
+# When cross-compiling, MLIRConfig.cmake sets MLIR_TABLEGEN_EXE (uncached) to
+# the target-architecture binary inside ${LLVM_PREFIX}/bin, which cannot run on
+# the build host. Always override it after find_package(MLIR) with the native
+# host tablegen executable.
+if(HOST_MLIR_TABLEGEN)
+    set(MLIR_TABLEGEN_EXE "${HOST_MLIR_TABLEGEN}")
+elseif(GOIR_MLIR_TABLEGEN_EXE)
     set(MLIR_TABLEGEN_EXE "${GOIR_MLIR_TABLEGEN_EXE}")
+elseif(CMAKE_CROSSCOMPILING AND MLIR_TABLEGEN)
+    set(MLIR_TABLEGEN_EXE "${MLIR_TABLEGEN}")
 endif()
-if(GOIR_LLVM_TABLEGEN_EXE)
+if(HOST_LLVM_TABLEGEN)
+    set(LLVM_TABLEGEN_EXE "${HOST_LLVM_TABLEGEN}")
+elseif(GOIR_LLVM_TABLEGEN_EXE)
     set(LLVM_TABLEGEN_EXE "${GOIR_LLVM_TABLEGEN_EXE}")
+elseif(CMAKE_CROSSCOMPILING AND LLVM_TABLEGEN)
+    set(LLVM_TABLEGEN_EXE "${LLVM_TABLEGEN}")
 endif()
 
 set(LLVM_RUNTIME_OUTPUT_INTDIR ${CMAKE_BINARY_DIR}/bin)
