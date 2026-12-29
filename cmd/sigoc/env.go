@@ -181,11 +181,25 @@ func runDoctorChecks() ([]doctorCheck, bool) {
 	sysrootsDir := filepath.Join(sigoRoot, "sysroots")
 	if entries, err := os.ReadDir(sysrootsDir); err == nil {
 		var abis []string
+		optOrder := []string{"O0", "O1", "O2", "O3", "Os", "Oz"}
 		for _, e := range entries {
-			if e.IsDir() {
-				if _, libErr := os.Stat(filepath.Join(sysrootsDir, e.Name(), "lib")); libErr == nil {
-					abis = append(abis, e.Name())
+			if !e.IsDir() {
+				continue
+			}
+			libDir := filepath.Join(sysrootsDir, e.Name(), "lib")
+			if _, libErr := os.Stat(libDir); libErr != nil {
+				continue
+			}
+			var opts []string
+			for _, o := range optOrder {
+				if _, oErr := os.Stat(filepath.Join(libDir, o, "libc.a")); oErr == nil {
+					opts = append(opts, o)
 				}
+			}
+			if len(opts) > 0 {
+				abis = append(abis, fmt.Sprintf("%s [%s]", e.Name(), strings.Join(opts, ",")))
+			} else if _, flatErr := os.Stat(filepath.Join(libDir, "libc.a")); flatErr == nil {
+				abis = append(abis, e.Name()+" [legacy]")
 			}
 		}
 		sort.Strings(abis)

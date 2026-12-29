@@ -484,7 +484,7 @@ jobs:
       # Xtensa sysroots use the restored toolchain's clang.
       - name: Build sysroots
         if: steps.lookup.outputs.cache-hit != 'true'
-        run: make ${{ steps.key.outputs.make-args }} XTENSA_SYSROOTS=1 sysroots
+        run: make ${{ steps.key.outputs.make-args }} XTENSA_SYSROOTS=1 PRUNE_SYSROOT_BUILD=1 sysroots
 
       - if: steps.lookup.outputs.cache-hit != 'true'
         continue-on-error: true

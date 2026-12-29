@@ -33,7 +33,8 @@ bool isRuntimeSymbol(StringRef name)
 
 bool isAllowedExtern(StringRef name)
 {
-  return name == "memcpy" || name == "memmove" || name == "memset" || name.starts_with("llvm.");
+  return name == "memcpy" || name == "memmove" || name == "memset" ||
+    name == "__sigo_memiszero" || name == "__sigo_memequal" || name.starts_with("llvm.");
 }
 
 bool isAllocator(StringRef name)

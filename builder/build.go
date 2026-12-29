@@ -1006,10 +1006,14 @@ type linkOptions struct {
 func link(options linkOptions, buildOptions BuildOptions) error {
 	sigoRoot := buildOptions.Environment.Value("SIGOROOT")
 
-	// Determine sysroot.
+	// Determine sysroot and optimization-matched library directory.
 	sysroot := filepath.Join(sigoRoot, "sysroots", sysrootName(options.triplet, options.floatEnabled, options.sysroot))
 	if _, err := os.Stat(sysroot); errors.Is(err, os.ErrNotExist) {
 		return errors.Join(ErrCompilerFailed, fmt.Errorf("sysroot not found: %s", sysroot))
+	}
+	sysrootLibDir, err := resolveSysrootLibDir(sysroot, buildOptions.Optimization)
+	if err != nil {
+		return errors.Join(ErrCompilerFailed, err)
 	}
 
 	// Create the object file
@@ -1029,7 +1033,7 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 	}
 
 	if options.freestanding {
-		return linkFlashLoader(options, buildOptions, toolchain, sysroot, objectOut)
+		return linkFlashLoader(options, buildOptions, toolchain, sysroot, sysrootLibDir, objectOut)
 	}
 
 	if len(options.prog.LinkerScript) == 0 {
@@ -1072,7 +1076,7 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 		"--gc-sections",
 		"-o", elfOut,
 		"-nostdlib",
-		"-L" + filepath.Join(sysroot, "lib"),
+		"-L" + sysrootLibDir,
 		"-L" + filepath.Join(sigoRoot, "runtime"),
 		"-L" + filepath.Dir(options.prog.LinkerScript),
 		"-T" + filepath.Join(buildOptions.BuildDir, "linker.ld"),
@@ -1533,6 +1537,42 @@ func sysrootName(triple string, floatEnabled bool, override string) string {
 		return abi + "-fp"
 	}
 	return abi + "-nofp"
+}
+
+// sysrootOptDir maps a normalized SiGo optimization level ("0", "d", "1", "2",
+// "3", "s", "z") to its multilib subdirectory under sysroots/<abi>/lib/.
+func sysrootOptDir(optLevel string) string {
+	switch normalizeOptimizationLevel(optLevel) {
+	case "1":
+		return "O1"
+	case "2":
+		return "O2"
+	case "3":
+		return "O3"
+	case "s":
+		return "Os"
+	case "z":
+		return "Oz"
+	default: // "0", "d", ""
+		return "O0"
+	}
+}
+
+// resolveSysrootLibDir returns sysroots/<abi>/lib/<opt> matching optLevel,
+// falling back to a legacy flat sysroots/<abi>/lib directory if present.
+func resolveSysrootLibDir(sysroot, optLevel string) (string, error) {
+	optDir := filepath.Join(sysroot, "lib", sysrootOptDir(optLevel))
+	if info, err := os.Stat(optDir); err == nil && info.IsDir() {
+		if _, lcErr := os.Stat(filepath.Join(optDir, "libc.a")); lcErr == nil {
+			return optDir, nil
+		}
+	}
+	flatDir := filepath.Join(sysroot, "lib")
+	if _, lcErr := os.Stat(filepath.Join(flatDir, "libc.a")); lcErr == nil {
+		return flatDir, nil
+	}
+	return "", fmt.Errorf("sysroot libraries for -O%s not found: %s (run `make sysroots`)",
+		normalizeOptimizationLevel(optLevel), optDir)
 }
 
 func goarch(arch string) string {

@@ -2649,140 +2649,58 @@ static Value spillValueToEntryAlloca(
   return slot;
 }
 
-static mlir::LLVM::LLVMFunctionType getOrCreateMemIsZeroFunc(
+static void setReadOnlyMemFuncAttrs(mlir::LLVM::LLVMFuncOp fn)
+{
+  auto* ctx = fn.getContext();
+  fn.setNoUnwind(true);
+  fn.setWillReturn(true);
+  fn.setMemoryEffectsAttr(mlir::LLVM::MemoryEffectsAttr::get(
+    ctx,
+    /*other=*/mlir::LLVM::ModRefInfo::NoModRef,
+    /*argMem=*/mlir::LLVM::ModRefInfo::Ref,
+    /*inaccessibleMem=*/mlir::LLVM::ModRefInfo::NoModRef,
+    /*errnoMem=*/mlir::LLVM::ModRefInfo::NoModRef,
+    /*targetMem0=*/mlir::LLVM::ModRefInfo::NoModRef,
+    /*targetMem1=*/mlir::LLVM::ModRefInfo::NoModRef));
+}
+
+static mlir::LLVM::LLVMFunctionType getOrInsertExternalReadOnlyFunc(
   mlir::OpBuilder& builder,
   const mlir::go::LLVMTypeConverter& goConv,
-  mlir::Type intPtrType)
+  StringRef name,
+  mlir::LLVM::LLVMFunctionType fnType)
 {
   auto module = goConv.getModule();
-  const auto ptrType = mlir::LLVM::LLVMPointerType::get(builder.getContext());
-  const auto i1Type = builder.getI1Type();
-  const auto i8Type = builder.getI8Type();
-  const auto fnType = mlir::LLVM::LLVMFunctionType::get(i1Type, { ptrType, intPtrType });
-
-  constexpr StringRef kName = "__sigo_memiszero";
-  if (goConv.hasSymbol(kName) || module.lookupSymbol(kName))
-    return fnType;
-
-  mlir::OpBuilder::InsertionGuard guard(builder);
-  builder.setInsertionPointToStart(module.getBody());
-  const auto loc = builder.getUnknownLoc();
-  auto fn = mlir::LLVM::LLVMFuncOp::create(
-    builder, loc, kName, fnType, mlir::LLVM::Linkage::Internal);
-  goConv.registerSymbol(kName);
-
-  Block* entry = fn.addEntryBlock(builder);
-  Block* loop = builder.createBlock(&fn.getBody(), {}, { intPtrType }, { loc });
-  Block* body = builder.createBlock(&fn.getBody());
-  Block* next = builder.createBlock(&fn.getBody());
-  Block* retTrue = builder.createBlock(&fn.getBody());
-  Block* retFalse = builder.createBlock(&fn.getBody());
-
-  Value ptrArg = entry->getArgument(0);
-  Value lenArg = entry->getArgument(1);
-
-  builder.setInsertionPointToEnd(entry);
-  Value c0 = mlir::LLVM::ConstantOp::create(builder, loc, intPtrType, builder.getIntegerAttr(intPtrType, 0));
-  Value c1 = mlir::LLVM::ConstantOp::create(builder, loc, intPtrType, builder.getIntegerAttr(intPtrType, 1));
-  Value z8 = mlir::LLVM::ConstantOp::create(builder, loc, i8Type, builder.getI8IntegerAttr(0));
-  Value vTrue = mlir::LLVM::ConstantOp::create(builder, loc, i1Type, builder.getBoolAttr(true));
-  Value vFalse = mlir::LLVM::ConstantOp::create(builder, loc, i1Type, builder.getBoolAttr(false));
-  mlir::LLVM::BrOp::create(builder, loc, ValueRange{ c0 }, loop);
-
-  builder.setInsertionPointToEnd(loop);
-  Value idx = loop->getArgument(0);
-  Value done = mlir::LLVM::ICmpOp::create(builder, loc, mlir::LLVM::ICmpPredicate::uge, idx, lenArg);
-  mlir::LLVM::CondBrOp::create(builder, loc, done, retTrue, body);
-
-  builder.setInsertionPointToEnd(body);
-  Value ep = mlir::LLVM::GEPOp::create(
-    builder, loc, ptrType, i8Type, ptrArg, mlir::SmallVector<mlir::LLVM::GEPArg>{ idx },
-    mlir::LLVM::GEPNoWrapFlags::inbounds);
-  Value b = mlir::LLVM::LoadOp::create(builder, loc, i8Type, ep);
-  Value nz = mlir::LLVM::ICmpOp::create(builder, loc, mlir::LLVM::ICmpPredicate::ne, b, z8);
-  mlir::LLVM::CondBrOp::create(builder, loc, nz, retFalse, next);
-
-  builder.setInsertionPointToEnd(next);
-  Value nextIdx = mlir::LLVM::AddOp::create(builder, loc, idx, c1);
-  mlir::LLVM::BrOp::create(builder, loc, ValueRange{ nextIdx }, loop);
-
-  builder.setInsertionPointToEnd(retTrue);
-  mlir::LLVM::ReturnOp::create(builder, loc, vTrue);
-
-  builder.setInsertionPointToEnd(retFalse);
-  mlir::LLVM::ReturnOp::create(builder, loc, vFalse);
-
+  if (!goConv.hasSymbol(name) && !module.lookupSymbol(name))
+  {
+    mlir::OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPointToStart(module.getBody());
+    auto fn = mlir::LLVM::LLVMFuncOp::create(
+      builder, builder.getUnknownLoc(), name, fnType, mlir::LLVM::Linkage::External);
+    setReadOnlyMemFuncAttrs(fn);
+    goConv.registerSymbol(name);
+  }
   return fnType;
 }
 
-static mlir::LLVM::LLVMFunctionType getOrCreateMemEqualFunc(
+static mlir::LLVM::LLVMFunctionType getOrInsertMemIsZeroFunc(
   mlir::OpBuilder& builder,
   const mlir::go::LLVMTypeConverter& goConv,
   mlir::Type intPtrType)
 {
-  auto module = goConv.getModule();
   const auto ptrType = mlir::LLVM::LLVMPointerType::get(builder.getContext());
-  const auto i1Type = builder.getI1Type();
-  const auto i8Type = builder.getI8Type();
-  const auto fnType = mlir::LLVM::LLVMFunctionType::get(i1Type, { ptrType, ptrType, intPtrType });
+  const auto fnType = mlir::LLVM::LLVMFunctionType::get(builder.getI1Type(), { ptrType, intPtrType });
+  return getOrInsertExternalReadOnlyFunc(builder, goConv, "__sigo_memiszero", fnType);
+}
 
-  constexpr StringRef kName = "__sigo_memequal";
-  if (goConv.hasSymbol(kName) || module.lookupSymbol(kName))
-    return fnType;
-
-  mlir::OpBuilder::InsertionGuard guard(builder);
-  builder.setInsertionPointToStart(module.getBody());
-  const auto loc = builder.getUnknownLoc();
-  auto fn = mlir::LLVM::LLVMFuncOp::create(
-    builder, loc, kName, fnType, mlir::LLVM::Linkage::Internal);
-  goConv.registerSymbol(kName);
-
-  Block* entry = fn.addEntryBlock(builder);
-  Block* loop = builder.createBlock(&fn.getBody(), {}, { intPtrType }, { loc });
-  Block* body = builder.createBlock(&fn.getBody());
-  Block* next = builder.createBlock(&fn.getBody());
-  Block* retTrue = builder.createBlock(&fn.getBody());
-  Block* retFalse = builder.createBlock(&fn.getBody());
-
-  Value lhsArg = entry->getArgument(0);
-  Value rhsArg = entry->getArgument(1);
-  Value lenArg = entry->getArgument(2);
-
-  builder.setInsertionPointToEnd(entry);
-  Value c0 = mlir::LLVM::ConstantOp::create(builder, loc, intPtrType, builder.getIntegerAttr(intPtrType, 0));
-  Value c1 = mlir::LLVM::ConstantOp::create(builder, loc, intPtrType, builder.getIntegerAttr(intPtrType, 1));
-  Value vTrue = mlir::LLVM::ConstantOp::create(builder, loc, i1Type, builder.getBoolAttr(true));
-  Value vFalse = mlir::LLVM::ConstantOp::create(builder, loc, i1Type, builder.getBoolAttr(false));
-  mlir::LLVM::BrOp::create(builder, loc, ValueRange{ c0 }, loop);
-
-  builder.setInsertionPointToEnd(loop);
-  Value idx = loop->getArgument(0);
-  Value done = mlir::LLVM::ICmpOp::create(builder, loc, mlir::LLVM::ICmpPredicate::uge, idx, lenArg);
-  mlir::LLVM::CondBrOp::create(builder, loc, done, retTrue, body);
-
-  builder.setInsertionPointToEnd(body);
-  Value lp = mlir::LLVM::GEPOp::create(
-    builder, loc, ptrType, i8Type, lhsArg, mlir::SmallVector<mlir::LLVM::GEPArg>{ idx },
-    mlir::LLVM::GEPNoWrapFlags::inbounds);
-  Value rp = mlir::LLVM::GEPOp::create(
-    builder, loc, ptrType, i8Type, rhsArg, mlir::SmallVector<mlir::LLVM::GEPArg>{ idx },
-    mlir::LLVM::GEPNoWrapFlags::inbounds);
-  Value lb = mlir::LLVM::LoadOp::create(builder, loc, i8Type, lp);
-  Value rb = mlir::LLVM::LoadOp::create(builder, loc, i8Type, rp);
-  Value ne = mlir::LLVM::ICmpOp::create(builder, loc, mlir::LLVM::ICmpPredicate::ne, lb, rb);
-  mlir::LLVM::CondBrOp::create(builder, loc, ne, retFalse, next);
-
-  builder.setInsertionPointToEnd(next);
-  Value nextIdx = mlir::LLVM::AddOp::create(builder, loc, idx, c1);
-  mlir::LLVM::BrOp::create(builder, loc, ValueRange{ nextIdx }, loop);
-
-  builder.setInsertionPointToEnd(retTrue);
-  mlir::LLVM::ReturnOp::create(builder, loc, vTrue);
-
-  builder.setInsertionPointToEnd(retFalse);
-  mlir::LLVM::ReturnOp::create(builder, loc, vFalse);
-
-  return fnType;
+static mlir::LLVM::LLVMFunctionType getOrInsertMemEqualFunc(
+  mlir::OpBuilder& builder,
+  const mlir::go::LLVMTypeConverter& goConv,
+  mlir::Type intPtrType)
+{
+  const auto ptrType = mlir::LLVM::LLVMPointerType::get(builder.getContext());
+  const auto fnType = mlir::LLVM::LLVMFunctionType::get(builder.getI1Type(), { ptrType, ptrType, intPtrType });
+  return getOrInsertExternalReadOnlyFunc(builder, goConv, "__sigo_memequal", fnType);
 }
 
 static mlir::LLVM::LLVMFunctionType getOrInsertMemcmpFunc(
@@ -2810,17 +2728,8 @@ static mlir::LLVM::LLVMFunctionType getOrInsertMemcmpFunc(
   }
 
   const auto ptrType = mlir::LLVM::LLVMPointerType::get(builder.getContext());
-  const auto i32Type = builder.getI32Type();
-  const auto fnType = mlir::LLVM::LLVMFunctionType::get(i32Type, { ptrType, ptrType, intPtrType });
-  if (!goConv.hasSymbol(kName))
-  {
-    mlir::OpBuilder::InsertionGuard guard(builder);
-    builder.setInsertionPointToStart(module.getBody());
-    mlir::LLVM::LLVMFuncOp::create(
-      builder, builder.getUnknownLoc(), kName, fnType, mlir::LLVM::Linkage::External);
-    goConv.registerSymbol(kName);
-  }
-  return fnType;
+  const auto fnType = mlir::LLVM::LLVMFunctionType::get(builder.getI32Type(), { ptrType, ptrType, intPtrType });
+  return getOrInsertExternalReadOnlyFunc(builder, goConv, kName, fnType);
 }
 
 struct CmpArrayOpLowering : ConvertOpToLLVMPattern<CmpArrayOp>
@@ -2865,7 +2774,7 @@ struct CmpArrayOpLowering : ConvertOpToLLVMPattern<CmpArrayOp>
       if (!ptr)
         ptr = spillValueToEntryAlloca(nonZeroVal, op, rewriter, loc);
 
-      const auto fnType = getOrCreateMemIsZeroFunc(rewriter, goConv, intPtrType);
+      const auto fnType = getOrInsertMemIsZeroFunc(rewriter, goConv, intPtrType);
       Value lenVal = mlir::LLVM::ConstantOp::create(
         rewriter, loc, intPtrType, rewriter.getIntegerAttr(intPtrType, static_cast<int64_t>(totalBytes)));
       auto callOp = mlir::LLVM::CallOp::create(
@@ -2891,7 +2800,7 @@ struct CmpArrayOpLowering : ConvertOpToLLVMPattern<CmpArrayOp>
 
     if (isFreestanding(goConv.getModule()))
     {
-      const auto fnType = getOrCreateMemEqualFunc(rewriter, goConv, intPtrType);
+      const auto fnType = getOrInsertMemEqualFunc(rewriter, goConv, intPtrType);
       Value lenVal = mlir::LLVM::ConstantOp::create(
         rewriter, loc, intPtrType, rewriter.getIntegerAttr(intPtrType, static_cast<int64_t>(totalBytes)));
       auto callOp = mlir::LLVM::CallOp::create(

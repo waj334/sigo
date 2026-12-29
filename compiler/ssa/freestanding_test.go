@@ -166,7 +166,7 @@ func ProgramPage(adr, sz uint32, buf *byte) uint32 {
 		"runtime.panicindex",
 		"runtime.panicdivide",
 		"runtime.panicshift",
-		"runtime._panic",
+		"@runtime._panic",
 		"runtime.alloc",
 		"runtime.gcWriteBarrier",
 		"llvm.mlir.global_ctors",

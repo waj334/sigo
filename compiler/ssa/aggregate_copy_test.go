@@ -87,7 +87,21 @@ func main() {
 // llvmFuncBody returns the text of the llvm.func named name in ir.
 func llvmFuncBody(t *testing.T, ir, name string) string {
 	t.Helper()
-	start := strings.Index(ir, "llvm.func @"+name+"(")
+	needle := "@" + name + "("
+	start := -1
+	for off := 0; off < len(ir); {
+		idx := strings.Index(ir[off:], needle)
+		if idx < 0 {
+			break
+		}
+		pos := off + idx
+		lineStart := strings.LastIndex(ir[:pos], "\n") + 1
+		if strings.HasPrefix(strings.TrimSpace(ir[lineStart:pos]), "llvm.func") {
+			start = lineStart
+			break
+		}
+		off = pos + len(needle)
+	}
 	if start < 0 {
 		t.Fatalf("llvm.func @%s not found in the lowered module", name)
 	}

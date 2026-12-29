@@ -2,7 +2,7 @@
 set -euo pipefail
 
 LLVM_KEY_VERSION=v2
-SYSROOTS_KEY_VERSION=v1
+SYSROOTS_KEY_VERSION=v2
 
 kind="${KEY_KIND:-host}"
 target="${KEY_TARGET:-}"

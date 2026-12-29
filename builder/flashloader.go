@@ -38,6 +38,7 @@ func linkFlashLoader(
 	buildOptions BuildOptions,
 	toolchain Toolchain,
 	sysroot string,
+	sysrootLibDir string,
 	objectOut string,
 ) error {
 	if err := warnAbsoluteDataRelocations(objectOut, buildOptions.stderr()); err != nil {
@@ -59,7 +60,7 @@ func linkFlashLoader(
 		// Hosts call the entry points directly; Init is first, as in CMSIS.
 		"--entry=Init",
 		"-o", elfOut,
-		"-L" + filepath.Join(sysroot, "lib"),
+		"-L" + sysrootLibDir,
 		"-T" + scriptPath,
 	}
 
@@ -82,6 +83,33 @@ func linkFlashLoader(
 	if options.preambleObj != "" {
 		args = append(args, options.preambleObj)
 	}
+
+	// Assemble ISA-specific __sigo_memiszero / __sigo_memequal helpers so
+	// freestanding flash loaders resolve them without importing runtime;
+	// --gc-sections drops them when unused.
+	sigoRoot := buildOptions.Environment.Value("SIGOROOT")
+	memAsm := filepath.Join(sigoRoot, "src", "runtime", "mem_"+goarch(options.arch)+".S")
+	if _, statErr := os.Stat(memAsm); statErr == nil {
+		memObj := filepath.Join(buildOptions.BuildDir, "sigo_mem.o")
+		asmArgs := clangTargetFlags(
+			options.triplet,
+			options.cpu,
+			options.fpu,
+			buildOptions.Float,
+			options.cflags,
+		)
+		asmArgs = append(asmArgs, "-x", "assembler-with-cpp", "-c", memAsm, "-o", memObj)
+		if buildOptions.GenerateDebugInfo {
+			asmArgs = append(asmArgs, "-g")
+		}
+		asmCmd := exec.Command(toolchain.CC, asmArgs...)
+		asmCmd.Stderr = buildOptions.stderr()
+		if err := asmCmd.Run(); err != nil {
+			return errors.Join(ErrCompilerFailed, err)
+		}
+		args = append(args, memObj)
+	}
+
 	args = append(args, "-lc", "-lclang_rt.builtins")
 
 	lldCmd := exec.Command(toolchain.LD, append(linkerFlavorArgs(toolchain.LD), args...)...)
