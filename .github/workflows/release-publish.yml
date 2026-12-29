@@ -60,7 +60,7 @@ jobs:
     environment: release
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: .github/actions
           fetch-depth: 1
@@ -83,7 +83,7 @@ jobs:
     if: ${{ !inputs.require_approval }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: .github/actions
           fetch-depth: 1
