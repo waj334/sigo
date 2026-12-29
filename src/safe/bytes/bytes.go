@@ -304,18 +304,40 @@ func (b *Buffer) Reset() {
 	b.data.Reset()
 }
 
+func (b *Buffer) grow(extra int) int {
+	oldLen := b.data.Len()
+	need := oldLen + extra
+	if need > b.data.Cap() {
+		newCap := b.data.Cap() * 2
+		if newCap < need {
+			newCap = need
+		}
+		if newCap < 16 {
+			newCap = 16
+		}
+		b.data.Resize(newCap)
+	}
+	b.data.SetLen(need)
+	return oldLen
+}
+
 // Write appends all bytes of src into b.
 func (b *Buffer) Write(src mem.RefSlice[byte]) (int, errors.Err) {
 	n := src.Len()
+	if n == 0 {
+		return 0, errors.OK
+	}
+	base := b.grow(n)
 	for i := 0; i < n; i++ {
-		b.data.Append(src.At(i))
+		b.data.Set(base+i, src.At(i))
 	}
 	return n, errors.OK
 }
 
 // WriteByte appends a single byte into b.
 func (b *Buffer) WriteByte(c byte) errors.Err {
-	b.data.Append(c)
+	base := b.grow(1)
+	b.data.Set(base, c)
 	return errors.OK
 }
 

@@ -717,7 +717,7 @@ fixedbugs/issue12677.go	compiledir	pass	done
 fixedbugs/issue12686.go	compile	pass	done	
 fixedbugs/issue12944.go	errorcheck	pass	done	
 fixedbugs/issue1304.go	run	pass	done	
-fixedbugs/issue13160.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: bad pointer read <addr>!
+fixedbugs/issue13160.go	run	pass	done	
 fixedbugs/issue13162.go	run	pass	done	
 fixedbugs/issue13169.go	run	xfail	qemu_run	qemu_run: exit status 1:
 fixedbugs/issue13171.go	run	pass	done	
@@ -1287,7 +1287,7 @@ fixedbugs/issue39459.go	compile	pass	done
 fixedbugs/issue39472.go	compile	pass	done	
 fixedbugs/issue39505.go	compile	pass	done	
 fixedbugs/issue39505b.go	run	pass	done	
-fixedbugs/issue39541.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+fixedbugs/issue39541.go	run	xfail	qemu_run	qemu_run: timeout after 2m15s
 fixedbugs/issue39651.go	run	pass	done	
 fixedbugs/issue40152.go	run	pass	done	
 fixedbugs/issue40252.go	rundir	pass	done	
@@ -1594,8 +1594,8 @@ fixedbugs/issue54912.go	rundir	pass	done
 fixedbugs/issue5493.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: not all finalizers are called
 fixedbugs/issue54959.go	run	pass	done	
 fixedbugs/issue54991.go	compile	pass	done	
-fixedbugs/issue55122.go	run	xfail	qemu_run	qemu_run: exit status 1:
-fixedbugs/issue55122b.go	run	xfail	qemu_run	qemu_run: exit status 1:
+fixedbugs/issue55122.go	run	pass	done	
+fixedbugs/issue55122b.go	run	pass	done	
 fixedbugs/issue5515.go	run	pass	done	
 fixedbugs/issue55242.go	compile	pass	done	
 fixedbugs/issue5581.go	errorcheck	pass	done	

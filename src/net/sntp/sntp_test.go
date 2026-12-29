@@ -235,14 +235,14 @@ func TestParseResponseValidationErrors(t *testing.T) {
 
 func TestNormalizeServerAddr(t *testing.T) {
 	cases := map[string]string{
-		"":                         "",
-		"time.cloudflare.com":      "time.cloudflare.com:123",
-		"time.cloudflare.com:123":  "time.cloudflare.com:123",
-		"162.159.200.1":            "162.159.200.1:123",
-		"162.159.200.1:1234":       "162.159.200.1:1234",
-		"[::1]":                    "[::1]:123",
-		"[::1]:5123":               "[::1]:5123",
-		"::1":                      "[::1]:123",
+		"":                        "",
+		"time.cloudflare.com":     "time.cloudflare.com:123",
+		"time.cloudflare.com:123": "time.cloudflare.com:123",
+		"162.159.200.1":           "162.159.200.1:123",
+		"162.159.200.1:1234":      "162.159.200.1:1234",
+		"[::1]":                   "[::1]:123",
+		"[::1]:5123":              "[::1]:5123",
+		"::1":                     "[::1]:123",
 	}
 	for in, want := range cases {
 		if got := normalizeServerAddr(in); got != want {

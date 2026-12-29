@@ -161,6 +161,7 @@ func mutexLockSlow(addr *uint32) {
 // (localSched, wakeTarget). Used by channel parking so the channel lock is
 // released atomically with marking the goroutine parked under a single
 // schedLock critical section.
+//
 //go:nowritebarrier
 func mutexUnlockLocked(addr *uint32) (bool, int8) {
 	if atomic.CompareAndSwapUint32(addr, mutexLocked, 0) {

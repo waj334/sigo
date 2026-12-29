@@ -206,11 +206,49 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 		}
 		operands = append(operands, baseVal)
 
+		wantElemT := b.GetStoredType(ctx, elemGoType)
+		resolvedElem := elemGoType
+		if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(resolvedElem) {
+			resolvedElem = resolveTypeInTypeMap(resolvedElem, tm)
+		}
+		resolvedElem = types.Unalias(resolveType(ctx, resolvedElem))
+		if named, ok := resolvedElem.(*types.Named); ok && isImmutableRecursiveNamed(named) {
+			switch u := types.Unalias(named.Underlying()).(type) {
+			case *types.Slice:
+				wantElemT = goir.NewSliceType(b.ptr)
+			case *types.Chan:
+				wantElemT = goir.NewChanType(b.ptr, chanDirToGoir(u.Dir()))
+			case *types.Map:
+				wantElemT = goir.NewMapType(b.ptr, b.ptr)
+			default:
+				wantElemT = b.ptr
+			}
+		}
+
 		for _, argExpr := range expr.Args[1:] {
 			vals := b.emitExpr(ctx, argExpr)
 			argTs := flattenArgTypes([]types.Type{b.typeOf(ctx, argExpr)})
 			for i, v := range vals {
 				v = b.emitAssignableValue(ctx, elemGoType, argTs[i], v, location)
+				if !v.Type().Equal(wantElemT) {
+					if goir.GetBaseType(v.Type()).Equal(goir.GetBaseType(wantElemT)) {
+						v = b.bitcastTo(ctx, v, wantElemT, location)
+					} else {
+						baseV := goir.GetBaseType(v.Type())
+						if !v.Type().Equal(baseV) {
+							v = b.bitcastTo(ctx, v, baseV, location)
+						}
+						switch wantElemT.(type) {
+						case goir.SliceType:
+							v = b.bitcastTo(ctx, v, b._slice, location)
+						case goir.ChanType:
+							v = b.bitcastTo(ctx, v, b._chan, location)
+						case goir.MapType:
+							v = b.bitcastTo(ctx, v, b._map, location)
+						}
+						v = b.bitcastTo(ctx, v, wantElemT, location)
+					}
+				}
 				operands = append(operands, v)
 			}
 		}

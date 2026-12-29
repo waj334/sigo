@@ -34,7 +34,7 @@ chan/perm.go	errorcheck	pass	done
 chan/powser1.go	run	pass	done	
 chan/powser2.go	run	pass	done	
 chan/select.go	run	pass	done	
-chan/select2.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+chan/select2.go	run	pass	done	
 chan/select3.go	run	pass	done	
 chan/select4.go	run	pass	done	
 chan/select5.go	runoutput	skip	skip	skip: meta_output
@@ -719,7 +719,7 @@ fixedbugs/issue12944.go	errorcheck	pass	done
 fixedbugs/issue1304.go	run	pass	done	
 fixedbugs/issue13160.go	run	pass	done	
 fixedbugs/issue13162.go	run	pass	done	
-fixedbugs/issue13169.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+fixedbugs/issue13169.go	run	pass	done	
 fixedbugs/issue13171.go	run	pass	done	
 fixedbugs/issue13248.go	errorcheck	pass	done	
 fixedbugs/issue13261.go	compile	pass	done	
@@ -1594,8 +1594,8 @@ fixedbugs/issue54912.go	rundir	pass	done
 fixedbugs/issue5493.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: not all finalizers are called
 fixedbugs/issue54959.go	run	pass	done	
 fixedbugs/issue54991.go	compile	pass	done	
-fixedbugs/issue55122.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: 0
-fixedbugs/issue55122b.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: 0
+fixedbugs/issue55122.go	run	pass	done	
+fixedbugs/issue55122b.go	run	pass	done	
 fixedbugs/issue5515.go	run	pass	done	
 fixedbugs/issue55242.go	compile	pass	done	
 fixedbugs/issue5581.go	errorcheck	pass	done	

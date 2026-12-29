@@ -128,7 +128,6 @@ func panicmem() {
 	panic(memoryError)
 }
 
-
 //sigo:export panicdivide runtime.panicdivide
 func panicdivide() {
 	panic(divideError)

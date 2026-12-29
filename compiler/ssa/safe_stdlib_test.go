@@ -94,6 +94,13 @@ func strictTelemetryPipeline() (uint32, errors.Err) {
 		return 0, errors.ErrSyntax
 	}
 
+	// 7. safe/bytes.Buffer (Write/WriteByte/WriteString)
+	buf := sbytes.NewBuffer(16)
+	_, _ = buf.Write(sbytes.FromString("ok"))
+	_ = buf.WriteByte('!')
+	_, _ = buf.WriteString("done")
+	buf.Free()
+
 	return popped, errors.OK
 }
 

@@ -184,7 +184,7 @@ func stackTCPWrite(h uint32, b []byte, deadline time.Time) (int, error) {
 //sigo:export net.stackTCPClose
 func stackTCPClose(h uint32) error {
 	if h&slot1Bit != 0 {
-		return slot1TCPClose(h&^slot1Bit)
+		return slot1TCPClose(h &^ slot1Bit)
 	}
 	return slot0TCPClose(h)
 }
@@ -238,7 +238,7 @@ func stackUDPWriteTo(h uint32, b []byte, to *net.UDPAddr, deadline time.Time) (i
 //sigo:export net.stackUDPClose
 func stackUDPClose(h uint32) error {
 	if h&slot1Bit != 0 {
-		return slot1UDPClose(h&^slot1Bit)
+		return slot1UDPClose(h &^ slot1Bit)
 	}
 	return slot0UDPClose(h)
 }

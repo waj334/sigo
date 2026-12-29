@@ -1061,24 +1061,24 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 }
 
 type linkOptions struct {
-	triplet       string
-	arch          string
-	cpu           string
-	fpu           string
-	floatEnabled  bool
-	features      []string
-	cflags        []string // Architecture.cflags: clang target flags
-	sysroot       string   // Architecture.sysroot: sysroot name override
-	prog          *ssa.Program
+	triplet         string
+	arch            string
+	cpu             string
+	fpu             string
+	floatEnabled    bool
+	features        []string
+	cflags          []string // Architecture.cflags: clang target flags
+	sysroot         string   // Architecture.sysroot: sysroot name override
+	prog            *ssa.Program
 	targetMachine   mlir.LLVMTargetMachineRef
 	module          mlir.LLVMModuleRef
 	prebuiltObjects []string // partitioned .o files (replaces monolithic firmware.o when non-empty)
 	preambleObj     string   // path to compiled C preamble object file (empty if none)
-	targetMeta    *elfimg.TargetMetadata
-	linkerDefines map[string]string
-	tags          []string // build tags, defined as _GO_BUILD_TAG_<tag>
-	outSizeReport **elfimg.SizeReport
-	freestanding  bool // a CMSIS flash loader (.flm output)
+	targetMeta      *elfimg.TargetMetadata
+	linkerDefines   map[string]string
+	tags            []string // build tags, defined as _GO_BUILD_TAG_<tag>
+	outSizeReport   **elfimg.SizeReport
+	freestanding    bool // a CMSIS flash loader (.flm output)
 }
 
 func link(options linkOptions, buildOptions BuildOptions) error {

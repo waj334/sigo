@@ -4950,8 +4950,6 @@ struct SliceOpLowering : ConvertOpToLLVMPattern<SliceOp>
     // Lower slice/array reslicing inline (native unsigned bounds check -> cold
     // runtime.panicslice + inbounds GEP). Strings continue using stringSlice.
     const auto ptrType = this->getPtrType();
-    const auto resultStructT = mlir::dyn_cast<mlir::LLVM::LLVMStructType>(
-      this->getTypeConverter()->convertType(op.getType()));
     const bool freestanding = isFreestanding(op);
 
     mlir::Value result =
@@ -5042,6 +5040,8 @@ struct SliceOpLowering : ConvertOpToLLVMPattern<SliceOp>
                 rewriter, loc, adaptor.getInput(), newLen, ArrayRef<int64_t>{ 1 }));
             }
 
+            const auto resultStructT = mlir::dyn_cast_or_null<mlir::LLVM::LLVMStructType>(
+              this->getTypeConverter()->convertType(op.getType()));
             Value res = mlir::LLVM::UndefOp::create(rewriter, loc, resultStructT);
             res = mlir::LLVM::InsertValueOp::create(
               rewriter, loc, res, newPtr, ArrayRef<int64_t>{ 0 });
@@ -5147,6 +5147,8 @@ struct SliceOpLowering : ConvertOpToLLVMPattern<SliceOp>
             const Value newCap =
               op.getLow() ? Value(mlir::LLVM::SubOp::create(rewriter, loc, max, low)) : max;
 
+            const auto resultStructT = mlir::dyn_cast_or_null<mlir::LLVM::LLVMStructType>(
+              this->getTypeConverter()->convertType(op.getType()));
             Value res = mlir::LLVM::UndefOp::create(rewriter, loc, resultStructT);
             res = mlir::LLVM::InsertValueOp::create(
               rewriter, loc, res, newPtr, ArrayRef<int64_t>{ 0 });

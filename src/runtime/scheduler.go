@@ -426,6 +426,7 @@ func popNextForCore(myCore uint32, slot *cpuSlot) *goroutine {
 //
 // PendSV has already disabled local interrupts (cpsid i) and saved outgoing's
 // complete software context to outgoing.stackTop before calling schedule.
+//
 //go:nowritebarrier
 func schedule() bool {
 	schedulerSpinAcquire()
@@ -701,6 +702,7 @@ func addGoroutine(f _func) {
 }
 
 // removeGoroutine terminates the currently executing goroutine.
+//
 //go:nowritebarrier
 func removeGoroutine(ptr unsafe.Pointer) {
 	g := (*goroutine)(ptr)
@@ -743,6 +745,7 @@ func gopark(ptr unsafe.Pointer) {
 //
 // PRECONDITION: schedLock is held, g.state == goroutineParked.
 // Always releases schedLock and restores savedPrimask before returning.
+//
 //go:nowritebarrier
 func parkSwitchLocked(g *goroutine, savedPrimask uint32, wakeA int8, wakeB int8) {
 	if archCoopSwitchReady() && !InInterrupt() {
@@ -830,6 +833,7 @@ func parkSwitchLocked(g *goroutine, savedPrimask uint32, wakeA int8, wakeB int8)
 
 // goparkRestore parks a goroutine while schedLock is already held, releases
 // schedLock (restoring the caller's interrupt state), and yields until resumed.
+//
 //go:nowritebarrier
 func goparkRestore(ptr unsafe.Pointer, state uint32) {
 	g := (*goroutine)(ptr)
@@ -851,6 +855,7 @@ func goready(ptr unsafe.Pointer) bool {
 // goreadyLocal readies a parked goroutine while preferring the calling core
 // when no other runnable work is queued locally. Used for unbuffered channel
 // handoffs so 1-to-1 ping-pong does not bounce across SMP cores via IPIs.
+//
 //go:nowritebarrier
 func goreadyLocal(ptr unsafe.Pointer) bool {
 	state := schedLockAcquire()
@@ -864,6 +869,7 @@ func goreadyLocal(ptr unsafe.Pointer) bool {
 
 // goreadyBatch wakes every goroutine in a singly-linked sudog-like wakeup list
 // under a single schedLock acquisition.
+//
 //go:nowritebarrier
 func goreadyWakeSlice(gs []*goroutine) {
 	if len(gs) == 0 {
@@ -888,6 +894,7 @@ func goreadyWakeSlice(gs []*goroutine) {
 }
 
 // goreadyLocked requires schedLock to be held.
+//
 //go:nowritebarrier
 func goreadyLocked(ptr unsafe.Pointer) bool {
 	localSched, wakeTarget := goreadyLockedWakeLocal(ptr, false)
@@ -899,6 +906,7 @@ func goreadyLocked(ptr unsafe.Pointer) bool {
 
 // goreadyLockedWake transitions a parked goroutine to ready while schedLock is
 // held and returns (pendLocalSchedule, remoteCoreToWake).
+//
 //go:nowritebarrier
 func goreadyLockedWake(ptr unsafe.Pointer) (bool, int8) {
 	return goreadyLockedWakeLocal(ptr, false)
@@ -908,6 +916,7 @@ func goreadyLockedWake(ptr unsafe.Pointer) (bool, int8) {
 // schedLock is held. The chosen core's targetGoroutine owns the runnable slot
 // directly (displacing any prior target to runq) to avoid runqPush+runqRemove
 // churn on 1-to-1 handoffs.
+//
 //go:nowritebarrier
 func goreadyLockedWakeLocal(ptr unsafe.Pointer, preferLocal bool) (bool, int8) {
 	g := (*goroutine)(ptr)
@@ -1001,6 +1010,7 @@ func getgSleepEntry() unsafe.Pointer {
 
 // unlinkGoroutine removes g from the runnable ring.
 // PRECONDITION: schedLock is held (or inside schedule() under schedulerSpinAcquire).
+//
 //go:nowritebarrier
 func unlinkGoroutine(g *goroutine) {
 	if gcEnabled && gc.phase == gcMark &&

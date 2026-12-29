@@ -95,15 +95,16 @@ func (b *Builder) getTypeImpl(ctx context.Context, T types.Type) (result mlir.Ty
 			}
 		}
 	}
-	// Named structs carry an identifier from their enclosing *types.Named in
-	// ctx. Because `type Named OtherStruct` shares the exact same underlying
-	// *types.Struct pointer as OtherStruct in go/types, caching them by T in
-	// b.typeCache would alias distinct named struct identifiers together. Skip
-	// b.typeCache for named structs; createStructType caches them by
-	// identifier instead.
+	// Named structs and named interfaces carry an identifier from their
+	// enclosing *types.Named in ctx. Because `type Named Other` shares the
+	// exact same underlying *types.Struct / *types.Interface pointer as Other
+	// in go/types, caching them by T in b.typeCache would alias distinct named
+	// identifiers together. Skip b.typeCache for named structs/interfaces;
+	// createStructType / createInterfaceType cache them by identifier instead.
 	hasNamedIdent := false
 	if len(currentIdentifier(ctx)) > 0 {
-		if _, isStruct := T.(*types.Struct); isStruct {
+		switch T.(type) {
+		case *types.Struct, *types.Interface:
 			hasNamedIdent = true
 		}
 	}
@@ -285,9 +286,16 @@ func (b *Builder) createInterfaceType(ctx context.Context, T *types.Interface) g
 
 	// Get the identifier if this is actually a named interface type.
 	identifier := currentIdentifier(ctx)
+	wasNamedIdent := len(identifier) > 0
 
 	// Unset the name in a new context.
 	ctx = context.WithValue(ctx, identifierKey{}, "")
+
+	if wasNamedIdent {
+		if cached, ok := b.namedInterfaceCache[identifier]; ok {
+			return cached
+		}
+	}
 
 	// Within a generic instance, resolve anonymous interfaces containing type
 	// parameters to their concrete counterpart so every occurrence gets the
@@ -315,7 +323,9 @@ func (b *Builder) createInterfaceType(ctx context.Context, T *types.Interface) g
 		result := goir.NewNamedInterfaceType(b.ctx, identifier)
 
 		// Prevent infinite recursion when mutually recursive types are encountered.
-		if instCache := currentInstanceTypeCache(ctx); instCache != nil && containsTypeParam(T) {
+		if wasNamedIdent {
+			b.namedInterfaceCache[identifier] = result
+		} else if instCache := currentInstanceTypeCache(ctx); instCache != nil && containsTypeParam(T) {
 			procSet := currentTypeProcessingSet(ctx)
 			if procSet != nil && procSet[T] {
 				b.typeCache[T] = result

@@ -84,6 +84,7 @@ func (q *waitq) remove(sg *sudog) {
 
 // dequeue removes and returns the first live waiter in q, skipping any
 // select sudog whose select statement was already won by another case.
+//
 //go:nowritebarrier
 func (q *waitq) dequeue() *sudog {
 	for {
@@ -104,6 +105,7 @@ func (q *waitq) dequeue() *sudog {
 
 // hasLiveWaiter reports whether q contains a direct waiter or an unclaimed
 // blocking-select waiter (pruning any stale claimed select waiters encountered).
+//
 //go:nowritebarrier
 func (q *waitq) hasLiveWaiter() bool {
 	for sg := q.first; sg != nil; {
@@ -122,6 +124,7 @@ func (q *waitq) hasLiveWaiter() bool {
 
 // claimSelectWaiterIfNeeded claims and removes a waiting select sudog when q
 // has no direct waiter, returning the goroutine to wake after unlocking s.mu.
+//
 //go:nowritebarrier
 func (q *waitq) claimSelectWaiterIfNeeded() *goroutine {
 	for sg := q.first; sg != nil; {
@@ -406,6 +409,7 @@ func (s *_chanState) unlockAndWakePeer(irq uint32, peer *goroutine, preferLocal 
 // chanPark atomically marks g parked and releases the channel lock under a
 // single critical section, then switches directly to the next runnable
 // goroutine via cooperative switching when available.
+//
 //go:nowritebarrier
 func chanPark(s *_chanState, irq uint32, g *goroutine) {
 	if !smpEnabled {
@@ -421,6 +425,7 @@ func chanPark(s *_chanState, irq uint32, g *goroutine) {
 
 // chanParkAndWake atomically marks g parked, releases the channel lock, and
 // readies peer under a single critical section.
+//
 //go:nowritebarrier
 func chanParkAndWake(s *_chanState, irq uint32, g *goroutine, peer *goroutine) {
 	if !smpEnabled {
@@ -665,6 +670,7 @@ func channelSend(c _channel, val unsafe.Pointer) {
 // channelReceive receives one value from c. When an element is received and
 // dst is non-nil, the element is copied directly into dst while holding the
 // channel lock, avoiding any heap allocation on the receive path.
+//
 //go:nowritebarrier
 func channelReceive(c _channel, dst unsafe.Pointer, block bool) bool {
 	channelMustNotBeInInterrupt()
@@ -1117,6 +1123,7 @@ func selectCaseReady(c _channel, send bool) bool {
 // lockSelectChannels locks every distinct non-nil channel in cc in ascending
 // state-pointer order, storing the sorted case indices in order. On single-core
 // (!smp) builds, masking interrupts once makes the entire select atomic.
+//
 //go:nowritebarrier
 func lockSelectChannels(cc []_channel, order []int) uint32 {
 	if !smpEnabled {

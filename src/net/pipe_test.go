@@ -100,13 +100,13 @@ type udpSlot struct {
 }
 
 var (
-	pipeMu           sync.Mutex
-	tcpSlots         [maxPipeConns]tcpSlot
-	udpSlots         [maxUDPConns]udpSlot
-	nextEphPort      = 40000
-	ensurePollCalls  int
-	fakeHosts        = map[string][4]byte{"pipe.local": {127, 0, 0, 1}}
-	resetBackend     = func() {
+	pipeMu          sync.Mutex
+	tcpSlots        [maxPipeConns]tcpSlot
+	udpSlots        [maxUDPConns]udpSlot
+	nextEphPort     = 40000
+	ensurePollCalls int
+	fakeHosts       = map[string][4]byte{"pipe.local": {127, 0, 0, 1}}
+	resetBackend    = func() {
 		pipeMu.Lock()
 		for i := range tcpSlots {
 			tcpSlots[i] = tcpSlot{}

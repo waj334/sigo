@@ -36,8 +36,12 @@ func (c *captureConn) Close() error {
 	return nil
 }
 
-func (c *captureConn) LocalAddr() net.Addr                { return &net.TCPAddr{IP: [4]byte{127, 0, 0, 1}, Port: 50000} }
-func (c *captureConn) RemoteAddr() net.Addr               { return &net.TCPAddr{IP: [4]byte{93, 184, 216, 34}, Port: 443} }
+func (c *captureConn) LocalAddr() net.Addr {
+	return &net.TCPAddr{IP: [4]byte{127, 0, 0, 1}, Port: 50000}
+}
+func (c *captureConn) RemoteAddr() net.Addr {
+	return &net.TCPAddr{IP: [4]byte{93, 184, 216, 34}, Port: 443}
+}
 func (c *captureConn) SetDeadline(t time.Time) error      { _ = t; return nil }
 func (c *captureConn) SetReadDeadline(t time.Time) error  { _ = t; return nil }
 func (c *captureConn) SetWriteDeadline(t time.Time) error { _ = t; return nil }

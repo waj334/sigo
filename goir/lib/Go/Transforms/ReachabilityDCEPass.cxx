@@ -446,7 +446,7 @@ struct ReachabilityDCEPass : impl::ReachabilityDCEPassBase<ReachabilityDCEPass>
           fn->hasAttr("go.exported") || fn->hasAttr("go.section") ||
           (!sym.contains('.') && !isUnscopedClosureSymbol(sym)) ||
           sym.starts_with("_") || sym.starts_with("sigo_") ||
-          (safetyMode == "strict" && (sym.starts_with("main.") || fn->hasAttr("go.safe"))))
+          (safetyMode == "strict" && sym.starts_with("main.")))
         {
           markFuncLive(fn);
         }

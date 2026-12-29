@@ -12,6 +12,7 @@
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/Constants.h>
+#include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
@@ -239,6 +240,17 @@ extern "C" int mlirGoSplitLLVMModuleToPartitions(
     promoteCrossRefs(GA);
   }
 
+  // Promote PrivateLinkage globals carrying DWARF debug info to InternalLinkage
+  // so their ELF .symtab entry retains the linkage name instead of an
+  // assembler-temporary `.L` label.
+  for (llvm::GlobalVariable &GV : M->globals()) {
+    if (!GV.isDeclaration() && GV.hasPrivateLinkage() &&
+        GV.hasMetadata(llvm::LLVMContext::MD_dbg) &&
+        !GV.getName().starts_with("llvm.")) {
+      GV.setLinkage(llvm::GlobalValue::InternalLinkage);
+    }
+  }
+
   // Track which partitions have at least one defined symbol.
   bool partNonEmpty[kNumPartitions] = {false, false, false, false};
   for (const auto &kv : partOf) {
@@ -269,6 +281,7 @@ extern "C" int mlirGoSplitLLVMModuleToPartitions(
       const int owner = (it != namePart.end()) ? it->second : kPartStdlib;
       if (owner != p) {
         F.deleteBody();
+        F.setSubprogram(nullptr);
         F.setComdat(nullptr);
         F.setPersonalityFn(nullptr);
         F.setLinkage(llvm::GlobalValue::ExternalLinkage);
@@ -282,6 +295,7 @@ extern "C" int mlirGoSplitLLVMModuleToPartitions(
       auto it = namePart.find(GV.getName());
       const int owner = (it != namePart.end()) ? it->second : kPartStdlib;
       if (owner != p) {
+        GV.eraseMetadata(llvm::LLVMContext::MD_dbg);
         if (GV.getName().starts_with("llvm.")) {
           gvsToErase.push_back(&GV);
         } else {
@@ -395,7 +409,41 @@ extern "C" void *mlirGoParseLLVMBitcodeInContext(void *llvmCtxRef,
     llvm::consumeError(expectedMod.takeError());
     return nullptr;
   }
-  return llvm::wrap(expectedMod->release());
+  llvm::Module *mod = expectedMod->release();
+  // Prune non-owned DIGlobalVariableExpression entries from each DICompileUnit
+  // inside this partition's private LLVMContext (without removing any
+  // DICompileUnit from llvm.dbg.cu, since inlined !dbg locations may still
+  // reference them).
+  if (llvm::NamedMDNode *dbgCUs = mod->getNamedMetadata("llvm.dbg.cu")) {
+    llvm::DenseSet<const llvm::DIGlobalVariableExpression *> liveGVEs;
+    for (const llvm::GlobalVariable &GV : mod->globals()) {
+      if (GV.isDeclaration())
+        continue;
+      llvm::SmallVector<llvm::DIGlobalVariableExpression *, 2> gves;
+      GV.getDebugInfo(gves);
+      for (llvm::DIGlobalVariableExpression *gve : gves)
+        liveGVEs.insert(gve);
+    }
+    for (unsigned i = 0, e = dbgCUs->getNumOperands(); i < e; ++i) {
+      auto *cu =
+          llvm::dyn_cast_or_null<llvm::DICompileUnit>(dbgCUs->getOperand(i));
+      if (!cu)
+        continue;
+      llvm::SmallVector<llvm::Metadata *, 8> filteredGVs;
+      bool changedGVs = false;
+      for (llvm::DIGlobalVariableExpression *gve : cu->getGlobalVariables()) {
+        if (liveGVEs.contains(gve))
+          filteredGVs.push_back(gve);
+        else
+          changedGVs = true;
+      }
+      if (changedGVs) {
+        cu->replaceGlobalVariables(
+            llvm::MDTuple::get(mod->getContext(), filteredGVs));
+      }
+    }
+  }
+  return llvm::wrap(mod);
 }
 
 extern "C" void *mlirGoCloneTargetMachine(void *targetMachine) {

@@ -46,7 +46,7 @@ chan/sieve1.go	run	pass	done
 chan/sieve2.go	run	skip	skip	skip: missing_stdlib:container/ring
 chan/zerosize.go	run	pass	done	
 chancap.go	run	pass	done	
-chanlinear.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+chanlinear.go	run	pass	done	
 char_lit.go	run	pass	done	
 char_lit1.go	errorcheck	pass	done	
 checkbce.go	errorcheck	skip	skip	skip: buildtag
@@ -717,7 +717,7 @@ fixedbugs/issue12677.go	compiledir	pass	done
 fixedbugs/issue12686.go	compile	pass	done	
 fixedbugs/issue12944.go	errorcheck	pass	done	
 fixedbugs/issue1304.go	run	pass	done	
-fixedbugs/issue13160.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: bad pointer read <addr>!
+fixedbugs/issue13160.go	run	pass	done	
 fixedbugs/issue13162.go	run	pass	done	
 fixedbugs/issue13169.go	run	xfail	qemu_run	qemu_run: timeout after 45s
 fixedbugs/issue13171.go	run	pass	done	
@@ -818,7 +818,7 @@ fixedbugs/issue16133.go	errorcheckdir	pass	done
 fixedbugs/issue16193.go	compile	pass	done	
 fixedbugs/issue16241.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue16241_64.go	errorcheck	skip	skip	skip: buildtag
-fixedbugs/issue16249.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+fixedbugs/issue16249.go	run	xfail	qemu_run	qemu_run: timeout after 2m15s
 fixedbugs/issue16306.go	compile	pass	done	
 fixedbugs/issue16317.go	compiledir	pass	done	
 fixedbugs/issue16331.go	run	xfail	qemu_run	qemu_run: timeout after 45s
@@ -1594,8 +1594,8 @@ fixedbugs/issue54912.go	rundir	pass	done
 fixedbugs/issue5493.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: not all finalizers are called
 fixedbugs/issue54959.go	run	pass	done	
 fixedbugs/issue54991.go	compile	pass	done	
-fixedbugs/issue55122.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: 0
-fixedbugs/issue55122b.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: 0
+fixedbugs/issue55122.go	run	pass	done	
+fixedbugs/issue55122b.go	run	pass	done	
 fixedbugs/issue5515.go	run	pass	done	
 fixedbugs/issue55242.go	compile	pass	done	
 fixedbugs/issue5581.go	errorcheck	pass	done	
@@ -2248,9 +2248,9 @@ slice3err.go	errorcheck	pass	done
 slicecap.go	run	pass	done	
 sliceopt.go	errorcheck	skip	skip	skip: gc_flag
 solitaire.go	build	pass	done	
-stack.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: send on closed channel
+stack.go	run	pass	done	
 stackobj.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: heap object never collected
-stackobj2.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+stackobj2.go	run	pass	done	
 stackobj3.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: bad liveness
 strcopy.go	run	pass	done	
 strength.go	runoutput	skip	skip	skip: meta_output

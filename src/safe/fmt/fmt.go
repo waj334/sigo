@@ -154,6 +154,8 @@ func (w *Writer[W]) Float(v float64, prec int) *Writer[W] {
 
 // FormatInto formats directly into a caller-supplied mem.MutSlice[byte] with
 // zero heap allocation, returning the number of bytes written and any error.
+//
+//sigo:trusted
 func FormatInto(dst mem.MutSlice[byte], fn func(*Writer[*io.SliceWriter])) (int, errors.Err) {
 	sw := io.NewSliceWriter(dst)
 	w := NewWriter(&sw)

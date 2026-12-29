@@ -47,28 +47,29 @@ type Builder struct {
 	ctx mlir.Context
 
 	// Thread-safe structures (No async writes):
-	config          Config
-	program         *Program
+	config            Config
+	program           *Program
 	genericFuncs      map[string]*funcData
 	compileUnitsMutex sync.Mutex
 	diFiles           map[*token.File]mlir.LLVMDIFileAttr
 	compileUnits      map[*token.File]mlir.LLVMDICompileUnitAttr
-	symbols         mlir.SymbolTable
-	declInfo        map[ast.Decl]*types.Info
-	layoutConsts    map[*types.Const]bool
-	namedTypeOrigin map[*types.TypeName]types.Type
+	symbols           mlir.SymbolTable
+	declInfo          map[ast.Decl]*types.Info
+	layoutConsts      map[*types.Const]bool
+	namedTypeOrigin   map[*types.TypeName]types.Type
 
 	// Thread-unsafe structures:
 	funcDeclDataMutex sync.RWMutex
 	funcDeclData      map[string]*funcData
 	ungeneratedFuncs  map[string]*ast.FuncDecl
 
-	typeCache          map[types.Type]mlir.TypeLike
-	ptrTypeCache       map[types.Type]goir.PointerType
-	namedStructCache   map[string]goir.StructType
-	typeCacheMutex     sync.RWMutex
-	activeDeferredPtrs map[string]bool
-	basicTypes         [32]mlir.TypeLike
+	typeCache           map[types.Type]mlir.TypeLike
+	ptrTypeCache        map[types.Type]goir.PointerType
+	namedStructCache    map[string]goir.StructType
+	namedInterfaceCache map[string]goir.InterfaceType
+	typeCacheMutex      sync.RWMutex
+	activeDeferredPtrs  map[string]bool
+	basicTypes          [32]mlir.TypeLike
 
 	resolvedPathsMutex sync.RWMutex
 	resolvedPaths      map[string]string
@@ -180,23 +181,24 @@ func (m TypeParamMap) IndexArgs() []types.Type {
 
 func NewBuilder(config Config) *Builder {
 	builder := &Builder{
-		config:             config,
-		typeCache:          map[types.Type]mlir.TypeLike{},
-		ptrTypeCache:       map[types.Type]goir.PointerType{},
-		namedStructCache:   map[string]goir.StructType{},
-		activeDeferredPtrs: map[string]bool{},
-		resolvedPaths:      map[string]string{},
-		valueCache:         map[types.Object]Value{},
-		layoutConsts:       map[*types.Const]bool{},
-		ctx:                config.Ctx,
-		program:            config.Program,
-		symbols:            mlir.NewSymbolTable(config.Module.Operation()),
-		generateQueue:      make(chan *funcData),
-		thunks:             map[string]struct{}{},
-		thunkTypes:         map[string]thunkType{},
-		genericFuncs:       map[string]*funcData{},
-		builtinWrappers:    map[string]string{},
-		trampolines:        map[string]struct{}{},
+		config:              config,
+		typeCache:           map[types.Type]mlir.TypeLike{},
+		ptrTypeCache:        map[types.Type]goir.PointerType{},
+		namedStructCache:    map[string]goir.StructType{},
+		namedInterfaceCache: map[string]goir.InterfaceType{},
+		activeDeferredPtrs:  map[string]bool{},
+		resolvedPaths:       map[string]string{},
+		valueCache:          map[types.Object]Value{},
+		layoutConsts:        map[*types.Const]bool{},
+		ctx:                 config.Ctx,
+		program:             config.Program,
+		symbols:             mlir.NewSymbolTable(config.Module.Operation()),
+		generateQueue:       make(chan *funcData),
+		thunks:              map[string]struct{}{},
+		thunkTypes:          map[string]thunkType{},
+		genericFuncs:        map[string]*funcData{},
+		builtinWrappers:     map[string]string{},
+		trampolines:         map[string]struct{}{},
 
 		ungeneratedFuncs:    map[string]*ast.FuncDecl{},
 		funcDeclData:        map[string]*funcData{},
