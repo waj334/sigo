@@ -955,25 +955,19 @@ type rawSlice struct {
 }
 
 type rawMap struct {
-	state     *rawMapState
+	state     unsafe.Pointer
 	keyType   *abi.Type
 	valueType *abi.Type
 }
 
-type rawMapState struct {
-	size     int
-	capacity int
-	clearGen uint32
-	data     []*rawMapEntry
-}
+//sigo:extern fmtMapLen runtime.reflect_mapLen
+func fmtMapLen(m unsafe.Pointer) int
 
-type rawMapEntry struct {
-	hash    uint64
-	key     unsafe.Pointer
-	value   unsafe.Pointer
-	next    *rawMapEntry
-	deleted bool
-}
+//sigo:extern fmtMapIterInit runtime.reflect_mapIterInit
+func fmtMapIterInit(m unsafe.Pointer) unsafe.Pointer
+
+//sigo:extern fmtMapIterNext runtime.reflect_mapIterNext
+func fmtMapIterNext(it unsafe.Pointer) (unsafe.Pointer, unsafe.Pointer, bool)
 
 func unpackIface(arg any) rawIface {
 	return *(*rawIface)(unsafe.Pointer(&arg))
@@ -1421,24 +1415,24 @@ func (f *formatter) formatABIMap(typ *abi.Type, ptr unsafe.Pointer, sharp bool, 
 	if sharp {
 		childFlags = "#"
 	}
-	if m.state != nil && m.state.size > 0 {
+	if n := fmtMapLen(ptr); n > 0 {
 		type kv struct {
 			k string
 			v string
 		}
-		items := make([]kv, 0, m.state.size)
-		for _, bucket := range m.state.data {
-			for e := bucket; e != nil; e = e.next {
-				if e.deleted {
-					continue
-				}
-				var kb, vb byteBuffer
-				kf := formatter{w: &kb}
-				kf.formatABIValue(m.keyType, e.key, false, childFlags, 0, 0, false, false, depth+1)
-				vf := formatter{w: &vb}
-				vf.formatABIValue(m.valueType, e.value, false, childFlags, 0, 0, false, false, depth+1)
-				items = append(items, kv{k: string(kb.buf), v: string(vb.buf)})
+		items := make([]kv, 0, n)
+		it := fmtMapIterInit(ptr)
+		for {
+			kp, vp, ok := fmtMapIterNext(it)
+			if !ok {
+				break
 			}
+			var kb, vb byteBuffer
+			kf := formatter{w: &kb}
+			kf.formatABIValue(m.keyType, kp, false, childFlags, 0, 0, false, false, depth+1)
+			vf := formatter{w: &vb}
+			vf.formatABIValue(m.valueType, vp, false, childFlags, 0, 0, false, false, depth+1)
+			items = append(items, kv{k: string(kb.buf), v: string(vb.buf)})
 		}
 		// Insertion sort by key for deterministic output matching Go's fmt.
 		for i := 1; i < len(items); i++ {

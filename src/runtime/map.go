@@ -557,6 +557,9 @@ func mapResize(m _map) {
 func mapDelete(m _map, key unsafe.Pointer) {
 	st := m.state
 	if st == nil || st.buckets == nil || st.size == 0 {
+		if m.keyType != nil && (st == nil || st.keyFast == mapKeyGeneric) {
+			_ = mapKeyHash(key, m.keyType)
+		}
 		return
 	}
 
@@ -589,6 +592,9 @@ func mapDelete(m _map, key unsafe.Pointer) {
 func mapLookup(m _map, key unsafe.Pointer) (unsafe.Pointer, bool) {
 	st := m.state
 	if st == nil || st.buckets == nil || st.size == 0 {
+		if m.keyType != nil && (st == nil || st.keyFast == mapKeyGeneric) {
+			_ = mapKeyHash(key, m.keyType)
+		}
 		return nil, false
 	}
 
