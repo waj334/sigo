@@ -169,3 +169,52 @@ func TestMergeBaselineKeepsUnrunEntries(t *testing.T) {
 		t.Fatalf("un-run baseline entry not preserved: %+v", r)
 	}
 }
+
+func TestParseShardAndShardCases(t *testing.T) {
+	valid := []struct {
+		spec         string
+		wantK, wantN int
+	}{
+		{"", 0, 0},
+		{"1/1", 1, 1},
+		{"1/2", 1, 2},
+		{"2/2", 2, 2},
+		{" 2 / 3 ", 2, 3},
+	}
+	for _, tc := range valid {
+		k, n, err := ParseShard(tc.spec)
+		if err != nil {
+			t.Fatalf("ParseShard(%q): unexpected error: %v", tc.spec, err)
+		}
+		if k != tc.wantK || n != tc.wantN {
+			t.Fatalf("ParseShard(%q) = (%d, %d), want (%d, %d)", tc.spec, k, n, tc.wantK, tc.wantN)
+		}
+	}
+
+	invalid := []string{"0/2", "3/2", "1/0", "-1/2", "1/-2", "1", "1/2/3", "a/b"}
+	for _, spec := range invalid {
+		if _, _, err := ParseShard(spec); err == nil {
+			t.Fatalf("ParseShard(%q): expected error, got nil", spec)
+		}
+	}
+
+	var all []TestCase
+	for i := range 10 {
+		all = append(all, TestCase{RelPath: filepath.Join("fixedbugs", string(rune('a'+i))+".go")})
+	}
+	seen := map[string]int{}
+	for k := 1; k <= 3; k++ {
+		shard := ShardCases(all, k, 3)
+		for _, tc := range shard {
+			seen[tc.RelPath]++
+		}
+	}
+	if len(seen) != len(all) {
+		t.Fatalf("union of 3 shards covered %d cases, want %d", len(seen), len(all))
+	}
+	for path, count := range seen {
+		if count != 1 {
+			t.Fatalf("case %s appeared %d times across shards, want 1", path, count)
+		}
+	}
+}

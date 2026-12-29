@@ -45,6 +45,7 @@ var (
 	langSuites      = flag.String("lang-suite", "", "comma-separated suites to run (core,ken,interface,chan,syntax,typeparam,fixedbugs); default all")
 	langFilter      = flag.String("lang-filter", "", "only run tests whose relative path contains this substring")
 	langList        = flag.String("lang-list", "", "only run the tests listed (one relative path per line) in this file")
+	langShard       = flag.String("lang-shard", "", "run only shard K/N (1-indexed, e.g. 1/3) of discovered tests")
 	langStageFlag   = flag.String("lang-stage", "lower", "deepest stage to run: typecheck, ssa, lower, run")
 	langJobs        = flag.Int("lang-jobs", 0, "number of parallel worker processes (default: NumCPU/2)")
 	langTimeout     = flag.Duration("lang-timeout", 360*time.Second, "per-test compile timeout")
@@ -76,6 +77,11 @@ func TestGoLanguageSuite(t *testing.T) {
 	}
 	if !*langEnabled {
 		t.Skip("Go language parity suite disabled (pass -lang, or use `make test-lang`)")
+	}
+
+	shardIdx, shardTotal, err := langtest.ParseShard(*langShard)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	stage, err := langtest.ParseStage(*langStageFlag)
@@ -115,6 +121,7 @@ func TestGoLanguageSuite(t *testing.T) {
 		}
 		cases = filtered
 	}
+	cases = langtest.ShardCases(cases, shardIdx, shardTotal)
 	if len(cases) == 0 {
 		t.Skip("no Go language tests matched")
 	}
@@ -166,8 +173,8 @@ func TestGoLanguageSuite(t *testing.T) {
 			t.Fatalf("%s was recorded with %s, but %s is from %s: run the suite with %s, or re-record the baseline with -lang-update",
 				loadedBaselinePath, recorded, testDir, goVersion, recorded)
 		}
-		if *langSuites != "" || *langFilter != "" || *langList != "" {
-			t.Fatalf("%s was recorded with %s; re-recording it for %s needs the full suite (drop -lang-suite, -lang-filter and -lang-list)",
+		if *langSuites != "" || *langFilter != "" || *langList != "" || *langShard != "" {
+			t.Fatalf("%s was recorded with %s; re-recording it for %s needs the full suite (drop -lang-suite, -lang-filter, -lang-list and -lang-shard)",
 				loadedBaselinePath, recorded, goVersion)
 		}
 	}
@@ -190,7 +197,11 @@ func TestGoLanguageSuite(t *testing.T) {
 	}
 
 	start := time.Now()
-	fmt.Printf("Running %d Go language tests from %s (stage=%s, jobs=%d)\n", len(cases), testDir, stage, jobs)
+	if shardTotal > 1 {
+		fmt.Printf("Running %d Go language tests from %s (stage=%s, jobs=%d, shard=%d/%d)\n", len(cases), testDir, stage, jobs, shardIdx, shardTotal)
+	} else {
+		fmt.Printf("Running %d Go language tests from %s (stage=%s, jobs=%d)\n", len(cases), testDir, stage, jobs)
+	}
 	results := runLangCases(t, cases, stage, testDir, jobs, qemu, baseline, failLog)
 	elapsed := time.Since(start)
 

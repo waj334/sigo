@@ -413,7 +413,16 @@ else
 		go build -o $(SIGO_EXE) -gcflags "all=-N -l" -ldflags="-linkmode external $(SIGO_VERSION_LDFLAGS)" $(ROOT_DIR)/cmd/sigoc
 endif
 
+# SIGO_PREBUILT=1 uses prebuilt bin/sigoc and bin/ssa_test (e.g. downloaded
+# from a CI build artifact) without rebuilding GoIR or the Go binaries.
+SIGO_PREBUILT ?= 0
+
+ifeq ($(SIGO_PREBUILT),1)
+sigo:
+	@test -x "$(SIGO_EXE)" || { echo "SIGO_PREBUILT=1 but $(SIGO_EXE) is missing" >&2; exit 1; }
+else
 sigo: $(SIGO_EXE)
+endif
 
 # sigoc with its GoIR libraries built with ThreadSanitizer, to find data races
 # in the multithreaded GoIR pipeline and SSA builder (see goir/tsan.sh). Go's
@@ -581,7 +590,12 @@ $(SSA_TEST_EXE): install-goir $(GO_COMPILER_SSA_SRCS)
 
 ssa_test: $(SSA_TEST_EXE)
 
+ifeq ($(SIGO_PREBUILT),1)
+build-tests:
+	@test -x "$(SSA_TEST_EXE)" || { echo "SIGO_PREBUILT=1 but $(SSA_TEST_EXE) is missing" >&2; exit 1; }
+else
 build-tests: ssa_test
+endif
 
 run-tests:
 	$(call run-test,./compiler/ssa)
@@ -606,7 +620,7 @@ endif
 #   make test-lang-update             # refresh langtest/baseline-lower.tsv + PARITY-lower.md
 #   make test-lang-run-update         # refresh langtest/baseline-run.tsv + PARITY-run.md
 #
-# Options: SUITE=ken,chan  FILTER=closure  LIST=tests.txt  JOBS=8  LANG_ARGS="-lang-v ..."
+# Options: SUITE=ken,chan  FILTER=closure  LIST=tests.txt  SHARD=1/3  JOBS=8  LANG_ARGS="-lang-v ..."
 # Tests are read from $(go env GOROOT)/test (override: GO_TEST_DIR=...).
 # The run stage needs bin/sigoc, qemu-system-arm (or QEMU_SYSTEM_ARM=...) and
 # the chip checkout at ../chip (or SIGO_CHIP_DIR=...).
@@ -614,6 +628,7 @@ endif
 STAGE       ?= lower
 SUITE       ?=
 FILTER      ?=
+SHARD       ?=
 JOBS        ?= 0
 GO_TEST_DIR ?=
 LIST        ?=
@@ -623,6 +638,7 @@ LANG_ARGS   ?=
 define run-lang
 	cd ./compiler/ssa && $(ABS_SSA_TEST_EXE) -test.run='^TestGoLanguageSuite$$' -test.timeout=0 -lang \
 		-lang-stage=$(1) -lang-suite=$(SUITE) -lang-filter=$(FILTER) -lang-jobs=$(JOBS) \
+		$(if $(SHARD),-lang-shard=$(SHARD)) \
 		$(if $(LIST),-lang-list=$(abspath $(LIST))) \
 		$(if $(FAIL_LOG),-lang-fail-log=$(abspath $(FAIL_LOG))) \
 		$(if $(GO_TEST_DIR),-lang-dir=$(GO_TEST_DIR)) $(2) $(LANG_ARGS)

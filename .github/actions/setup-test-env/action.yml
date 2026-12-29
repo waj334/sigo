@@ -1,0 +1,80 @@
+name: Set up test environment
+description: >-
+  Install the host runtime packages and Go toolchain, download the prebuilt
+  sigoc and ssa_test binaries from the CI build job, and optionally restore
+  the cached bundled toolchain and bare-metal sysroots.
+
+inputs:
+  go-version:
+    description: Go toolchain version. The language parity baselines are tied to it.
+    default: "1.27.4"
+  packages:
+    description: Additional apt packages to install alongside clang and lld.
+    default: ""
+  toolchain-and-sysroots:
+    description: Restore the bundled clang/lld toolchain and bare-metal sysroots.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Install runtime packages
+      shell: bash
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y -q --no-install-recommends clang lld ${{ inputs.packages }}
+
+    - name: Set up Go
+      uses: actions/setup-go@v6
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache-dependency-path: go.sum
+
+    - name: Download build artifacts
+      uses: actions/download-artifact@v4
+      with:
+        name: sigo-build
+        path: .
+
+    - name: Restore executable permissions
+      shell: bash
+      run: chmod +x bin/sigoc bin/ssa_test build/llvm/install/bin/FileCheck
+
+    - id: toolchain-key
+      if: inputs.toolchain-and-sysroots == 'true'
+      uses: ./.github/actions/llvm-cache-key
+      with:
+        kind: toolchain
+        target: linux-amd64
+
+    - name: Restore the toolchain
+      if: inputs.toolchain-and-sysroots == 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.toolchain-key.outputs.path }}
+        key: ${{ steps.toolchain-key.outputs.key }}
+        fail-on-cache-miss: true
+
+    - name: Install the toolchain next to sigoc
+      if: inputs.toolchain-and-sysroots == 'true'
+      shell: bash
+      run: make TOOLCHAIN_PREBUILT=1 install-toolchain
+
+    - id: sysroots-key
+      if: inputs.toolchain-and-sysroots == 'true'
+      uses: ./.github/actions/llvm-cache-key
+      with:
+        kind: sysroots
+
+    - name: Restore sysroots
+      if: inputs.toolchain-and-sysroots == 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.sysroots-key.outputs.path }}
+        key: ${{ steps.sysroots-key.outputs.key }}
+        fail-on-cache-miss: true
+
+    - name: Link sysroot clang headers
+      if: inputs.toolchain-and-sysroots == 'true'
+      shell: bash
+      run: make SYSROOTS_PREBUILT=1 XTENSA_SYSROOTS=1 CC=clang sysroots

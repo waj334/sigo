@@ -18,6 +18,9 @@ permissions:
 
 env:
   GO_VERSION: "1.27.4"
+  # SIGO_STRIP=0: a sigoc crash's addresses can be symbolized against the
+  # binary kept in the sigo-build artifact (llvm-symbolizer --obj=sigoc).
+  MAKE_ARGS: LLVM_PREBUILT=1 SYSROOTS_PREBUILT=1 XTENSA_SYSROOTS=1 SIGO_STRIP=0 CC=clang CXX=clang++ LD=lld
 
 jobs:
   # Pure-Go checks that need neither LLVM nor the GoIR libraries.
@@ -50,39 +53,24 @@ jobs:
   llvm:
     uses: ./.github/workflows/llvm.yml
 
-  # Build GoIR + sigoc against the cached LLVM, then run the compiler tests and
-  # the Go language parity suite through lowering and on QEMU.
-  test:
-    name: Build and test
+  # Build GoIR, sigoc and ssa_test once against the cached LLVM/MLIR, then
+  # hand the binaries off to the parallel test jobs below.
+  build:
+    name: Build sigoc and test binaries
     needs: llvm
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 45
     env:
-      # SIGO_STRIP=0: a sigoc crash's addresses can be symbolized against the
-      # binary that the failure upload keeps.
-      MAKE_ARGS: LLVM_PREBUILT=1 SYSROOTS_PREBUILT=1 XTENSA_SYSROOTS=1 SIGO_STRIP=0 CC=clang CXX=clang++ LD=lld
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 1G
-      SIGO_CHIP_DIR: ${{ github.workspace }}/_deps/chip
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: recursive
-
-      # The QEMU run tier builds against the chip module's QEMU platforms.
-      - uses: actions/checkout@v5
-        with:
-          repository: waj334/chip
-          path: _deps/chip
 
       - uses: ./.github/actions/setup-build-host
         with:
           go-version: ${{ env.GO_VERSION }}
-          # SDL2, slirp and pixman are the runtime libraries of Espressif's
-          # prebuilt QEMU (see make qemu-esp).
-          extra-packages: qemu-system-arm qemu-system-misc gdb-multiarch libsdl2-2.0-0 libslirp0 libpixman-1-0
 
       - id: llvm-key
         uses: ./.github/actions/llvm-cache-key
@@ -94,8 +82,6 @@ jobs:
           key: ${{ steps.llvm-key.outputs.key }}
           fail-on-cache-miss: true
 
-      # SiGo's bundled clang and ld.lld: the Xtensa sysroots and tests need
-      # them, as stock LLVM lacks the ESP32 cores and Xtensa linking.
       - id: toolchain-key
         uses: ./.github/actions/llvm-cache-key
         with:
@@ -131,75 +117,187 @@ jobs:
           key: ccache-test-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: ccache-test-${{ runner.os }}-${{ runner.arch }}-
 
+      - name: Build sigoc and test binaries
+        run: make $MAKE_ARGS NUM_JOBS=$(nproc) sigo build-tests
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sigo-build
+          path: |
+            bin/sigoc
+            bin/ssa_test
+            build/llvm/install/bin/FileCheck
+          retention-days: 7
+
+  # Stage 3 fans out into 10 parallel jobs (compiler-tests, examples,
+  # lang-lower, plus 7 sharded QEMU parity jobs) so the full suite finishes in
+  # ~30 minutes instead of ~3+ hours sequentially.
+
+  compiler-tests:
+    name: Compiler tests
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SIGO_CHIP_DIR: ${{ github.workspace }}/_deps/chip
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/checkout@v5
+        with:
+          repository: waj334/chip
+          path: _deps/chip
+
+      - uses: ./.github/actions/setup-test-env
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          packages: qemu-system-arm qemu-system-misc gdb-multiarch libudev-dev
+
+      - name: Compiler tests
+        run: make $MAKE_ARGS SIGO_PREBUILT=1 test
+
+  examples:
+    name: Build examples
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/setup-test-env
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      # Every example, against the module versions pinned in examples/go.mod.
+      - name: Build examples
+        run: make $MAKE_ARGS SIGO_PREBUILT=1 build-examples
+
+  lang-lower:
+    name: Language parity (lower)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/setup-test-env
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          toolchain-and-sysroots: "false"
+
+      - name: Language parity (lower)
+        run: make $MAKE_ARGS SIGO_PREBUILT=1 test-lang-lower
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: langtest-failures-lower
+          path: compiler/ssa/langtest/**/failures-*.log
+          if-no-files-found: ignore
+
+  lang-run:
+    name: Language parity (run, ${{ matrix.label }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: cortex-m7-1of2
+            label: Cortex-M7 1/2
+            target: test-lang-run
+            shard: "1/2"
+            packages: qemu-system-arm
+            qemu_esp: false
+          - id: cortex-m7-2of2
+            label: Cortex-M7 2/2
+            target: test-lang-run
+            shard: "2/2"
+            packages: qemu-system-arm
+            qemu_esp: false
+          - id: rv32-1of2
+            label: RV32 1/2
+            target: test-lang-run-rv32
+            shard: "1/2"
+            packages: qemu-system-misc
+            qemu_esp: false
+          - id: rv32-2of2
+            label: RV32 2/2
+            target: test-lang-run-rv32
+            shard: "2/2"
+            packages: qemu-system-misc
+            qemu_esp: false
+          - id: xtensa-1of3
+            label: ESP32-S3 Xtensa 1/3
+            target: test-lang-run-xtensa
+            shard: "1/3"
+            # SDL2, slirp and pixman are the runtime libraries of Espressif's
+            # prebuilt QEMU (see make qemu-esp).
+            packages: libsdl2-2.0-0 libslirp0 libpixman-1-0 xz-utils
+            qemu_esp: true
+          - id: xtensa-2of3
+            label: ESP32-S3 Xtensa 2/3
+            target: test-lang-run-xtensa
+            shard: "2/3"
+            packages: libsdl2-2.0-0 libslirp0 libpixman-1-0 xz-utils
+            qemu_esp: true
+          - id: xtensa-3of3
+            label: ESP32-S3 Xtensa 3/3
+            target: test-lang-run-xtensa
+            shard: "3/3"
+            packages: libsdl2-2.0-0 libslirp0 libpixman-1-0 xz-utils
+            qemu_esp: true
+    env:
+      SIGO_CHIP_DIR: ${{ github.workspace }}/_deps/chip
+    steps:
+      - uses: actions/checkout@v5
+
+      # The QEMU run tier builds against the chip module's QEMU platforms.
+      - uses: actions/checkout@v5
+        with:
+          repository: waj334/chip
+          path: _deps/chip
+
+      - uses: ./.github/actions/setup-test-env
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          packages: ${{ matrix.packages }}
+
       # Espressif's QEMU fork, downloaded once per pinned version.
       - id: qemu-esp-key
+        if: matrix.qemu_esp
         name: Espressif QEMU cache key
         run: echo "key=qemu-esp-${{ runner.os }}-${{ runner.arch }}-$(make -s qemu-esp-version)" >> "$GITHUB_OUTPUT"
 
       - id: qemu-esp-cache
+        if: matrix.qemu_esp
         name: Restore Espressif QEMU
         uses: actions/cache/restore@v4
         with:
           path: build/qemu-esp
           key: ${{ steps.qemu-esp-key.outputs.key }}
 
-      - name: Stage Espressif QEMU
+      - if: matrix.qemu_esp
+        name: Stage Espressif QEMU
         run: make qemu-esp
 
-      - if: steps.qemu-esp-cache.outputs.cache-hit != 'true'
+      - if: matrix.qemu_esp && steps.qemu-esp-cache.outputs.cache-hit != 'true' && matrix.shard == '1/3'
         name: Save Espressif QEMU
         uses: actions/cache/save@v4
         with:
           path: build/qemu-esp
           key: ${{ steps.qemu-esp-key.outputs.key }}
 
-      - name: Build sigoc and test binaries
-        run: make $MAKE_ARGS NUM_JOBS=$(nproc) sigo build-tests
-
-      - name: Compiler tests
-        run: make $MAKE_ARGS test
-
-      # The examples need a clang that knows every target CPU (Ubuntu's
-      # clang 18 lacks rp2350-hazard3). Releases bundle their own; here
-      # sigoc picks the newest versioned clang and ld.lld on PATH.
-      - name: Install clang for the examples
-        run: |
-          wget -qO llvm.sh https://apt.llvm.org/llvm.sh
-          sudo bash llvm.sh 21
-          rm llvm.sh
-          clang-21 --version | head -1
-
-      # Every example, against the module versions pinned in examples/go.mod.
-      - name: Build examples
-        run: make $MAKE_ARGS build-examples
-
-      - name: Language parity (lower)
-        run: make $MAKE_ARGS test-lang-lower
-
-      - name: Language parity (run, Cortex-M7 on QEMU)
-        run: make $MAKE_ARGS test-lang-run
-
-      - name: Language parity (run, RV32 on QEMU)
-        run: make $MAKE_ARGS test-lang-run-rv32
-
-      - name: Language parity (run, ESP32-S3 Xtensa on QEMU)
-        run: make $MAKE_ARGS test-lang-run-xtensa
+      - name: Language parity (run, ${{ matrix.label }})
+        run: make $MAKE_ARGS SIGO_PREBUILT=1 SHARD=${{ matrix.shard }} ${{ matrix.target }}
 
       - name: Upload failure logs
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: langtest-failures
+          name: langtest-failures-${{ matrix.id }}
           path: compiler/ssa/langtest/**/failures-*.log
           if-no-files-found: ignore
-
-      # The sigoc that failed, with its symbols, to symbolize the addresses
-      # of a crash in its compiler libraries (llvm-symbolizer --obj=sigoc).
-      - name: Upload sigoc
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: sigoc
-          path: bin/sigoc
-          if-no-files-found: ignore
-          retention-days: 7

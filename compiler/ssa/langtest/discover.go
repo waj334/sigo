@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -84,4 +85,40 @@ func Discover(goTestDir string, suites []string, filter string) ([]TestCase, err
 		return cases[i].RelPath < cases[j].RelPath
 	})
 	return cases, nil
+}
+
+// ParseShard parses a 1-indexed shard spec of the form "K/N" (1 <= K <= N).
+// An empty spec returns (0, 0, nil), meaning no sharding.
+func ParseShard(spec string) (index, total int, err error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return 0, 0, nil
+	}
+	parts := strings.Split(spec, "/")
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("invalid lang-shard %q (want K/N, e.g. 1/3)", spec)
+	}
+	k, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+	n, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err1 != nil || err2 != nil || n < 1 || k < 1 || k > n {
+		return 0, 0, fmt.Errorf("invalid lang-shard %q (want 1 <= K <= N)", spec)
+	}
+	return k, n, nil
+}
+
+// ShardCases returns the deterministic modulo slice of cases belonging to
+// 1-indexed shard index/total. Modulo assignment spreads each suite and slow
+// test evenly across shards.
+func ShardCases(cases []TestCase, index, total int) []TestCase {
+	if total <= 1 {
+		return cases
+	}
+	out := make([]TestCase, 0, (len(cases)+total-1)/total)
+	want := index - 1
+	for i, tc := range cases {
+		if i%total == want {
+			out = append(out, tc)
+		}
+	}
+	return out
 }
