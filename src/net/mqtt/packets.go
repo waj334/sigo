@@ -20,7 +20,7 @@ const (
 	PacketDisconnect  PacketType = 14
 	PacketAuth        PacketType = 15
 
-	// Short aliases matching tinygo-mqtt packet constants.
+	// Short uppercase aliases for packet type constants.
 	CONNECT     = PacketConnect
 	CONNACK     = PacketConnack
 	PUBLISH     = PacketPublish

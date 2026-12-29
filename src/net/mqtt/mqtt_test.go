@@ -241,13 +241,13 @@ func buildServerSuback(pktType PacketType, packetID uint16, codes ...ReasonCode)
 }
 
 func TestTopicMatchingAndValidation(t *testing.T) {
-	// Include all 19 original tinygo-mqtt test cases plus MQTT 5.0 edge cases.
+	// Core wildcard/shared/$SYS topic matching cases plus MQTT 5.0 edge cases.
 	cases := []struct {
 		topic  string
 		filter string
 		want   bool
 	}{
-		// Original tinygo-mqtt cases:
+		// Core wildcard, shared subscription, and $SYS cases:
 		{"foo/bar", "foo/bar", true},
 		{"foo/bar", "foo/+", true},
 		{"foo/bar/baz", "foo/+", false},
@@ -325,7 +325,7 @@ func TestTopicMatchingAndValidation(t *testing.T) {
 
 func TestConnectWirePropertiesAndWillEncoding(t *testing.T) {
 	// Include >128 bytes of UserProperties to verify variable-length Remaining/Property
-	// lengths (fixes tinygo-mqtt's hardcoded variableHeaderLen = 11 bug) and verify
+	// lengths (regression check against a fixed 11-byte variable header length) and verify
 	// property IDs 0x22 (TopicAliasMaximum), 0x17 (RequestProblemInformation),
 	// 0x18 (WillDelayInterval), 0x01 (WillPayloadFormat), and 0x02 (WillMessageExpiry).
 	longVal := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -947,7 +947,7 @@ func TestConcurrentSubscribePublishWaitAndDisconnect(t *testing.T) {
 	close(stopBroker)
 	<-brokerDone
 
-	// Normal Disconnect when connected MUST succeed (fixes tinygo-mqtt's inverted if c.isConnected bug!)
+	// Normal Disconnect when connected MUST succeed
 	// and write compact 2-byte 0xE0 0x00!
 	_ = conn.drainTxAlloc()
 	if err := client.Disconnect(ctx, false); err != nil {

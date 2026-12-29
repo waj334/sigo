@@ -1646,8 +1646,8 @@ func (c *Client[ConnT, StoreT]) Ping(ctx context.Context) error {
 	return nil
 }
 
-// KeepAlive sends PINGREQ using context.Background(), matching tinygo-mqtt's
-// KeepAlive helper without allocating a timer context.
+// KeepAlive sends PINGREQ using context.Background() without allocating a
+// timer context.
 func (c *Client[ConnT, StoreT]) KeepAlive() error {
 	return c.Ping(context.Background())
 }
