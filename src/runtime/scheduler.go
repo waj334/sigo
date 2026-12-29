@@ -565,8 +565,11 @@ func schedule() bool {
 func allocGoroutineStack(size uintptr, collect bool) unsafe.Pointer {
 	st := gcLock()
 	stack := malloc(size)
-	if stack == nil && gcEnabled {
-		gc.drainFreeSpansLocked()
+	if stack == nil {
+		reapRetiredGoroutinesLocked()
+		if gcEnabled {
+			gc.drainFreeSpansLocked()
+		}
 		stack = malloc(size)
 	}
 	if stack == nil && collect && gcEnabled {
@@ -574,6 +577,7 @@ func allocGoroutineStack(size uintptr, collect bool) unsafe.Pointer {
 		gc.fullGCLocked()
 		gc.drainFreeSpansLocked()
 		gcStartWorld(state)
+		reapRetiredGoroutinesLocked()
 		stack = malloc(size)
 	}
 	gcUnlock(st)
@@ -992,6 +996,39 @@ func retireGoroutine(g *goroutine) {
 	g.next = retiredGoroutines
 	retiredGoroutines = g
 	atomic.StoreUint32(&hasRetiredGoroutines, 1)
+}
+
+// reapRetiredGoroutinesLocked frees stacks of exited goroutines while gcLock
+// is already held. Used by OOM recovery paths so unreaped stacks do not trigger
+// spurious out-of-memory aborts under tight heap budgets.
+// PRECONDITION: gcLock is held.
+//
+//go:nosplit
+//go:nowritebarrier
+func reapRetiredGoroutinesLocked() {
+	if atomic.LoadUint32(&hasRetiredGoroutines) == 0 {
+		return
+	}
+	state := schedLockAcquire()
+	g := retiredGoroutines
+	retiredGoroutines = nil
+	atomic.StoreUint32(&hasRetiredGoroutines, 0)
+	schedLockRelease(state)
+
+	for g != nil {
+		next := g.next
+		g.next = nil
+
+		if g.stack != nil {
+			free(g.stack)
+			g.stack = nil
+			g.stackTop = nil
+		}
+		if !gcEnabled {
+			free(unsafe.Pointer(g))
+		}
+		g = next
+	}
 }
 
 func reapRetiredGoroutines() {

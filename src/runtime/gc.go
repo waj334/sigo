@@ -1779,10 +1779,16 @@ func (gc *_gc) slabRefillLocked(poolIdx, classIdx, noscan uint8) *slabSpan {
 		// 3. Allocate a fresh 2 KiB aligned span via memalign.
 		raw := memalign(slabSpanSize, slabSpanAllocSize)
 		if raw == nil {
+			// Reap retired goroutine stacks before falling back to a full STW GC.
+			reapRetiredGoroutinesLocked()
+			raw = memalign(slabSpanSize, slabSpanAllocSize)
+		}
+		if raw == nil {
 			// Release cached spans or run a full STW GC to reclaim memory.
 			state := gcStopWorld()
 			gc.fullGCLocked()
 			gcStartWorld(state)
+			reapRetiredGoroutinesLocked()
 
 			// Re-check pool after fullGC before calling memalign again.
 			if s := gc.slabActive[poolIdx]; s != nil && s.freeList != 0 {
@@ -1882,15 +1888,19 @@ func cCalloc(nmemb, size uintptr) unsafe.Pointer {
 
 	st := gcLock()
 	ptr := malloc(total)
-	if ptr == nil && gcEnabled {
-		// Release cached empty slab spans back to picolibc first.
-		gc.drainFreeSpansLocked()
+	if ptr == nil {
+		// Reap retired goroutine stacks and release cached empty slab spans first.
+		reapRetiredGoroutinesLocked()
+		if gcEnabled {
+			gc.drainFreeSpansLocked()
+		}
 		ptr = malloc(total)
-		if ptr == nil {
+		if ptr == nil && gcEnabled {
 			state := gcStopWorld()
 			gc.fullGCLocked()
 			gc.drainFreeSpansLocked()
 			gcStartWorld(state)
+			reapRetiredGoroutinesLocked()
 			ptr = malloc(total)
 		}
 	}
@@ -1932,7 +1942,9 @@ func gcAllocLargeLocked(size uintptr, noscan uint8) unsafe.Pointer {
 
 	ptr := malloc(allocSize)
 	if ptr == nil {
-		// First drain cached empty spans back to picolibc before full GC.
+		// First reap retired goroutine stacks and drain cached empty spans back
+		// to picolibc before paying for a full STW GC.
+		reapRetiredGoroutinesLocked()
 		gc.drainFreeSpansLocked()
 		ptr = malloc(allocSize)
 		if ptr == nil {
@@ -1940,6 +1952,7 @@ func gcAllocLargeLocked(size uintptr, noscan uint8) unsafe.Pointer {
 			gc.fullGCLocked()
 			gc.drainFreeSpansLocked()
 			gcStartWorld(state)
+			reapRetiredGoroutinesLocked()
 
 			ptr = malloc(allocSize)
 			if ptr == nil {
