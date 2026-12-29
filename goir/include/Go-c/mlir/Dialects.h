@@ -97,6 +97,17 @@ extern "C"
 
   MlirStringRef mlirGoExtractOwnershipMetadata(MlirModule module);
 
+  bool mlirGoWriteModuleBytecode(MlirModule module, MlirStringRef path);
+
+  void mlirGoSpliceAndShiftModule(MlirModule dstModule, MlirModule srcModule, int32_t priorityBase);
+
+  bool mlirGoLoadAndSpliceModuleBytecode(
+    MlirModule dstModule,
+    MlirStringRef path,
+    int32_t priorityBase);
+
+  void mlirGoFinalizeMergedModule(MlirModule module);
+
 #ifdef __cplusplus
 }
 #endif

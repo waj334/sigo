@@ -17,6 +17,7 @@ import (
 
 	"pkg.si-go.dev/go-mlir/mlir"
 	"pkg.si-go.dev/sigo/compiler/check"
+	"pkg.si-go.dev/sigo/compiler/pipeline"
 	"pkg.si-go.dev/sigo/goir/binding/goir"
 	"pkg.si-go.dev/sigo/internal/goroot"
 )
@@ -313,6 +314,7 @@ func (e *stdlibEnv) NewMLIRModule(mlirCtx mlir.Context) mlir.Module {
 	mod := mlir.NewModule(mlir.NewUnknownLoc(mlirCtx))
 	goir.SetTargetDataLayout(mod, e.targetLayout)
 	goir.SetTargetTriple(mod, e.targetTriple)
+	pipeline.SetVerifyIR(mod)
 	return mod
 }
 

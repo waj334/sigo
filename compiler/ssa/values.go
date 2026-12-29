@@ -60,8 +60,61 @@ func (b *Builder) lookupValue(ctx context.Context, obj types.Object) Value {
 
 	// Fall back to the global value cache (globals and constants).
 	b.valueCacheMutex.RLock()
-	defer b.valueCacheMutex.RUnlock()
-	return b.valueCache[obj]
+	val, found := b.valueCache[obj]
+	b.valueCacheMutex.RUnlock()
+	if found || obj == nil {
+		return val
+	}
+
+	// In single-package emission mode (per-package .goir.bc caching), imported
+	// package-level variables and constants are defined in their own cached
+	// modules. Synthesize symbolic references to them on demand without emitting
+	// duplicate definitions into this package's module.
+	if b.config.EmitOnlyPackage != "" && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope() {
+		switch o := obj.(type) {
+		case *types.Var:
+			sym := b.resolveSymbol(qualifiedName(o.Name(), o.Pkg()))
+			T := b.GetStoredType(ctx, o.Type())
+			gv := &GlobalValue{
+				symbol: sym,
+				T:      T,
+				GoT:    o.Type(),
+				ctx:    b.ctx,
+				b:      b,
+			}
+			b.valueCacheMutex.Lock()
+			if existing, ok := b.valueCache[obj]; ok {
+				b.valueCacheMutex.Unlock()
+				return existing
+			}
+			b.valueCache[obj] = gv
+			b.valueCacheMutex.Unlock()
+			return gv
+		case *types.Const:
+			sym := qualifiedName(o.Name(), o.Pkg())
+			constT := resolveType(ctx, o.Type())
+			T := b.GetStoredType(ctx, constT)
+			cv := ConstantValue{
+				Emitter: func(ctx context.Context, location mlir.LocationLike) (mlir.Value, types.Type) {
+					constRefOp := goir.NewConstantOperation(b.ctx, nil, b.strAttr(sym), T, location)
+					appendOperation(ctx, constRefOp)
+					return resultOf(constRefOp).AsValue(), constT
+				},
+				T: T,
+				b: b,
+			}
+			b.valueCacheMutex.Lock()
+			if existing, ok := b.valueCache[obj]; ok {
+				b.valueCacheMutex.Unlock()
+				return existing
+			}
+			b.valueCache[obj] = cv
+			b.valueCacheMutex.Unlock()
+			return cv
+		}
+	}
+
+	return nil
 }
 
 func (b *Builder) emitLocalVar(ctx context.Context, obj types.Object, T mlir.TypeLike, isArg bool) *LocalValue {
@@ -125,7 +178,7 @@ func (b *Builder) emitGlobalVar(ctx context.Context, ident *ast.Ident) *GlobalVa
 	// Fuse the location with the compile unit if applicable.
 	location := b.location(ctx, obj.Pos())
 	if file := b.config.Fset.File(obj.Pos()); file != nil {
-		if compileUnitAttr, ok := b.compileUnits[file]; ok {
+		if compileUnitAttr, ok := b.compileUnitForFile(file); ok {
 			location = mlir.NewFusedLoc(b.ctx, []mlir.LocationLike{location}, compileUnitAttr)
 		}
 	}

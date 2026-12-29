@@ -5,6 +5,7 @@ package goir
 */
 import "C"
 import (
+	"fmt"
 	"unsafe"
 
 	"pkg.si-go.dev/go-mlir/mlir"
@@ -77,4 +78,34 @@ func NewUnrealizedConversionCastOp(ctx mlir.Context, targetType mlir.TypeLike, v
 		unwrapValue(value),
 		unwrapLocation(loc),
 	))
+}
+
+func WriteModuleBytecode(module mlir.Module, path string) error {
+	refPath := mlir.NewStringRef(path)
+	defer refPath.Destroy()
+	if !bool(C.mlirGoWriteModuleBytecode(unwrapModule(module), unwrapStringRef(refPath))) {
+		return fmt.Errorf("failed to write GoIR bytecode to %s", path)
+	}
+	return nil
+}
+
+func SpliceAndShiftModule(dstModule, srcModule mlir.Module, priorityBase int32) {
+	C.mlirGoSpliceAndShiftModule(
+		unwrapModule(dstModule),
+		unwrapModule(srcModule),
+		C.int32_t(priorityBase),
+	)
+}
+
+func LoadAndSpliceModuleBytecode(dstModule mlir.Module, path string, priorityBase int32) error {
+	refPath := mlir.NewStringRef(path)
+	defer refPath.Destroy()
+	if !bool(C.mlirGoLoadAndSpliceModuleBytecode(unwrapModule(dstModule), unwrapStringRef(refPath), C.int32_t(priorityBase))) {
+		return fmt.Errorf("failed to load GoIR bytecode from %s", path)
+	}
+	return nil
+}
+
+func FinalizeMergedModule(module mlir.Module) {
+	C.mlirGoFinalizeMergedModule(unwrapModule(module))
 }

@@ -1,6 +1,7 @@
 package builder
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,9 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/tools/go/packages"
@@ -184,23 +188,33 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	resolveStart := time.Now()
 	options.emit(BuildEvent{Phase: "Resolving target platform", Status: PhaseStarted})
 
-	// Create the staging directory for GOROOT
-	goRootStaging := filepath.Join(options.Environment.Value("GOTMPDIR"), fmt.Sprintf("goroot-%d", rand.Int()))
-	if err := os.MkdirAll(goRootStaging, os.ModePerm); err != nil {
-		panic(err)
+	// Resolve the staged GOROOT for parsing packages. Reuse a persistent
+	// stamped GOROOT under $SIGOCACHE/goroot-v1/ by default so go/packages
+	// hits Go's GOCACHE across invocations; fall back to a per-build temp dir
+	// when caching is disabled or staging fails.
+	var goRootStaging string
+	removeGoRootStaging := false
+	if !cacheDisabled(options) {
+		if persistentDir, pErr := EnsurePersistentGoRoot(options.Environment); pErr == nil {
+			goRootStaging = persistentDir
+		}
+	}
+	if goRootStaging == "" {
+		goRootStaging = filepath.Join(options.Environment.Value("GOTMPDIR"), fmt.Sprintf("goroot-%d", rand.Int()))
+		if err := os.MkdirAll(goRootStaging, os.ModePerm); err != nil {
+			panic(err)
+		}
+		if err := StageGoRoot(goRootStaging, options.Environment); err != nil {
+			panic(err)
+		}
+		removeGoRootStaging = true
 	}
 
-	// Stage the GOROOT that will be used for parsing the packages.
-	// NOTE: GOROOT must be unmodified at this point so that directories can be symlinked accurately.
-	if err := StageGoRoot(goRootStaging, options.Environment); err != nil {
-		panic(err)
-	}
-
-	// Delete the staging directory when the build is done.
-	if !options.KeepWorkDir {
+	// Delete temporary per-build staging directories when the build is done.
+	if removeGoRootStaging && !options.KeepWorkDir {
 		defer os.RemoveAll(goRootStaging)
-	} else if !options.Quiet {
-		fmt.Printf("GOROOT staging directory: %s\n", options.BuildDir)
+	} else if options.KeepWorkDir && !options.Quiet {
+		fmt.Printf("GOROOT staging directory: %s\n", goRootStaging)
 	}
 
 	// Now modify the GOROOT value in the environment
@@ -312,6 +326,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	var cpuType string
 	var fpuType string
 	var machine mlir.LLVMTargetMachineRef
+	var newTargetMachine func() mlir.LLVMTargetMachineRef
 	var targetMeta *elfimg.TargetMetadata
 
 	for _, pkg := range allPkgs {
@@ -429,15 +444,19 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 			relocMode = mlir.LLVMRelocROPIRWPI
 		}
 
-		machine = mlir.NewTargetMachine(
-			target,
-			triplet,
-			cpuType,
-			featureStr,
-			codeGenLevel,
-			relocMode,
-			mlir.LLVMCodeModelDefault)
-		goir.EnableTargetSectionGC(machine)
+		newTargetMachine = func() mlir.LLVMTargetMachineRef {
+			tm := mlir.NewTargetMachine(
+				target,
+				triplet,
+				cpuType,
+				featureStr,
+				codeGenLevel,
+				relocMode,
+				mlir.LLVMCodeModelDefault)
+			goir.EnableTargetSectionGC(tm)
+			return tm
+		}
+		machine = newTargetMachine()
 		// Everything the build needs from the platform's records is copied
 		// out by now: free the parsed definitions instead of carrying them
 		// through code generation.
@@ -512,11 +531,8 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	var clangPath string
 	if cc, err := findToolchain(options.Environment); err == nil {
 		clangPath = cc.CC
-		if out, err := exec.Command(cc.CC, "-print-resource-dir").Output(); err == nil {
-			builtinInclude := filepath.Join(strings.TrimSpace(string(out)), "include")
-			if _, err := os.Stat(builtinInclude); err == nil {
-				cIncludePaths = append(cIncludePaths, builtinInclude)
-			}
+		if builtinInclude := cachedClangBuiltinInclude(cc.CC); builtinInclude != "" {
+			cIncludePaths = append(cIncludePaths, builtinInclude)
 		}
 	}
 
@@ -656,13 +672,8 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 			preamble += ssa.GenerateStaticWrappers(program.CGOStaticFuncs, program.CGOFuncNames)
 		}
 
-		// Write preamble to a temp .c file.
+		// Write preamble to a temp .c file and compile (or reuse cached preamble.o).
 		preambleC := filepath.Join(options.BuildDir, "preamble.c")
-		if err := os.WriteFile(preambleC, []byte(preamble), 0644); err != nil {
-			options.emit(BuildEvent{Phase: "Compiling C preamble", Status: PhaseFailed, Duration: time.Since(cgoStart)})
-			return errors.Join(ErrCodeGeneratorError, fmt.Errorf("writing preamble: %w", err))
-		}
-
 		preambleObjFile = filepath.Join(options.BuildDir, "preamble.o")
 		preambleIncludePaths := append(cIncludePaths, program.CGOIncludePaths...)
 
@@ -673,16 +684,12 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 			options.Float,
 			archCFlags,
 		)
-
 		clangArgs = append(
 			clangArgs,
-			"-c", preambleC,
-			"-o", preambleObjFile,
 			"-fno-builtin",
 			"-ffunction-sections",
 			"-fdata-sections",
 		)
-
 		for _, inc := range preambleIncludePaths {
 			clangArgs = append(clangArgs, "-I"+inc)
 		}
@@ -690,21 +697,14 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 			clangArgs = append(clangArgs, "-g")
 		}
 
-		// Find the C compiler.
 		tc, err := findToolchain(options.Environment)
 		if err != nil {
 			options.emit(BuildEvent{Phase: "Compiling C preamble", Status: PhaseFailed, Duration: time.Since(cgoStart)})
 			return errors.Join(ErrCodeGeneratorError, fmt.Errorf("finding toolchain for preamble: %w", err))
 		}
-		clangCmd := exec.Command(tc.CC, clangArgs...)
-		clangCmd.Stderr = options.stderr()
-		if err := clangCmd.Run(); err != nil {
-			if !options.Quiet {
-				fmt.Println()
-				fmt.Println("Command failed:", clangCmd.String())
-			}
+		if err := compileOrCacheCPreamble(options, tc.CC, clangArgs, preamble, preambleC, preambleObjFile); err != nil {
 			options.emit(BuildEvent{Phase: "Compiling C preamble", Status: PhaseFailed, Duration: time.Since(cgoStart)})
-			return errors.Join(ErrCodeGeneratorError, fmt.Errorf("C preamble compilation failed: %w", err))
+			return errors.Join(ErrCodeGeneratorError, err)
 		}
 		if !options.Quiet {
 			fmt.Println("done")
@@ -712,31 +712,61 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		options.emit(BuildEvent{Phase: "Compiling C preamble", Status: PhaseDone, Duration: time.Since(cgoStart)})
 	}
 
-	// Create the SSA builder.
-	builder := ssa.NewBuilder(ssa.Config{
-		NumWorkers:   options.NumJobs,
-		Fset:         program.FileSet,
-		Ctx:          mlirCtx,
-		Sizes:        &sizes,
-		Module:       mlirModule,
-		Program:      program,
-		PathMappings: pathMappings,
-		SafetyMode:   options.SafetyMode,
-	})
-
-	// Generate the SSA.
+	// Generate the SSA (per-package cached .goir.bc merged into mlirModule by
+	// default, or direct monolithic GeneratePackages when --no-cache is set).
 	if !options.Quiet {
 		fmt.Print("Building Go IR...")
 	}
 	phaseStart = time.Now()
 	options.emit(BuildEvent{Phase: "Building Go IR", Status: PhaseStarted})
-	if err := builder.GeneratePackages(ctx, program.OrderedPackages); err != nil {
+	var genErr error
+	if !cacheDisabled(options) {
+		targetCfgHash := computeGoIRTargetCfgHash(
+			triplet,
+			cpuType,
+			fpuType,
+			options.Float,
+			features,
+			pointerAlignment,
+			stackAlignment,
+			freestanding,
+			options.SafetyMode,
+			options.GenerateDebugInfo,
+			tags,
+		)
+		genErr = generatePackagesWithCache(ctx, goirCacheConfig{
+			mlirCtx:           mlirCtx,
+			mlirModule:        mlirModule,
+			targetLayout:      targetLayout,
+			triplet:           triplet,
+			sizes:             &sizes,
+			program:           program,
+			pathMappings:      pathMappings,
+			options:           options,
+			targetCfgHash:     targetCfgHash,
+			generateDebugInfo: options.GenerateDebugInfo,
+		})
+	} else {
+		ssaBuilder := ssa.NewBuilder(ssa.Config{
+			NumWorkers:   options.NumJobs,
+			Fset:         program.FileSet,
+			Ctx:          mlirCtx,
+			Sizes:        &sizes,
+			Module:       mlirModule,
+			Program:      program,
+			PathMappings: pathMappings,
+			SafetyMode:   options.SafetyMode,
+			NoDebugInfo:  !options.GenerateDebugInfo,
+		})
+		genErr = ssaBuilder.GeneratePackages(ctx, program.OrderedPackages)
+	}
+	if genErr != nil {
 		dur := time.Since(phaseStart)
 		if !options.Quiet {
 			fmt.Printf("fail (%.2fs)\n", dur.Seconds())
 		}
 		options.emit(BuildEvent{Phase: "Building Go IR", Status: PhaseFailed, Duration: dur})
-		return errors.Join(ErrCodeGeneratorError, fmt.Errorf("SSA generation failed: %w", err))
+		return errors.Join(ErrCodeGeneratorError, fmt.Errorf("SSA generation failed: %w", genErr))
 	}
 	goirDur := time.Since(phaseStart)
 	if !options.Quiet {
@@ -789,6 +819,21 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 
 	if !freestanding {
 		pipeline.SetWholeProgram(mlirModule)
+	}
+
+	if options.VerifyIR {
+		pipeline.SetVerifyIR(mlirModule)
+	}
+
+	if !options.GenerateDebugInfo {
+		pipeline.SetNoDebugInfo(mlirModule)
+	}
+
+	usePartitionedLLVM := !freestanding &&
+		!cacheDisabled(options) &&
+		(normalizeOptimizationLevel(options.Optimization) == "0" || options.Incremental)
+	if usePartitionedLLVM {
+		pipeline.SetPartitioned(mlirModule)
 	}
 
 	if options.SafetyMode != "" {
@@ -921,14 +966,37 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		applyNullPointerIsValid(llvmModule)
 	}
 
-	if err = optimize(llvmModule, options.Optimization, machine); err != nil {
-		if !options.Quiet {
-			fmt.Println()
+	var prebuiltObjects []string
+	if usePartitionedLLVM {
+		prebuiltObjects, err = compilePartitionedLLVMObjects(partitionedLLVMConfig{
+			llvmModule:       llvmModule,
+			targetMachine:    machine,
+			newTargetMachine: newTargetMachine,
+			triplet:          triplet,
+			archType:         archType,
+			cpuType:          cpuType,
+			fpuType:          fpuType,
+			features:         features,
+			tags:             tags,
+			options:          options,
+		})
+		if err != nil {
+			if !options.Quiet {
+				fmt.Println()
+			}
+			options.emit(BuildEvent{Phase: "Optimizing LLVM IR", Status: PhaseFailed, Duration: time.Since(phaseStart)})
+			return err
 		}
-		options.emit(BuildEvent{Phase: "Optimizing LLVM IR", Status: PhaseFailed, Duration: time.Since(phaseStart)})
-		return errors.Join(ErrCodeGeneratorError, err)
+	} else {
+		if err = optimize(llvmModule, options.Optimization, machine); err != nil {
+			if !options.Quiet {
+				fmt.Println()
+			}
+			options.emit(BuildEvent{Phase: "Optimizing LLVM IR", Status: PhaseFailed, Duration: time.Since(phaseStart)})
+			return errors.Join(ErrCodeGeneratorError, err)
+		}
+		ensureARMFramePointers(llvmModule, targetLayout, archType)
 	}
-	ensureARMFramePointers(llvmModule, targetLayout, archType)
 	optLLVMDur := time.Since(phaseStart)
 	if !options.Quiet {
 		fmt.Printf("done (%.2fs)\n", optLLVMDur.Seconds())
@@ -938,7 +1006,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		return err
 	}
 
-	if options.DumpIR {
+	if options.DumpIR && !usePartitionedLLVM {
 		err := dumpModule(llvmModule, options.Output+".dump.opt.ll")
 		if err != nil {
 			return err
@@ -952,23 +1020,24 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	options.emit(BuildEvent{Phase: "Linking firmware image", Status: PhaseStarted})
 	var sizeReport *elfimg.SizeReport
 	if err := link(linkOptions{
-		triplet:       triplet,
-		arch:          archType,
-		cpu:           cpuType,
-		fpu:           fpuType,
-		floatEnabled:  fpuEnabled,
-		features:      features,
-		cflags:        archCFlags,
-		sysroot:       archSysroot,
-		prog:          program,
-		targetMachine: machine,
-		module:        llvmModule,
-		preambleObj:   preambleObjFile,
-		targetMeta:    targetMeta,
-		linkerDefines: withNilGuardDefine(options.LinkerDefines, tags),
-		tags:          tags,
-		outSizeReport: &sizeReport,
-		freestanding:  freestanding,
+		triplet:         triplet,
+		arch:            archType,
+		cpu:             cpuType,
+		fpu:             fpuType,
+		floatEnabled:    fpuEnabled,
+		features:        features,
+		cflags:          archCFlags,
+		sysroot:         archSysroot,
+		prog:            program,
+		targetMachine:   machine,
+		module:          llvmModule,
+		prebuiltObjects: prebuiltObjects,
+		preambleObj:     preambleObjFile,
+		targetMeta:      targetMeta,
+		linkerDefines:   withNilGuardDefine(options.LinkerDefines, tags),
+		tags:            tags,
+		outSizeReport:   &sizeReport,
+		freestanding:    freestanding,
 	}, options,
 	); err != nil {
 		if !options.Quiet {
@@ -1001,9 +1070,10 @@ type linkOptions struct {
 	cflags        []string // Architecture.cflags: clang target flags
 	sysroot       string   // Architecture.sysroot: sysroot name override
 	prog          *ssa.Program
-	targetMachine mlir.LLVMTargetMachineRef
-	module        mlir.LLVMModuleRef
-	preambleObj   string // path to compiled C preamble object file (empty if none)
+	targetMachine   mlir.LLVMTargetMachineRef
+	module          mlir.LLVMModuleRef
+	prebuiltObjects []string // partitioned .o files (replaces monolithic firmware.o when non-empty)
+	preambleObj     string   // path to compiled C preamble object file (empty if none)
 	targetMeta    *elfimg.TargetMetadata
 	linkerDefines map[string]string
 	tags          []string // build tags, defined as _GO_BUILD_TAG_<tag>
@@ -1024,23 +1094,21 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 		return errors.Join(ErrCompilerFailed, err)
 	}
 
-	// Create the object file
-	objectOut := filepath.Join(buildOptions.BuildDir, "firmware.o")
-	if err := options.targetMachine.EmitToFile(
-		options.module,
-		objectOut,
-		mlir.LLVMObjectFile,
-	); err != nil {
-		return errors.Join(ErrCodeGeneratorError, err)
-	}
-
 	// Get the toolchain.
 	toolchain, err := findToolchain(buildOptions.Environment)
 	if err != nil {
 		return err
 	}
 
+	objectOut := filepath.Join(buildOptions.BuildDir, "firmware.o")
 	if options.freestanding {
+		if err := options.targetMachine.EmitToFile(
+			options.module,
+			objectOut,
+			mlir.LLVMObjectFile,
+		); err != nil {
+			return errors.Join(ErrCodeGeneratorError, err)
+		}
 		return linkFlashLoader(options, buildOptions, toolchain, sysroot, sysrootLibDir, objectOut)
 	}
 
@@ -1053,18 +1121,151 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 		return err
 	}
 
-	// Preprocess the linker script.
+	// Build deterministic sorted -D flags for assembly compilation.
+	defineKeys := make([]string, 0, len(defines))
+	for def := range defines {
+		defineKeys = append(defineKeys, def)
+	}
+	sort.Strings(defineKeys)
+	defineFlags := make([]string, 0, len(defineKeys))
+	for _, def := range defineKeys {
+		if val := defines[def]; val == "" {
+			defineFlags = append(defineFlags, "-D"+def)
+		} else {
+			defineFlags = append(defineFlags, fmt.Sprintf("-D%s=%s", def, val))
+		}
+	}
+
+	asmFiles := append([]string(nil), options.prog.Files[".s"]...)
+	asmFiles = append(asmFiles, options.prog.Files[".asm"]...)
+	asmObjs := make([]string, len(asmFiles))
+	asmErrs := make([]error, len(asmFiles))
+	asmCmdStrs := make([]string, len(asmFiles))
+	asmStderrs := make([]bytes.Buffer, len(asmFiles))
+
 	linkerFilePath := filepath.Join(buildOptions.BuildDir, "linker.ld")
-	if err := preprocess(preprocessParameters{
-		toolchain:    toolchain,
-		triplet:      options.triplet,
-		includePaths: collectLinkerIncludePaths(options),
-		defines:      defines,
-		input:        options.prog.LinkerScript,
-		output:       linkerFilePath,
-		stderr:       buildOptions.stderr(),
-	}); err != nil {
-		return err
+	var (
+		emitErr       error
+		preprocessErr error
+		preprocessBuf bytes.Buffer
+		wg            sync.WaitGroup
+	)
+
+	workers := buildOptions.NumJobs
+	if workers <= 0 {
+		workers = runtime.GOMAXPROCS(0)
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	sem := make(chan struct{}, workers)
+
+	// Emit firmware.o concurrently with linker script preprocessing and .S assembly
+	// (skipped when partitioned LLVM object files were already compiled/cached).
+	if len(options.prebuiltObjects) == 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := options.targetMachine.EmitToFile(
+				options.module,
+				objectOut,
+				mlir.LLVMObjectFile,
+			); err != nil {
+				emitErr = errors.Join(ErrCodeGeneratorError, err)
+			}
+		}()
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		sem <- struct{}{}
+		defer func() { <-sem }()
+		preprocessErr = preprocess(preprocessParameters{
+			toolchain:    toolchain,
+			triplet:      options.triplet,
+			includePaths: collectLinkerIncludePaths(options),
+			defines:      defines,
+			input:        options.prog.LinkerScript,
+			output:       linkerFilePath,
+			stderr:       &preprocessBuf,
+		})
+	}()
+
+	baseAsmFlags := clangTargetFlags(
+		options.triplet,
+		options.cpu,
+		options.fpu,
+		buildOptions.Float,
+		options.cflags,
+	)
+
+	for i, asm := range asmFiles {
+		wg.Add(1)
+		go func(idx int, asmPath string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			fname, err := filepath.EvalSymlinks(asmPath)
+			if err != nil {
+				asmErrs[idx] = errors.Join(ErrCompilerFailed, err)
+				return
+			}
+
+			objFile := filepath.Join(
+				buildOptions.BuildDir,
+				fmt.Sprintf("%s-%d.o", filepath.Base(asmPath), idx),
+			)
+
+			assemblerArgs := make([]string, 0, len(baseAsmFlags)+len(defineFlags)+6)
+			assemblerArgs = append(assemblerArgs, baseAsmFlags...)
+			if strings.HasSuffix(filepath.Base(asmPath), ".S") || strings.HasSuffix(filepath.Base(fname), ".S") {
+				assemblerArgs = append(assemblerArgs, "-x", "assembler-with-cpp")
+			}
+			assemblerArgs = append(assemblerArgs, "-c", fname, "-o", objFile)
+			if buildOptions.GenerateDebugInfo {
+				assemblerArgs = append(assemblerArgs, "-g")
+			}
+			assemblerArgs = append(assemblerArgs, defineFlags...)
+
+			clangCmd := exec.Command(toolchain.CC, assemblerArgs...)
+			clangCmd.Stderr = &asmStderrs[idx]
+			if err := clangCmd.Run(); err != nil {
+				asmCmdStrs[idx] = clangCmd.String()
+				asmErrs[idx] = errors.Join(ErrCompilerFailed, err)
+				return
+			}
+			asmObjs[idx] = objFile
+		}(i, asm)
+	}
+
+	wg.Wait()
+
+	// Flush captured stderr in deterministic order.
+	if preprocessBuf.Len() > 0 {
+		_, _ = buildOptions.stderr().Write(preprocessBuf.Bytes())
+	}
+	for i := range asmFiles {
+		if asmStderrs[i].Len() > 0 {
+			_, _ = buildOptions.stderr().Write(asmStderrs[i].Bytes())
+		}
+	}
+
+	if emitErr != nil {
+		return emitErr
+	}
+	if preprocessErr != nil {
+		return preprocessErr
+	}
+	for i, aErr := range asmErrs {
+		if aErr != nil {
+			if !buildOptions.Quiet && asmCmdStrs[i] != "" {
+				fmt.Println()
+				fmt.Println("Command failed:", asmCmdStrs[i])
+			}
+			return aErr
+		}
 	}
 
 	// Other arguments
@@ -1087,7 +1288,7 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 		"-L" + sysrootLibDir,
 		"-L" + filepath.Join(sigoRoot, "runtime"),
 		"-L" + filepath.Dir(options.prog.LinkerScript),
-		"-T" + filepath.Join(buildOptions.BuildDir, "linker.ld"),
+		"-T" + linkerFilePath,
 	}
 
 	if buildOptions.GenerateDebugInfo {
@@ -1108,71 +1309,19 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 		args = append(args, "-L"+filepath.Dir(ld))
 	}
 
-	// Add the main firmware compiled object.
-	args = append(args, objectOut)
+	// Add the main firmware compiled object(s).
+	if len(options.prebuiltObjects) > 0 {
+		args = append(args, options.prebuiltObjects...)
+	} else {
+		args = append(args, objectOut)
+	}
 
 	if options.preambleObj != "" {
 		args = append(args, options.preambleObj)
 	}
 
-	// Compile assembly and append every resulting object before libraries.
-	for _, asm := range append(options.prog.Files[".s"], options.prog.Files[".asm"]...) {
-		fname, err := filepath.EvalSymlinks(asm)
-		if err != nil {
-			return errors.Join(ErrCompilerFailed, err)
-		}
-
-		objFile := filepath.Join(
-			buildOptions.BuildDir,
-			fmt.Sprintf("%s-%d.o", filepath.Base(asm), rand.Int()),
-		)
-
-		assemblerArgs := clangTargetFlags(
-			options.triplet,
-			options.cpu,
-			options.fpu,
-			buildOptions.Float,
-			options.cflags,
-		)
-
-		if strings.HasSuffix(filepath.Base(asm), ".S") || strings.HasSuffix(filepath.Base(fname), ".S") {
-			assemblerArgs = append(assemblerArgs, "-x", "assembler-with-cpp")
-		}
-
-		assemblerArgs = append(
-			assemblerArgs,
-			"-c", fname,
-			"-o", objFile,
-		)
-
-		if buildOptions.GenerateDebugInfo {
-			assemblerArgs = append(assemblerArgs, "-g")
-		}
-
-		for def, val := range defines {
-			if val == "" {
-				assemblerArgs = append(assemblerArgs, "-D"+def)
-			} else {
-				assemblerArgs = append(
-					assemblerArgs,
-					fmt.Sprintf("-D%s=%s", def, val),
-				)
-			}
-		}
-
-		clangCmd := exec.Command(toolchain.CC, assemblerArgs...)
-		clangCmd.Stderr = buildOptions.stderr()
-
-		if err := clangCmd.Run(); err != nil {
-			if !buildOptions.Quiet {
-				fmt.Println()
-				fmt.Println("Command failed:", clangCmd.String())
-			}
-			return errors.Join(ErrCompilerFailed, err)
-		}
-
-		args = append(args, objFile)
-	}
+	// Append assembled object files in deterministic input order before libraries.
+	args = append(args, asmObjs...)
 
 	// CGo archives come after object files and before libc/compiler-rt so
 	// static libraries (e.g. liblwip, libsigo_tls, libmbed*) can resolve
@@ -1609,6 +1758,30 @@ func goarch(arch string) string {
 // lines and unwinds after functions that aren't in the image. .debug_ranges
 // and .debug_loc keep lld's own tombstones: 0xffffffff selects a base address
 // there.
+var clangResourceDirCache sync.Map
+
+func cachedClangBuiltinInclude(clangPath string) string {
+	if clangPath == "" {
+		return ""
+	}
+	cacheKey := clangPath
+	if info, err := os.Stat(clangPath); err == nil {
+		cacheKey = fmt.Sprintf("%s\x00%d\x00%d", clangPath, info.Size(), info.ModTime().UnixNano())
+	}
+	if v, ok := clangResourceDirCache.Load(cacheKey); ok {
+		return v.(string)
+	}
+	builtinInclude := ""
+	if out, err := exec.Command(clangPath, "-print-resource-dir").Output(); err == nil {
+		cand := filepath.Join(strings.TrimSpace(string(out)), "include")
+		if _, err := os.Stat(cand); err == nil {
+			builtinInclude = cand
+		}
+	}
+	clangResourceDirCache.Store(cacheKey, builtinInclude)
+	return builtinInclude
+}
+
 var deadDebugRelocArgs = []string{
 	"-z", "dead-reloc-in-nonalloc=.debug_info=0xffffffff",
 	"-z", "dead-reloc-in-nonalloc=.debug_line=0xffffffff",

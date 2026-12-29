@@ -10,11 +10,13 @@
 #include <llvm/Support/ToolOutputFile.h>
 #include <llvm/Support/raw_os_ostream.h>
 
+#include <mlir/Bytecode/BytecodeWriter.h>
 #include <mlir/CAPI/Registration.h>
 #include <mlir/Dialect/DLTI/DLTI.h>
 #include <mlir/Dialect/LLVMIR/LLVMDialect.h>
 #include <mlir/Dialect/LLVMIR/Transforms/Passes.h>
 #include <mlir/IR/Verifier.h>
+#include <mlir/Parser/Parser.h>
 #include <mlir/Pass/PassManager.h>
 #include <mlir/Target/LLVMIR/Dialect/Builtin/BuiltinToLLVMIRTranslation.h>
 #include <mlir/Target/LLVMIR/Dialect/LLVMIR/LLVMToLLVMIRTranslation.h>
@@ -838,4 +840,210 @@ MlirStringRef mlirGoExtractOwnershipMetadata(MlirModule module)
     });
   os.flush();
   return copyStdStringToMlirStringRef(jsonStr);
+}
+
+bool mlirGoWriteModuleBytecode(MlirModule module, MlirStringRef path)
+{
+  auto modOp = unwrap(module);
+  if (!modOp)
+    return false;
+  std::error_code ec;
+  llvm::raw_fd_ostream os(unwrap(path), ec, llvm::sys::fs::OF_None);
+  if (ec)
+    return false;
+  mlir::BytecodeWriterConfig config("SiGo");
+  if (mlir::failed(mlir::writeBytecodeToFile(modOp, os, config)))
+    return false;
+  os.flush();
+  return !os.has_error();
+}
+
+void mlirGoSpliceAndShiftModule(MlirModule dstModule, MlirModule srcModule, int32_t priorityBase)
+{
+  auto dst = unwrap(dstModule);
+  auto src = unwrap(srcModule);
+  if (!dst || !src)
+    return;
+
+  mlir::MLIRContext* ctx = dst.getContext();
+  mlir::Builder builder(ctx);
+
+  // Propagate runtime type metadata and the complete DLTI spec (which includes
+  // go.runtime_type_entry bindings added by BindRuntimeTypeToType, replacing
+  // the preliminary target-only dlti.dl_spec set before SSA generation).
+  if (auto rtTypes = src->getAttr("go.runtimeTypes"))
+  {
+    if (!dst->hasAttr("go.runtimeTypes"))
+    {
+      dst->setAttr("go.runtimeTypes", rtTypes);
+      if (auto dlti = src->getAttr("dlti.dl_spec"))
+        dst->setAttr("dlti.dl_spec", dlti);
+    }
+  }
+  else if (auto dlti = src->getAttr("dlti.dl_spec"))
+  {
+    if (!dst->hasAttr("dlti.dl_spec"))
+      dst->setAttr("dlti.dl_spec", dlti);
+  }
+
+  mlir::Block* dstBody = dst.getBody();
+  mlir::Block* srcBody = src.getBody();
+  for (mlir::Operation& op : llvm::make_early_inc_range(*srcBody))
+  {
+    if (priorityBase != 0)
+    {
+      if (auto fn = llvm::dyn_cast<mlir::go::FuncOp>(op))
+      {
+        if (fn->hasAttr("package_initializer"))
+        {
+          int32_t prio = 0;
+          if (auto pAttr = fn->getAttrOfType<mlir::IntegerAttr>("priority"))
+            prio = static_cast<int32_t>(pAttr.getInt());
+          fn->setAttr("priority", builder.getI32IntegerAttr(prio + priorityBase));
+        }
+      }
+      else if (auto g = llvm::dyn_cast<mlir::go::GlobalOp>(op))
+      {
+        if (auto pAttr = g->getAttrOfType<mlir::IntegerAttr>("go.ctor.priority"))
+        {
+          const int32_t prio = static_cast<int32_t>(pAttr.getInt());
+          if (prio > 0)
+            g->setAttr("go.ctor.priority", builder.getI32IntegerAttr(prio + priorityBase));
+        }
+      }
+    }
+    op.moveBefore(dstBody, dstBody->end());
+  }
+}
+
+bool mlirGoLoadAndSpliceModuleBytecode(
+  MlirModule dstModule,
+  MlirStringRef path,
+  int32_t priorityBase)
+{
+  auto dst = unwrap(dstModule);
+  if (!dst)
+    return false;
+
+  // Skip per-package symbol verification while parsing because imported
+  // cross-package symbols are resolved after all packages are merged.
+  mlir::ParserConfig config(dst.getContext(), /*verifyAfterParse=*/false);
+  auto parsed = mlir::parseSourceFile<mlir::ModuleOp>(unwrap(path), config);
+  if (!parsed)
+    return false;
+
+  mlirGoSpliceAndShiftModule(dstModule, wrap(parsed.get()), priorityBase);
+  return true;
+}
+
+namespace
+{
+bool isWeakOrLinkonce(mlir::Operation* op)
+{
+  auto linkageAttr = op->getAttrOfType<mlir::LLVM::LinkageAttr>("llvm.linkage");
+  if (!linkageAttr)
+    return false;
+  switch (linkageAttr.getLinkage())
+  {
+    case mlir::LLVM::linkage::Linkage::Weak:
+    case mlir::LLVM::linkage::Linkage::WeakODR:
+    case mlir::LLVM::linkage::Linkage::ExternWeak:
+    case mlir::LLVM::linkage::Linkage::Linkonce:
+    case mlir::LLVM::linkage::Linkage::LinkonceODR:
+      return true;
+    default:
+      return false;
+  }
+}
+} // namespace
+
+void mlirGoFinalizeMergedModule(MlirModule module)
+{
+  auto mod = unwrap(module);
+  if (!mod)
+    return;
+
+  llvm::StringMap<mlir::go::FuncOp> chosenFuncs;
+  llvm::StringMap<mlir::go::GlobalOp> chosenGlobals;
+  llvm::StringMap<mlir::go::GlobalConstantOp> chosenConsts;
+  llvm::SmallVector<mlir::Operation*> toErase;
+
+  for (mlir::Operation& op : *mod.getBody())
+  {
+    if (auto fn = llvm::dyn_cast<mlir::go::FuncOp>(op))
+    {
+      llvm::StringRef sym = fn.getSymName();
+      auto it = chosenFuncs.find(sym);
+      if (it == chosenFuncs.end())
+      {
+        chosenFuncs[sym] = fn;
+        continue;
+      }
+
+      mlir::go::FuncOp prev = it->second;
+      const bool prevDecl = prev.getBody().empty();
+      const bool curDecl = fn.getBody().empty();
+      if (prevDecl && !curDecl)
+      {
+        // Definition replaces forward declaration.
+        toErase.push_back(prev);
+        it->second = fn;
+      }
+      else if (!prevDecl && curDecl)
+      {
+        // Keep existing definition, drop redundant forward declaration.
+        toErase.push_back(fn);
+      }
+      else if (prevDecl && curDecl)
+      {
+        toErase.push_back(fn);
+      }
+      else
+      {
+        // Both are definitions: strong beats weak/linkonce; otherwise keep first.
+        const bool prevWeak = isWeakOrLinkonce(prev);
+        const bool curWeak = isWeakOrLinkonce(fn);
+        if (prevWeak && !curWeak)
+        {
+          toErase.push_back(prev);
+          it->second = fn;
+        }
+        else
+        {
+          toErase.push_back(fn);
+        }
+      }
+    }
+    else if (auto g = llvm::dyn_cast<mlir::go::GlobalOp>(op))
+    {
+      llvm::StringRef sym = g.getSymName();
+      auto it = chosenGlobals.find(sym);
+      if (it == chosenGlobals.end())
+      {
+        chosenGlobals[sym] = g;
+        continue;
+      }
+      mlir::go::GlobalOp prev = it->second;
+      const bool prevInit = prev.getInitializerBlock() != nullptr;
+      const bool curInit = g.getInitializerBlock() != nullptr;
+      if (!prevInit && curInit)
+      {
+        toErase.push_back(prev);
+        it->second = g;
+      }
+      else
+      {
+        toErase.push_back(g);
+      }
+    }
+    else if (auto gc = llvm::dyn_cast<mlir::go::GlobalConstantOp>(op))
+    {
+      llvm::StringRef sym = gc.getSymName();
+      if (!chosenConsts.try_emplace(sym, gc).second)
+        toErase.push_back(gc);
+    }
+  }
+
+  for (mlir::Operation* op : toErase)
+    op->erase();
 }

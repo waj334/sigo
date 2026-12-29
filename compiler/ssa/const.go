@@ -339,7 +339,7 @@ func (b *Builder) emitConstantDecl(ctx context.Context, decl *ast.GenDecl) {
 
 				declLoc := location
 				if file := b.config.Fset.File(obj.Pos()); file != nil {
-					if compileUnitAttr, ok := b.compileUnits[file]; ok {
+					if compileUnitAttr, ok := b.compileUnitForFile(file); ok {
 						declLoc = mlir.NewFusedLoc(b.ctx, []mlir.LocationLike{location}, compileUnitAttr)
 					}
 				}
@@ -379,17 +379,19 @@ func (b *Builder) emitConstantDecl(ctx context.Context, decl *ast.GenDecl) {
 					b: b,
 				})
 			} else if usesLayout {
-				declBody := mlir.NewBlock(nil, nil)
-				{
-					bodyCtx := newContextWithCurrentBlock(ctx)
-					setCurrentBlock(bodyCtx, declBody)
-					res := emitSpecExpr(bodyCtx)
-					yieldOp := goir.NewYieldOperation(b.ctx, res, location)
-					appendOperation(bodyCtx, yieldOp)
+				if !b.config.NoDebugInfo {
+					declBody := mlir.NewBlock(nil, nil)
+					{
+						bodyCtx := newContextWithCurrentBlock(ctx)
+						setCurrentBlock(bodyCtx, declBody)
+						res := emitSpecExpr(bodyCtx)
+						yieldOp := goir.NewYieldOperation(b.ctx, res, location)
+						appendOperation(bodyCtx, yieldOp)
+					}
+					declOp := goir.NewConstantDeclOperation(b.ctx, b.strAttr(obj.Name()), T, nil, location)
+					goir.ConstantDeclOperationAddBody(declOp, declBody)
+					appendOperation(ctx, declOp)
 				}
-				declOp := goir.NewConstantDeclOperation(b.ctx, b.strAttr(obj.Name()), T, nil, location)
-				goir.ConstantDeclOperationAddBody(declOp, declBody)
-				appendOperation(ctx, declOp)
 
 				var capturedExpr ast.Expr
 				useIota := false
@@ -428,7 +430,7 @@ func (b *Builder) emitConstantDecl(ctx context.Context, decl *ast.GenDecl) {
 				})
 			} else {
 				value, fitsDebug, isUnsignedUntyped := fromObj(obj)
-				if fitsDebug && value != nil {
+				if !b.config.NoDebugInfo && fitsDebug && value != nil {
 					declOp := goir.NewConstantDeclOperation(b.ctx, b.strAttr(obj.Name()), T, value, location)
 					if isUnsignedUntyped {
 						declOp.SetAttributeByName("go.unsigned", mlir.NewUnitAttr(b.ctx))

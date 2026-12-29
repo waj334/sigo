@@ -219,6 +219,16 @@ def PreprocessingPass : Pass<"go-preprocessing-pass", "::mlir::ModuleOp"> {
     }];
 }
 
+def ReachabilityDCEPass : Pass<"go-reachability-dce", "::mlir::ModuleOp"> {
+    let summary = "Eliminates unreachable functions and unused side-effect-free globals early in the GoIR pipeline.";
+    let description = [{
+        Performs whole-program reachability analysis from entry roots, package
+        initializers, runtime symbols, and interface-dispatched methods on
+        boxed concrete types before inlining and LLVM lowering.
+    }];
+    let dependentDialects = ["mlir::go::GoDialect", "mlir::LLVM::LLVMDialect"];
+}
+
 def ValueNormalizationFuncPass : Pass<"go-value-normalization-func-pass", "::mlir::go::FuncOp"> {
     let summary = "Normalizes values at the function level.";
     let description = [{

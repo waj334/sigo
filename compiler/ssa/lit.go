@@ -395,14 +395,17 @@ func (b *Builder) emitFuncLiteral(ctx context.Context, expr *ast.FuncLit, setup 
 	T := b.GetType(ctx, signature).(goir.FunctionType)
 
 	anonSym := fmt.Sprintf("anon_func_%s", b.locationHashString(expr.Pos()))
+	anonLinkage := ""
 	if enclosingData != nil && len(enclosingData.typeMap) > 0 {
 		anonSym = fmt.Sprintf("%s$%s", enclosingData.linkname, anonSym)
+		anonLinkage = "linkonce_odr"
 	}
 
 	// Create the function data for the anonymous function.
 	anonData := &funcData{
 		symbol:    anonSym,
 		linkname:  anonSym,
+		linkage:   anonLinkage,
 		funcType:  expr.Type,
 		mlirType:  T,
 		signature: signature,

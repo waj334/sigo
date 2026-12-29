@@ -46,6 +46,9 @@ type BuildOptions struct {
 	NoBootloader      bool
 	KeepWorkDir       bool
 	DebugLowering     bool
+	VerifyIR          bool
+	Incremental       bool
+	NoCache           bool
 	PrintSize         bool
 	ExtraRegions      []elfimg.MemoryRegion
 	LinkerDefines     map[string]string

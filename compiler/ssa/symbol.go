@@ -1,6 +1,9 @@
 package ssa
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -100,4 +103,44 @@ func (s *SymbolInfoStore) ExportedSymbols(pkgPath string) []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// DigestForPackage returns a deterministic SHA-256 hex digest of all
+// SymbolInfo entries belonging to pkgPath (including //go:linkname,
+// //sigo:export, //sigo:section, //sigo:linkage, and ownership directives).
+func (s *SymbolInfoStore) DigestForPackage(pkgPath string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	prefix := pkgPath + "."
+	var keys []string
+	for k := range s.info {
+		if strings.HasPrefix(k, prefix) {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return ""
+	}
+	slices.Sort(keys)
+
+	h := sha256.New()
+	for _, k := range keys {
+		info := s.info[k]
+		var attrs []string
+		for a := range info.Attributes {
+			attrs = append(attrs, a)
+		}
+		slices.Sort(attrs)
+		fmt.Fprintf(h, "%s\x00%s\x00%t\x00%t\x00%t\x00%t\x00%t\x00%s\x00%s\x00%d\x00%d\x00%t\x00%t\x00%s\x00%s\x00%s\x00%s\x00%t\x00%t\x00%s\x00%s\x00%s\x00%s\n",
+			k, info.LinkName, info.Exported, info.ExternalLinkage, info.IsCGoFunc,
+			info.IsInterrupt, info.IsRequired, info.Linkage, info.Section,
+			info.Alignment, info.StackSize, info.IsAffine, info.IsDrop,
+			info.DropType, info.DropMethod, info.LifetimeSpec, info.ReceiverMode,
+			info.IsTrusted, info.IsSafe,
+			strings.Join(attrs, ","), strings.Join(info.EmbedPatterns, ","),
+			info.AssetPath, strings.Join(info.AssetArgs, ","),
+		)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }

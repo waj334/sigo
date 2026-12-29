@@ -96,6 +96,9 @@ func init() {
 	testCmd.Flags().IntVar(&opts.coroStackSize, "coro-stack-size", 2048, "default stack size of each coroutine")
 	testCmd.Flags().BoolVar(&opts.keepWorkDir, "work", false, "do not delete the work directory upon completion")
 	testCmd.Flags().BoolVar(&opts.debugLowering, "debug-lowering", false, "output the IR before and after each lowering pass")
+	testCmd.Flags().BoolVar(&opts.verifyIR, "verify-ir", false, "run MLIR IR verification after every lowering pass")
+	testCmd.Flags().BoolVar(&opts.incremental, "incremental", false, "enable partitioned LLVM object caching for faster iterative rebuilds")
+	testCmd.Flags().BoolVar(&opts.noCache, "no-cache", false, "disable persistent GOROOT, GoIR bytecode, and object caches")
 	testCmd.Flags().BoolVar(&opts.printSize, "size", false, "print Flash and RAM memory usage summary")
 	testCmd.Flags().StringVar(&opts.configPath, "config", "", "path to target YAML configuration file")
 	testCmd.Flags().StringVar(&opts.targetPath, "target", "", "path to target YAML configuration file (alias for --config)")
@@ -967,6 +970,9 @@ func runTestCommand(cmd *cobra.Command, args []string, ev *eventStream) error {
 			CoroStackSize:     testOpts.coroStackSize,
 			KeepWorkDir:       testOpts.keepWorkDir,
 			DebugLowering:     testOpts.debugLowering,
+			VerifyIR:          testOpts.verifyIR,
+			Incremental:       testOpts.incremental,
+			NoCache:           testOpts.noCache,
 			PrintSize:         testOpts.printSize,
 			Packages: map[string]string{
 				stageModDir: runnerRel,

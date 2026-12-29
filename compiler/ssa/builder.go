@@ -29,6 +29,8 @@ type Config struct {
 	ForceEmitPackages   map[string]bool
 	SkipRuntimeAutoEmit bool
 	SafetyMode          string // "off", "check", or "strict"
+	NoDebugInfo         bool   // skip DICompileUnitAttr and go.constant_decl debug metadata when -g is false
+	EmitOnlyPackage     string // if non-empty, emit only this package's ops into Module (for per-package .goir.bc caching)
 
 	// PathMappings maps the build's temporary directories (the staged GOROOT,
 	// writable module copies) to the directories they stand for, so source
@@ -47,9 +49,10 @@ type Builder struct {
 	// Thread-safe structures (No async writes):
 	config          Config
 	program         *Program
-	genericFuncs    map[string]*funcData
-	diFiles         map[*token.File]mlir.LLVMDIFileAttr
-	compileUnits    map[*token.File]mlir.LLVMDICompileUnitAttr
+	genericFuncs      map[string]*funcData
+	compileUnitsMutex sync.Mutex
+	diFiles           map[*token.File]mlir.LLVMDIFileAttr
+	compileUnits      map[*token.File]mlir.LLVMDICompileUnitAttr
 	symbols         mlir.SymbolTable
 	declInfo        map[ast.Decl]*types.Info
 	layoutConsts    map[*types.Const]bool
@@ -308,44 +311,6 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 	queue := newJobQueue(1024)
 	ctx = context.WithValue(ctx, jobQueueKey{}, queue)
 
-	// Create debug information for each syntax file in pkgs.
-	producerAttr := mlir.NewStringAttr(b.ctx, "SiGo")
-	for _, pkg := range pkgs {
-		for _, syntaxFile := range pkg.Syntax {
-			file := b.config.Fset.File(syntaxFile.Pos())
-			if file == nil {
-				continue
-			}
-			if _, exists := b.diFiles[file]; exists {
-				continue
-			}
-
-			fname := b.resolveFilename(file.Name())
-
-			nameAttr := mlir.NewStringAttr(b.ctx, filepath.Base(fname))
-			fnameAttr := mlir.NewStringAttr(b.ctx, filepath.Dir(fname))
-			diFileAttr := mlir.NewLLVMDIFileAttr(b.ctx, nameAttr, fnameAttr)
-			b.diFiles[file] = diFileAttr
-
-			// Create a matching compile unit for this file.
-			idAttr := goir.NewDistinctAttr(fnameAttr)
-			compileUnitAttr := mlir.NewLLVMDICompileUnitAttr(
-				b.ctx,
-				idAttr,
-				mlir.LLVMDWARFSourceLanguageC,
-				diFileAttr,
-				producerAttr,
-				false,
-				mlir.LLVMDIEmissionKindFull,
-				false,
-				mlir.LLVMDINameTableKindDefault,
-				b.strAttr(""),
-				nil,
-			)
-			b.compileUnits[file] = compileUnitAttr
-		}
-	}
-
 	// Map declarations to their respective type checked info.
 	for _, pkg := range pkgs {
 		for _, file := range pkg.Syntax {
@@ -365,12 +330,24 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 	b.indexNamedTypeOrigins(pkgs)
 
 	// Populate un-generated functions list first so global initializers can add work to the initial job queue.
+	emitOnly := b.config.EmitOnlyPackage
 	for _, pkg := range pkgs {
+		isExternal := emitOnly != "" && pkg.PkgPath != emitOnly
 		ctx = newContextWithInfo(ctx, pkg.TypesInfo)
 		for _, file := range pkg.Syntax {
 			for _, decl := range file.Decls {
 				if decl, ok := decl.(*ast.FuncDecl); ok {
 					obj := b.objectOf(ctx, decl.Name).(*types.Func)
+					if isExternal {
+						// In single-package mode, only keep generic function/method
+						// templates from imported packages so call sites in EmitOnlyPackage
+						// can instantiate them on demand without re-emitting imported
+						// non-generic functions.
+						sig, ok := baseType(obj.Type()).(*types.Signature)
+						if !ok || (sig.RecvTypeParams() == nil && sig.TypeParams() == nil) {
+							continue
+						}
+					}
 					symbol := qualifiedFuncName(obj)
 					if symbol == b.config.Program.MainFunc {
 						symbol = "main.main"
@@ -389,9 +366,20 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 		}
 	}
 
+	targetPkgs := pkgs
+	if emitOnly != "" {
+		targetPkgs = make([]*packages.Package, 0, 1)
+		for _, pkg := range pkgs {
+			if pkg.PkgPath == emitOnly {
+				targetPkgs = append(targetPkgs, pkg)
+				break
+			}
+		}
+	}
+
 	// Emit constants and global variables serially.
 	gvars := map[types.Object]*GlobalValue{}
-	for _, pkg := range pkgs {
+	for _, pkg := range targetPkgs {
 		ctx = newContextWithInfo(ctx, pkg.TypesInfo)
 		for _, file := range pkg.Syntax {
 			for _, decl := range file.Decls {
@@ -426,8 +414,8 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 	//       dependent package.
 	initializedGlobals := map[*GlobalValue]struct{}{}
 	initPriority := 1
-	pkgInitPriority := make(map[*packages.Package]int, len(pkgs))
-	for _, pkg := range pkgs {
+	pkgInitPriority := make(map[*packages.Package]int, len(targetPkgs))
+	for _, pkg := range targetPkgs {
 		pkgCtx := newContextWithInfo(ctx, pkg.TypesInfo)
 		for initIdx, initializer := range pkg.TypesInfo.InitOrder {
 			if len(initializer.Lhs) == 1 && initializer.Lhs[0].Name() != "_" {
@@ -552,8 +540,21 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 	}
 
 	// Perform a first pass on functions to create an initial state for top-level and any of their anonymous functions.
-	for _, pkg := range pkgs {
+	for _, pkg := range targetPkgs {
 		ctx = newContextWithInfo(ctx, pkg.TypesInfo)
+		if emitOnly != "" {
+			// Emit promoted-method trampolines for all non-generic named types
+			// declared in this package so the cached .goir.bc is self-contained.
+			if pkgTypes := b.config.Program.Types[pkg]; pkgTypes != nil {
+				typeNames := maps.Keys(pkgTypes)
+				slices.Sort(typeNames)
+				for _, tn := range typeNames {
+					if named, ok := pkgTypes[tn].(*types.Named); ok && named.TypeParams() == nil {
+						b.queueNamedTypeJobs(ctx, named)
+					}
+				}
+			}
+		}
 		for _, file := range pkg.Syntax {
 			for _, decl := range file.Decls {
 				if decl, ok := decl.(*ast.FuncDecl); ok {
@@ -579,7 +580,7 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 					}
 
 					// Perform use analysis.
-					forceEmit := b.config.ForceEmitPackages[pkg.PkgPath]
+					forceEmit := b.config.ForceEmitPackages[pkg.PkgPath] || emitOnly != ""
 					if b.config.SkipRuntimeAutoEmit && !forceEmit && !isMain {
 						// In test mode, defer all stdlib/runtime functions to lazy
 						// on-demand emission so only functions actually referenced
@@ -691,6 +692,41 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 	}
 
 	return nil
+}
+
+func (b *Builder) compileUnitForFile(file *token.File) (mlir.LLVMDICompileUnitAttr, bool) {
+	if b.config.NoDebugInfo || file == nil {
+		return mlir.LLVMDICompileUnitAttr{}, false
+	}
+	b.compileUnitsMutex.Lock()
+	defer b.compileUnitsMutex.Unlock()
+	if cu, ok := b.compileUnits[file]; ok {
+		return cu, true
+	}
+
+	fname := b.resolveFilename(file.Name())
+	nameAttr := mlir.NewStringAttr(b.ctx, filepath.Base(fname))
+	fnameAttr := mlir.NewStringAttr(b.ctx, filepath.Dir(fname))
+	diFileAttr := mlir.NewLLVMDIFileAttr(b.ctx, nameAttr, fnameAttr)
+	b.diFiles[file] = diFileAttr
+
+	idAttr := goir.NewDistinctAttr(fnameAttr)
+	producerAttr := mlir.NewStringAttr(b.ctx, "SiGo")
+	compileUnitAttr := mlir.NewLLVMDICompileUnitAttr(
+		b.ctx,
+		idAttr,
+		mlir.LLVMDWARFSourceLanguageC,
+		diFileAttr,
+		producerAttr,
+		false,
+		mlir.LLVMDIEmissionKindFull,
+		false,
+		mlir.LLVMDINameTableKindDefault,
+		b.strAttr(""),
+		nil,
+	)
+	b.compileUnits[file] = compileUnitAttr
+	return compileUnitAttr, true
 }
 
 func (b *Builder) lookUpUngeneratedJob(symbol string) *ast.FuncDecl {

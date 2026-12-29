@@ -81,7 +81,9 @@ struct PreprocessingPass final
           !llvm::is_contained(
             { mlir::LLVM::linkage::Linkage::Weak,
               mlir::LLVM::linkage::Linkage::WeakODR,
-              mlir::LLVM::linkage::Linkage::ExternWeak },
+              mlir::LLVM::linkage::Linkage::ExternWeak,
+              mlir::LLVM::linkage::Linkage::Linkonce,
+              mlir::LLVM::linkage::Linkage::LinkonceODR },
             linkageAttr.getLinkage()))
         {
           strongDefinition = definition;

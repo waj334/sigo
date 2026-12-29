@@ -52,6 +52,7 @@ add_mlir_dialect_library(GoIR
         Transforms/ModuleSymbols.cxx
         Transforms/Passes.cxx
         Transforms/PreprocessingPass.cxx
+        Transforms/ReachabilityDCEPass.cxx
         Transforms/StrictSafetyPass.cxx
         Transforms/TypeConverter.cxx
         Transforms/TypeInfo.cxx

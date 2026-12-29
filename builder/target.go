@@ -235,10 +235,19 @@ func findPlatformTD(ctx context.Context, moduleDir, packageDir, cpuName string, 
 			initTags := []string{"baremetal", strings.ReplaceAll(cpu, "-", "_")}
 			initTags = append(initTags, buildTags...)
 
-			stageDir, stageErr := os.MkdirTemp("", "sigo-target-goroot-*")
+			stageDir, stageErr := EnsurePersistentGoRoot(env)
+			if stageErr != nil {
+				tmpStageDir, tmpErr := os.MkdirTemp("", "sigo-target-goroot-*")
+				if tmpErr == nil {
+					defer os.RemoveAll(tmpStageDir)
+					if StageGoRoot(tmpStageDir, env) == nil {
+						stageDir = tmpStageDir
+						stageErr = nil
+					}
+				}
+			}
 			if stageErr == nil {
-				defer os.RemoveAll(stageDir)
-				if StageGoRoot(stageDir, env) == nil {
+				{
 					envCopy := make(Env, len(env)+1)
 					for k, v := range env {
 						envCopy[k] = v

@@ -14,10 +14,12 @@ import (
 // passes and skips the GC write barriers.
 func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 	freestanding := IsFreestanding(module)
+	emitDebugInfo := HasDebugInfo(module)
+	verify := debug || os.Getenv("SIGO_VERIFY_IR") != "" || ShouldVerifyIR(module)
 
 	moduleOpName := module.Operation().Name().String()
 	pm := mlir.NewPassManagerOnOperation(module.Context(), moduleOpName).
-		EnableVerifier(true)
+		EnableVerifier(verify)
 	defer pm.Destroy()
 
 	if os.Getenv("SIGO_TIME_PASSES") != "" {
@@ -51,29 +53,39 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 	// What they need of those they read from the analysis IndexSymbolsPass
 	// computes, which is added right before each nest that needs it: any
 	// module pass in between invalidates it.
-	//
-	// Attach per-function debug info (DISubprogramAttr, per-op DIScopeAttr,
-	// DILocalVariableAttr on allocas and local constants) BEFORE GoInlinePass
-	// so every inlined operation carries its original callee subprogram/scope
-	// wrapped in CallSiteLoc (producing valid DWARF DW_TAG_inlined_subroutine).
 	pm.AddOwnedPass(goir.NewIndexSymbolsPass())
-	initFuncPM := pm.NestedUnder("go.func").
+	pm.NestedUnder("go.func").
 		AddOwnedPass(goir.NewValueNormalizationFuncPass()).
-		AddOwnedPass(goir.NewEliminateRedundantNilChecksPass()).
-		AddOwnedPass(goir.NewAttachDebugInfoToFuncPass())
-	initFuncPM.NestedUnder("go.alloca").
-		AddOwnedPass(goir.NewAttachDebugInfoToAllocaPass())
-	initFuncPM.NestedUnder("go.constant_decl").
-		AddOwnedPass(goir.NewAttachDebugInfoToLocalConstantPass())
+		AddOwnedPass(goir.NewEliminateRedundantNilChecksPass())
 
 	// Run ownership & borrow checking and deterministic auto-drop BEFORE
-	// GoInlinePass so diagnostics point at user-authored function boundaries
-	// and exact source locations.
+	// ReachabilityDCEPass and GoInlinePass so diagnostics point at
+	// user-authored function boundaries and exact source locations.
 	pm.AddOwnedPass(goir.NewBorrowCheckPass()).
 		AddOwnedPass(goir.NewAutoDropPass())
 
+	// Deduplicate declarations/weak symbols and prune unreachable functions
+	// and unused pure globals early so debug-info attachment, inlining,
+	// devirtualization, EvalInitPass, and LLVM lowering only process live code.
 	pm.AddOwnedPass(goir.NewPreprocessingPass()).
-		AddOwnedPass(goir.NewGoInlinePass())
+		AddOwnedPass(goir.NewReachabilityDCEPass())
+
+	// Attach per-function debug info (DISubprogramAttr, per-op DIScopeAttr,
+	// DILocalVariableAttr on allocas and local constants) AFTER early DCE and
+	// BEFORE GoInlinePass so only surviving functions pay DWARF metadata costs
+	// while every inlined operation carries its original callee subprogram/scope
+	// wrapped in CallSiteLoc (producing valid DWARF DW_TAG_inlined_subroutine).
+	if emitDebugInfo {
+		pm.AddOwnedPass(goir.NewIndexSymbolsPass())
+		dbgFuncPM := pm.NestedUnder("go.func").
+			AddOwnedPass(goir.NewAttachDebugInfoToFuncPass())
+		dbgFuncPM.NestedUnder("go.alloca").
+			AddOwnedPass(goir.NewAttachDebugInfoToAllocaPass())
+		dbgFuncPM.NestedUnder("go.constant_decl").
+			AddOwnedPass(goir.NewAttachDebugInfoToLocalConstantPass())
+	}
+
+	pm.AddOwnedPass(goir.NewGoInlinePass())
 	pm.NestedUnder("go.func").
 		AddOwnedPass(mlir.NewTransformsCanonicalizer())
 
@@ -83,9 +95,11 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 		AddOwnedPass(mlir.NewTransformsCanonicalizer()).
 		AddOwnedPass(goir.NewEliminateRedundantNilChecksPass())
 
-	pm.AddOwnedPass(goir.NewCallPass()).
-		AddOwnedPass(goir.NewAttachDebugInfoToConstantPass()).
-		AddOwnedPass(goir.NewGlobalConstantsPass())
+	pm.AddOwnedPass(goir.NewCallPass())
+	if emitDebugInfo {
+		pm.AddOwnedPass(goir.NewAttachDebugInfoToConstantPass())
+	}
+	pm.AddOwnedPass(goir.NewGlobalConstantsPass())
 
 	// Canonicalize functions and globals in parallel following NewGlobalConstantsPass
 	// so constant expressions are folded before global immutability analysis.
@@ -104,8 +118,10 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 	pm.AddOwnedPass(goir.NewImmutableGlobalsPass()).
 		AddOwnedPass(goir.NewGlobalInitializerPass())
 
-	pm.NestedUnder("go.global").
-		AddOwnedPass(goir.NewAttachDebugInfoToGlobalPass())
+	if emitDebugInfo {
+		pm.NestedUnder("go.global").
+			AddOwnedPass(goir.NewAttachDebugInfoToGlobalPass())
+	}
 
 	// Handle heap and stack allocations after lowering globals, then canonicalize
 	// each go.func in parallel before lowering to Core. Escape analysis runs on
@@ -132,11 +148,14 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 		AddOwnedPass(mlir.NewTransformsCanonicalizer())
 	pm.AddOwnedPass(goir.NewLowerToLLVMPass())
 
-	// Attach debug info to CIR-derived llvm.func ops, legalize for export, and
-	// canonicalize llvm.func and llvm.mlir.global bodies in parallel before
-	// dead-symbol elimination.
-	pm.NestedUnder("llvm.func").
-		AddOwnedPass(goir.NewAttachDebugInfoToLLVMFuncPass()).
+	// Attach debug info to CIR-derived llvm.func ops (when -g is enabled),
+	// legalize for export, and canonicalize llvm.func and llvm.mlir.global
+	// bodies in parallel before dead-symbol elimination.
+	llvmFuncPM := pm.NestedUnder("llvm.func")
+	if emitDebugInfo {
+		llvmFuncPM.AddOwnedPass(goir.NewAttachDebugInfoToLLVMFuncPass())
+	}
+	llvmFuncPM.
 		AddOwnedPass(mlir.NewLLVMLegalizeForExportPass()).
 		AddOwnedPass(mlir.NewTransformsCanonicalizer())
 	pm.NestedUnder("llvm.mlir.global").
@@ -159,20 +178,16 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 // for IDE ownership/lifetime/receiver metadata queries and fast borrow
 // checking (stopping before GoInlinePass, HeapEscapePass, and LLVM lowering).
 func RunOwnershipAnalysis(module mlir.Module) mlir.LogicalResult {
+	verify := os.Getenv("SIGO_VERIFY_IR") != "" || ShouldVerifyIR(module)
 	moduleOpName := module.Operation().Name().String()
 	pm := mlir.NewPassManagerOnOperation(module.Context(), moduleOpName).
-		EnableVerifier(true)
+		EnableVerifier(verify)
 	defer pm.Destroy()
 
 	pm.AddOwnedPass(goir.NewIndexSymbolsPass())
-	initFuncPM := pm.NestedUnder("go.func").
+	pm.NestedUnder("go.func").
 		AddOwnedPass(goir.NewValueNormalizationFuncPass()).
-		AddOwnedPass(goir.NewEliminateRedundantNilChecksPass()).
-		AddOwnedPass(goir.NewAttachDebugInfoToFuncPass())
-	initFuncPM.NestedUnder("go.alloca").
-		AddOwnedPass(goir.NewAttachDebugInfoToAllocaPass())
-	initFuncPM.NestedUnder("go.constant_decl").
-		AddOwnedPass(goir.NewAttachDebugInfoToLocalConstantPass())
+		AddOwnedPass(goir.NewEliminateRedundantNilChecksPass())
 
 	pm.AddOwnedPass(goir.NewBorrowCheckPass())
 	return pm.Run(module.Operation())
@@ -287,4 +302,53 @@ func SafetyMode(module mlir.Module) string {
 		return s[1 : len(s)-1]
 	}
 	return s
+}
+
+// verifyIRAttr enables MLIR per-pass IR verification inside RunGoIR and
+// RunOwnershipAnalysis.
+const verifyIRAttr = "go.verify_ir"
+
+// SetVerifyIR enables per-pass MLIR IR verification on module.
+func SetVerifyIR(module mlir.Module) {
+	ctx := module.Context()
+	module.Operation().SetDiscardableAttributeByName(verifyIRAttr, mlir.NewUnitAttr(ctx).AsAttribute())
+}
+
+// ShouldVerifyIR reports whether per-pass MLIR verification was requested on module.
+func ShouldVerifyIR(module mlir.Module) bool {
+	return !module.Operation().DiscardableAttributeByName(verifyIRAttr).IsNull()
+}
+
+// noDebugInfoAttr disables DWARF debug-info attachment passes in RunGoIR when
+// -g was not requested (lightweight FileLineColLoc diagnostics are retained).
+const noDebugInfoAttr = "go.no_debug_info"
+
+// SetNoDebugInfo marks module to skip DWARF debug-info attachment passes.
+func SetNoDebugInfo(module mlir.Module) {
+	ctx := module.Context()
+	module.Operation().SetDiscardableAttributeByName(noDebugInfoAttr, mlir.NewUnitAttr(ctx).AsAttribute())
+}
+
+// HasDebugInfo reports whether DWARF debug-info attachment passes should run.
+// Defaults to true when go.no_debug_info is unset so standalone tests keep full
+// DWARF coverage without extra boilerplate.
+func HasDebugInfo(module mlir.Module) bool {
+	return module.Operation().DiscardableAttributeByName(noDebugInfoAttr).IsNull()
+}
+
+// partitionedAttr marks a module destined for partitioned LLVM .o caching
+// (-O0 or explicit --incremental dev builds), preventing whole-program
+// internalization from hiding cross-partition symbols before splitting.
+const partitionedAttr = "go.partitioned"
+
+// SetPartitioned marks module for partitioned LLVM object compilation.
+func SetPartitioned(module mlir.Module) {
+	ctx := module.Context()
+	module.Operation().SetDiscardableAttributeByName(partitionedAttr, mlir.NewUnitAttr(ctx).AsAttribute())
+}
+
+// IsPartitioned reports whether module is configured for partitioned LLVM
+// object compilation.
+func IsPartitioned(module mlir.Module) bool {
+	return !module.Operation().DiscardableAttributeByName(partitionedAttr).IsNull()
 }

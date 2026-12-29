@@ -142,8 +142,36 @@ type Program struct {
 
 	mainTextOffset  *uint64
 	depTextOffsets  map[string]uint64
+	cgoOverlay      map[string][]byte
 	defaultImporter types.Importer
 	failedPackages  map[string]bool
+}
+
+// CGoOverlay returns the map of in-memory CGo overlay files created during
+// Parse (including synthetic _cgo_sigo_generated.go files).
+func (p *Program) CGoOverlay() map[string][]byte {
+	return p.cgoOverlay
+}
+
+// PackageInitPrioritySpan returns the exact number of initialization priority
+// slots consumed by pkg's InitOrder variables plus its top-level func init()
+// declarations (matching Builder.GeneratePackages).
+func PackageInitPrioritySpan(pkg *packages.Package) int {
+	if pkg == nil {
+		return 0
+	}
+	span := 0
+	if pkg.TypesInfo != nil {
+		span += len(pkg.TypesInfo.InitOrder)
+	}
+	for _, file := range pkg.Syntax {
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "init" {
+				span++
+			}
+		}
+	}
+	return span
 }
 
 func (p *Program) Import(path string) (*types.Package, error) {
@@ -240,6 +268,7 @@ func (p *Program) Parse(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	p.cgoOverlay = overlay
 
 	// Create the parser configuration.
 	listEnv, listTags := GoListConfig(p.Config.Environment, p.Config.Tags)

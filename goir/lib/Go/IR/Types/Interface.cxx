@@ -139,23 +139,15 @@ InterfaceType InterfaceType::getNamed(::mlir::MLIRContext* context, const std::s
 
     // Named interfaces can be cyclic. Deal with parsing this
     cyclicParse = p.tryStartCyclicParse(result);
-    if (failed(cyclicParse))
+    if (failed(cyclicParse) || failed(p.parseOptionalComma()))
     {
-      // Don't parse any further
+      // Back-reference inside a cycle or bodyless reference.
       if (p.parseGreater())
       {
         p.emitError(p.getCurrentLocation(), "expected `>`");
         return {};
       }
       return result;
-    }
-    else
-    {
-      if (p.parseComma())
-      {
-        p.emitError(p.getCurrentLocation(), "expected `,`");
-        return {};
-      }
     }
   }
 
@@ -190,8 +182,9 @@ InterfaceType InterfaceType::getNamed(::mlir::MLIRContext* context, const std::s
           return {};
         }
 
-        // Parse the function signature
-        if (p.parseType(signature))
+        // Parse the function signature (supports both stripped `(a) -> (b)`
+        // emitted by printStrippedAttrOrType and full `!go.function<...>`).
+        if (p.parseCustomTypeWithFallback(signature))
         {
           p.emitError(p.getCurrentLocation(), "expected signature");
           return {};
@@ -276,8 +269,8 @@ void InterfaceType::print(::mlir::AsmPrinter& p) const
       auto it = methods.begin();
       while (it != methods.end())
       {
-        p << "\"" << it->first << "\""
-          << " = ";
+        p.printString(it->first);
+        p << " = ";
         p.printStrippedAttrOrType(it->second);
 
         it++;
@@ -289,7 +282,7 @@ void InterfaceType::print(::mlir::AsmPrinter& p) const
       p << "}";
     }
   }
-  else
+  else if (succeeded(cyclicPrint))
   {
     p << "any";
   }

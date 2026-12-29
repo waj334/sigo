@@ -1,12 +1,17 @@
 package builder
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"golang.org/x/mod/modfile"
 
@@ -237,6 +242,300 @@ func readGoWorkDirs(startDir string, env Env) []string {
 	return out
 }
 
+const targetIndexCacheVersion = "v1"
+
+type cpuBootstrapEntry struct {
+	ExtraTags []string `json:"extraTags,omitempty"`
+	ArchName  string   `json:"archName,omitempty"`
+}
+
+type cachedRootTargetIndex struct {
+	Version        string                       `json:"version"`
+	Root           string                       `json:"root"`
+	ManifestHash   string                       `json:"manifestHash"`
+	Targets        []TargetSummary              `json:"targets,omitempty"`
+	BootstrapByCPU map[string]cpuBootstrapEntry `json:"bootstrapByCPU,omitempty"`
+}
+
+var (
+	targetIndexMemMu    sync.Mutex
+	targetIndexMemCache = map[string]*cachedRootTargetIndex{}
+)
+
+func targetCacheDir(env Env) string {
+	return filepath.Join(sigoCacheRoot(env), "targets")
+}
+
+func shouldSkipTargetWalkDir(name string) bool {
+	return strings.HasPrefix(name, ".") ||
+		name == "thirdparty" ||
+		name == "build" ||
+		name == "sysroots" ||
+		name == "vendor" ||
+		name == "reg"
+}
+
+func computeTargetManifestHash(root string) (string, error) {
+	var entries []string
+	if info, err := os.Stat(filepath.Join(root, "go.mod")); err == nil && !info.IsDir() {
+		entries = append(entries, fmt.Sprintf("go.mod\x00%d\x00%d", info.Size(), info.ModTime().UnixNano()))
+	}
+
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != root && shouldSkipTargetWalkDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".td") {
+			return nil
+		}
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, p)
+		if relErr != nil {
+			rel = p
+		}
+		entries = append(entries, fmt.Sprintf("%s\x00%d\x00%d", filepath.ToSlash(rel), info.Size(), info.ModTime().UnixNano()))
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+
+	sort.Strings(entries)
+	h := sha256.New()
+	_, _ = h.Write([]byte(targetIndexCacheVersion + "\n"))
+	_, _ = h.Write([]byte(filepath.Clean(root) + "\n"))
+	for _, e := range entries {
+		_, _ = h.Write([]byte(e))
+		_, _ = h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func buildRootTargetIndex(root, manifestHash string) *cachedRootTargetIndex {
+	modName := readModuleName(root)
+
+	type targetKey struct {
+		cpu string
+		pkg string
+	}
+	seenTarget := map[targetKey]struct{}{}
+	bootstrapTagsSeen := map[string]map[string]bool{}
+	idx := &cachedRootTargetIndex{
+		Version:        targetIndexCacheVersion,
+		Root:           filepath.Clean(root),
+		ManifestHash:   manifestHash,
+		BootstrapByCPU: map[string]cpuBootstrapEntry{},
+	}
+
+	addBootstrapTag := func(cpuLower, t string) {
+		t = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(t)), "-", "_")
+		if t == "" {
+			return
+		}
+		seen := bootstrapTagsSeen[cpuLower]
+		if seen == nil {
+			seen = map[string]bool{}
+			bootstrapTagsSeen[cpuLower] = seen
+		}
+		if seen[t] {
+			return
+		}
+		seen[t] = true
+		entry := idx.BootstrapByCPU[cpuLower]
+		entry.ExtraTags = append(entry.ExtraTags, t)
+		idx.BootstrapByCPU[cpuLower] = entry
+	}
+
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != root && shouldSkipTargetWalkDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Name() != "platform.td" {
+			return nil
+		}
+
+		rk := tablegen.NewRecordKeeper()
+		defer rk.Dispose()
+		if !tablegen.ParseTableGenFile(p, rk, []string{root, filepath.Dir(p)}) {
+			return nil
+		}
+
+		pkgPath := ""
+		if rel, rErr := filepath.Rel(root, filepath.Dir(p)); rErr == nil {
+			relSlash := filepath.ToSlash(rel)
+			if strings.HasSuffix(relSlash, "/def") {
+				relSlash = strings.TrimSuffix(relSlash, "/def")
+			}
+			if modName != "" {
+				if relSlash == "." || relSlash == "def" {
+					pkgPath = modName
+				} else {
+					pkgPath = modName + "/" + relSlash
+				}
+			} else {
+				pkgPath = relSlash
+			}
+		}
+
+		for _, series := range rk.GetDerivedRecords("Series") {
+			isInternal := series.HasValue("internal") && series.GetValueAsBit("internal")
+			variants := series.GetValueAsListOfDefs("variants")
+			if len(variants) == 0 {
+				continue
+			}
+
+			for _, variant := range variants {
+				rawName := variant.GetValueAsString("name")
+				cpuLower := strings.ToLower(strings.TrimSpace(rawName))
+				if cpuLower == "" {
+					continue
+				}
+				arch := resolveVariantArch(series, variant)
+
+				// Populate bootstrap tags for every series (including internal/emulated targets).
+				addBootstrapTag(cpuLower, series.GetValueAsString("name"))
+				for _, vt := range variant.GetValueAsListOfStrings("tags") {
+					addBootstrapTag(cpuLower, vt)
+				}
+				if (series.HasValue("numCores") && series.GetValueAsInt("numCores") > 1) ||
+					(variant.HasValue("numCores") && variant.GetValueAsInt("numCores") > 1) {
+					addBootstrapTag(cpuLower, "smp")
+				}
+				if arch != nil {
+					archVal := arch.GetValueAsString("arch")
+					entry := idx.BootstrapByCPU[cpuLower]
+					if entry.ArchName == "" {
+						entry.ArchName = archVal
+						idx.BootstrapByCPU[cpuLower] = entry
+					}
+					addBootstrapTag(cpuLower, entry.ArchName)
+					for _, at := range arch.GetValueAsListOfStrings("tags") {
+						addBootstrapTag(cpuLower, at)
+					}
+				}
+
+				if isInternal {
+					continue
+				}
+
+				fpu := "none"
+				if arch != nil && arch.HasValue("fpu") {
+					if fpuDef := arch.GetValueAsDef("fpu"); fpuDef != nil && fpuDef.HasValue("value") {
+						if val := fpuDef.GetValueAsString("value"); val != "" && val != "nofpu" {
+							fpu = val
+						}
+					}
+				}
+				meta := extractTargetMetadata(series, variant, arch, cpuLower, "")
+				k := targetKey{cpu: cpuLower, pkg: pkgPath}
+				if _, dup := seenTarget[k]; dup {
+					continue
+				}
+				summary := TargetSummary{
+					CPU:        cpuLower,
+					Series:     meta.Series,
+					Arch:       meta.Arch,
+					Core:       meta.CPUType,
+					Triple:     meta.Triple,
+					FPU:        fpu,
+					NumCores:   meta.NumCores,
+					FlashBytes: sumMemoryKind(meta.Memories, true),
+					RAMBytes:   sumMemoryKind(meta.Memories, false),
+					Package:    pkgPath,
+					Programmer: summarizeProgrammer(meta.Flash),
+					Metadata:   meta,
+				}
+				summary.SoftFloatTags = append([]string{"baremetal"}, platformTags(series, variant, arch, cpuLower, "softfp", meta.NumCores).Tags...)
+				summary.HardFloatTags = append([]string{"baremetal"}, platformTags(series, variant, arch, cpuLower, "hardfp", meta.NumCores).Tags...)
+				seenTarget[k] = struct{}{}
+				idx.Targets = append(idx.Targets, summary)
+			}
+		}
+		return nil
+	})
+
+	sort.Slice(idx.Targets, func(i, j int) bool {
+		if idx.Targets[i].CPU != idx.Targets[j].CPU {
+			return idx.Targets[i].CPU < idx.Targets[j].CPU
+		}
+		if idx.Targets[i].Core != idx.Targets[j].Core {
+			return idx.Targets[i].Core < idx.Targets[j].Core
+		}
+		return idx.Targets[i].Package < idx.Targets[j].Package
+	})
+	return idx
+}
+
+func getRootTargetIndex(root string, env Env) *cachedRootTargetIndex {
+	cleanRoot := filepath.Clean(root)
+	manifestHash, err := computeTargetManifestHash(cleanRoot)
+	if err != nil {
+		return buildRootTargetIndex(cleanRoot, "")
+	}
+
+	// Tier 1: process-wide in-memory cache.
+	targetIndexMemMu.Lock()
+	if cached, ok := targetIndexMemCache[cleanRoot]; ok && cached.ManifestHash == manifestHash {
+		targetIndexMemMu.Unlock()
+		return cached
+	}
+	targetIndexMemMu.Unlock()
+
+	// Tier 2: on-disk JSON cache under SIGOCACHE / user cache dir.
+	cacheDir := targetCacheDir(env)
+	cacheFile := filepath.Join(cacheDir, fmt.Sprintf("target-index-%s-%s.json", targetIndexCacheVersion, manifestHash))
+	if raw, rErr := os.ReadFile(cacheFile); rErr == nil {
+		var diskIdx cachedRootTargetIndex
+		if jErr := json.Unmarshal(raw, &diskIdx); jErr == nil &&
+			diskIdx.Version == targetIndexCacheVersion &&
+			diskIdx.ManifestHash == manifestHash {
+			targetIndexMemMu.Lock()
+			targetIndexMemCache[cleanRoot] = &diskIdx
+			targetIndexMemMu.Unlock()
+			return &diskIdx
+		}
+	}
+
+	// Cache miss: parse platform.td files once and persist atomically.
+	idx := buildRootTargetIndex(cleanRoot, manifestHash)
+	if raw, mErr := json.Marshal(idx); mErr == nil {
+		if mkErr := os.MkdirAll(cacheDir, 0o755); mkErr == nil {
+			if tmp, tErr := os.CreateTemp(cacheDir, "target-index-*.tmp"); tErr == nil {
+				tmpPath := tmp.Name()
+				_, wErr := tmp.Write(raw)
+				cErr := tmp.Close()
+				if wErr == nil && cErr == nil {
+					if rErr := os.Rename(tmpPath, cacheFile); rErr != nil {
+						_ = os.Remove(tmpPath)
+					}
+				} else {
+					_ = os.Remove(tmpPath)
+				}
+			}
+		}
+	}
+
+	targetIndexMemMu.Lock()
+	targetIndexMemCache[cleanRoot] = idx
+	targetIndexMemMu.Unlock()
+	return idx
+}
+
 func inferBootstrapTagsForCPU(moduleDir string, env Env, cpu string) ([]string, string) {
 	cpuLower := strings.ToLower(strings.TrimSpace(cpu))
 	if cpuLower == "" {
@@ -247,7 +546,6 @@ func inferBootstrapTagsForCPU(moduleDir string, env Env, cpu string) ([]string, 
 	var archName string
 	seenTag := map[string]bool{}
 	addTag := func(t string) {
-		t = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(t)), "-", "_")
 		if t != "" && !seenTag[t] {
 			seenTag[t] = true
 			extraTags = append(extraTags, t)
@@ -255,51 +553,15 @@ func inferBootstrapTagsForCPU(moduleDir string, env Env, cpu string) ([]string, 
 	}
 
 	for _, root := range roots {
-		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return nil
+		idx := getRootTargetIndex(root, env)
+		if entry, ok := idx.BootstrapByCPU[cpuLower]; ok {
+			if archName == "" && entry.ArchName != "" {
+				archName = entry.ArchName
 			}
-			if d.IsDir() {
-				name := d.Name()
-				if strings.HasPrefix(name, ".") || name == "thirdparty" || name == "build" || name == "vendor" || name == "reg" {
-					return filepath.SkipDir
-				}
-				return nil
+			for _, t := range entry.ExtraTags {
+				addTag(t)
 			}
-			if d.Name() != "platform.td" {
-				return nil
-			}
-			rk := tablegen.NewRecordKeeper()
-			defer rk.Dispose()
-			if !tablegen.ParseTableGenFile(path, rk, []string{root, filepath.Dir(path)}) {
-				return nil
-			}
-			for _, series := range rk.GetDerivedRecords("Series") {
-				for _, variant := range series.GetValueAsListOfDefs("variants") {
-					if strings.ToLower(variant.GetValueAsString("name")) != cpuLower {
-						continue
-					}
-					addTag(series.GetValueAsString("name"))
-					for _, vt := range variant.GetValueAsListOfStrings("tags") {
-						addTag(vt)
-					}
-					if (series.HasValue("numCores") && series.GetValueAsInt("numCores") > 1) ||
-						(variant.HasValue("numCores") && variant.GetValueAsInt("numCores") > 1) {
-						addTag("smp")
-					}
-					if arch := resolveVariantArch(series, variant); arch != nil {
-						if archName == "" {
-							archName = arch.GetValueAsString("arch")
-						}
-						addTag(archName)
-						for _, at := range arch.GetValueAsListOfStrings("tags") {
-							addTag(at)
-						}
-					}
-				}
-			}
-			return nil
-		})
+		}
 	}
 	return extraTags, archName
 }
@@ -372,98 +634,24 @@ func DiscoverTargets(moduleDir string, env Env, filter string) ([]TargetSummary,
 	var out []TargetSummary
 
 	for _, root := range roots {
-		modName := readModuleName(root)
-		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return nil
+		idx := getRootTargetIndex(root, env)
+		for _, summary := range idx.Targets {
+			k := key{cpu: summary.CPU, pkg: summary.Package}
+			if _, dup := seen[k]; dup {
+				continue
 			}
-			if d.IsDir() {
-				base := d.Name()
-				if base == ".git" || base == "thirdparty" || base == "build" || base == "sysroots" {
-					return fs.SkipDir
-				}
-				return nil
-			}
-			if d.Name() != "platform.td" {
-				return nil
-			}
-
-			rk := tablegen.NewRecordKeeper()
-			defer rk.Dispose()
-			if !tablegen.ParseTableGenFile(path, rk, []string{root, filepath.Dir(path)}) {
-				return nil
-			}
-			for _, series := range rk.GetDerivedRecords("Series") {
-				if series.HasValue("internal") && series.GetValueAsBit("internal") {
+			if needle != "" {
+				haystack := strings.ToLower(summary.CPU + " " + summary.Series + " " + summary.Core + " " + summary.Package + " " + summary.Programmer)
+				if !strings.Contains(haystack, needle) {
 					continue
 				}
-				variants := series.GetValueAsListOfDefs("variants")
-				if len(variants) == 0 {
-					continue
-				}
-				pkgPath := ""
-				if rel, rErr := filepath.Rel(root, filepath.Dir(path)); rErr == nil {
-					relSlash := filepath.ToSlash(rel)
-					// Platform package is typically the parent of def/ when platform.td sits in .../def/platform.td.
-					if strings.HasSuffix(relSlash, "/def") {
-						relSlash = strings.TrimSuffix(relSlash, "/def")
-					}
-					if modName != "" {
-						if relSlash == "." || relSlash == "def" {
-							pkgPath = modName
-						} else {
-							pkgPath = modName + "/" + relSlash
-						}
-					} else {
-						pkgPath = relSlash
-					}
-				}
-
-				for _, variant := range variants {
-					arch := resolveVariantArch(series, variant)
-					fpu := "none"
-					if arch != nil && arch.HasValue("fpu") {
-						if fpuDef := arch.GetValueAsDef("fpu"); fpuDef != nil && fpuDef.HasValue("value") {
-							if val := fpuDef.GetValueAsString("value"); val != "" && val != "nofpu" {
-								fpu = val
-							}
-						}
-					}
-					rawName := variant.GetValueAsString("name")
-					cpu := strings.ToLower(rawName)
-					meta := extractTargetMetadata(series, variant, arch, cpu, "")
-					k := key{cpu: cpu, pkg: pkgPath}
-					if _, dup := seen[k]; dup {
-						continue
-					}
-					summary := TargetSummary{
-						CPU:        cpu,
-						Series:     meta.Series,
-						Arch:       meta.Arch,
-						Core:       meta.CPUType,
-						Triple:     meta.Triple,
-						FPU:        fpu,
-						NumCores:   meta.NumCores,
-						FlashBytes: sumMemoryKind(meta.Memories, true),
-						RAMBytes:   sumMemoryKind(meta.Memories, false),
-						Package:    pkgPath,
-						Programmer: summarizeProgrammer(meta.Flash),
-						Metadata:   meta,
-					}
-					summary.SoftFloatTags = append([]string{"baremetal"}, platformTags(series, variant, arch, cpu, "softfp", meta.NumCores).Tags...)
-					summary.HardFloatTags = append([]string{"baremetal"}, platformTags(series, variant, arch, cpu, "hardfp", meta.NumCores).Tags...)
-					if needle != "" {
-						haystack := strings.ToLower(summary.CPU + " " + summary.Series + " " + summary.Core + " " + summary.Package + " " + summary.Programmer)
-						if !strings.Contains(haystack, needle) {
-							continue
-						}
-					}
-					seen[k] = struct{}{}
-					out = append(out, summary)
-				}
 			}
-			return nil
-		})
+			seen[k] = struct{}{}
+			copySummary := summary
+			copySummary.SoftFloatTags = append([]string(nil), summary.SoftFloatTags...)
+			copySummary.HardFloatTags = append([]string(nil), summary.HardFloatTags...)
+			out = append(out, copySummary)
+		}
 	}
 
 	sort.Slice(out, func(i, j int) bool {

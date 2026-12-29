@@ -139,7 +139,7 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 	// Fuse the location with the compile unit if applicable.
 	if data.pos.IsValid() {
 		if file := b.config.Fset.File(data.pos); file != nil {
-			if compileUnitAttr, ok := b.compileUnits[file]; ok {
+			if compileUnitAttr, ok := b.compileUnitForFile(file); ok {
 				loc = mlir.NewFusedLoc(b.ctx, []mlir.LocationLike{loc}, compileUnitAttr)
 			}
 		}
@@ -552,6 +552,10 @@ func (b *Builder) createFuncInstance(ctx context.Context, signature *types.Signa
 	// Create the function data for this instance.
 	instanceNo := len(data.instances)
 	suffix := b.instanceSuffix(ctx, data, typeMap)
+	instLinkage := data.linkage
+	if instLinkage == "" {
+		instLinkage = "linkonce_odr"
+	}
 	instanceData := &funcData{
 		symbol:         data.symbol + suffix,
 		linkname:       data.linkname + suffix,
@@ -570,6 +574,7 @@ func (b *Builder) createFuncInstance(ctx context.Context, signature *types.Signa
 		isInstance:     true,
 		instance:       instanceNo,
 		info:           data.info,
+		linkage:        instLinkage,
 		section:        data.section,
 		attributes:     data.attributes,
 		lifetimeSpec:   data.lifetimeSpec,
@@ -712,7 +717,8 @@ func (b *Builder) getOrCreateClosureShim(ctx context.Context, calleeSymbol strin
 		AddAttributes(
 			mlir.NewNamedAttribute("function_type", mlir.NewTypeAttr(shimFuncType)),
 			mlir.NewNamedAttribute("sym_name", mlir.NewStringAttr(b.config.Ctx, shimSymbol)),
-			mlir.NewNamedAttribute("sym_visibility", mlir.NewStringAttr(b.config.Ctx, "private"))).
+			mlir.NewNamedAttribute("sym_visibility", mlir.NewStringAttr(b.config.Ctx, "private")),
+			mlir.NewNamedAttribute("llvm.linkage", mlir.NewLLVMLinkageAttr(b.ctx, mlir.LLVMLinkageLinkonceODR))).
 		Create()
 
 	b.addToModuleMutex.Lock()
@@ -827,6 +833,7 @@ func (b *Builder) createThunk2(ctx context.Context, symbol string, callee string
 			b.namedOf("function_type", mlir.NewTypeAttr(thunkFuncType)),
 			b.namedOf("sym_name", mlir.NewStringAttr(b.ctx, symbol)),
 			b.namedOf("sym_visibility", mlir.NewStringAttr(b.ctx, "private")),
+			b.namedOf("llvm.linkage", mlir.NewLLVMLinkageAttr(b.ctx, mlir.LLVMLinkageLinkonceODR)),
 		).Create()
 
 	// This operation will be added later safely.
@@ -943,6 +950,7 @@ func (b *Builder) emitBuiltinCallWrapper(ctx context.Context, ident *ast.Ident) 
 		b.namedOf("function_type", mlir.NewTypeAttr(wrapperFuncT)),
 		b.namedOf("sym_name", mlir.NewStringAttr(b.ctx, symbol)),
 		b.namedOf("sym_visibility", mlir.NewStringAttr(b.ctx, "private")),
+		b.namedOf("llvm.linkage", mlir.NewLLVMLinkageAttr(b.ctx, mlir.LLVMLinkageLinkonceODR)),
 	).Create()
 
 	// This operation will be added later safely.
@@ -1156,6 +1164,7 @@ func (b *Builder) createPromotedMethodTrampoline(
 				b.namedOf("function_type", mlir.NewTypeAttr(trampolineT)),
 				b.namedOf("sym_name", mlir.NewStringAttr(b.ctx, symbol)),
 				b.namedOf("sym_visibility", mlir.NewStringAttr(b.ctx, "private")),
+				b.namedOf("llvm.linkage", mlir.NewLLVMLinkageAttr(b.ctx, mlir.LLVMLinkageLinkonceODR)),
 				b.namedOf("promotedFrom", mlir.NewStringAttr(b.ctx, method.Id())),
 			)
 		if types.NewMethodSet(outerNamed).Lookup(method.Pkg(), method.Name()) != nil {

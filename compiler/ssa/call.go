@@ -840,7 +840,8 @@ func (b *Builder) createInterfaceCallWrapper2(ctx context.Context, symbol string
 			AddAttributes(
 				mlir.NewNamedAttribute("function_type", mlir.NewTypeAttr(thunkFuncType)),
 				mlir.NewNamedAttribute("sym_name", mlir.NewStringAttr(b.config.Ctx, symbol)),
-				mlir.NewNamedAttribute("sym_visibility", mlir.NewStringAttr(b.config.Ctx, "private"))).
+				mlir.NewNamedAttribute("sym_visibility", mlir.NewStringAttr(b.config.Ctx, "private")),
+				mlir.NewNamedAttribute("llvm.linkage", mlir.NewLLVMLinkageAttr(b.ctx, mlir.LLVMLinkageLinkonceODR))).
 			Create()
 
 		// This operation will be added later safely.
@@ -1443,7 +1444,8 @@ func (b *Builder) getOrCreateMethodExprShim(ctx context.Context, shimSymbol stri
 		AddAttributes(
 			mlir.NewNamedAttribute("function_type", mlir.NewTypeAttr(shimFuncType)),
 			mlir.NewNamedAttribute("sym_name", mlir.NewStringAttr(b.config.Ctx, shimSymbol)),
-			mlir.NewNamedAttribute("sym_visibility", mlir.NewStringAttr(b.config.Ctx, "private"))).
+			mlir.NewNamedAttribute("sym_visibility", mlir.NewStringAttr(b.config.Ctx, "private")),
+			mlir.NewNamedAttribute("llvm.linkage", mlir.NewLLVMLinkageAttr(b.ctx, mlir.LLVMLinkageLinkonceODR))).
 		Create()
 
 	b.addToModuleMutex.Lock()
@@ -1493,6 +1495,11 @@ func (b *Builder) emitBuiltinClosure(ctx context.Context, call *ast.CallExpr, lo
 
 	// Build the closure function: func(ctx unsafe.Pointer).
 	symbol := fmt.Sprintf("builtin_closure_%s_%d", b.locationHashString(call.Pos()), b.builtinClosureCount.Add(1))
+	isGenericEnclosing := false
+	if enclosing := currentFuncData(ctx); enclosing != nil && len(enclosing.typeMap) > 0 {
+		symbol = fmt.Sprintf("%s$builtin_closure_%s", enclosing.linkname, b.locationHashString(call.Pos()))
+		isGenericEnclosing = true
+	}
 	closureSig := types.NewSignatureType(nil, nil, nil,
 		types.NewTuple(types.NewVar(token.NoPos, nil, "ctx", types.Typ[types.UnsafePointer])), nil, false)
 
@@ -1516,13 +1523,16 @@ func (b *Builder) emitBuiltinClosure(ctx context.Context, call *ast.CallExpr, lo
 		}
 	})
 
-	funcOp := mlir.NewOperationState("go.func", location).
+	state := mlir.NewOperationState("go.func", location).
 		AddOwnedRegions(region).
 		AddAttributes(
 			mlir.NewNamedAttribute("function_type", mlir.NewTypeAttr(goir.NewFunctionType(b.ctx, nil, b.types(b.ptr), nil))),
 			mlir.NewNamedAttribute("sym_name", mlir.NewStringAttr(b.config.Ctx, symbol)),
-			mlir.NewNamedAttribute("sym_visibility", mlir.NewStringAttr(b.config.Ctx, "private"))).
-		Create()
+			mlir.NewNamedAttribute("sym_visibility", mlir.NewStringAttr(b.config.Ctx, "private")))
+	if isGenericEnclosing {
+		state.AddAttributes(mlir.NewNamedAttribute("llvm.linkage", mlir.NewLLVMLinkageAttr(b.ctx, mlir.LLVMLinkageLinkonceODR)))
+	}
+	funcOp := state.Create()
 	b.addToModuleMutex.Lock()
 	b.addToModule[symbol] = funcOp
 	b.addToModuleMutex.Unlock()

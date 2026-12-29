@@ -157,6 +157,18 @@ void inlineGCWriteBarriers(ModuleOp module)
 // Go package boundaries (matching whole-program LTO while respecting noinline).
 void internalizeWholeProgramSymbols(ModuleOp module)
 {
+  if (module->hasAttr("go.partitioned"))
+  {
+    // Strip internal go.exported markers before LLVM translation, but keep
+    // symbols externally linkable across cached LLVM object partitions.
+    for (Operation& op : module.getBody()->getOperations())
+    {
+      if (op.hasAttr("go.exported"))
+        op.removeAttr("go.exported");
+    }
+    return;
+  }
+
   const bool wholeProgram = module->hasAttr("go.whole_program");
   MLIRContext* context = module.getContext();
   const auto internal = mlir::LLVM::LinkageAttr::get(context, mlir::LLVM::Linkage::Internal);

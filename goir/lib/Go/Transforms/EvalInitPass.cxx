@@ -294,6 +294,121 @@ void writeGlobalInitializer(go::GlobalOp globalOp, const EvalVal& val)
   go::YieldOp::create(builder, globalOp.getLoc(), initVal);
 }
 
+bool isZeroGlobalInit(go::GlobalOp globalOp)
+{
+  Region& region = globalOp.getInitializerRegion();
+  if (!region.hasOneBlock())
+    return false;
+  Block& block = region.front();
+  auto it = block.begin();
+  if (it == block.end())
+    return false;
+  auto zeroOp = dyn_cast<go::ZeroOp>(&*it);
+  if (!zeroOp)
+    return false;
+  ++it;
+  if (it == block.end())
+    return false;
+  auto yieldOp = dyn_cast<go::YieldOp>(&*it);
+  if (!yieldOp || yieldOp.getOperand() != zeroOp.getResult())
+    return false;
+  ++it;
+  return it == block.end();
+}
+
+bool isSyntacticallyPureGlobalInit(go::GlobalOp globalOp)
+{
+  Region& region = globalOp.getInitializerRegion();
+  if (!region.hasOneBlock())
+    return false;
+  Block& block = region.front();
+  for (Operation& op : block)
+  {
+    if (isa<
+          go::ZeroOp,
+          go::LiteralOp,
+          go::ConstantOp,
+          go::InsertOp,
+          go::ExtractOp,
+          go::BitcastOp,
+          go::IntToPtrOp,
+          go::PtrToIntOp,
+          go::ZeroExtendOp,
+          go::SignedExtendOp,
+          go::IntTruncateOp,
+          go::FloatExtendOp,
+          go::FloatTruncateOp,
+          go::SignedIntToFloatOp,
+          go::UnsignedIntToFloatOp,
+          go::FloatToSignedIntOp,
+          go::FloatToUnsignedIntOp,
+          go::AddIOp,
+          go::AddFOp,
+          go::SubIOp,
+          go::SubFOp,
+          go::MulIOp,
+          go::MulFOp,
+          go::DivSIOp,
+          go::DivUIOp,
+          go::DivFOp,
+          go::RemSIOp,
+          go::RemUIOp,
+          go::AndOp,
+          go::OrOp,
+          go::XorOp,
+          go::ShlOp,
+          go::ShrSIOp,
+          go::ShrUIOp,
+          go::AndNotOp,
+          go::NegIOp,
+          go::NegFOp,
+          go::NotOp,
+          go::ComplementOp,
+          go::CmpIOp,
+          go::CmpFOp,
+          go::CmpNilOp,
+          go::YieldOp,
+          go::DebugValueOp,
+          go::ConstantDeclOp>(op))
+    {
+      continue;
+    }
+    if (auto addrOf = dyn_cast<go::AddressOfOp>(op))
+    {
+      // Pure only if its address is never stored to or escaped to unknown ops.
+      for (Operation* user : addrOf.getResult().getUsers())
+      {
+        if (!isa<go::LoadOp, go::NilPointerCheckOp>(user))
+          return false;
+      }
+      continue;
+    }
+    if (auto allocaOp = dyn_cast<go::AllocaOp>(op))
+    {
+      if (allocaOp.getHeap())
+        return false;
+      continue;
+    }
+    if (isa<go::GetElementPointerOp, go::LoadOp, go::NilPointerCheckOp>(op))
+    {
+      continue;
+    }
+    if (auto storeOp = dyn_cast<go::StoreOp>(op))
+    {
+      // Only local stack allocas (or GEPs rooted in local allocas) may be written.
+      Value addr = storeOp.getAddr();
+      while (auto gep = addr.getDefiningOp<go::GetElementPointerOp>())
+        addr = gep.getValue();
+      auto localAlloca = addr.getDefiningOp<go::AllocaOp>();
+      if (!localAlloca || localAlloca.getHeap() || localAlloca->getBlock() != &block)
+        return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 bool isEligibleGlobal(go::GlobalOp globalOp)
 {
   StringRef name = globalOp.getSymName();
@@ -310,14 +425,27 @@ bool isEligibleGlobal(go::GlobalOp globalOp)
 
 struct InitInterpreter
 {
+  struct GlobalInfo
+  {
+    go::GlobalOp op;
+    size_t orderIdx = 0;
+    bool isZeroInit = false;
+    bool isSyntacticallyPure = false;
+    bool storeInitialized = false;
+  };
+
   ModuleOp module;
   SymbolTable symTable;
   unsigned ptrWidth;
 
-  llvm::StringMap<go::GlobalOp> globalsByName;
+  llvm::StringMap<GlobalInfo> globalsByName;
   llvm::StringMap<EvalVal> globalStore;
+  llvm::StringMap<EvalVal> preInitZeroStore;
   llvm::StringSet<> dirtyGlobals;
   llvm::StringSet<> taintedGlobals;
+  llvm::StringSet<> evaluatingGlobals;
+  bool allGlobalsTainted = false;
+  size_t currentOrderIdx = 0;
 
   // Active transaction state.
   llvm::StringMap<EvalVal> txWrites;
@@ -334,6 +462,11 @@ struct InitInterpreter
 
   InitInterpreter(ModuleOp mod, unsigned pw) : module(mod), symTable(mod), ptrWidth(pw) {}
 
+  bool isTainted(StringRef sym) const
+  {
+    return allGlobalsTainted || taintedGlobals.contains(sym);
+  }
+
   void materializeAndTaint(StringRef sym)
   {
     if (dirtyGlobals.contains(sym))
@@ -342,7 +475,7 @@ struct InitInterpreter
       auto vIt = globalStore.find(sym);
       if (gIt != globalsByName.end() && vIt != globalStore.end())
       {
-        writeGlobalInitializer(gIt->second, vIt->second);
+        writeGlobalInitializer(gIt->second.op, vIt->second);
       }
       dirtyGlobals.erase(sym);
     }
@@ -352,16 +485,21 @@ struct InitInterpreter
   void taintAllGlobals()
   {
     SmallVector<std::string> syms;
-    for (const auto& kv : globalsByName)
-      syms.push_back(kv.first().str());
+    syms.reserve(dirtyGlobals.size());
+    for (const auto& kv : dirtyGlobals)
+      syms.push_back(kv.getKey().str());
     for (const auto& s : syms)
       materializeAndTaint(s);
+    allGlobalsTainted = true;
   }
 
   // Conservatively taints every global that could be modified by `rootOp` or
   // any transitively reachable callee.
   void taintReachableFrom(Operation* rootOp)
   {
+    if (allGlobalsTainted)
+      return;
+
     llvm::DenseSet<Operation*> visited;
     SmallVector<Operation*> worklist{ rootOp };
     while (!worklist.empty())
@@ -418,23 +556,97 @@ struct InitInterpreter
     }
   }
 
-  const EvalVal* readGlobal(StringRef sym) const
+  // Lazily populates globalStore[sym] on first access from an active
+  // package_initializer while strictly respecting (priority, seq) ordering.
+  bool ensureGlobalReady(StringRef sym, bool forWrite, bool& usePreInitZero)
   {
-    if (taintedGlobals.contains(sym))
+    usePreInitZero = false;
+    if (isTainted(sym))
+      return false;
+    auto gIt = globalsByName.find(sym);
+    if (gIt == globalsByName.end())
+      return false;
+    GlobalInfo& info = gIt->second;
+
+    if (!info.isZeroInit && info.orderIdx > currentOrderIdx)
+    {
+      // Non-zero global initializer scheduled after the current initializer.
+      if (forWrite)
+        return false;
+      usePreInitZero = true;
+      if (!preInitZeroStore.contains(sym))
+        preInitZeroStore[sym] = makeZeroEvalVal(info.op.getGlobalType(), ptrWidth);
+      return true;
+    }
+
+    if (info.storeInitialized)
+      return true;
+
+    if (info.isZeroInit)
+    {
+      globalStore[sym] = makeZeroEvalVal(info.op.getGlobalType(), ptrWidth);
+      info.storeInitialized = true;
+      return true;
+    }
+
+    // Lazily evaluate this global's pure initializer region in an isolated
+    // transaction at its own schedule position.
+    if (!evaluatingGlobals.insert(sym).second)
+      return false;
+
+    llvm::StringMap<EvalVal> savedTxWrites = std::move(txWrites);
+    txWrites.clear();
+    uint64_t savedSteps = stepsUsed;
+    stepsUsed = 0;
+    size_t savedOrderIdx = currentOrderIdx;
+    currentOrderIdx = info.orderIdx;
+
+    std::optional<EvalVal> val = evalRegionYield(info.op.getInitializerRegion());
+    const bool hadWrites = !txWrites.empty();
+
+    txWrites = std::move(savedTxWrites);
+    stepsUsed = savedSteps;
+    currentOrderIdx = savedOrderIdx;
+    evaluatingGlobals.erase(sym);
+
+    if (val && !hadWrites)
+    {
+      globalStore[sym] = std::move(*val);
+      info.storeInitialized = true;
+      return true;
+    }
+
+    taintedGlobals.insert(sym);
+    return false;
+  }
+
+  const EvalVal* readGlobal(StringRef sym)
+  {
+    if (isTainted(sym))
       return nullptr;
     if (auto it = txWrites.find(sym); it != txWrites.end())
       return &it->second;
-    if (auto it = globalStore.find(sym); it != globalStore.end())
-      return &it->second;
-    return nullptr;
+    bool usePreInitZero = false;
+    if (!ensureGlobalReady(sym, /*forWrite=*/false, usePreInitZero))
+      return nullptr;
+    if (usePreInitZero)
+    {
+      auto it = preInitZeroStore.find(sym);
+      return it != preInitZeroStore.end() ? &it->second : nullptr;
+    }
+    auto it = globalStore.find(sym);
+    return it != globalStore.end() ? &it->second : nullptr;
   }
 
   EvalVal* getWritableGlobal(StringRef sym)
   {
-    if (taintedGlobals.contains(sym))
+    if (isTainted(sym))
       return nullptr;
     if (auto it = txWrites.find(sym); it != txWrites.end())
       return &it->second;
+    bool usePreInitZero = false;
+    if (!ensureGlobalReady(sym, /*forWrite=*/true, usePreInitZero))
+      return nullptr;
     auto it = globalStore.find(sym);
     if (it == globalStore.end())
       return nullptr;
@@ -737,7 +949,7 @@ struct InitInterpreter
     if (auto addrOf = dyn_cast<go::AddressOfOp>(op))
     {
       StringRef sym = addrOf.getSymbol();
-      if (!globalsByName.contains(sym) || taintedGlobals.contains(sym))
+      if (!globalsByName.contains(sym) || isTainted(sym))
         return false;
       EvalVal ptr;
       ptr.kind = EvalVal::Kind::Ptr;
@@ -1495,14 +1707,19 @@ struct InitInterpreter
       go::FuncOp funcOp;
     };
     SmallVector<ScheduleItem> schedule;
+    llvm::StringSet<> initFuncNames;
 
     for (auto globalOp : module.getOps<go::GlobalOp>())
     {
       StringRef sym = globalOp.getSymName();
-      if (isEligibleGlobal(globalOp))
+      const bool eligible = isEligibleGlobal(globalOp);
+      if (eligible)
       {
-        globalsByName[sym] = globalOp;
-        globalStore[sym] = makeZeroEvalVal(globalOp.getGlobalType(), ptrWidth);
+        GlobalInfo info;
+        info.op = globalOp;
+        info.isZeroInit = isZeroGlobalInit(globalOp);
+        info.isSyntacticallyPure = info.isZeroInit || isSyntacticallyPureGlobalInit(globalOp);
+        globalsByName[sym] = info;
       }
       else
       {
@@ -1522,11 +1739,35 @@ struct InitInterpreter
     {
       if (!funcOp->hasAttr("package_initializer"))
         continue;
+      initFuncNames.insert(funcOp.getSymName());
       int32_t prio = 0;
       if (auto pAttr = funcOp->getAttrOfType<IntegerAttr>("priority"))
         prio = static_cast<int32_t>(pAttr.getInt());
       schedule.push_back(ScheduleItem{ prio, schedule.size(), true, nullptr, funcOp });
     }
+
+    if (initFuncNames.empty())
+      return;
+
+    // Single-pass scan for any direct symbol references to package_initializer
+    // functions, avoiding O(K * N) SymbolTable::getSymbolUses scans.
+    llvm::StringSet<> referencedInitFuncs;
+    module.walk(
+      [&](Operation* op)
+      {
+        for (NamedAttribute attr : op->getAttrs())
+        {
+          if (attr.getName() == SymbolTable::getSymbolAttrName())
+            continue;
+          attr.getValue().walk(
+            [&](SymbolRefAttr ref)
+            {
+              StringRef root = ref.getRootReference().getValue();
+              if (initFuncNames.contains(root))
+                referencedInitFuncs.insert(root);
+            });
+        }
+      });
 
     std::stable_sort(
       schedule.begin(),
@@ -1538,30 +1779,58 @@ struct InitInterpreter
         return a.seq < b.seq;
       });
 
+    for (size_t idx = 0; idx < schedule.size(); ++idx)
+    {
+      if (!schedule[idx].isFunc)
+      {
+        auto it = globalsByName.find(schedule[idx].globalOp.getSymName());
+        if (it != globalsByName.end())
+          it->second.orderIdx = idx;
+      }
+    }
+
     SmallVector<go::FuncOp> funcsToErase;
 
-    for (const auto& item : schedule)
+    for (size_t idx = 0; idx < schedule.size(); ++idx)
     {
+      const auto& item = schedule[idx];
+      currentOrderIdx = idx;
+
       if (!item.isFunc)
       {
         go::GlobalOp g = item.globalOp;
         StringRef sym = g.getSymName();
+        auto gIt = globalsByName.find(sym);
+        if (gIt != globalsByName.end() && gIt->second.isSyntacticallyPure)
+        {
+          // Pure global initializers have no side effects on other globals and
+          // are evaluated lazily on first access by an active package_initializer.
+          continue;
+        }
+        if (gIt == globalsByName.end() && isSyntacticallyPureGlobalInit(g))
+        {
+          // Even if the global's own type isn't eligible (e.g. slice/string
+          // literal table), a syntactically pure initializer cannot mutate any
+          // other global.
+          continue;
+        }
+
         txWrites.clear();
         stepsUsed = 0;
-        if (!taintedGlobals.contains(sym))
+        if (!isTainted(sym) && gIt != globalsByName.end())
         {
           if (auto val = evalRegionYield(g.getInitializerRegion()))
           {
-            // Commit any side-effect-free global initializer value.
             if (txWrites.empty())
             {
-              globalStore[sym] = *val;
+              globalStore[sym] = std::move(*val);
+              gIt->second.storeInitialized = true;
               continue;
             }
           }
         }
-        // Failed to statically evaluate this global's initializer: taint it and
-        // any globals it may mutate.
+        // Failed to statically evaluate this non-pure global's initializer:
+        // taint it and any globals it may mutate.
         txWrites.clear();
         materializeAndTaint(sym);
         taintReachableFrom(g);
@@ -1570,8 +1839,7 @@ struct InitInterpreter
       {
         go::FuncOp fn = item.funcOp;
         // Never erase a package_initializer that is directly referenced elsewhere.
-        auto uses = SymbolTable::getSymbolUses(fn, module);
-        if (!uses || !uses->empty())
+        if (referencedInitFuncs.contains(fn.getSymName()))
         {
           taintReachableFrom(fn);
           continue;
@@ -1585,8 +1853,11 @@ struct InitInterpreter
           // Commit transactional writes and mark modified globals dirty.
           for (auto& kv : txWrites)
           {
-            globalStore[kv.first()] = std::move(kv.second);
-            dirtyGlobals.insert(kv.first());
+            StringRef sym = kv.first();
+            globalStore[sym] = std::move(kv.second);
+            if (auto gIt = globalsByName.find(sym); gIt != globalsByName.end())
+              gIt->second.storeInitialized = true;
+            dirtyGlobals.insert(sym);
           }
           txWrites.clear();
           funcsToErase.push_back(fn);
@@ -1607,7 +1878,7 @@ struct InitInterpreter
       auto vIt = globalStore.find(sym);
       if (gIt != globalsByName.end() && vIt != globalStore.end())
       {
-        writeGlobalInitializer(gIt->second, vIt->second);
+        writeGlobalInitializer(gIt->second.op, vIt->second);
       }
     }
 
@@ -1631,6 +1902,20 @@ struct EvalInitPass : impl::EvalInitPassBase<EvalInitPass>
       if (lvl == "0" || lvl == "d")
         return;
     }
+
+    // Fast-exit when the module has zero package_initializer functions before
+    // constructing SymbolTable or DataLayout.
+    bool hasPkgInit = false;
+    for (auto funcOp : module.getOps<go::FuncOp>())
+    {
+      if (funcOp->hasAttr("package_initializer"))
+      {
+        hasPkgInit = true;
+        break;
+      }
+    }
+    if (!hasPkgInit)
+      return;
 
     unsigned ptrWidth = 32;
     if (auto dlStr = module->getAttrOfType<StringAttr>("llvm.data_layout"))

@@ -8,4 +8,12 @@ add_mlir_public_c_api_library(CGoIR
         GoIR
         MLIRBuiltinToLLVMIRTranslation
         MLIRLLVMToLLVMIRTranslation
+        MLIRBytecodeWriter
+        MLIRBytecodeReader
+        MLIRParser
+        LLVMBitWriter
+        LLVMBitReader
+        LLVMTransformUtils
+        LLVMTarget
+        LLVMSupport
 )

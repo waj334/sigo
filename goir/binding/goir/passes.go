@@ -1,10 +1,12 @@
 package goir
 
 /*
+#include <stdlib.h>
 #include <Go-c/mlir/Passes.h>
 */
 import "C"
 import (
+	"fmt"
 	"unsafe"
 
 	"pkg.si-go.dev/go-mlir/mlir"
@@ -16,6 +18,50 @@ func RegisterGoPasses() {
 
 func EnableTargetSectionGC(tm mlir.LLVMTargetMachineRef) {
 	C.mlirGoEnableTargetSectionGC(unsafe.Pointer(tm.C))
+}
+
+type LLVMPartition struct {
+	PartIndex int
+	HashHex   string
+	Bitcode   []byte
+}
+
+func SplitLLVMModuleToPartitions(mod mlir.LLVMModuleRef, cfgKey string) ([]LLVMPartition, error) {
+	cCfg := C.CString(cfgKey)
+	defer C.free(unsafe.Pointer(cCfg))
+
+	const maxParts = 4
+	var cParts [maxParts]C.MlirGoLLVMPartition
+	n := int(C.mlirGoSplitLLVMModuleToPartitions(unsafe.Pointer(mod.C), cCfg, &cParts[0], maxParts))
+	if n < 0 {
+		return nil, fmt.Errorf("failed to split LLVM module into partitions")
+	}
+	defer C.mlirGoFreeLLVMPartitions(&cParts[0], C.int(n))
+
+	out := make([]LLVMPartition, n)
+	for i := 0; i < n; i++ {
+		var bc []byte
+		if cParts[i].bcData != nil && cParts[i].bcLen > 0 {
+			bc = C.GoBytes(cParts[i].bcData, C.int(cParts[i].bcLen))
+		}
+		out[i] = LLVMPartition{
+			PartIndex: int(cParts[i].partIndex),
+			HashHex:   C.GoString(&cParts[i].hashHex[0]),
+			Bitcode:   bc,
+		}
+	}
+	return out, nil
+}
+
+func ParseLLVMBitcodeModule(ctx mlir.LLVMContextRef, bc []byte) (mlir.LLVMModuleRef, error) {
+	if len(bc) == 0 {
+		return mlir.LLVMModuleRef{}, fmt.Errorf("empty LLVM bitcode buffer")
+	}
+	ptr := C.mlirGoParseLLVMBitcodeInContext(unsafe.Pointer(ctx.C), unsafe.Pointer(&bc[0]), C.size_t(len(bc)))
+	if ptr == nil {
+		return mlir.LLVMModuleRef{}, fmt.Errorf("failed to parse LLVM bitcode partition")
+	}
+	return mlir.WrapExternalLLVMModuleRef(ptr), nil
 }
 
 func NewAttachDebugInfoToAllocaPass() mlir.Pass {
@@ -111,6 +157,10 @@ func NewIndexSymbolsPass() mlir.Pass {
 
 func NewPreprocessingPass() mlir.Pass {
 	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoPreprocessingPass().ptr))
+}
+
+func NewReachabilityDCEPass() mlir.Pass {
+	return mlir.WrapExternalPass(unsafe.Pointer(C.mlirCreateGoReachabilityDCEPass().ptr))
 }
 
 func NewValueNormalizationFuncPass() mlir.Pass {
