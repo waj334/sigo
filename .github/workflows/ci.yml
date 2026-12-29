@@ -184,7 +184,6 @@ jobs:
       - uses: ./.github/actions/setup-test-env
         with:
           go-version: ${{ env.GO_VERSION }}
-          toolchain-and-sysroots: "false"
 
       - name: Language parity (lower)
         run: make $MAKE_ARGS SIGO_PREBUILT=1 test-lang-lower
