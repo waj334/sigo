@@ -44,12 +44,13 @@ type goroutineSleepEntry struct {
 	next     unsafe.Pointer
 }
 
-// Keep stackTop (+0), __func (+4..+16), and stack (+16) at fixed offsets for
-// PendSvHandler in chip/arm/cortexm/goroutine.S.
+// Keep stackTop (+0), __func (+4..+16), stack (+16), and fpu (+20) at fixed
+// offsets for PendSvHandler and UsageFaultHandler in chip/arm/cortexm/goroutine.S.
 type goroutine struct {
 	stackTop    unsafe.Pointer
 	__func      _func
 	stack       unsafe.Pointer
+	fpu         archFPUState
 	next        *goroutine
 	prev        *goroutine
 	state       goroutineState
@@ -61,7 +62,7 @@ type goroutine struct {
 	deferCallPC uintptr
 	panicValue  any
 	panics      *_panicFrame
-	chacha8     chacha8rand.State
+	chacha8     *chacha8rand.State
 
 	waitNext     *goroutine
 	waitAddr     unsafe.Pointer
@@ -70,6 +71,7 @@ type goroutine struct {
 	runNext      *goroutine
 	inRunQ       bool
 	chanSudog    sudog
+	chanVal4     uint32
 	sleepEntry   goroutineSleepEntry
 	alloc        *_arenaState
 }
@@ -243,12 +245,16 @@ func idleLoop() {
 		}
 		c := coreID()
 		state := schedLockAcquire()
+		lwWake := flushLocalWakeLocked(c, &cpus[c])
 		hasWork := hasRunnableForCore(c)
 		if !hasWork {
 			atomic.StoreUint32(&cpus[c].isIdle, 1)
 		}
 		if smpEnabled {
 			schedulerSpinRelease()
+		}
+		if lwWake >= 0 {
+			wakeCore(uint32(lwWake))
 		}
 		if !hasWork {
 			archIdleWait(state)
@@ -345,6 +351,25 @@ func archCoopSwitchToPendSV(outgoing *goroutine, slot *cpuSlot, idleScratchSP ui
 	return false
 }
 
+// flushLocalWakeLocked promotes any goroutine stashed in slot.localWake by a
+// lock-free SMP channel handoff into the scheduler run queues.
+// PRECONDITION: schedLock (or schedulerSpinAcquire) is held.
+//
+//go:nosplit
+//go:nowritebarrier
+func flushLocalWakeLocked(myCore uint32, slot *cpuSlot) int8 {
+	if !smpEnabled {
+		return -1
+	}
+	lw := slot.localWake
+	if lw == nil {
+		return -1
+	}
+	slot.localWake = nil
+	_, wt := goreadyLockedWakeLocal(unsafe.Pointer(lw), false)
+	return wt
+}
+
 // setTargetGoroutine places g in cpus[dst].targetGoroutine, pushing any
 // displaced target onto the global runnable queue so it is never lost.
 // PRECONDITION: schedLock (or schedulerSpinAcquire) is held.
@@ -410,6 +435,7 @@ func schedule() bool {
 	if smpEnabled && slot.ipiPending != 0 {
 		atomic.StoreUint32(&slot.ipiPending, 0)
 	}
+	localWakeTarget := flushLocalWakeLocked(myCore, slot)
 	outgoing := slot.currentGoroutine
 	idleG := slot.idleGoroutine
 
@@ -417,6 +443,9 @@ func schedule() bool {
 		slot.targetGoroutine = nil
 		slot.lastGoroutine = outgoing
 		schedulerSpinRelease()
+		if localWakeTarget >= 0 {
+			wakeCore(uint32(localWakeTarget))
+		}
 		return false
 	}
 
@@ -426,6 +455,9 @@ func schedule() bool {
 		case goroutinePanicking, goroutineRecovered:
 			slot.lastGoroutine = outgoing
 			schedulerSpinRelease()
+			if localWakeTarget >= 0 {
+				wakeCore(uint32(localWakeTarget))
+			}
 			return false
 		}
 	}
@@ -448,6 +480,9 @@ func schedule() bool {
 					if outgoing.state == goroutineRunning {
 						slot.lastGoroutine = outgoing
 						schedulerSpinRelease()
+						if localWakeTarget >= 0 {
+							wakeCore(uint32(localWakeTarget))
+						}
 						return false
 					}
 				}
@@ -508,6 +543,9 @@ func schedule() bool {
 		}
 		slot.lastGoroutine = outgoing
 		schedulerSpinRelease()
+		if localWakeTarget >= 0 {
+			wakeCore(uint32(localWakeTarget))
+		}
 		return false
 	}
 
@@ -552,6 +590,9 @@ func schedule() bool {
 	}
 	if gcWakeTarget >= 0 && gcWakeTarget != migratedTarget {
 		wakeCore(uint32(gcWakeTarget))
+	}
+	if localWakeTarget >= 0 && localWakeTarget != migratedTarget && localWakeTarget != gcWakeTarget {
+		wakeCore(uint32(localWakeTarget))
 	}
 	return true
 }
@@ -633,14 +674,6 @@ func addGoroutine(f _func) {
 		pinnedCore: -1,
 	}
 
-	gint := uintptr(unsafe.Pointer(newGoroutine))
-	newGoroutine.chacha8.Init64([4]uint64{
-		uint64(gint >> 8),
-		uint64(gint >> 16),
-		uint64(gint >> 24),
-		uint64(gint >> 32),
-	})
-
 	initGoroutine(unsafe.Pointer(newGoroutine))
 
 	state := schedLockAcquire()
@@ -685,6 +718,9 @@ func removeGoroutine(ptr unsafe.Pointer) {
 		if cpus[c].targetGoroutine == g {
 			cpus[c].targetGoroutine = nil
 		}
+		if cpus[c].localWake == g {
+			cpus[c].localWake = nil
+		}
 	}
 
 	schedLockRelease(state)
@@ -712,6 +748,19 @@ func parkSwitchLocked(g *goroutine, savedPrimask uint32, wakeA int8, wakeB int8)
 	if archCoopSwitchReady() && !InInterrupt() {
 		myCore := coreID()
 		slot := &cpus[myCore]
+		if smpEnabled {
+			if lw := slot.localWake; lw != nil {
+				slot.localWake = nil
+				_, lwWake := goreadyLockedWakeLocal(unsafe.Pointer(lw), true)
+				if lwWake >= 0 {
+					if wakeA < 0 {
+						wakeA = lwWake
+					} else if wakeB < 0 && wakeA != lwWake {
+						wakeB = lwWake
+					}
+				}
+			}
+		}
 		allowUserWork := !smpEnabled || myCore == 0 || myCore < activeMaxProcs()
 		var next *goroutine
 		if allowUserWork {
@@ -983,6 +1032,9 @@ func unlinkGoroutine(g *goroutine) {
 	for c := uint32(0); c < maxCores; c++ {
 		if cpus[c].targetGoroutine == g {
 			cpus[c].targetGoroutine = nil
+		}
+		if cpus[c].localWake == g {
+			cpus[c].localWake = nil
 		}
 	}
 

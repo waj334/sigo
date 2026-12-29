@@ -4,12 +4,9 @@ package main
 
 // Functions are emitted sorted by symbol name; the checks follow that order.
 // CHECK-LABEL: go.func @main.testAppend(%arg[[#]]: !go.slice<!go.si>) -> !go.slice<!go.si>
-// CHECK: insert(%[[#]] : !go.ptr) into (%[[#]] : !runtime2E_slice) at 0 : !runtime2E_slice
-// CHECK: insert(%[[#]] : !go.si) into (%[[#]] : !runtime2E_slice) at 1 : !runtime2E_slice
-// CHECK: insert(%[[#]] : !go.si) into (%[[#]] : !runtime2E_slice) at 2 : !runtime2E_slice
-// CHECK: bitcast %[[#]] : !runtime2E_slice to !go.slice<!go.si>
-// CHECK: call_builtin "append"(%[[#]], %[[#]]) : (!go.slice<!go.si>, !go.slice<!go.si>) -> !go.slice<!go.si>
+// CHECK: call_builtin "append"(%[[#]], %[[#]], %[[#]], %[[#]], %[[#]]) : (!go.slice<!go.si>, !go.si, !go.si, !go.si, !go.si) -> !go.slice<!go.si>
 // CHECK: slice(%[[#]] : !go.slice<!go.si>)[(%[[#]] : !go.si):] : !go.slice<!go.si>
+// CHECK: call_builtin "append"(%[[#]], %[[#]]) : (!go.slice<!go.si>, !go.slice<!go.si>) -> !go.slice<!go.si>
 // CHECK-LABEL: go.func @main.testCap(%arg[[#]]: !go.array<!go.si[4]>, %arg[[#]]: !go.slice<!go.si>, %arg[[#]]: !go.chan<!go.si>) -> (!go.si, !go.si, !go.si)
 // CHECK: call_builtin "cap"(%[[#]]) : (!go.slice<!go.si>) -> !go.si
 // CHECK: call_builtin "cap"(%[[#]]) : (!go.chan<!go.si>) -> !go.si
@@ -51,21 +48,9 @@ package main
 // CHECK: go.make.interface %[[#]] {dynamic_type = !go.si} : (!go.ptr<!go.si>) -> !go.interface<any>
 // CHECK: panic(%[[#]] : !go.interface<any>)
 // CHECK-LABEL: go.func @main.testPrint()
-// CHECK: go.make.interface %[[#]] {dynamic_type = !go.string} : (!go.ptr<!go.string>) -> !go.interface<any>
-// CHECK: go.make.interface %[[#]] {dynamic_type = !go.si} : (!go.ptr<!go.si>) -> !go.interface<any>
-// CHECK: insert(%[[#]] : !go.ptr) into (%[[#]] : !runtime2E_slice) at 0 : !runtime2E_slice
-// CHECK: insert(%[[#]] : !go.si) into (%[[#]] : !runtime2E_slice) at 1 : !runtime2E_slice
-// CHECK: insert(%[[#]] : !go.si) into (%[[#]] : !runtime2E_slice) at 2 : !runtime2E_slice
-// CHECK: bitcast %[[#]] : !runtime2E_slice to !go.slice<!go.interface<any>>
-// CHECK: call_builtin "print"(%[[#]]) : (!go.slice<!go.interface<any>>) -> ()
+// CHECK: call_builtin "print"(%[[#]], %[[#]], %[[#]], %[[#]]) : (!go.string, !go.string, !go.string, !go.si) -> ()
 // CHECK-LABEL: go.func @main.testPrintln()
-// CHECK: go.make.interface %[[#]] {dynamic_type = !go.string} : (!go.ptr<!go.string>) -> !go.interface<any>
-// CHECK: go.make.interface %[[#]] {dynamic_type = !go.si} : (!go.ptr<!go.si>) -> !go.interface<any>
-// CHECK: insert(%[[#]] : !go.ptr) into (%[[#]] : !runtime2E_slice) at 0 : !runtime2E_slice
-// CHECK: insert(%[[#]] : !go.si) into (%[[#]] : !runtime2E_slice) at 1 : !runtime2E_slice
-// CHECK: insert(%[[#]] : !go.si) into (%[[#]] : !runtime2E_slice) at 2 : !runtime2E_slice
-// CHECK: bitcast %[[#]] : !runtime2E_slice to !go.slice<!go.interface<any>>
-// CHECK: call_builtin "println"(%[[#]]) : (!go.slice<!go.interface<any>>) -> ()
+// CHECK: call_builtin "println"(%[[#]], %[[#]], %[[#]], %[[#]]) : (!go.string, !go.string, !go.string, !go.si) -> ()
 // CHECK-LABEL: go.func @main.testReal(%arg[[#]]: complex<f32>, %arg[[#]]: complex<f64>) -> (f32, f64)
 // CHECK: call_builtin "real"(%[[#]]) : (complex<f32>) -> f32
 // CHECK: call_builtin "real"(%[[#]]) : (complex<f64>) -> f64

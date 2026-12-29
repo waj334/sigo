@@ -32,7 +32,9 @@ type cpuSlot struct {
 	barrierHead      uint32
 	barrierTail      uint32
 	ipiPending       uint32
-	_pad             [3]uintptr
+	localWake        *goroutine
+	slabAllocBytes   uintptr
+	_pad             [1]uintptr
 }
 
 //sigo:extern _numCores runtime._numCores

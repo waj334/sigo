@@ -51,8 +51,8 @@ func main() {
 		if strings.Contains(body, "-> !llvm.array<8 x i32>") {
 			t.Errorf("%s: expected no by-value load of the whole array:\n%s", name, body)
 		}
-		if !strings.Contains(body, "sliceAddr") {
-			t.Errorf("%s: expected the slices to go through runtime.sliceAddr:\n%s", name, body)
+		if !strings.Contains(body, "llvm.getelementptr inbounds") && !strings.Contains(body, "sliceAddr") {
+			t.Errorf("%s: expected inline inbounds GEP slicing of the array address:\n%s", name, body)
 		}
 	}
 }

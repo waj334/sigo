@@ -380,6 +380,19 @@ func (s *_chanState) unlockAndWakePeer(irq uint32, peer *goroutine, preferLocal 
 		EnableInterrupts(irq)
 		return
 	}
+	// On SMP 1-to-1 handoffs, stash a parked unpinned peer directly into this
+	// core's localWake slot while IRQs are already masked, avoiding a second
+	// global schedulerSpinLock acquisition before the caller parks on the reply.
+	if preferLocal && peer != nil && peer.pinnedCore < 0 &&
+		peer.state == goroutineParked && peer.activeCore < 0 {
+		slot := &cpus[coreID()]
+		if slot.localWake == nil && atomic.LoadUint32(&slot.isIdle) == 0 {
+			slot.localWake = peer
+			atomic.StoreUint32(&s.lock, 0)
+			EnableInterrupts(irq)
+			return
+		}
+	}
 	atomic.StoreUint32(&s.lock, 0)
 	schedulerSpinAcquire()
 	_, wakeTarget := goreadyLockedWakeLocal(unsafe.Pointer(peer), preferLocal)
@@ -898,6 +911,183 @@ func channelCap(c _channel) int {
 
 func channelRange(c _channel, dst unsafe.Pointer) bool {
 	return channelReceive(c, dst, true)
+}
+
+// channelSend4 is the register-passed fast path for 4-byte non-pointer channel
+// elements (int32, uint32, float32, and 32-bit int/uint/uintptr). It avoids
+// caller stack allocas, type-descriptor metadata lookups, generic copy dispatch,
+// and write barriers, while remaining 100% compatible with select/reflect.
+//
+//go:nowritebarrier
+func channelSend4(s *_chanState, capInt int, val uint32) {
+	channelMustNotBeInInterrupt()
+
+	if s == nil {
+		gopark(unsafe.Pointer(getg()))
+		return
+	}
+
+	capU := uint32(capInt)
+	irq := s.lockChan()
+
+	if s.closed != 0 {
+		s.unlockChan(irq)
+		panic(errChanSendClosed)
+	}
+
+	// Fast path 1: empty channel with a waiting receiver.
+	if s.qcount == 0 {
+		if sg := s.recvq.dequeue(); sg != nil {
+			if sg.selectDone == nil {
+				if sg.elem != nil {
+					*(*uint32)(sg.elem) = val
+				}
+				sg.flags |= sudogFlagSuccess
+				s.unlockAndWakePeer(irq, sg.g, capU == 0)
+				return
+			}
+			if capU > 0 {
+				*(*uint32)(unsafe.Add(s.buf(), uintptr(s.sendx)<<2)) = val
+				s.sendx++
+				if s.sendx == capU {
+					s.sendx = 0
+				}
+				s.qcount++
+				s.unlockAndWakePeer(irq, sg.g, false)
+				return
+			}
+			g := getg()
+			g.chanVal4 = val
+			mySg := &g.chanSudog
+			*mySg = sudog{g: g, elem: unsafe.Pointer(&g.chanVal4)}
+			s.sendq.enqueueFront(mySg)
+			chanParkAndWake(s, irq, g, sg.g)
+			if mySg.flags&sudogFlagSuccess == 0 {
+				panic(errChanSendClosed)
+			}
+			return
+		}
+	}
+
+	// Fast path 2: space available in buffered channel ring.
+	if s.qcount < capU {
+		*(*uint32)(unsafe.Add(s.buf(), uintptr(s.sendx)<<2)) = val
+		s.sendx++
+		if s.sendx == capU {
+			s.sendx = 0
+		}
+		s.qcount++
+		if sg := s.recvq.dequeue(); sg != nil {
+			if sg.selectDone == nil {
+				if sg.elem != nil {
+					*(*uint32)(sg.elem) = *(*uint32)(unsafe.Add(s.buf(), uintptr(s.recvx)<<2))
+				}
+				s.recvx++
+				if s.recvx == capU {
+					s.recvx = 0
+				}
+				s.qcount--
+				sg.flags |= sudogFlagSuccess
+			}
+			s.unlockAndWakePeer(irq, sg.g, false)
+			return
+		}
+		s.unlockChan(irq)
+		return
+	}
+
+	// Slow path: park using g.chanVal4 (zero heap allocation).
+	g := getg()
+	g.chanVal4 = val
+	sg := &g.chanSudog
+	*sg = sudog{g: g, elem: unsafe.Pointer(&g.chanVal4)}
+	s.sendq.enqueue(sg)
+	chanPark(s, irq, g)
+
+	if sg.flags&sudogFlagSuccess == 0 {
+		panic(errChanSendClosed)
+	}
+}
+
+// channelReceive4 is the register-passed blocking receive fast path for 4-byte
+// non-pointer channel elements (used by both <-ch and for v := range ch).
+//
+//go:nowritebarrier
+func channelReceive4(s *_chanState, capInt int) (uint32, bool) {
+	channelMustNotBeInInterrupt()
+
+	if s == nil {
+		gopark(unsafe.Pointer(getg()))
+		return 0, false
+	}
+
+	capU := uint32(capInt)
+	irq := s.lockChan()
+
+	if s.closed != 0 && s.qcount == 0 {
+		s.unlockChan(irq)
+		return 0, false
+	}
+
+	// Fast path 1: buffered channel has at least one queued element.
+	if s.qcount > 0 {
+		val := *(*uint32)(unsafe.Add(s.buf(), uintptr(s.recvx)<<2))
+		s.recvx++
+		if s.recvx == capU {
+			s.recvx = 0
+		}
+		s.qcount--
+
+		if sg := s.sendq.dequeue(); sg != nil {
+			if sg.selectDone == nil {
+				*(*uint32)(unsafe.Add(s.buf(), uintptr(s.sendx)<<2)) = *(*uint32)(sg.elem)
+				s.sendx++
+				if s.sendx == capU {
+					s.sendx = 0
+				}
+				s.qcount++
+				sg.flags |= sudogFlagSuccess
+			}
+			s.unlockAndWakePeer(irq, sg.g, false)
+			return val, true
+		}
+
+		s.unlockChan(irq)
+		return val, true
+	}
+
+	// Fast path 2: unbuffered (or empty buffered) with a waiting sender.
+	if sg := s.sendq.dequeue(); sg != nil {
+		if sg.selectDone == nil {
+			val := *(*uint32)(sg.elem)
+			sg.flags |= sudogFlagSuccess
+			s.unlockAndWakePeer(irq, sg.g, capU == 0)
+			return val, true
+		}
+		g := getg()
+		g.chanVal4 = 0
+		mySg := &g.chanSudog
+		*mySg = sudog{g: g, elem: unsafe.Pointer(&g.chanVal4)}
+		s.recvq.enqueueFront(mySg)
+		chanParkAndWake(s, irq, g, sg.g)
+		if mySg.flags&sudogFlagSuccess == 0 {
+			return 0, false
+		}
+		return g.chanVal4, true
+	}
+
+	// Slow path: park using g.chanVal4 (zero heap allocation).
+	g := getg()
+	g.chanVal4 = 0
+	sg := &g.chanSudog
+	*sg = sudog{g: g, elem: unsafe.Pointer(&g.chanVal4)}
+	s.recvq.enqueue(sg)
+	chanPark(s, irq, g)
+
+	if sg.flags&sudogFlagSuccess == 0 {
+		return 0, false
+	}
+	return g.chanVal4, true
 }
 
 //go:nowritebarrier

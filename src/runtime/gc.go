@@ -67,16 +67,36 @@ const (
 	slabSpanMask      = slabSpanSize - 1
 	slabSpanAllocSize = slabSpanSize - 32 // 2016 bytes (16-byte aligned)
 	slabDataOffset    = uintptr(128)      // header <= 128 B, dataBase 128-byte aligned
-	slabMaxSize       = uintptr(256)
-	slabNumClasses    = 8
-	slabNumPools      = slabNumClasses * 2 // 0..7 = scan, 8..15 = noscan
+	slabMaxSize       = uintptr(512)
+	slabNumClasses    = 10
+	slabNumPools      = slabNumClasses * 2 // 0..9 = scan, 10..19 = noscan
 	slabMaxFreeCache  = 4
+	gcLocalPaceChunk  = uintptr(4096)
 )
 
+// cpuSlabCache holds a core's lock-free per-class active slab spans. Padded to
+// 32 words (128 B on 32-bit) so &cpuSlabs[coreID()] compiles to a power-of-2
+// shift and stays decoupled from cpuSlot (allowing --gc-sections to strip it
+// in minimal / --gc=none binaries).
+type cpuSlabCache struct {
+	pools [slabNumPools]*slabSpan
+	_pad  [32 - slabNumPools]uintptr
+}
+
+var cpuSlabs [maxCores]cpuSlabCache
+
 var (
-	slabClassSizes = [slabNumClasses]uint16{16, 24, 32, 48, 64, 96, 128, 256}
-	slabClassSlots = [slabNumClasses]uint16{118, 78, 59, 39, 29, 19, 14, 7}
+	slabClassSizes = [slabNumClasses]uint16{16, 24, 32, 48, 64, 96, 128, 256, 384, 512}
+	slabClassSlots = [slabNumClasses]uint16{118, 78, 59, 39, 29, 19, 14, 7, 4, 3}
 )
+
+//go:inline
+func slabPoolIndex(classIdx, noscan uint8) uint8 {
+	if noscan != 0 {
+		return classIdx + slabNumClasses
+	}
+	return classIdx
+}
 
 //go:inline
 func slabSizeToClass(size uintptr) uint8 {
@@ -101,12 +121,18 @@ func slabSizeToClass(size uintptr) uint8 {
 	if size <= 128 {
 		return 6
 	}
-	return 7
+	if size <= 256 {
+		return 7
+	}
+	if size <= 384 {
+		return 8
+	}
+	return 9
 }
 
 // slabSlotIndex computes off / elemSize for off < slabSpanSize without integer
 // division: shifts for power-of-2 classes and exact multiply-shift reciprocals
-// for 24, 48, and 96.
+// for 24, 48, 96, and 384.
 //
 //go:inline
 func slabSlotIndex(off uintptr, classIdx uint8) uintptr {
@@ -125,8 +151,12 @@ func slabSlotIndex(off uintptr, classIdx uint8) uintptr {
 		return (off * 0xAAAB) >> 22
 	case 6:
 		return off >> 7
-	default:
+	case 7:
 		return off >> 8
+	case 8:
+		return (off * 0xAAAB) >> 24
+	default:
+		return off >> 9
 	}
 }
 
@@ -145,11 +175,15 @@ type slabSpan struct {
 	elemSize   uint16
 	numSlots   uint16
 	freeCount  uint16
+	bumpCur    uint16
+	bumpLim    uint16
 	classIdx   uint8
 	noscan     uint8
 	inGrayList uint8
-	_pad       uint8
+	ownerCore  int8
 }
+
+const _ = uint(slabDataOffset - unsafe.Sizeof(slabSpan{}))
 
 // --------------------------------------------------------------------------
 // Large-object header (objects > 256 bytes)
@@ -1169,6 +1203,7 @@ func (gc *_gc) remark() {
 	}
 
 	state := gcStopWorld()
+	gc.detachAllLocalSlabsLocked()
 
 	gcFlushBarrierQueue()
 	gc.scanRangeAtomic(gcStackBottom(), gcStackTop())
@@ -1249,6 +1284,8 @@ func (gc *_gc) sweepSpanLocked(span *slabSpan) (uintptr, bool) {
 		span.inGrayList = 0
 		span.freeCount = span.numSlots
 		span.freeList = 0
+		span.bumpCur = 0
+		span.bumpLim = span.numSlots
 		return 0, true
 	}
 
@@ -1278,24 +1315,49 @@ func (gc *_gc) sweepSpanLocked(span *slabSpan) (uintptr, bool) {
 		}
 	}
 
-	return liveCount * elemSize, span.freeCount == span.numSlots
+	if span.freeCount == span.numSlots {
+		span.freeList = 0
+		span.bumpCur = 0
+		span.bumpLim = span.numSlots
+		return 0, true
+	}
+	return liveCount * elemSize, false
 }
 
 //go:nosplit
 //go:nowritebarrier
 func (gc *_gc) slabInitFreeList(span *slabSpan) {
-	elemSize := uintptr(span.elemSize)
-	n := uintptr(span.numSlots)
-	base := span.dataBase
-	var head uintptr
-	// Link in reverse so first pops ascend through memory (cache friendly).
-	for i := n; i > 0; i-- {
-		addr := base + (i-1)*elemSize
-		*(*uintptr)(unsafe.Pointer(addr)) = head
-		head = addr
-	}
-	span.freeList = head
+	span.freeList = 0
+	span.bumpCur = 0
+	span.bumpLim = span.numSlots
 	span.freeCount = span.numSlots
+}
+
+// detachAllLocalSlabsLocked returns every per-core cached slab span back to the
+// global pool and flushes batched allocation accounting.
+// PRECONDITION: world is stopped (STW) and gcLock is held.
+//
+//go:nosplit
+//go:nowritebarrier
+func (gc *_gc) detachAllLocalSlabsLocked() {
+	if !smpEnabled {
+		return
+	}
+	for c := uint32(0); c < maxCores; c++ {
+		slot := &cpus[c]
+		if slot.slabAllocBytes != 0 {
+			gc.bytesAllocated += slot.slabAllocBytes
+			gc.bytesSinceWake += slot.slabAllocBytes
+			slot.slabAllocBytes = 0
+		}
+		cache := &cpuSlabs[c]
+		for p := 0; p < slabNumPools; p++ {
+			if sp := cache.pools[p]; sp != nil {
+				sp.ownerCore = -1
+				cache.pools[p] = nil
+			}
+		}
+	}
 }
 
 //go:nosplit
@@ -1346,6 +1408,15 @@ func (gc *_gc) sweep() {
 		}
 
 		next := span.next
+		if span.ownerCore >= 0 {
+			// Span is exclusively owned by a mutator core's slabLocal cache
+			// (claimed only after remark detached all caches and already swept
+			// for gc.epoch). Skip without touching it.
+			gc.sweepSpanPrv = span
+			gc.sweepSpan = next
+			spansDone++
+			continue
+		}
 		liveB, empty := gc.sweepSpanLocked(span)
 		gc.sweepLive += liveB
 		if empty {
@@ -1361,7 +1432,7 @@ func (gc *_gc) sweep() {
 			gc.recycleEmptySpanLocked(span, true)
 			gc.sweepSpan = next
 		} else {
-			if span.freeCount > 0 && (gc.slabActive[poolIdx] == nil || gc.slabActive[poolIdx].freeList == 0) {
+			if span.freeCount > 0 && (gc.slabActive[poolIdx] == nil || gc.slabActive[poolIdx].freeCount == 0) {
 				gc.slabActive[poolIdx] = span
 			}
 			gc.sweepSpanPrv = span
@@ -1418,6 +1489,7 @@ func (gc *_gc) sweep() {
 
 // PRECONDITION: world is stopped / interrupts disabled, gcLock is held.
 func (gc *_gc) fullGCLocked() {
+	gc.detachAllLocalSlabsLocked()
 	gc.epoch++
 	gc.grayList = nil
 	gc.graySpans = nil
@@ -1700,6 +1772,54 @@ func allocGC(size uintptr) unsafe.Pointer {
 }
 
 //go:inline
+//go:nosplit
+//go:nowritebarrier
+func slabPopSlot(span *slabSpan, classIdx uint8) (uintptr, uintptr) {
+	var addr uintptr
+	var slot uintptr
+	if span.freeList != 0 {
+		addr = span.freeList
+		span.freeList = *(*uintptr)(unsafe.Pointer(addr))
+		slot = slabSlotIndex(addr-span.dataBase, classIdx)
+	} else {
+		slot = uintptr(span.bumpCur)
+		span.bumpCur++
+		addr = span.dataBase + slot*uintptr(span.elemSize)
+	}
+	span.freeCount--
+	w := slot >> 5
+	bit := uint32(1) << (slot & 31)
+	span.allocBits[w] |= bit
+	return addr, slot
+}
+
+//go:noinline
+//go:nosplit
+//go:nowritebarrier
+func gcFlushLocalAllocBytes() {
+	irq := DisableInterrupts()
+	slot := &cpus[coreID()]
+	b := slot.slabAllocBytes
+	slot.slabAllocBytes = 0
+	EnableInterrupts(irq)
+	if b == 0 {
+		return
+	}
+	st := gcLock()
+	gc.bytesAllocated += b
+	gc.bytesSinceWake += b
+	wakeGC := (gc.phase == gcIdle && gc.bytesAllocated >= gc.triggerBytes) ||
+		(gc.phase != gcIdle && gc.bytesSinceWake >= gc.paceBytes)
+	if wakeGC {
+		gc.bytesSinceWake = 0
+	}
+	gcUnlock(st)
+	if wakeGC {
+		gcWake()
+	}
+}
+
+//go:inline
 //go:nowritebarrier
 func allocGCWithFlagChecked(size uintptr, noscan uint8) unsafe.Pointer {
 	if !gcEnabled {
@@ -1708,6 +1828,31 @@ func allocGCWithFlagChecked(size uintptr, noscan uint8) unsafe.Pointer {
 			abort()
 		}
 		return ptr
+	}
+
+	// SMP per-core lock-free slab fast path when GC write barrier is idle
+	// (gcIdle or gcSweep). Eliminates global gcMu CAS on every small alloc.
+	if smpEnabled && size <= slabMaxSize && !gcBarrierEnabledFast() {
+		irq := DisableInterrupts()
+		if !gcBarrierEnabledFast() {
+			classIdx := slabSizeToClass(size)
+			poolIdx := slabPoolIndex(classIdx, noscan)
+			c := coreID()
+			slot := &cpus[c]
+			if span := cpuSlabs[c].pools[poolIdx]; span != nil && span.freeCount != 0 {
+				addr, _ := slabPopSlot(span, classIdx)
+				elemSize := uintptr(span.elemSize)
+				slot.slabAllocBytes += elemSize
+				needFlush := slot.slabAllocBytes >= gcLocalPaceChunk
+				EnableInterrupts(irq)
+				gcZeroWords(addr, elemSize)
+				if needFlush {
+					gcFlushLocalAllocBytes()
+				}
+				return unsafe.Pointer(addr)
+			}
+		}
+		EnableInterrupts(irq)
 	}
 
 	st := gcLock()
@@ -1753,9 +1898,12 @@ func gcZeroWords(addr, size uintptr) {
 //go:nosplit
 //go:nowritebarrier
 func (gc *_gc) slabRefillLocked(poolIdx, classIdx, noscan uint8) *slabSpan {
-	// 1. Look for an existing span in this pool with free slots (or sweep
-	// unswept spans inline during gcSweep as mutator assist).
+	// 1. Look for an existing unowned span in this pool with free slots (or
+	// sweep unswept spans inline during gcSweep as mutator assist).
 	for s := gc.slabAll[poolIdx]; s != nil; s = s.next {
+		if s.ownerCore >= 0 {
+			continue
+		}
 		if gc.phase == gcSweep && s.sweepEpoch != gc.epoch {
 			liveB, empty := gc.sweepSpanLocked(s)
 			gc.sweepLive += liveB
@@ -1763,7 +1911,7 @@ func (gc *_gc) slabRefillLocked(poolIdx, classIdx, noscan uint8) *slabSpan {
 				gc.slabInitFreeList(s)
 			}
 		}
-		if s.freeList != 0 {
+		if s.freeCount != 0 {
 			gc.slabActive[poolIdx] = s
 			return s
 		}
@@ -1791,7 +1939,7 @@ func (gc *_gc) slabRefillLocked(poolIdx, classIdx, noscan uint8) *slabSpan {
 			reapRetiredGoroutinesLocked()
 
 			// Re-check pool after fullGC before calling memalign again.
-			if s := gc.slabActive[poolIdx]; s != nil && s.freeList != 0 {
+			if s := gc.slabActive[poolIdx]; s != nil && s.ownerCore < 0 && s.freeCount != 0 {
 				return s
 			}
 			if gc.freeSpans != nil {
@@ -1825,6 +1973,7 @@ func (gc *_gc) slabRefillLocked(poolIdx, classIdx, noscan uint8) *slabSpan {
 	span.classIdx = classIdx
 	span.noscan = noscan
 	span.inGrayList = 0
+	span.ownerCore = -1
 	gc.slabInitFreeList(span)
 
 	gc.slabAll[poolIdx] = span
@@ -1840,24 +1989,33 @@ func (gc *_gc) slabRefillLocked(poolIdx, classIdx, noscan uint8) *slabSpan {
 //go:nowritebarrier
 func (gc *_gc) slabAllocLocked(size uintptr, noscan uint8) (uintptr, uintptr) {
 	classIdx := slabSizeToClass(size)
-	poolIdx := classIdx | (noscan << 3)
+	poolIdx := slabPoolIndex(classIdx, noscan)
 	span := gc.slabActive[poolIdx]
-	if span == nil || span.freeList == 0 {
+	if span == nil || span.ownerCore >= 0 || span.freeCount == 0 {
 		span = gc.slabRefillLocked(poolIdx, classIdx, noscan)
 	}
 
-	addr := span.freeList
-	span.freeList = *(*uintptr)(unsafe.Pointer(addr))
-	span.freeCount--
-
-	slot := slabSlotIndex(addr-span.dataBase, classIdx)
+	addr, slot := slabPopSlot(span, classIdx)
 	w := slot >> 5
 	bit := uint32(1) << (slot & 31)
-	span.allocBits[w] |= bit
 
 	if gc.phase == gcMark || gc.phase == gcRemark {
 		gc.ensureSpanEpoch(span)
 		span.markBits[w] |= bit
+	} else if smpEnabled && span.freeCount != 0 {
+		// Claim this swept span into the calling core's lock-free slabLocal
+		// cache so subsequent allocations bypass gcMu completely.
+		irq := DisableInterrupts()
+		c := coreID()
+		if old := cpuSlabs[c].pools[poolIdx]; old != nil {
+			old.ownerCore = -1
+		}
+		span.ownerCore = int8(c)
+		cpuSlabs[c].pools[poolIdx] = span
+		if gc.slabActive[poolIdx] == span {
+			gc.slabActive[poolIdx] = nil
+		}
+		EnableInterrupts(irq)
 	}
 
 	elemSize := uintptr(span.elemSize)

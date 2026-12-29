@@ -20,7 +20,7 @@ namespace
 // call to one of them becomes a trap.
 constexpr llvm::StringLiteral kPanicHelpers[] = {
   "runtime.panicdivide", "runtime.panicindex",        "runtime.panicmem",
-  "runtime.panicshift",  "runtime.panicSliceConvert",
+  "runtime.panicshift",  "runtime.panicslice",        "runtime.panicSliceConvert",
 };
 
 bool isPanicHelper(StringRef callee)

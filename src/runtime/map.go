@@ -190,6 +190,9 @@ func mapBucketCountForHint(capacity int) uint32 {
 
 func (st *mapState) allocChunk(bytes uintptr) unsafe.Pointer {
 	if !st.manual {
+		if !st.keyHasPtrs && !st.valHasPtrs {
+			return allocNoscan(bytes)
+		}
 		return alloc(bytes)
 	}
 	raw := cCalloc(1, bytes)
@@ -244,6 +247,26 @@ func (st *mapState) valSlot(b *mapBucketHdr, slot uintptr) unsafe.Pointer {
 }
 
 //go:inline
+func mapHash32(v uint32) uint32 {
+	h := v ^ 0x9e3779b9
+	h ^= h >> 16
+	h *= 0x85ebca6b
+	h ^= h >> 13
+	h *= 0xc2b2ae35
+	h ^= h >> 16
+	return h
+}
+
+//go:inline
+func mapTopHash32(h uint32) uint8 {
+	top := uint8(h >> 24)
+	if top < mapTopMin {
+		top += mapTopMin
+	}
+	return top
+}
+
+//go:inline
 func mapTopHash(h uint64) uint8 {
 	top := uint8(h >> 56)
 	if top < mapTopMin {
@@ -256,25 +279,19 @@ func mapTopHash(h uint64) uint8 {
 func mapHashFast(st *mapState, key unsafe.Pointer, keyType *_type) uint64 {
 	switch st.keyFast {
 	case mapKeyFast4:
-		v := uint64(*(*uint32)(key))
-		h := (v ^ 0x9e3779b97f4a7c15) * 0xbf58476d1ce4e5b9
-		h ^= h >> 31
-		return h
+		h32 := mapHash32(*(*uint32)(key))
+		return (uint64(h32) << 32) | uint64(h32)
 	case mapKeyFast8:
 		v := *(*uint64)(key)
 		h := (v ^ 0x9e3779b97f4a7c15) * 0xbf58476d1ce4e5b9
 		h ^= h >> 31
 		return h
 	case mapKeyFast1:
-		v := uint64(*(*uint8)(key))
-		h := (v ^ 0x9e3779b97f4a7c15) * 0xbf58476d1ce4e5b9
-		h ^= h >> 31
-		return h
+		h32 := mapHash32(uint32(*(*uint8)(key)))
+		return (uint64(h32) << 32) | uint64(h32)
 	case mapKeyFast2:
-		v := uint64(*(*uint16)(key))
-		h := (v ^ 0x9e3779b97f4a7c15) * 0xbf58476d1ce4e5b9
-		h ^= h >> 31
-		return h
+		h32 := mapHash32(uint32(*(*uint16)(key)))
+		return (uint64(h32) << 32) | uint64(h32)
 	case mapKeyFastStr:
 		s := (*_string)(key)
 		return fnvAdd(fnvBasis, s.array, uintptr(s.len))
@@ -345,7 +362,7 @@ func mapMake(keyType, valueType *_type, capacity int) _map {
 	numBuckets := mapBucketCountForHint(capacity)
 	st := &mapState{}
 	mapInitLayout(st, keyType, valueType, numBuckets)
-	st.buckets = alloc(uintptr(numBuckets) * st.bucketSize)
+	st.buckets = st.allocChunk(uintptr(numBuckets) * st.bucketSize)
 
 	return _map{
 		state:     st,
@@ -610,6 +627,115 @@ func mapLookup(m _map, key unsafe.Pointer) (unsafe.Pointer, bool) {
 		}
 	}
 	return nil, false
+}
+
+// mapLookupFast32 is a specialized comma-ok lookup for 4-byte integer/pointer
+// keys passed by value in a register (no stack spill or type-kind dispatch).
+//
+//go:export mapLookupFast32 runtime.mapLookupFast32
+func mapLookupFast32(m _map, key uint32) (unsafe.Pointer, bool) {
+	st := m.state
+	if st == nil || st.buckets == nil || st.size == 0 {
+		return nil, false
+	}
+
+	h := mapHash32(key)
+	top := mapTopHash32(h)
+	b := st.bucketAt(h & st.bucketMask)
+	keyOff := st.keyOff
+
+	for ; b != nil; b = (*mapBucketHdr)(b.overflow) {
+		keys := (*[mapBucketSlots]uint32)(unsafe.Add(unsafe.Pointer(b), keyOff))
+		for i := uintptr(0); i < mapBucketSlots; i++ {
+			if b.tophash[i] == top && keys[i] == key {
+				return st.valSlot(b, i), true
+			}
+		}
+	}
+	return nil, false
+}
+
+// mapAddrFast32 is a specialized insert/lookup for 4-byte integer/pointer keys
+// passed by value in a register.
+//
+//go:export mapAddrFast32 runtime.mapAddrFast32
+func mapAddrFast32(m _map, key uint32) unsafe.Pointer {
+	st := m.state
+	if st == nil {
+		panic(plainError("assignment to entry in nil map"))
+	}
+
+	h := mapHash32(key)
+	top := mapTopHash32(h)
+	b := st.bucketAt(h & st.bucketMask)
+	keyOff := st.keyOff
+
+	var emptyB *mapBucketHdr
+	var emptySlot uintptr
+	var lastB *mapBucketHdr
+
+	for ; b != nil; b = (*mapBucketHdr)(b.overflow) {
+		lastB = b
+		keys := (*[mapBucketSlots]uint32)(unsafe.Add(unsafe.Pointer(b), keyOff))
+		for i := uintptr(0); i < mapBucketSlots; i++ {
+			th := b.tophash[i]
+			if th == mapTopEmpty {
+				if emptyB == nil {
+					emptyB = b
+					emptySlot = i
+				}
+				continue
+			}
+			if th == top && keys[i] == key {
+				return st.valSlot(b, i)
+			}
+		}
+	}
+
+	if st.size+1 > st.capacity {
+		mapResize(m)
+		b = st.bucketAt(h & st.bucketMask)
+		emptyB = nil
+		lastB = nil
+		for ; b != nil; b = (*mapBucketHdr)(b.overflow) {
+			lastB = b
+			for i := uintptr(0); i < mapBucketSlots; i++ {
+				if b.tophash[i] == mapTopEmpty {
+					emptyB = b
+					emptySlot = i
+					break
+				}
+			}
+			if emptyB != nil {
+				break
+			}
+		}
+	}
+
+	if emptyB == nil {
+		ov := (*mapBucketHdr)(st.allocChunk(st.bucketSize))
+		if !st.manual {
+			gcWriteBarrierPtr(&lastB.overflow, unsafe.Pointer(ov))
+		} else {
+			lastB.overflow = unsafe.Pointer(ov)
+		}
+		emptyB = ov
+		emptySlot = 0
+	}
+
+	emptyB.tophash[emptySlot] = top
+	kSlot := (*uint32)(unsafe.Add(unsafe.Pointer(emptyB), keyOff+emptySlot*4))
+	if st.keyHasPtrs && !st.manual {
+		gcWriteBarrier((*uintptr)(unsafe.Pointer(kSlot)), uintptr(key))
+	} else {
+		*kSlot = key
+	}
+	valPtr := st.valSlot(emptyB, emptySlot)
+	if st.valSize > 0 {
+		chanZeroFast(valPtr, st.valSize)
+	}
+	st.size++
+	return valPtr
 }
 
 // mapKeyHash hashes the map key stored at K, of type T, such that equal keys

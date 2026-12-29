@@ -496,44 +496,49 @@ mlir::LogicalResult BuiltInCallOp::verify()
   const auto callee = this->getCallee().str();
   if (callee == "append")
   {
-    // Must have EXACTLY 2 arguments to be valid.
-    if (this->getNumOperands() != 2)
+    // Must have at least 1 argument (the destination slice).
+    if (this->getNumOperands() < 1)
     {
-      return this->emitOpError() << callee << ": "
-                                 << "expected at least 2 operands";
+      return this->emitOpError() << callee << ": expected at least 1 operand";
     }
 
     // Must return exactly ONE value.
     if (this->getNumResults() != 1)
     {
-      return this->emitOpError() << callee << ": "
-                                 << "expected 1 result";
+      return this->emitOpError() << callee << ": expected 1 result";
     }
 
     // First operand MUST be a slice.
     if (!go::isCompatibleType<SliceType>(this->getOperand(0).getType()))
     {
-      return this->emitOpError() << callee << ": "
-                                 << "expected slice but got " << this->getOperand(0).getType()
-                                 << "for operand 0";
+      return this->emitOpError() << callee << ": expected slice but got "
+                                 << this->getOperand(0).getType() << " for operand 0";
     }
 
     const auto sliceType = go::cast<SliceType>(this->getOperand(0).getType());
 
-    // Second operand MUST be another slice whose element type matches that of the input slice.
-    if (this->getOperand(1).getType() != sliceType)
-    {
-      return this->emitOpError() << callee << ": "
-                                 << "expected type " << sliceType << " for operand 1, but got "
-                                 << this->getOperand(0).getType();
-    }
-
     // Result type must match the input slice's type.
     if (this->getResult(0).getType() != sliceType)
     {
-      return this->emitOpError() << callee << ": "
-                                 << "expected result type " << sliceType << " but got "
+      return this->emitOpError() << callee << ": expected result type " << sliceType << " but got "
                                  << this->getResult(0).getType();
+    }
+
+    // Either 2 operands (baseSlice, incomingSlice) for ellipsis form, or
+    // 1+K operands (baseSlice, elem0, ..., elem_{K-1}) for direct-element form.
+    if (this->getNumOperands() == 2 && this->getOperand(1).getType() == sliceType)
+    {
+      return success();
+    }
+    const Type elemType = sliceType.getElementType();
+    for (unsigned i = 1; i < this->getNumOperands(); ++i)
+    {
+      if (this->getOperand(i).getType() != elemType)
+      {
+        return this->emitOpError() << callee << ": expected element type " << elemType
+                                   << " for operand " << i << ", but got "
+                                   << this->getOperand(i).getType();
+      }
     }
   }
   else if (callee == "cap")

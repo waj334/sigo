@@ -15,8 +15,7 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 	location := b.location(ctx, expr.Pos())
 	anyType := types.NewInterfaceType(nil, nil)
 
-	// Determine the built-in function name up front; it influences the synthetic
-	// signature shape (print/println are variadic over any).
+	// Determine the built-in function name up front.
 	var builtinName string
 	switch T := ast.Unparen(expr.Fun).(type) {
 	case *ast.Ident:
@@ -35,37 +34,23 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 	}
 
 	var signature *types.Signature
-	// print/println: go/types records a non-variadic signature with one
-	// param per arg (e.g. func(string) for print("foo")). That doesn't
-	// match the runtime impl which is `func(args ...any)`. Always synthesize
-	// the variadic signature for these two builtins, regardless of what
-	// go/types recorded, so emitCallArgs packs them into a single []any.
-	switch builtinName {
-	case "print", "println":
+	switch T := b.typeOf(ctx, expr.Fun).(type) {
+	case *types.Signature:
+		signature = T
+	default:
+		// Create a synthetic signature.
 		resultType := b.typeOf(ctx, expr)
 		resultTuple := types.NewTuple(types.NewVar(token.NoPos, nil, "result", resultType))
-		anySliceType := types.NewSlice(anyType)
-		paramsTuple := types.NewTuple(types.NewVar(token.NoPos, nil, "args", anySliceType))
-		signature = types.NewSignatureType(nil, nil, nil, paramsTuple, resultTuple, true)
-	default:
-		switch T := b.typeOf(ctx, expr.Fun).(type) {
-		case *types.Signature:
-			signature = T
-		default:
-			// Create a synthetic signature.
-			resultType := b.typeOf(ctx, expr)
-			resultTuple := types.NewTuple(types.NewVar(token.NoPos, nil, "result", resultType))
 
-			var inputs []*types.Var
-			for _, argType := range flattenArgTypes(b.argTypes(ctx, expr.Args)) {
-				if isUntyped(argType) {
-					argType = types.Default(argType)
-				}
-				inputs = append(inputs, types.NewVar(token.NoPos, nil, fmt.Sprintf("param$%d", len(inputs)), argType))
+		var inputs []*types.Var
+		for _, argType := range flattenArgTypes(b.argTypes(ctx, expr.Args)) {
+			if isUntyped(argType) {
+				argType = types.Default(argType)
 			}
-			paramsTuple := types.NewTuple(inputs...)
-			signature = types.NewSignatureType(nil, nil, nil, paramsTuple, resultTuple, false)
+			inputs = append(inputs, types.NewVar(token.NoPos, nil, fmt.Sprintf("param$%d", len(inputs)), argType))
 		}
+		paramsTuple := types.NewTuple(inputs...)
+		signature = types.NewSignatureType(nil, nil, nil, paramsTuple, resultTuple, false)
 	}
 
 	// Built-in function name was determined above for the synthetic-signature
@@ -203,7 +188,33 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 	// Emit argument values.
 	// TODO: The logic below could probably be simplified.
 	var operands []mlir.ValueLike
-	if signature.Variadic() {
+	if name == "append" && !expr.Ellipsis.IsValid() && len(expr.Args) >= 1 &&
+		!isTupleType(b.typeOf(ctx, expr.Args[0])) {
+		// Emit direct element operands (baseSlice, elem0, elem1, ...) so GoIR
+		// lowers in-capacity appends inline without packing a temporary slice.
+		sliceGoType := b.typeOf(ctx, expr)
+		if tm := currentTypeMap(ctx); tm != nil && containsTypeParam(sliceGoType) {
+			sliceGoType = resolveTypeInTypeMap(sliceGoType, tm)
+		}
+		sliceGoType = baseType(resolveType(ctx, sliceGoType))
+		elemGoType := sliceGoType.(*types.Slice).Elem()
+
+		baseVal := b.emitExpr(ctx, expr.Args[0])[0]
+		if len(results) == 1 && !baseVal.Type().Equal(results[0]) &&
+			goir.GetBaseType(baseVal.Type()).Equal(results[0]) {
+			baseVal = b.bitcastTo(ctx, baseVal, results[0], location)
+		}
+		operands = append(operands, baseVal)
+
+		for _, argExpr := range expr.Args[1:] {
+			vals := b.emitExpr(ctx, argExpr)
+			argTs := flattenArgTypes([]types.Type{b.typeOf(ctx, argExpr)})
+			for i, v := range vals {
+				v = b.emitAssignableValue(ctx, elemGoType, argTs[i], v, location)
+				operands = append(operands, v)
+			}
+		}
+	} else if signature.Variadic() {
 		operands = b.emitCallArgs(ctx, signature, expr)
 		if name == "append" && len(results) == 1 {
 			for i := range operands {
@@ -260,6 +271,17 @@ func (b *Builder) emitBuiltinCall(ctx context.Context, expr *ast.CallExpr) []mli
 					operands[i] = b.bitcastTo(ctx, operands[i], b.GetStoredType(ctx, baseType(opT)), location)
 				}
 			}
+		case "print", "println":
+			// Lower typed arguments directly to GoIR; convert untyped constants
+			// to their Go default types so GoIR can dispatch to typed runtime
+			// leaf helpers without boxing into []any.
+			argTypes := flattenArgTypes(b.argTypes(ctx, expr.Args))
+			for i := 0; i < len(operands) && i < len(argTypes); i++ {
+				opT := argTypes[i]
+				if isUntyped(opT) {
+					operands[i] = b.emitTypeConversion(ctx, operands[i], opT, types.Default(opT), location)
+				}
+			}
 		default:
 			// Handle argument type conversions. A single multi-valued call
 			// can supply all the arguments (copy(f())).
@@ -308,6 +330,11 @@ func (b *Builder) argTypes(ctx context.Context, args []ast.Expr) []types.Type {
 		T[i] = b.typeOf(ctx, arg)
 	}
 	return T
+}
+
+func isTupleType(t types.Type) bool {
+	_, ok := t.(*types.Tuple)
+	return ok
 }
 
 // flattenArgTypes expands the result tuple of a multi-valued call into its

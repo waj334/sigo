@@ -19,29 +19,50 @@ func rand32() uint32 {
 //sigo:linkage rand weak
 //sigo:export rand runtime.rand
 func rand() uint64 {
-	var c *chacha8rand.State
-	if g := getg(); g != nil {
-		c = &g.chacha8
-	} else {
-		if !initChaCha8Seeded {
-			initChaCha8Seeded = true
-			seed := uint64(uintptr(unsafe.Pointer(&initChaCha8)))
-			initChaCha8.Init64([4]uint64{
-				seed ^ 0x9e3779b97f4a7c15,
-				0xbf58476d1ce4e5b9,
-				0x94d049bb133111eb,
-				0x6a09e667f3bcc908,
+	if g := getg(); g != nil && gcEnabled && !InInterrupt() {
+		c := g.chacha8
+		if c == nil {
+			c = (*chacha8rand.State)(allocNoscan(unsafe.Sizeof(chacha8rand.State{})))
+			gint := uintptr(unsafe.Pointer(g))
+			c.Init64([4]uint64{
+				uint64(gint>>8) ^ 0x9e3779b97f4a7c15,
+				uint64(gint>>16) ^ 0xbf58476d1ce4e5b9,
+				uint64(gint>>24) ^ 0x94d049bb133111eb,
+				uint64(gint>>32) ^ 0x6a09e667f3bcc908,
 			})
+			g.chacha8 = c
 		}
-		c = &initChaCha8
+		for {
+			x, ok := c.Next()
+			if ok {
+				return x
+			}
+			c.Refill()
+		}
 	}
+
+	state := schedLockAcquire()
+	if !initChaCha8Seeded {
+		initChaCha8Seeded = true
+		seed := uint64(uintptr(unsafe.Pointer(&initChaCha8)))
+		initChaCha8.Init64([4]uint64{
+			seed ^ 0x9e3779b97f4a7c15,
+			0xbf58476d1ce4e5b9,
+			0x94d049bb133111eb,
+			0x6a09e667f3bcc908,
+		})
+	}
+	var x uint64
 	for {
-		x, ok := c.Next()
+		var ok bool
+		x, ok = initChaCha8.Next()
 		if ok {
-			return x
+			break
 		}
-		c.Refill()
+		initChaCha8.Refill()
 	}
+	schedLockRelease(state)
+	return x
 }
 
 //sigo:linkage randn weak

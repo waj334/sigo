@@ -49,6 +49,119 @@ func printBytes(b []byte) {
 	}
 }
 
+var floatPrinter func(ptr unsafe.Pointer, k kind)
+
+func printFloatKind(ptr unsafe.Pointer, k kind) {
+	switch k {
+	case Float32:
+		writeFloat(float64(*(*float32)(ptr)), 7)
+	case Float64:
+		writeFloat(*(*float64)(ptr), 15)
+	case Complex64:
+		writeComplex(complex128(*(*complex64)(ptr)), 7)
+	case Complex128:
+		writeComplex(*(*complex128)(ptr), 15)
+	}
+}
+
+// useFloatPrinter registers float/complex formatting for printOne. Emitted by
+// MakeInterfaceOpLowering whenever a float or complex value is boxed into an
+// interface so integer-only binaries can dead-strip writeFloat/writeComplex.
+func useFloatPrinter() {
+	if floatPrinter == nil {
+		floatPrinter = printFloatKind
+	}
+}
+
+func printSpace() {
+	printBytes([]byte{' '})
+}
+
+func printNL() {
+	printBytes([]byte{'\n'})
+}
+
+func printBool(v bool) {
+	if v {
+		printBytes([]byte("true"))
+	} else {
+		printBytes([]byte("false"))
+	}
+}
+
+func printInt64(v int64) {
+	if printWriter() != nil {
+		writeInt64(v)
+	}
+}
+
+func printUint64(v uint64) {
+	if printWriter() != nil {
+		writeUint64(v)
+	}
+}
+
+func printFloat32(v float32) {
+	if printWriter() != nil {
+		writeFloat(float64(v), 7)
+	}
+}
+
+func printFloat64(v float64) {
+	if printWriter() != nil {
+		writeFloat(v, 15)
+	}
+}
+
+func printComplex64(v complex64) {
+	if printWriter() != nil {
+		writeComplex(complex128(v), 7)
+	}
+}
+
+func printComplex128(v complex128) {
+	if printWriter() != nil {
+		writeComplex(v, 15)
+	}
+}
+
+func printString(s string) {
+	printBytes([]byte(s))
+}
+
+func printHexPtr(p uintptr) {
+	if printWriter() != nil {
+		writeHex64(uint64(p))
+	}
+}
+
+func printSliceHeader(s _slice) {
+	if printWriter() == nil {
+		return
+	}
+	printBytes([]byte{'['})
+	writeInt64(int64(s.len))
+	printBytes([]byte{'/'})
+	writeInt64(int64(s.cap))
+	printBytes([]byte{']'})
+	writeHex64(uint64(uintptr(s.array)))
+}
+
+func printAny(a any) {
+	printOne(a)
+}
+
+func printIfaceTuple(t, v uintptr) {
+	if printWriter() == nil {
+		return
+	}
+	printBytes([]byte{'('})
+	writeHex64(uint64(t))
+	printBytes([]byte{','})
+	writeHex64(uint64(v))
+	printBytes([]byte{')'})
+}
+
 func printOne(a any) {
 	if printWriter() == nil {
 		return
@@ -94,14 +207,14 @@ func printOne(a any) {
 		writeUint64(*(*uint64)(ptr))
 	case Uintptr:
 		writeUint64(uint64(*(*uintptr)(ptr)))
-	case Float32:
-		writeFloat(float64(*(*float32)(ptr)), 7)
-	case Float64:
-		writeFloat(*(*float64)(ptr), 15)
-	case Complex64:
-		writeComplex(complex128(*(*complex64)(iface.value)), 7)
-	case Complex128:
-		writeComplex(*(*complex128)(iface.value), 15)
+	case Float32, Float64:
+		if floatPrinter != nil {
+			floatPrinter(ptr, iface.valueT.kind)
+		}
+	case Complex64, Complex128:
+		if floatPrinter != nil {
+			floatPrinter(iface.value, iface.valueT.kind)
+		}
 	case String:
 		printBytes([]byte(*(*string)(iface.value)))
 	case Pointer, UnsafePointer:

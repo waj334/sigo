@@ -97,6 +97,10 @@ func RunGoIR(module mlir.Module, debug bool) mlir.LogicalResult {
 		AddOwnedPass(mlir.NewTransformsCanonicalizer()).
 		AddOwnedPass(goir.NewValueNormalizationGlobalPass())
 
+	if !freestanding {
+		pm.AddOwnedPass(goir.NewEvalInitPass())
+	}
+
 	pm.AddOwnedPass(goir.NewImmutableGlobalsPass()).
 		AddOwnedPass(goir.NewGlobalInitializerPass())
 

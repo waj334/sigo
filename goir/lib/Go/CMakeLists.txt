@@ -37,6 +37,7 @@ add_mlir_dialect_library(GoIR
         Transforms/CallPass.cxx
         Transforms/DevirtualizePass.cxx
         Transforms/EliminateRedundantNilChecksPass.cxx
+        Transforms/EvalInitPass.cxx
         Transforms/FreestandingCheckPass.cxx
         Transforms/FreestandingPreparePass.cxx
         Transforms/FuncPass.cxx

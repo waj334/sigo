@@ -55,6 +55,56 @@ func sliceAppendNoscan(base _slice, incoming _slice, elemSize uintptr) _slice {
 	return sliceAppendWithFlag(base, incoming, elemSize, true)
 }
 
+func sliceGrow(base _slice, newLen int, elemSize uintptr) _slice {
+	return sliceGrowWithFlag(base, newLen, elemSize, false)
+}
+
+func sliceGrowNoscan(base _slice, newLen int, elemSize uintptr) _slice {
+	return sliceGrowWithFlag(base, newLen, elemSize, true)
+}
+
+//go:inline
+func sliceGrowWithFlag(base _slice, newLen int, elemSize uintptr, noscan bool) _slice {
+	if newLen < base.len {
+		panic(errorString("growslice: len out of range"))
+	}
+	newCap := base.cap
+	if newCap == 0 {
+		newCap = 1
+	}
+	for newCap < newLen {
+		nextCap := newCap
+		if nextCap < 256 {
+			nextCap *= 2
+		} else {
+			nextCap += nextCap / 4
+		}
+		if nextCap <= newCap {
+			newCap = newLen
+			break
+		}
+		newCap = nextCap
+	}
+	if elemSize > 0 && uintptr(newCap) > ^uintptr(0)/elemSize {
+		panic(errorString("growslice: cap out of range"))
+	}
+
+	var array unsafe.Pointer
+	if noscan {
+		array = allocNoscan(uintptr(newCap) * elemSize)
+	} else {
+		array = alloc(uintptr(newCap) * elemSize)
+	}
+	if base.len > 0 && elemSize > 0 {
+		memcpy(array, base.array, uintptr(base.len)*elemSize)
+	}
+	return _slice{
+		array: array,
+		len:   newLen,
+		cap:   newCap,
+	}
+}
+
 //go:inline
 func sliceAppendWithFlag(base _slice, incoming _slice, elemSize uintptr, noscan bool) _slice {
 	if incoming.len == 0 {

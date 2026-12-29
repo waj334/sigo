@@ -121,6 +121,7 @@ var memoryError = error(errorString("invalid memory address or nil pointer deref
 var divideError = error(errorString("integer divide by zero"))
 var shiftError = error(errorString("negative shift amount"))
 var indexError = error(errorString("index out of range"))
+var sliceError = error(errorString("slice bounds out of range"))
 
 //sigo:export panicmem runtime.panicmem
 func panicmem() {
@@ -136,6 +137,11 @@ func panicdivide() {
 //sigo:export panicshift runtime.panicshift
 func panicshift() {
 	panic(shiftError)
+}
+
+//sigo:export panicslice runtime.panicslice
+func panicslice() {
+	panic(sliceError)
 }
 
 func runtimeUint64ToStr(u uint64) string {

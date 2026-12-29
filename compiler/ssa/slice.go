@@ -90,6 +90,7 @@ func (b *Builder) emitSliceRange(ctx context.Context, stmt *ast.RangeStmt) {
 
 		if stmt.Tok == token.ASSIGN {
 			b.emitRangeAssign(ctx, stmt, keyValue, keyGoType, true, func() mlir.ValueLike {
+				appendOperation(ctx, goir.NewNilPointerCheckOperation(b.ctx, arrValue, location))
 				gepOp := goir.NewGepOperation(b.ctx, arrValue, elementT, nil, []mlir.ValueLike{keyValue}, []bool{true}, ptrT, location)
 				appendOperation(ctx, gepOp)
 				return b.emitLoad(ctx, resultOf(gepOp), elementT, location)
@@ -124,6 +125,11 @@ func (b *Builder) emitSliceRange(ctx context.Context, stmt *ast.RangeStmt) {
 			}
 
 			if elementVar != nil {
+				// Check the slice base pointer once (len > 0 here) so
+				// EliminateRedundantNilChecksPass drops the per-iteration GEP
+				// nil check and LLVM avoids pointer-wraparound guards.
+				appendOperation(ctx, goir.NewNilPointerCheckOperation(b.ctx, arrValue, location))
+
 				// Get the address of the array element at the current iterator index.
 				gepOp := goir.NewGepOperation(b.ctx, arrValue, elementT, nil, []mlir.ValueLike{keyValue}, []bool{true}, ptrT, location)
 				appendOperation(ctx, gepOp)

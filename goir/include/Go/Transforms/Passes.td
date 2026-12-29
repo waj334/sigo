@@ -130,6 +130,19 @@ def GlobalConstantsPass : Pass<"global-constants-pass", "::mlir::ModuleOp"> {
     let dependentDialects = ["mlir::go::GoDialect", "mlir::LLVM::LLVMDialect"];
 }
 
+def EvalInitPass : Pass<"go-eval-init-pass", "::mlir::ModuleOp"> {
+    let summary = "Evaluates pure package init() functions at compile time into static global initializers.";
+    let description = [{
+        Runs before ImmutableGlobalsPass and GlobalInitializerPass at -O1+.
+        Interprets pure package initializers (loops building lookup tables,
+        CRC/crypto tables, DSP windows, etc.) transactionally within a fixed
+        operation budget and materializes resulting pure-value globals into
+        static go.global initializers so ImmutableGlobalsPass promotes
+        unmodified tables to Flash .rodata with zero boot-time overhead.
+    }];
+    let dependentDialects = ["mlir::go::GoDialect"];
+}
+
 def ImmutableGlobalsPass : Pass<"go-immutable-globals-pass", "::mlir::ModuleOp"> {
     let summary = "Detects package-level globals that are never written to.";
     let description = [{

@@ -1451,6 +1451,7 @@ static void inferNoReturn(ModuleOp module)
             noReturn.contains(funcOp.getSymNameAttr()) || returns(funcOp))
           return;
         funcOp.setNoreturn(true);
+        funcOp.setCold(true);
         noReturn.insert(funcOp.getSymNameAttr());
         changed = true;
       });
@@ -1466,11 +1467,15 @@ static void inferNoReturn(ModuleOp module)
             !isa<mlir::LLVM::UnreachableOp>(callOp->getNextNode()))
           calls.push_back(callOp);
         else if (callee && noReturn.contains(callee.getAttr()))
+        {
           callOp.setNoreturn(true);
+          callOp.setCold(true);
+        }
       });
     for (mlir::LLVM::CallOp callOp : calls)
     {
       callOp.setNoreturn(true);
+      callOp.setCold(true);
       // What followed the call becomes a block without predecessors, which
       // the canonicalizer that runs next erases.
       Block* block = callOp->getBlock();

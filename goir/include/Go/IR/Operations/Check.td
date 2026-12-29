@@ -52,6 +52,7 @@ def BoundsCheckOp : Go_Op<"check.bounds"> {
     }];
     let arguments = (ins Go_Integer:$index, Go_Integer:$length);
     let assemblyFormat = "$index `,` $length attr-dict `:` functional-type(operands, results)";
+    let hasCanonicalizer = 1;
 }
 
 //===----------------------------------------------------------------------===//
