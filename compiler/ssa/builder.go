@@ -881,6 +881,7 @@ func (b *Builder) addFunctionDecl(ctx context.Context, decl *ast.FuncDecl) *func
 		pos:            decl.Pos(),
 		signature:      signature,
 		isExported:     decl.Name.IsExported() || symbolInfo.Exported || symbol == "main.main",
+		abiExported:    symbolInfo.Exported || len(symbolInfo.Linkage) > 0 || symbol == "main.main",
 		isGeneric:      isGeneric,
 		locals:         map[types.Object]Value{},
 		anonymousFuncs: map[*ast.FuncLit]*funcData{},

@@ -69,6 +69,185 @@ void prepareFreestandingSymbols(ModuleOp module, ArrayAttr rootsAttr)
     }
   }
 }
+
+// Rewrites direct calls to @runtime.gcWriteBarrier(%slot, %val) into an inline
+// store + fast-path check of @runtime.gcWriteBarrierEnabled, branching to
+// @runtime.gcWriteBarrierSlow(%val) only while marking is active.
+void inlineGCWriteBarriers(ModuleOp module)
+{
+  if (auto optAttr = module->getAttrOfType<StringAttr>("go.opt_level"))
+  {
+    if (optAttr.getValue() == "0")
+      return;
+  }
+
+  auto enabledGlobal =
+    dyn_cast_or_null<mlir::LLVM::GlobalOp>(module.lookupSymbol("runtime.gcWriteBarrierEnabled"));
+  auto slowFn =
+    dyn_cast_or_null<mlir::LLVM::LLVMFuncOp>(module.lookupSymbol("runtime.gcWriteBarrierSlow"));
+  if (!enabledGlobal || !slowFn)
+    return;
+
+  const bool isSMP = module->hasAttr("go.smp");
+  MLIRContext* context = module.getContext();
+  const auto i32Ty = mlir::IntegerType::get(context, 32);
+  const auto slowFnType = slowFn.getFunctionType();
+  const auto slowSym = FlatSymbolRefAttr::get(context, "runtime.gcWriteBarrierSlow");
+
+  SmallVector<mlir::LLVM::CallOp> calls;
+  module.walk(
+    [&](mlir::LLVM::LLVMFuncOp funcOp)
+    {
+      if (funcOp.isExternal() || funcOp.getSymName() == "runtime.gcWriteBarrier")
+        return;
+      funcOp.walk(
+        [&](mlir::LLVM::CallOp call)
+        {
+          if (auto callee = call.getCallee();
+              callee && *callee == "runtime.gcWriteBarrier" && call.getNumOperands() == 2)
+          {
+            calls.push_back(call);
+          }
+        });
+    });
+
+  for (mlir::LLVM::CallOp call : calls)
+  {
+    const Location loc = call.getLoc();
+    const Value slot = call.getOperand(0);
+    const Value val = call.getOperand(1);
+
+    Block* compareBlock = call->getBlock();
+    Block* continueBlock = compareBlock->splitBlock(call->getIterator());
+    Block* slowBlock = new Block();
+    continueBlock->getParent()->getBlocks().insert(continueBlock->getIterator(), slowBlock);
+
+    OpBuilder b(context);
+    b.setInsertionPointToEnd(compareBlock);
+    mlir::LLVM::StoreOp::create(b, loc, val, slot);
+    Value flagAddr = mlir::LLVM::AddressOfOp::create(b, loc, enabledGlobal);
+    Value flag = mlir::LLVM::LoadOp::create(
+      b,
+      loc,
+      i32Ty,
+      flagAddr,
+      /*alignment=*/4,
+      /*isVolatile=*/!isSMP,
+      /*isNonTemporal=*/false,
+      /*isInvariant=*/false,
+      /*isInvariantGroup=*/false,
+      isSMP ? mlir::LLVM::AtomicOrdering::acquire : mlir::LLVM::AtomicOrdering::not_atomic);
+    Value zero = mlir::LLVM::ConstantOp::create(b, loc, i32Ty, 0);
+    Value active =
+      mlir::LLVM::ICmpOp::create(b, loc, mlir::LLVM::ICmpPredicate::ne, flag, zero);
+    mlir::LLVM::CondBrOp::create(b, loc, active, slowBlock, continueBlock);
+
+    b.setInsertionPointToStart(slowBlock);
+    auto slowCall = mlir::LLVM::CallOp::create(b, loc, slowFnType, slowSym, ValueRange{ val });
+    slowCall.getProperties().operandSegmentSizes = { { 1, 0 } };
+    slowCall.getProperties().op_bundle_sizes = b.getDenseI32ArrayAttr({});
+    mlir::LLVM::BrOp::create(b, loc, continueBlock);
+
+    call.erase();
+  }
+}
+
+// Internalizes non-exported Go functions and globals in whole-program firmware
+// builds so LLVM IPSCCP, DeadArgElim, and FunctionAttrs can optimize across
+// Go package boundaries (matching whole-program LTO while respecting noinline).
+void internalizeWholeProgramSymbols(ModuleOp module)
+{
+  const bool wholeProgram = module->hasAttr("go.whole_program");
+  MLIRContext* context = module.getContext();
+  const auto internal = mlir::LLVM::LinkageAttr::get(context, mlir::LLVM::Linkage::Internal);
+
+  llvm::DenseSet<StringRef> pinned;
+  if (wholeProgram)
+  {
+    for (Operation& op : module.getBody()->getOperations())
+    {
+      if (auto ctors = dyn_cast<mlir::LLVM::GlobalCtorsOp>(op))
+      {
+        for (Attribute attr : ctors.getCtors())
+        {
+          if (auto sym = dyn_cast<FlatSymbolRefAttr>(attr))
+            pinned.insert(sym.getValue());
+        }
+      }
+      else if (auto globalOp = dyn_cast<mlir::LLVM::GlobalOp>(op))
+      {
+        const StringRef name = globalOp.getSymName();
+        if (name == "llvm.used" || name == "llvm.compiler.used")
+        {
+          globalOp.walk(
+            [&](mlir::LLVM::AddressOfOp addrOf) { pinned.insert(addrOf.getGlobalName()); });
+        }
+      }
+    }
+  }
+
+  for (Operation& op : module.getBody()->getOperations())
+  {
+    if (auto funcOp = dyn_cast<mlir::LLVM::LLVMFuncOp>(op))
+    {
+      const bool exported = funcOp->hasAttr("go.exported");
+      if (exported)
+        funcOp->removeAttr("go.exported");
+
+      if (!wholeProgram)
+        continue;
+
+      funcOp.setNoUnwind(true);
+      if (funcOp.isExternal() || exported)
+        continue;
+      if (funcOp.getLinkage() != mlir::LLVM::Linkage::External)
+        continue;
+      if (funcOp.getSection().has_value() || funcOp->hasAttr("go.section"))
+        continue;
+
+      const StringRef name = funcOp.getSymName();
+      if (
+        name == "main" || name == "main.main" || name == "__go_pkg_init" ||
+        name == "runtime.panicmem" || name.starts_with("sigo_") || name.starts_with("_") ||
+        pinned.contains(name))
+      {
+        continue;
+      }
+
+      funcOp.setLinkageAttr(internal);
+      funcOp.setPrivate();
+    }
+    else if (auto globalOp = dyn_cast<mlir::LLVM::GlobalOp>(op))
+    {
+      const bool exported = globalOp->hasAttr("go.exported");
+      if (exported)
+        globalOp->removeAttr("go.exported");
+
+      if (!wholeProgram || exported)
+        continue;
+      if (!globalOp.getValueOrNull() && !globalOp.getInitializerBlock())
+        continue;
+      if (globalOp.getLinkage() != mlir::LLVM::Linkage::External)
+        continue;
+
+      const StringRef name = globalOp.getSymName();
+      if (
+        name.starts_with("__") || name.starts_with("sigo_") || name.starts_with("runtime.") ||
+        pinned.contains(name))
+      {
+        continue;
+      }
+      if (auto sec = globalOp.getSection())
+      {
+        if (*sec != ".noptrdata" && *sec != ".noptrbss")
+          continue;
+      }
+
+      globalOp.setLinkageAttr(internal);
+      SymbolTable::setSymbolVisibility(globalOp, SymbolTable::Visibility::Private);
+    }
+  }
+}
 } // namespace
 
 struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
@@ -1854,6 +2033,8 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
     // Functions are marked nounwind, so no unwind tables are emitted.
     if (const ArrayAttr roots = getFreestandingRoots(module))
       prepareFreestandingSymbols(module, roots);
+    else
+      internalizeWholeProgramSymbols(module);
 
     // Conversion leaves unrealized casts behind; the ones nothing uses would
     // count as extra uses of the values the aggregate rewrites inspect.
@@ -1864,6 +2045,7 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
     splitAggregateArgumentStores(module, dataLayout);
     eraseDeadAggregateValues(module);
     lowerLargeAggregateCopies(module, dataLayout);
+    inlineGCWriteBarriers(module);
     pruneUncalledMethods(module);
     shareStringData(module);
     alignConstantGlobals(module, dataLayout);

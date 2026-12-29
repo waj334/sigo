@@ -80,6 +80,9 @@ func wakeCore(core uint32) {
 	if (atomic.LoadUint32(&cpusOnline) & (uint32(1) << core)) == 0 {
 		return
 	}
+	if atomic.SwapUint32(&cpus[core].ipiPending, 1) != 0 {
+		return
+	}
 	archWakeCore(core, ipiReasonSched)
 	archSendEvent()
 }
@@ -94,11 +97,35 @@ func wakeIdlePeerCore(myCore uint32) {
 			continue
 		}
 		if atomic.LoadUint32(&cpus[c].isIdle) != 0 {
-			archWakeCore(c, ipiReasonSched)
-			archSendEvent()
+			if atomic.SwapUint32(&cpus[c].ipiPending, 1) == 0 {
+				archWakeCore(c, ipiReasonSched)
+				archSendEvent()
+			}
 			return
 		}
 	}
+}
+
+//go:inline
+//go:nosplit
+//go:nowritebarrier
+func gcLock() uint32 {
+	gcMu.lockShort()
+	return 0
+}
+
+//go:inline
+//go:nosplit
+//go:nowritebarrier
+func gcUnlock(_ uint32) {
+	gcMu.unlock()
+}
+
+//go:inline
+//go:nosplit
+//go:nowritebarrier
+func gcBarrierEnabledFast() bool {
+	return atomic.LoadUint32(&gcWriteBarrierEnabled) != 0
 }
 
 //go:nosplit
@@ -209,6 +236,7 @@ func handleIPI(reason uint32, savedPSP uintptr, savedMSP uintptr) {
 	}
 
 	if (reason & ipiReasonSched) != 0 {
+		atomic.StoreUint32(&cpus[coreID()].ipiPending, 0)
 		gosched()
 	}
 }

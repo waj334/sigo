@@ -276,9 +276,9 @@ func ensureIdleGoroutines() {
 	stackSz := alignStack(idleGoroutineStackSize)
 
 	for c := uint32(0); c < hw; c++ {
-		gcMu.lock()
+		st := gcLock()
 		stk := malloc(stackSz)
-		gcMu.unlock()
+		gcUnlock(st)
 		if stk == nil {
 			abort()
 		}
@@ -407,6 +407,9 @@ func schedule() bool {
 
 	myCore := coreID()
 	slot := &cpus[myCore]
+	if smpEnabled && slot.ipiPending != 0 {
+		atomic.StoreUint32(&slot.ipiPending, 0)
+	}
 	outgoing := slot.currentGoroutine
 	idleG := slot.idleGoroutine
 
@@ -560,7 +563,7 @@ func schedule() bool {
 // releasing it between the collection and the retry lets them take the freed
 // memory first, and under steady allocation the retry never succeeds.
 func allocGoroutineStack(size uintptr, collect bool) unsafe.Pointer {
-	gcMu.lock()
+	st := gcLock()
 	stack := malloc(size)
 	if stack == nil && gcEnabled {
 		gc.drainFreeSpansLocked()
@@ -573,7 +576,7 @@ func allocGoroutineStack(size uintptr, collect bool) unsafe.Pointer {
 		gcStartWorld(state)
 		stack = malloc(size)
 	}
-	gcMu.unlock()
+	gcUnlock(st)
 	return stack
 }
 
@@ -1006,18 +1009,18 @@ func reapRetiredGoroutines() {
 		g.next = nil
 
 		if g.stack != nil {
-			gcMu.lock()
+			st := gcLock()
 			free(g.stack)
-			gcMu.unlock()
+			gcUnlock(st)
 
 			g.stack = nil
 			g.stackTop = nil
 		}
 
 		if !gcEnabled {
-			gcMu.lock()
+			st := gcLock()
 			free(unsafe.Pointer(g))
-			gcMu.unlock()
+			gcUnlock(st)
 		}
 
 		g = next

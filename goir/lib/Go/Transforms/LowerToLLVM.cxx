@@ -2848,7 +2848,7 @@ struct CmpArrayOpLowering : ConvertOpToLLVMPattern<CmpArrayOp>
     const auto i1Type = rewriter.getI1Type();
     const auto& goConv = goConverter(this->getTypeConverter());
     const auto& dataLayout = goConv.getMLIRDataLayout();
-    const auto intPtrType = this->getIntPtrType();
+    const auto intPtrType = mlir::cast<mlir::IntegerType>(this->getIntPtrType());
 
     const Value lhs = adaptor.getLhs();
     const Value rhs = adaptor.getRhs();
@@ -3109,6 +3109,73 @@ struct EraseFreestandingCheck : ConvertOpToLLVMPattern<OpT>
   }
 };
 
+// Emits a native-width unsigned bounds check (`index uge length`) and branches
+// to a cold block calling `runtime.panicindex` when out of bounds. On 32-bit
+// targets, 32-bit indices and lengths compare directly in 32 bits; widening to
+// i64 happens only inside the cold panic block.
+static void emitBoundsCheck(
+  Operation* op,
+  mlir::Value indexVal,
+  mlir::Type origIndexType,
+  mlir::Value lenVal,
+  mlir::Type origLenType,
+  const mlir::LLVMTypeConverter* typeConverter,
+  ConversionPatternRewriter& rewriter)
+{
+  const auto loc = op->getLoc();
+  const auto idxType = mlir::cast<mlir::IntegerType>(indexVal.getType());
+  const auto lenType = mlir::cast<mlir::IntegerType>(lenVal.getType());
+  const bool isSigned = !go::isUnsigned(origIndexType);
+  const bool lenIsSigned = !go::isUnsigned(origLenType);
+
+  // Compare in max(idxWidth, lenWidth, pointerWidth). Sign-extending a signed
+  // index makes any negative value >= (1 << (cmpWidth - 1)), while Go lengths
+  // are always in [0, (1 << (cmpWidth - 1)) - 1], so a single unsigned uge
+  // catches both negative and >= length in one native instruction.
+  const unsigned ptrWidth = typeConverter->getPointerBitwidth();
+  const unsigned cmpWidth = std::max({ idxType.getWidth(), lenType.getWidth(), ptrWidth });
+  const auto cmpType = mlir::IntegerType::get(rewriter.getContext(), cmpWidth);
+  auto extendTo = [&](mlir::Value v, mlir::IntegerType fromT, mlir::IntegerType toT, bool sext)
+    -> mlir::Value
+  {
+    if (fromT.getWidth() == toT.getWidth())
+      return v;
+    if (fromT.getWidth() > toT.getWidth())
+      return mlir::LLVM::TruncOp::create(rewriter, loc, toT, v);
+    if (sext)
+      return mlir::LLVM::SExtOp::create(rewriter, loc, toT, v);
+    return mlir::LLVM::ZExtOp::create(rewriter, loc, toT, v);
+  };
+
+  const mlir::Value index = extendTo(indexVal, idxType, cmpType, isSigned);
+  const mlir::Value length = extendTo(lenVal, lenType, cmpType, lenIsSigned);
+  const mlir::Value failed =
+    mlir::LLVM::ICmpOp::create(rewriter, loc, mlir::LLVM::ICmpPredicate::uge, index, length);
+
+  const auto compareBlock = rewriter.getBlock();
+  const auto continueBlock = rewriter.splitBlock(op->getBlock(), op->getIterator());
+  const auto panicBlock = rewriter.createBlock(continueBlock);
+  {
+    OpBuilder::InsertionGuard guard(rewriter);
+    rewriter.setInsertionPointToEnd(compareBlock);
+    mlir::LLVM::CondBrOp::create(rewriter, loc, failed, panicBlock, continueBlock);
+  }
+  {
+    OpBuilder::InsertionGuard guard(rewriter);
+    rewriter.setInsertionPointToStart(panicBlock);
+    const auto i64Ty = rewriter.getI64Type();
+    const auto i1Ty = rewriter.getI1Type();
+    const mlir::Value indexArg = extendTo(index, cmpType, i64Ty, isSigned);
+    const mlir::Value lengthArg = extendTo(length, cmpType, i64Ty, lenIsSigned);
+    const mlir::Value signedArg = mlir::LLVM::ConstantOp::create(
+      rewriter, loc, i1Ty, rewriter.getIntegerAttr(i1Ty, isSigned ? 1 : 0));
+    createRuntimeCall(
+      rewriter, loc, "panicindex", typeConverter, { indexArg, signedArg, lengthArg });
+    mlir::LLVM::UnreachableOp::create(rewriter, loc);
+  }
+  rewriter.setInsertionPoint(op);
+}
+
 struct BoundsCheckOpLowering : ConvertOpToLLVMPattern<BoundsCheckOp>
 {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -3118,43 +3185,14 @@ struct BoundsCheckOpLowering : ConvertOpToLLVMPattern<BoundsCheckOp>
     OpAdaptor adaptor,
     ConversionPatternRewriter& rewriter) const override
   {
-    const auto loc = op.getLoc();
-    const auto idxType = mlir::cast<mlir::IntegerType>(adaptor.getIndex().getType());
-    const auto lenType = mlir::cast<mlir::IntegerType>(adaptor.getLength().getType());
-    const bool isSigned = !go::isUnsigned(op.getIndex().getType());
-
-    // Compare in at least 64 bits. Sign-extending a signed index makes a
-    // negative one huge as unsigned, so one unsigned compare catches both
-    // a negative index and one past the end.
-    const unsigned cmpWidth = std::max({ idxType.getWidth(), lenType.getWidth(), 64u });
-    const auto cmpType = mlir::IntegerType::get(rewriter.getContext(), cmpWidth);
-    auto extend = [&](mlir::Value v, mlir::IntegerType t, bool sext) -> mlir::Value
-    {
-      if (t.getWidth() == cmpWidth)
-        return v;
-      if (sext)
-        return mlir::LLVM::SExtOp::create(rewriter, loc, cmpType, v);
-      return mlir::LLVM::ZExtOp::create(rewriter, loc, cmpType, v);
-    };
-    const mlir::Value index = extend(adaptor.getIndex(), idxType, isSigned);
-    const mlir::Value length = extend(adaptor.getLength(), lenType, !go::isUnsigned(op.getLength().getType()));
-    const mlir::Value failed =
-      mlir::LLVM::ICmpOp::create(rewriter, loc, mlir::LLVM::ICmpPredicate::uge, index, length);
-
-    const auto i64Ty = rewriter.getI64Type();
-    const auto i1Ty = rewriter.getI1Type();
-    mlir::Value indexArg = index;
-    mlir::Value lengthArg = length;
-    if (cmpWidth > 64)
-    {
-      indexArg = mlir::LLVM::TruncOp::create(rewriter, loc, i64Ty, index);
-      lengthArg = mlir::LLVM::TruncOp::create(rewriter, loc, i64Ty, length);
-    }
-    const mlir::Value signedArg = mlir::LLVM::ConstantOp::create(
-      rewriter, loc, i1Ty, rewriter.getIntegerAttr(i1Ty, isSigned ? 1 : 0));
-
-    emitRuntimeCheck(
-      op, failed, "panicindex", { indexArg, signedArg, lengthArg }, this->getTypeConverter(), rewriter);
+    emitBoundsCheck(
+      op,
+      adaptor.getIndex(),
+      op.getIndex().getType(),
+      adaptor.getLength(),
+      op.getLength().getType(),
+      this->getTypeConverter(),
+      rewriter);
     rewriter.eraseOp(op);
     return success();
   }
@@ -3351,6 +3389,11 @@ struct GlobalOpLowering : ConvertOpToLLVMPattern<GlobalOp>
     if (op->hasAttr(kNeedsInitAttr))
     {
       global->setAttr(kNeedsInitAttr, rewriter.getUnitAttr());
+    }
+
+    if (op->hasAttr("go.exported"))
+    {
+      global->setAttr("go.exported", rewriter.getUnitAttr());
     }
 
     // A constant whose address nothing can observe: LLVM may merge it.
@@ -4616,35 +4659,56 @@ struct SliceAddrOpLowering : ConvertOpToLLVMPattern<SliceAddrOp>
     ConversionPatternRewriter& rewriter) const override
   {
     const auto loc = op.getLoc();
-    const auto& goConv = goConverter(this->getTypeConverter());
-    const auto& dataLayout = goConv.getMLIRDataLayout();
     const auto sliceType = mlir::go::cast<SliceType>(op.getSlice().getType());
-    const auto elementType = sliceType.getElementType();
-    const auto originalIndexType = op.getIndex().getType();
-    const auto expectedIndexType =
+    const auto elemLLVMType = this->getTypeConverter()->convertType(sliceType.getElementType());
+    const auto ptrType = mlir::LLVM::LLVMPointerType::get(this->getContext());
+    const auto intPtrType = mlir::cast<mlir::IntegerType>(this->getIntPtrType());
+    const auto goIntType =
       mlir::go::IntegerType::get(this->getContext(), mlir::go::IntegerType::Signed);
 
-    const Value elemSizeValue =
-      createElementSize(rewriter, loc, this->getTypeConverter(), elementType);
+    const mlir::Value dataPtr =
+      mlir::LLVM::ExtractValueOp::create(rewriter, loc, adaptor.getSlice(), ArrayRef<int64_t>{ 0 });
+    const mlir::Value lenVal =
+      mlir::LLVM::ExtractValueOp::create(rewriter, loc, adaptor.getSlice(), ArrayRef<int64_t>{ 1 });
 
-    const mlir::Value indexValue = convertIndex(
-      rewriter,
-      dataLayout,
-      this->getTypeConverter(),
-      adaptor.getIndex(),
-      originalIndexType,
-      expectedIndexType,
-      loc);
+    // Inline native-width bounds check (skipped in freestanding builds).
+    if (!isFreestanding(op))
+    {
+      emitBoundsCheck(
+        op,
+        adaptor.getIndex(),
+        op.getIndex().getType(),
+        lenVal,
+        goIntType,
+        this->getTypeConverter(),
+        rewriter);
+    }
 
-    // Replace it with the runtime call.
-    const mlir::Value result = createRuntimeCall(
+    // Index is now guaranteed in [0, len) <= INT_MAX; narrow/widen directly to
+    // pointer-width integer for an inbounds GEP.
+    mlir::Value idxVal = adaptor.getIndex();
+    const auto idxIntTy = mlir::cast<mlir::IntegerType>(idxVal.getType());
+    if (idxIntTy.getWidth() > intPtrType.getWidth())
+    {
+      idxVal = mlir::LLVM::TruncOp::create(rewriter, loc, intPtrType, idxVal);
+    }
+    else if (idxIntTy.getWidth() < intPtrType.getWidth())
+    {
+      if (go::isUnsigned(op.getIndex().getType()))
+        idxVal = mlir::LLVM::ZExtOp::create(rewriter, loc, intPtrType, idxVal);
+      else
+        idxVal = mlir::LLVM::SExtOp::create(rewriter, loc, intPtrType, idxVal);
+    }
+
+    const mlir::Value result = mlir::LLVM::GEPOp::create(
       rewriter,
       loc,
-      "sliceIndexAddr",
-      this->getTypeConverter(),
-      mlir::SmallVector<mlir::Value>{ adaptor.getSlice(), indexValue, elemSizeValue })[0];
+      ptrType,
+      elemLLVMType,
+      dataPtr,
+      SmallVector<mlir::LLVM::GEPArg>{ idxVal },
+      mlir::LLVM::GEPNoWrapFlags::inbounds);
     rewriter.replaceOp(op, result);
-
     return success();
   }
 };

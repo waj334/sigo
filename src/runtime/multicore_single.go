@@ -83,3 +83,24 @@ func gcStopWorld() uint32 {
 func gcStartWorld(state uint32) {
 	EnableInterrupts(state)
 }
+
+//go:inline
+//go:nosplit
+//go:nowritebarrier
+func gcLock() uint32 {
+	return DisableInterrupts()
+}
+
+//go:inline
+//go:nosplit
+//go:nowritebarrier
+func gcUnlock(state uint32) {
+	EnableInterrupts(state)
+}
+
+//go:inline
+//go:nosplit
+//go:nowritebarrier
+func gcBarrierEnabledFast() bool {
+	return gcWriteBarrierEnabled != 0
+}

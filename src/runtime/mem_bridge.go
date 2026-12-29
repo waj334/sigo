@@ -1,6 +1,14 @@
 package runtime
 
-import "unsafe"
+import (
+	"sync/atomic"
+	"unsafe"
+)
+
+// activeArenas counts goroutines currently inside an arena.Run* scope.
+// Checking this counter in runtime.alloc / runtime.allocNoscan avoids calling
+// getg() (IRQ mask + coreID lookup) on normal GC allocations.
+var activeArenas uint32
 
 // _arenaState is the hot bump-allocator state pointed to by goroutine.alloc
 // while inside an arena.Run* scope. Its layout is mirrored by package arena.
@@ -13,6 +21,8 @@ type _arenaState struct {
 
 // arenaAllocFast serves runtime.alloc from the active goroutine's bump arena
 // without acquiring gcMu or touching GC bitmaps.
+//
+//go:noinline
 func arenaAllocFast(a *_arenaState, size uintptr) unsafe.Pointer {
 	// Align to 8 bytes so 64-bit values and pointers remain naturally aligned.
 	const align = uintptr(8)
@@ -24,8 +34,9 @@ func arenaAllocFast(a *_arenaState, size uintptr) unsafe.Pointer {
 		return ptr
 	}
 	if a.grow == nil {
-		if g := getg(); g != nil {
+		if g := getg(); g != nil && g.alloc != nil {
 			g.alloc = nil
+			atomic.AddUint32(&activeArenas, ^uint32(0))
 		}
 		panic(plainError("arena: out of memory"))
 	}
@@ -86,6 +97,11 @@ func mem_setGoroutineAlloc(state unsafe.Pointer) unsafe.Pointer {
 	}
 	prev := unsafe.Pointer(g.alloc)
 	g.alloc = (*_arenaState)(state)
+	if prev == nil && state != nil {
+		atomic.AddUint32(&activeArenas, 1)
+	} else if prev != nil && state == nil {
+		atomic.AddUint32(&activeArenas, ^uint32(0))
+	}
 	return prev
 }
 

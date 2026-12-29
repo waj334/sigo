@@ -229,13 +229,13 @@ func gcAddRootRange(base, size uintptr) unsafe.Pointer {
 	r := (*gcRootRange)(raw)
 	r.base, r.end = gcAlignRootRange(base, size)
 
-	gcMu.lockShort()
+	st := gcLock()
 	r.next = gcRootRanges
 	if gcRootRanges != nil {
 		gcRootRanges.prev = r
 	}
 	gcRootRanges = r
-	gcMu.unlock()
+	gcUnlock(st)
 	return raw
 }
 
@@ -245,10 +245,10 @@ func gcUpdateRootRange(handle unsafe.Pointer, base, size uintptr) {
 	}
 	r := (*gcRootRange)(handle)
 	alignedBase, alignedEnd := gcAlignRootRange(base, size)
-	gcMu.lockShort()
+	st := gcLock()
 	r.base = alignedBase
 	r.end = alignedEnd
-	gcMu.unlock()
+	gcUnlock(st)
 }
 
 func gcRemoveRootRange(handle unsafe.Pointer) {
@@ -256,7 +256,7 @@ func gcRemoveRootRange(handle unsafe.Pointer) {
 		return
 	}
 	r := (*gcRootRange)(handle)
-	gcMu.lockShort()
+	st := gcLock()
 	if r.prev != nil {
 		r.prev.next = r.next
 	} else {
@@ -267,7 +267,7 @@ func gcRemoveRootRange(handle unsafe.Pointer) {
 	}
 	r.next = nil
 	r.prev = nil
-	gcMu.unlock()
+	gcUnlock(st)
 	cFree(handle)
 }
 
@@ -467,7 +467,14 @@ func (gc *_gc) lookupSpan(addr uintptr) *slabSpan {
 	if page >= gc.numSpanPages {
 		return nil
 	}
-	return *gc.spanDirSlot(page)
+	span := *gc.spanDirSlot(page)
+	if span != nil && addr >= uintptr(unsafe.Pointer(span))+slabSpanAllocSize {
+		// addr lies in the trailing [slabSpanAllocSize, slabSpanSize) gap of
+		// this 2 KiB page, which picolibc may reuse for the start of a
+		// subsequent large object.
+		return nil
+	}
+	return span
 }
 
 //go:inline
@@ -658,21 +665,19 @@ func (gc *_gc) shadeValLocked(val uintptr) {
 
 //go:inline
 func gcBarrierActive() bool {
-	return gcEnabled && atomic.LoadUint32(&gcWriteBarrierEnabled) != 0
+	return gcEnabled && gcBarrierEnabledFast()
 }
 
 // The compiler lowers stores into GC-managed heap memory through this helper.
-// Kept tiny so LLVM inlines the idle fast path at -O1/-O2/-O3.
+// At -O1+ GoIR inlines this fast path directly at store sites; this symbol
+// remains as the -O0 / fallback entry point.
 //
 //go:export gcWriteBarrier runtime.gcWriteBarrier
 //go:nosplit
 //go:nowritebarrier
 func gcWriteBarrier(slot *uintptr, val uintptr) {
-	// Store first, THEN check the barrier flag with an atomic load so a
-	// concurrent transition into gcMark on SMP cannot miss the stored value
-	// and LLVM cannot hoist the check across loops.
 	*slot = val
-	if atomic.LoadUint32(&gcWriteBarrierEnabled) == 0 {
+	if !gcBarrierEnabledFast() {
 		return
 	}
 	gcWriteBarrierSlow(val)
@@ -692,21 +697,25 @@ func gcWriteBarrierSlow(val uintptr) {
 
 //go:nosplit
 //go:nowritebarrier
-func gcBarrierTryLock() bool {
+func gcBarrierTryLock() (uint32, bool) {
 	if InInterrupt() || InterruptState() != 0 {
-		return false
+		return 0, false
 	}
-	return gcMu.tryLock()
+	if !smpEnabled {
+		return DisableInterrupts(), true
+	}
+	return 0, gcMu.tryLock()
 }
 
 //go:nosplit
 //go:nowritebarrier
 func gcTryShade(val uintptr) bool {
-	if !gcBarrierTryLock() {
+	st, ok := gcBarrierTryLock()
+	if !ok {
 		return false
 	}
 	gc.shadeValLocked(val)
-	gcMu.unlock()
+	gcUnlock(st)
 	return true
 }
 
@@ -775,7 +784,7 @@ func gcWriteBarrierCopy(dst, src unsafe.Pointer, n uintptr) {
 
 	memcpy(dst, src, n)
 
-	if atomic.LoadUint32(&gcWriteBarrierEnabled) == 0 {
+	if !gcBarrierEnabledFast() {
 		return
 	}
 
@@ -790,11 +799,11 @@ func gcWriteBarrierCopy(dst, src unsafe.Pointer, n uintptr) {
 		return
 	}
 
-	if gcBarrierTryLock() {
+	if st, ok := gcBarrierTryLock(); ok {
 		for addr := start; addr < end; addr += gcWordSize {
 			gc.shadeValLocked(*(*uintptr)(unsafe.Pointer(addr)))
 		}
-		gcMu.unlock()
+		gcUnlock(st)
 	} else {
 		for addr := start; addr < end; addr += gcWordSize {
 			gcQueueBarrier(*(*uintptr)(unsafe.Pointer(addr)))
@@ -819,13 +828,13 @@ func (gc *_gc) flushScanBatch(buf *[32]uintptr, n int, expectEpoch uint32) {
 	if n == 0 {
 		return
 	}
-	gcMu.lockShort()
+	st := gcLock()
 	if gc.phase == gcMark && gc.epoch == expectEpoch {
 		for i := 0; i < n; i++ {
 			gc.shadeValLocked(buf[i])
 		}
 	}
-	gcMu.unlock()
+	gcUnlock(st)
 }
 
 // scanRangeBatched scans [low, high) outside gcMu, buffering heap-range words
@@ -971,9 +980,9 @@ func (gc *_gc) advanceScanState() bool {
 // --------------------------------------------------------------------------
 
 func (gc *_gc) processGrayIncremental(expectEpoch uint32) bool {
-	gcMu.lockShort()
+	st := gcLock()
 	if gc.phase != gcMark || gc.epoch != expectEpoch {
-		gcMu.unlock()
+		gcUnlock(st)
 		return false
 	}
 	gcFlushBarrierQueue()
@@ -987,7 +996,7 @@ func (gc *_gc) processGrayIncremental(expectEpoch uint32) bool {
 		span.grayBits = [4]uint32{}
 		elemSize := uintptr(span.elemSize)
 		dataBase := span.dataBase
-		gcMu.unlock()
+		gcUnlock(st)
 
 		var buf [32]uintptr
 		n := 0
@@ -1029,14 +1038,14 @@ func (gc *_gc) processGrayIncremental(expectEpoch uint32) bool {
 			gc.flushScanBatch(&buf, n, expectEpoch)
 		}
 
-		gcMu.lockShort()
+		st = gcLock()
 		if gc.phase != gcMark || gc.epoch != expectEpoch {
-			gcMu.unlock()
+			gcUnlock(st)
 			return false
 		}
 		gcFlushBarrierQueue()
 		done := gc.graySpans == nil && gc.grayList == nil
-		gcMu.unlock()
+		gcUnlock(st)
 		return done
 	}
 
@@ -1060,10 +1069,10 @@ func (gc *_gc) processGrayIncremental(expectEpoch uint32) bool {
 	}
 
 	if batch == nil {
-		gcMu.unlock()
+		gcUnlock(st)
 		return true
 	}
-	gcMu.unlock()
+	gcUnlock(st)
 
 	for batch != nil {
 		obj := batch
@@ -1075,14 +1084,14 @@ func (gc *_gc) processGrayIncremental(expectEpoch uint32) bool {
 		}
 	}
 
-	gcMu.lockShort()
+	st = gcLock()
 	if gc.phase != gcMark || gc.epoch != expectEpoch {
-		gcMu.unlock()
+		gcUnlock(st)
 		return false
 	}
 	gcFlushBarrierQueue()
 	done := gc.graySpans == nil && gc.grayList == nil
-	gcMu.unlock()
+	gcUnlock(st)
 	return done
 }
 
@@ -1096,7 +1105,7 @@ func (gc *_gc) markStep(expectEpoch uint32) {
 		gc.scanRootsIncremental(expectEpoch)
 
 	case gcScanManualRoots:
-		gcMu.lockShort()
+		st := gcLock()
 		if gc.phase == gcMark && gc.epoch == expectEpoch {
 			for r := gcRootRanges; r != nil; r = r.next {
 				if r.end > r.base {
@@ -1105,15 +1114,15 @@ func (gc *_gc) markStep(expectEpoch uint32) {
 			}
 			gc.scanState = gcScanGray
 		}
-		gcMu.unlock()
+		gcUnlock(st)
 
 	case gcScanGray:
 		if gc.processGrayIncremental(expectEpoch) {
-			gcMu.lockShort()
+			st := gcLock()
 			if gc.phase == gcMark && gc.epoch == expectEpoch {
 				gc.setPhase(gcRemark)
 			}
-			gcMu.unlock()
+			gcUnlock(st)
 		}
 	}
 }
@@ -1144,9 +1153,9 @@ func (gc *_gc) drainGrayAtomic() {
 }
 
 func (gc *_gc) remark() {
-	gcMu.lockShort()
+	st := gcLock()
 	if gc.phase != gcRemark {
-		gcMu.unlock()
+		gcUnlock(st)
 		return
 	}
 
@@ -1155,7 +1164,7 @@ func (gc *_gc) remark() {
 		state := gcStopWorld()
 		gc.fullGCLocked()
 		gcStartWorld(state)
-		gcMu.unlock()
+		gcUnlock(st)
 		return
 	}
 
@@ -1185,8 +1194,6 @@ func (gc *_gc) remark() {
 
 	gc.drainGrayAtomic()
 
-	gcStartWorld(state)
-
 	gc.setPhase(gcSweep)
 	for i := 0; i < slabNumPools; i++ {
 		gc.slabActive[i] = nil
@@ -1197,7 +1204,9 @@ func (gc *_gc) remark() {
 	gc.sweepCurr = gc.head
 	gc.sweepPrev = nil
 	gc.sweepLive = 0
-	gcMu.unlock()
+
+	gcStartWorld(state)
+	gcUnlock(st)
 }
 
 // --------------------------------------------------------------------------
@@ -1315,9 +1324,9 @@ func (gc *_gc) recycleEmptySpanLocked(span *slabSpan, allowFree bool) {
 }
 
 func (gc *_gc) sweep() {
-	gcMu.lockShort()
+	st := gcLock()
 	if gc.phase != gcSweep {
-		gcMu.unlock()
+		gcUnlock(st)
 		return
 	}
 
@@ -1362,7 +1371,7 @@ func (gc *_gc) sweep() {
 	}
 
 	if gc.sweepPoolIdx < slabNumPools {
-		gcMu.unlock()
+		gcUnlock(st)
 		return
 	}
 
@@ -1400,14 +1409,14 @@ func (gc *_gc) sweep() {
 		gc.updateTriggerLocked()
 		gc.setPhase(gcIdle)
 	}
-	gcMu.unlock()
+	gcUnlock(st)
 }
 
 // --------------------------------------------------------------------------
 // Full GC -- stop-the-world
 // --------------------------------------------------------------------------
 
-// PRECONDITION: world is stopped / interrupts disabled, gcMu is held.
+// PRECONDITION: world is stopped / interrupts disabled, gcLock is held.
 func (gc *_gc) fullGCLocked() {
 	gc.epoch++
 	gc.grayList = nil
@@ -1510,11 +1519,11 @@ func (gc *_gc) fullGCLocked() {
 }
 
 func (gc *_gc) fullGC() {
-	gcMu.lockShort()
+	st := gcLock()
 	state := gcStopWorld()
 	gc.fullGCLocked()
 	gcStartWorld(state)
-	gcMu.unlock()
+	gcUnlock(st)
 }
 
 // --------------------------------------------------------------------------
@@ -1522,12 +1531,12 @@ func (gc *_gc) fullGC() {
 // --------------------------------------------------------------------------
 
 func (gc *_gc) iterate() bool {
-	gcMu.lockShort()
+	st := gcLock()
 	phase := gc.phase
 	epoch := gc.epoch
 	if phase == gcIdle {
 		if gc.bytesAllocated < gc.triggerBytes {
-			gcMu.unlock()
+			gcUnlock(st)
 			return false
 		}
 		gc.setPhase(gcMark)
@@ -1546,10 +1555,10 @@ func (gc *_gc) iterate() bool {
 		gc.sweepSpanPrv = nil
 		gc.sweepCurr = nil
 		gc.sweepPrev = nil
-		gcMu.unlock()
+		gcUnlock(st)
 		return true
 	}
-	gcMu.unlock()
+	gcUnlock(st)
 
 	switch phase {
 	case gcMark:
@@ -1623,7 +1632,17 @@ func initgc() {
 // zerobase is the shared non-nil address returned for all zero-size allocations.
 var zerobase uintptr
 
+//go:noinline
+//go:nowritebarrier
+func allocArenaSlow(size uintptr) (unsafe.Pointer, bool) {
+	if g := getg(); g != nil && g.alloc != nil {
+		return arenaAllocFast(g.alloc, size), true
+	}
+	return nil, false
+}
+
 //go:export alloc runtime.alloc
+//go:noinline
 //go:nowritebarrier
 func alloc(size uintptr) unsafe.Pointer {
 	if size == 0 {
@@ -1633,17 +1652,20 @@ func alloc(size uintptr) unsafe.Pointer {
 		abort()
 	}
 
-	if g := getg(); g != nil && g.alloc != nil {
-		return arenaAllocFast(g.alloc, size)
+	if activeArenas != 0 {
+		if ptr, ok := allocArenaSlow(size); ok {
+			return ptr
+		}
 	}
 
-	return allocGCWithFlag(size, 0)
+	return allocGCWithFlagChecked(size, 0)
 }
 
 // allocNoscan allocates a pointer-free heap object (scalars, []byte, []int,
 // strings, etc.) that the collector marks black immediately without scanning.
 //
 //go:export allocNoscan runtime.allocNoscan
+//go:noinline
 //go:nowritebarrier
 func allocNoscan(size uintptr) unsafe.Pointer {
 	if size == 0 {
@@ -1653,29 +1675,33 @@ func allocNoscan(size uintptr) unsafe.Pointer {
 		abort()
 	}
 
-	if g := getg(); g != nil && g.alloc != nil {
-		return arenaAllocFast(g.alloc, size)
+	if activeArenas != 0 {
+		if ptr, ok := allocArenaSlow(size); ok {
+			return ptr
+		}
 	}
 
-	return allocGCWithFlag(size, 1)
+	return allocGCWithFlagChecked(size, 1)
 }
 
 // allocGC always allocates on the GC heap (or raw heap under -gc=none),
 // bypassing any goroutine-scoped arena allocator.
 //
+//go:noinline
 //go:nowritebarrier
 func allocGC(size uintptr) unsafe.Pointer {
-	return allocGCWithFlag(size, 0)
-}
-
-//go:nowritebarrier
-func allocGCWithFlag(size uintptr, noscan uint8) unsafe.Pointer {
 	if size == 0 {
 		return unsafe.Pointer(&zerobase)
 	}
 	if InInterrupt() && !allowAllocFromInterrupt {
 		abort()
 	}
+	return allocGCWithFlagChecked(size, 0)
+}
+
+//go:inline
+//go:nowritebarrier
+func allocGCWithFlagChecked(size uintptr, noscan uint8) unsafe.Pointer {
 	if !gcEnabled {
 		ptr := cCalloc(1, size)
 		if ptr == nil {
@@ -1684,10 +1710,13 @@ func allocGCWithFlag(size uintptr, noscan uint8) unsafe.Pointer {
 		return ptr
 	}
 
-	gcMu.lockShort()
+	st := gcLock()
+	var addr uintptr
+	var zeroSize uintptr
 	var ptr unsafe.Pointer
 	if size <= slabMaxSize {
-		ptr = gc.slabAllocLocked(size, noscan)
+		addr, zeroSize = gc.slabAllocLocked(size, noscan)
+		ptr = unsafe.Pointer(addr)
 	} else {
 		ptr = gcAllocLargeLocked(size, noscan)
 	}
@@ -1696,7 +1725,10 @@ func allocGCWithFlag(size uintptr, noscan uint8) unsafe.Pointer {
 	if wakeGC {
 		gc.bytesSinceWake = 0
 	}
-	gcMu.unlock()
+	gcUnlock(st)
+	if zeroSize != 0 {
+		gcZeroWords(addr, zeroSize)
+	}
 	if wakeGC {
 		gcWake()
 	}
@@ -1713,10 +1745,11 @@ func gcZeroWords(addr, size uintptr) {
 	}
 }
 
-// slabRefillLocked finds or allocates a span with at least one free slot for
-// poolIdx, performing mutator sweep-assist when in gcSweep.
-// PRECONDITION: gcMu is held.
+// slabRefillLocked finds or allocates an unowned span with at least one free
+// slot for poolIdx, performing mutator sweep-assist when in gcSweep.
+// PRECONDITION: gcLock is held.
 //
+//go:noinline
 //go:nosplit
 //go:nowritebarrier
 func (gc *_gc) slabRefillLocked(poolIdx, classIdx, noscan uint8) *slabSpan {
@@ -1796,9 +1829,10 @@ func (gc *_gc) slabRefillLocked(poolIdx, classIdx, noscan uint8) *slabSpan {
 	return span
 }
 
+//go:inline
 //go:nosplit
 //go:nowritebarrier
-func (gc *_gc) slabAllocLocked(size uintptr, noscan uint8) unsafe.Pointer {
+func (gc *_gc) slabAllocLocked(size uintptr, noscan uint8) (uintptr, uintptr) {
 	classIdx := slabSizeToClass(size)
 	poolIdx := classIdx | (noscan << 3)
 	span := gc.slabActive[poolIdx]
@@ -1824,8 +1858,7 @@ func (gc *_gc) slabAllocLocked(size uintptr, noscan uint8) unsafe.Pointer {
 	gc.bytesAllocated += elemSize
 	gc.bytesSinceWake += elemSize
 
-	gcZeroWords(addr, elemSize)
-	return unsafe.Pointer(addr)
+	return addr, elemSize
 }
 
 // cCalloc provides a GC-safe calloc implementation for C libraries (such as
@@ -1847,7 +1880,7 @@ func cCalloc(nmemb, size uintptr) unsafe.Pointer {
 		total = 1
 	}
 
-	gcMu.lockShort()
+	st := gcLock()
 	ptr := malloc(total)
 	if ptr == nil && gcEnabled {
 		// Release cached empty slab spans back to picolibc first.
@@ -1861,7 +1894,7 @@ func cCalloc(nmemb, size uintptr) unsafe.Pointer {
 			ptr = malloc(total)
 		}
 	}
-	gcMu.unlock()
+	gcUnlock(st)
 
 	if ptr != nil {
 		memset(ptr, 0, total)
@@ -1879,11 +1912,12 @@ func cFree(ptr unsafe.Pointer) {
 		abort()
 	}
 
-	gcMu.lockShort()
+	st := gcLock()
 	free(ptr)
-	gcMu.unlock()
+	gcUnlock(st)
 }
 
+//go:noinline
 //go:nosplit
 //go:nowritebarrier
 func gcAllocLargeLocked(size uintptr, noscan uint8) unsafe.Pointer {
@@ -1967,6 +2001,7 @@ func gcWakeLocked() int8 {
 	return wakeTarget
 }
 
+//go:noinline
 //go:nosplit
 //go:nowritebarrier
 func gcWake() {

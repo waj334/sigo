@@ -783,6 +783,14 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		pipeline.SetNoGC(mlirModule)
 	}
 
+	if slices.Contains(tags, "smp") {
+		pipeline.SetSMP(mlirModule)
+	}
+
+	if !freestanding {
+		pipeline.SetWholeProgram(mlirModule)
+	}
+
 	if options.SafetyMode != "" {
 		pipeline.SetSafetyMode(mlirModule, options.SafetyMode)
 	}

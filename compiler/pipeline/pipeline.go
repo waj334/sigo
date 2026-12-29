@@ -224,6 +224,28 @@ func IsNoGC(module mlir.Module) bool {
 	return !module.Operation().DiscardableAttributeByName(noGCAttr).IsNull()
 }
 
+// smpAttr names the module attribute marking an SMP multi-core build (paired
+// with the smp runtime build tag). Used by GoIR lowering to choose atomic
+// acquire vs volatile loads for inline GC write-barrier checks.
+const smpAttr = "go.smp"
+
+// SetSMP marks module as targeting a multi-core SMP runtime.
+func SetSMP(module mlir.Module) {
+	ctx := module.Context()
+	module.Operation().SetDiscardableAttributeByName(smpAttr, mlir.NewUnitAttr(ctx).AsAttribute())
+}
+
+// wholeProgramAttr names the module attribute enabling whole-program symbol
+// internalization in LowerToLLVMPass for full firmware/test binaries.
+const wholeProgramAttr = "go.whole_program"
+
+// SetWholeProgram enables whole-program internalization of non-exported Go
+// functions and globals in module.
+func SetWholeProgram(module mlir.Module) {
+	ctx := module.Context()
+	module.Operation().SetDiscardableAttributeByName(wholeProgramAttr, mlir.NewUnitAttr(ctx).AsAttribute())
+}
+
 // optLevelAttr names the module attribute holding the optimization level
 // ("0", "1", "2", "3", "s", "z") consumed by GoIR optimization passes such as
 // GoInlinePass.

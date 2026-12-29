@@ -426,6 +426,10 @@ struct GlobalOpLowering : public OpConversionPattern<GlobalOp>
       adaptor.getSectionAttr(),
       adaptor.getAlignmentAttr());
     newGlobalOp->setAttr("llvm.linkage", op->getAttr("llvm.linkage"));
+    if (op->hasAttr("go.exported"))
+    {
+      newGlobalOp->setAttr("go.exported", rewriter.getUnitAttr());
+    }
 
     if (!op.getInitializer().empty()) {
       rewriter.inlineRegionBefore(

@@ -115,7 +115,7 @@ func main() {
 	if !strings.Contains(sliceBody, "@memcmp(") {
 		t.Errorf("main.eqSliceElems: expected llvm.call @memcmp:\n%s", sliceBody)
 	}
-	if strings.Contains(sliceBody, "!llvm.array<71680 x i8>") {
+	if strings.Contains(sliceBody, "-> !llvm.array<71680 x i8>") || strings.Contains(sliceBody, "x !llvm.array<71680 x i8>") {
 		t.Errorf("main.eqSliceElems: expected no first-class 71680-byte array load/alloca:\n%s", sliceBody)
 	}
 

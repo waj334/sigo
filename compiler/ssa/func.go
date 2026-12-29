@@ -32,6 +32,7 @@ type funcData struct {
 	pos         token.Pos
 	isGeneric   bool
 	isExported  bool
+	abiExported bool
 	isInstance  bool
 	isAnonymous bool
 	linkage     string
@@ -392,6 +393,9 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 		b.namedOf("sym_visibility", mlir.NewStringAttr(b.config.Ctx, visibility)),
 		b.namedOf("llvm.linkage", linkageAttr),
 	)
+	if data.abiExported {
+		state.AddAttributes(b.namedOf("go.exported", mlir.NewUnitAttr(b.ctx)))
+	}
 
 	if data.signature != nil && data.signature.Recv() != nil {
 		recvGoType := resolveType(ctx, data.signature.Recv().Type())
