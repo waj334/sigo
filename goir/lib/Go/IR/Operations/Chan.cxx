@@ -46,6 +46,11 @@ auto ChanSelectOp::verify() -> mlir::LogicalResult
     return this->emitOpError() << "mismatch between channel size and send flags size";
   }
 
+  if (this->getChannel().size() != this->getElem().size())
+  {
+    return this->emitOpError() << "mismatch between channel size and elem pointers size";
+  }
+
   if (this->getSend().size() != this->getCaseDests().size())
   {
     return this->emitOpError() << "mismatch between channel size and number of case blocks";

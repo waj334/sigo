@@ -106,3 +106,141 @@ func TestChanZeroAllocAndSemantics(t *testing.T) {
 		t.Fatalf("reflect closed Recv mismatch: got %v ok=%v", gotClosed, ok)
 	}
 }
+
+func TestChanSelectAtomicSemantics(t *testing.T) {
+	// 1. Multi-case non-blocking select (buffered send/recv + default when full/empty).
+	a := make(chan int, 2)
+	b := make(chan int, 2)
+
+	// Empty channels -> default must run.
+	select {
+	case <-a:
+		t.Fatal("unexpected recv from empty a")
+	case <-b:
+		t.Fatal("unexpected recv from empty b")
+	default:
+	}
+
+	// Fill a, verify full a falls back to b, then both full hits default.
+	a <- 10
+	a <- 20
+	select {
+	case a <- 30:
+		t.Fatal("unexpected send to full a")
+	case b <- 30:
+	default:
+		t.Fatal("unexpected default when b has room")
+	}
+	b <- 40
+	select {
+	case a <- 50:
+		t.Fatal("unexpected send to full a")
+	case b <- 50:
+		t.Fatal("unexpected send to full b")
+	default:
+	}
+
+	// Drain via multi-case non-blocking select with 2-value receive.
+	sum := 0
+	for i := 0; i < 4; i++ {
+		select {
+		case v, ok := <-a:
+			if !ok {
+				t.Fatal("unexpected closed a")
+			}
+			sum += v
+		case v, ok := <-b:
+			if !ok {
+				t.Fatal("unexpected closed b")
+			}
+			sum += v
+		default:
+			t.Fatalf("unexpected default at drain %d", i)
+		}
+	}
+	if sum != 100 {
+		t.Fatalf("expected sum 100, got %d", sum)
+	}
+
+	// 2. Blocking select receive on closed channel yields zero value and ok=false.
+	cl := make(chan payload64)
+	never := make(chan int)
+	go func() {
+		close(cl)
+	}()
+	select {
+	case v, ok := <-cl:
+		if ok || v != (payload64{}) {
+			t.Fatalf("blocking select closed recv: got %+v ok=%v", v, ok)
+		}
+	case <-never:
+		t.Fatal("unexpected recv from never")
+	}
+
+	// 3. Blocking select send woken by close(ch) must panic with send on closed.
+	sclosed := make(chan int)
+	go func() {
+		close(sclosed)
+	}()
+	panicked := false
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				panicked = true
+			}
+		}()
+		select {
+		case sclosed <- 123:
+		case <-never:
+		}
+	}()
+	if !panicked {
+		t.Fatal("expected blocking select send on closed channel to panic")
+	}
+
+	// 4. Same channel in multiple select cases (send+send and send+recv).
+	same := make(chan int, 1)
+	select {
+	case same <- 1:
+	case same <- 2:
+	}
+	gotSame := <-same
+	if gotSame != 1 && gotSame != 2 {
+		t.Fatalf("unexpected same-channel value: %d", gotSame)
+	}
+
+	// 5. Ignored receive `case <-ch:` with unbuffered blocking select.
+	sig := make(chan payload64)
+	done := make(chan struct{})
+	go func() {
+		sig <- payload64{a: 777, b: 3.25, c: [3]uint32{9, 8, 7}}
+		close(done)
+	}()
+	select {
+	case <-sig:
+	case <-never:
+		t.Fatal("unexpected never")
+	}
+	<-done
+
+	// 6. Pointer sent via select must escape to heap cleanly (not dangle on stack).
+	ptrCh := make(chan *int, 1)
+	sendLocalPtr := func(val int) {
+		local := val
+		select {
+		case ptrCh <- &local:
+		default:
+			t.Fatal("unexpected default on buffered ptrCh")
+		}
+	}
+	sendLocalPtr(0x13572468)
+	// Clobber stack with another call before dereferencing received pointer.
+	var clobber [32]int
+	for i := range clobber {
+		clobber[i] = i * 17
+	}
+	gotPtr := <-ptrCh
+	if *gotPtr != 0x13572468 {
+		t.Fatalf("escaped pointer corrupted: got 0x%x want 0x13572468 (clobber=%d)", *gotPtr, clobber[31])
+	}
+}

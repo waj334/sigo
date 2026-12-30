@@ -21,6 +21,7 @@ func CheckAST(fset *token.FileSet, pkg *types.Package, file *ast.File, info *typ
 	var finalError error
 	finalError = joinErrors(CheckDirectives(fset, file, pkg))
 	finalError = errors.Join(finalError, joinErrors(CheckInterfaceCycles(fset, file, info)))
+	finalError = errors.Join(finalError, joinErrors(CheckInterrupts(fset, file, info)))
 	if len(sizes) > 0 && sizes[0] != nil {
 		finalError = errors.Join(finalError, joinErrors(CheckSizes(fset, file, info, sizes[0])))
 	}

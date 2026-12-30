@@ -541,6 +541,27 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
           .Case([&](DeferOp) { return Result::EscapesToHeap; })
           .Case([&](GoOp) { return Result::EscapesToHeap; })
           .Case([&](ChanSendOp) { return Result::EscapesToHeap; })
+          .Case(
+            [&](ChanSelectOp selectOp)
+            {
+              // Sending a value via select copies the pointee of a send case's
+              // elem pointer into the channel. The stack slot itself does not
+              // escape (indirectionDepth == 0), but any pointer stored inside
+              // that slot (indirectionDepth > 0) escapes through the channel.
+              if (indirectionDepth > 0)
+              {
+                const auto sendFlags = selectOp.getSend();
+                const auto elems = selectOp.getElem();
+                for (size_t i = 0; i < elems.size(); ++i)
+                {
+                  if (sendFlags[i] && elems[i] == val)
+                  {
+                    return Result::EscapesToHeap;
+                  }
+                }
+              }
+              return Result::DoesNotEscape;
+            })
           .Case([&](MapAddrOp) { return Result::EscapesToHeap; })
           .Case(
             [&](PtrToIntOp ptrToIntOp)

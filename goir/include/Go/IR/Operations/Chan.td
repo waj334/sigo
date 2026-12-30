@@ -105,11 +105,13 @@ def ChanRangeOp : Go_Op<"chan.range", [
 // ChanSelectOp
 //===----------------------------------------------------------------------===//
 
-def ChanSelectOp : Go_Op<"chan.select", [Pure, Terminator]> {
+def ChanSelectOp : Go_Op<"chan.select", [AttrSizedOperandSegments, Terminator]> {
     let arguments = (ins
         UnitAttr:$hasDefault,
         DenseBoolArrayAttr:$send,
-        Variadic<Go_Chan>:$channel
+        Variadic<Go_Chan>:$channel,
+        Variadic<Go_Pointer>:$elem,
+        Go_Pointer:$recvOk
     );
     let successors = (successor
         AnySuccessor:$defaultDest,
@@ -117,7 +119,7 @@ def ChanSelectOp : Go_Op<"chan.select", [Pure, Terminator]> {
         VariadicSuccessor<AnySuccessor>:$caseDests
     );
     let assemblyFormat = [{
-        $channel `[` $caseDests `]` $defaultDest `,` $exitDest attr-dict `:` functional-type(operands, results)
+        `(` $channel `)` `(` $elem `)` $recvOk `[` $caseDests `]` $defaultDest `,` $exitDest attr-dict `:` functional-type(operands, results)
     }];
     let hasVerifier = 1;
 }

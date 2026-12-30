@@ -65,7 +65,7 @@ func startWorker() {
 }
 ```
 
-> **Interrupt Handler Rule**: Interrupt handlers execute preemptively outside goroutine context. Blocking `chan` operations, blocking `sync.Mutex.Lock()`, and `sync.Cond.Wait()` panic if called from an ISR; use `sync/atomic`, `volatile`, `sync.NewCriticalSection`, or non-blocking `mailbox` primitives instead. To wake a goroutine from an ISR, call `event.Event.Signal`; the goroutine parks in `Wait` or `WaitTimeout`.
+> **Interrupt Handler Rule**: Interrupt handlers execute preemptively outside goroutine context. Blocking `chan` operations, blocking `sync.Mutex.Lock()`, and `sync.Cond.Wait()` are not allowed in an ISR. Non-blocking channel sends and receives **are** supported inside an ISR when written in a `select` statement with a mandatory `default:` branch (e.g. `select { case ch <- val: default: }`); the compiler rejects bare channel sends/receives, `for range ch`, and `select` without `default:` inside `//sigo:interrupt` functions. You can also use `sync/atomic`, `volatile`, `sync.NewCriticalSection`, `mailbox`, or `event.Event.Signal` (to wake a goroutine parked in `Wait` / `WaitTimeout`).
 
 ---
 

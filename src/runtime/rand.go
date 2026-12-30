@@ -17,6 +17,7 @@ var (
 // allocations and no lock acquisition, safe to call while interrupts and
 // channel spinlocks are held in channelSelect.
 //
+//go:inline
 //go:nosplit
 //go:nowritebarrier
 func cheaprandn(n uint32) uint32 {
@@ -39,6 +40,9 @@ func cheaprandn(n uint32) uint32 {
 		s ^= s >> 17
 		s ^= s << 5
 		fallbackCheapRand = s
+	}
+	if n == 2 {
+		return s >> 31
 	}
 	return uint32((uint64(s) * uint64(n)) >> 32)
 }

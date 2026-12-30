@@ -13,12 +13,15 @@ import (
 
 func (b *Builder) emitSelectStatement(ctx context.Context, stmt *ast.SelectStmt) {
 	stmtLabel, ctx := consumePendingStmtLabel(ctx)
+	stmtLoc := b.location(ctx, stmt.Pos())
 	bodyBlocks := make([]mlir.Block, 0, len(stmt.Body.List))
 	chans := make([]mlir.ValueLike, 0, len(stmt.Body.List))
+	elems := make([]mlir.ValueLike, 0, len(stmt.Body.List))
 	isSend := make([]bool, 0, len(stmt.Body.List))
 
 	var defaultBlock mlir.Block
 	hasDefault := false
+	needRecvOk := false
 
 	// Create the successor block for this statement.
 	successor := mlir.NewBlock(nil, nil)
@@ -27,8 +30,8 @@ func (b *Builder) emitSelectStatement(ctx context.Context, stmt *ast.SelectStmt)
 		clause   *ast.CommClause
 		block    mlir.Block
 		chanType *types.Chan
-		chVal    mlir.Value
-		sendVal  mlir.ValueLike
+		elemT    mlir.TypeLike
+		elemPtr  mlir.Value
 		recvExpr *ast.UnaryExpr
 	}
 	prepared := make([]preparedClause, 0, len(stmt.Body.List))
@@ -48,15 +51,19 @@ func (b *Builder) emitSelectStatement(ctx context.Context, stmt *ast.SelectStmt)
 		}
 
 		var chanExpr ast.Expr
-		var sendVal mlir.ValueLike
 		var recvExpr *ast.UnaryExpr
 		send := false
+		isAssign := false
 
 		switch comm := clause.Comm.(type) {
 		case *ast.AssignStmt:
 			// x := <-ch, x, ok := <-ch, or x = (<-ch).
 			recvExpr = ast.Unparen(comm.Rhs[0]).(*ast.UnaryExpr)
 			chanExpr = recvExpr.X
+			isAssign = true
+			if _, isTuple := b.typeOf(ctx, comm.Rhs[0]).(*types.Tuple); isTuple {
+				needRecvOk = true
+			}
 		case *ast.ExprStmt:
 			recvExpr = ast.Unparen(comm.X).(*ast.UnaryExpr)
 			chanExpr = recvExpr.X
@@ -68,12 +75,27 @@ func (b *Builder) emitSelectStatement(ctx context.Context, stmt *ast.SelectStmt)
 		chanLoc := b.location(ctx, chanExpr.Pos())
 		chanType := b.chanTypeOf(ctx, chanExpr)
 		chVal := b.emitChanValue(ctx, chanExpr, chanType, chanLoc)
+		elemT := b.GetStoredType(ctx, chanType.Elem())
 
+		var elemPtr mlir.Value
 		if send {
 			sendStmt := clause.Comm.(*ast.SendStmt)
 			valLoc := b.location(ctx, sendStmt.Value.Pos())
 			v := b.emitExpr(ctx, sendStmt.Value)[0]
-			sendVal = b.emitAssignableValue(ctx, chanType.Elem(), b.typeOf(ctx, sendStmt.Value), v, valLoc)
+			sendVal := b.emitAssignableValue(ctx, chanType.Elem(), b.typeOf(ctx, sendStmt.Value), v, valLoc)
+			allocaOp := goir.NewAllocaOperation(b.ctx, goir.NewPointerType(elemT), elemT, 1, false, valLoc)
+			appendOperation(ctx, allocaOp)
+			elemPtr = resultOf(allocaOp).AsValue()
+			b.emitStore(ctx, sendVal, elemPtr, valLoc)
+		} else if isAssign {
+			recvLoc := b.location(ctx, recvExpr.Pos())
+			allocaOp := goir.NewAllocaOperation(b.ctx, goir.NewPointerType(elemT), elemT, 1, false, recvLoc)
+			appendOperation(ctx, allocaOp)
+			elemPtr = resultOf(allocaOp).AsValue()
+		} else {
+			zeroOp := goir.NewZeroOperation(b.ctx, b.ptr, chanLoc)
+			appendOperation(ctx, zeroOp)
+			elemPtr = resultOf(zeroOp).AsValue()
 		}
 
 		// All channel directions are identical at runtime. If the channel
@@ -86,6 +108,7 @@ func (b *Builder) emitSelectStatement(ctx context.Context, stmt *ast.SelectStmt)
 		}
 
 		chans = append(chans, selectChanVal)
+		elems = append(elems, elemPtr)
 		isSend = append(isSend, send)
 		block := mlir.NewBlock(nil, nil)
 		bodyBlocks = append(bodyBlocks, block)
@@ -93,45 +116,48 @@ func (b *Builder) emitSelectStatement(ctx context.Context, stmt *ast.SelectStmt)
 			clause:   clause,
 			block:    block,
 			chanType: chanType,
-			chVal:    chVal,
-			sendVal:  sendVal,
+			elemT:    elemT,
+			elemPtr:  elemPtr,
 			recvExpr: recvExpr,
 		})
 	}
 
-	// Build each clause body block using the pre-evaluated channel/send values.
+	var recvOkPtr mlir.Value
+	if needRecvOk {
+		okAlloca := goir.NewAllocaOperation(b.ctx, goir.NewPointerType(b.i1), b.i1, 1, false, stmtLoc)
+		appendOperation(ctx, okAlloca)
+		recvOkPtr = resultOf(okAlloca).AsValue()
+	} else {
+		zeroOp := goir.NewZeroOperation(b.ctx, b.ptr, stmtLoc)
+		appendOperation(ctx, zeroOp)
+		recvOkPtr = resultOf(zeroOp).AsValue()
+	}
+
+	// Build each clause body block. The channel send or receive itself was
+	// completed atomically inside ChanSelectOp; receive assignments simply
+	// load the transferred value (and optional ok flag) from their stack slots.
 	for _, pc := range prepared {
 		buildBlock(ctx, pc.block, func() {
 			// Break statements should branch to this statement's immediate successor.
 			ctx = newContextWithSuccessorBlock(ctx, successor, nil)
 			ctx = newContextWithLabeledTarget(ctx, stmtLabel, blockWithArgs{successor, nil}, blockWithArgs{})
 
-			if pc.clause.Comm != nil {
-				switch comm := pc.clause.Comm.(type) {
-				case *ast.SendStmt:
-					op := goir.NewChanSendOp(b.ctx, pc.chVal, pc.sendVal, b.location(ctx, comm.Pos()))
-					appendOperation(ctx, op)
-				case *ast.ExprStmt:
-					elemT := b.GetStoredType(ctx, pc.chanType.Elem())
-					op := goir.NewChanRecvOp(b.ctx, b.types(elemT), pc.chVal, b.location(ctx, pc.recvExpr.Pos()))
-					appendOperation(ctx, op)
-				case *ast.AssignStmt:
-					elemT := b.GetStoredType(ctx, pc.chanType.Elem())
-					var resultT []mlir.TypeLike
-					var rhsTypes []types.Type
-					if tupleT, ok := b.typeOf(ctx, comm.Rhs[0]).(*types.Tuple); ok {
-						resultT = b.types(elemT, b.i1)
-						for i := 0; i < tupleT.Len(); i++ {
-							rhsTypes = append(rhsTypes, tupleT.At(i).Type())
-						}
-					} else {
-						resultT = b.types(elemT)
-						rhsTypes = []types.Type{b.typeOf(ctx, comm.Rhs[0])}
+			if comm, ok := pc.clause.Comm.(*ast.AssignStmt); ok {
+				recvLoc := b.location(ctx, pc.recvExpr.Pos())
+				val := b.emitLoad(ctx, pc.elemPtr, pc.elemT, recvLoc)
+				var rhsVals []mlir.ValueLike
+				var rhsTypes []types.Type
+				if tupleT, ok := b.typeOf(ctx, comm.Rhs[0]).(*types.Tuple); ok {
+					okVal := b.emitLoad(ctx, recvOkPtr, b.i1, recvLoc)
+					rhsVals = []mlir.ValueLike{val, okVal}
+					for i := 0; i < tupleT.Len(); i++ {
+						rhsTypes = append(rhsTypes, tupleT.At(i).Type())
 					}
-					op := goir.NewChanRecvOp(b.ctx, resultT, pc.chVal, b.location(ctx, pc.recvExpr.Pos()))
-					appendOperation(ctx, op)
-					b.emitAssignValues(ctx, comm, resultsOf(op), rhsTypes)
+				} else {
+					rhsVals = []mlir.ValueLike{val}
+					rhsTypes = []types.Type{b.typeOf(ctx, comm.Rhs[0])}
 				}
+				b.emitAssignValues(ctx, comm, rhsVals, rhsTypes)
 			}
 
 			// Emit the body block statements.
@@ -159,7 +185,7 @@ func (b *Builder) emitSelectStatement(ctx context.Context, stmt *ast.SelectStmt)
 	}
 
 	// Create the select operation.
-	op := goir.NewChanSelectOp(b.ctx, hasDefault, sendArr, chans, defaultBlock, successor, bodyBlocks, b.location(ctx, stmt.Pos()))
+	op := goir.NewChanSelectOp(b.ctx, hasDefault, sendArr, chans, elems, recvOkPtr, defaultBlock, successor, bodyBlocks, stmtLoc)
 	appendOperation(ctx, op)
 
 	// Continue emission in the successor block.

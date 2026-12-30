@@ -2058,25 +2058,167 @@ struct ChanSelectOpLowering : ConvertOpToLLVMPattern<ChanSelectOp>
     const mlir::Value zeroValue = mlir::LLVM::ConstantOp::create(rewriter, loc, intType, 0);
 
     // Prepare input arrays.
+    const size_t caseCount = op.getChannel().size();
+    const bool hasDefaultAttr = op.getHasDefault();
+
+    // Fast path 0: `select { default: }` needs no runtime call.
+    if (hasDefaultAttr && caseCount == 0)
+    {
+      mlir::LLVM::BrOp::create(rewriter, loc, op.getDefaultDest());
+      rewriter.eraseOp(op);
+      return success();
+    }
+
+    // Fast path 1: 1-case non-blocking select (`select { case ...: default: }`)
+    // — including the primary ISR hot path. Avoids stack arrays and 8-arg calls.
+    if (hasDefaultAttr && caseCount == 1)
+    {
+      const auto chanGoType =
+        mlir::go::dyn_cast<ChanType>(mlir::go::baseType(op.getChannel()[0].getType()));
+      const bool fast4 =
+        chanGoType &&
+        isFast4ChanElem(
+          chanGoType.getElementType(), this->getTypeConverter()->getPointerBitwidth());
+      const bool isSend = op.getSend()[0];
+      const mlir::Value chanVal = adaptor.getChannel()[0];
+      const mlir::Value elemVal = adaptor.getElem()[0];
+
+      if (isSend)
+      {
+        mlir::Value sent;
+        if (fast4)
+        {
+          const mlir::Value capVal =
+            mlir::LLVM::ExtractValueOp::create(rewriter, loc, chanVal, ArrayRef<int64_t>{ 0 });
+          const mlir::Value stateVal =
+            mlir::LLVM::ExtractValueOp::create(rewriter, loc, chanVal, ArrayRef<int64_t>{ 2 });
+          const mlir::Value sendVal =
+            mlir::LLVM::LoadOp::create(rewriter, loc, rewriter.getI32Type(), elemVal);
+          sent = createRuntimeCall(
+            rewriter,
+            loc,
+            "channelTrySend4",
+            this->getTypeConverter(),
+            { stateVal, capVal, sendVal })[0];
+        }
+        else
+        {
+          sent = createRuntimeCall(
+            rewriter,
+            loc,
+            "channelTrySend",
+            this->getTypeConverter(),
+            { chanVal, elemVal })[0];
+        }
+        mlir::LLVM::CondBrOp::create(rewriter, loc, sent, op.getCaseDests()[0], op.getDefaultDest());
+        rewriter.eraseOp(op);
+        return success();
+      }
+
+      if (fast4)
+      {
+        const mlir::Value capVal =
+          mlir::LLVM::ExtractValueOp::create(rewriter, loc, chanVal, ArrayRef<int64_t>{ 0 });
+        const mlir::Value stateVal =
+          mlir::LLVM::ExtractValueOp::create(rewriter, loc, chanVal, ArrayRef<int64_t>{ 2 });
+        auto results = createRuntimeCall(
+          rewriter,
+          loc,
+          "channelTryRecv4",
+          this->getTypeConverter(),
+          { stateVal, capVal });
+        const mlir::Value recvVal = results[0];
+        const mlir::Value statusVal = results[1];
+        const mlir::Value zeroI8 =
+          mlir::LLVM::ConstantOp::create(rewriter, loc, rewriter.getI8Type(), 0);
+        const mlir::Value isSelected = mlir::LLVM::ICmpOp::create(
+          rewriter, loc, boolType, mlir::LLVM::ICmpPredicate::ne, statusVal, zeroI8);
+
+        const bool hasElemSlot =
+          mlir::go::cast<PointerType>(op.getElem()[0].getType()).getElementType().has_value();
+        const bool hasRecvOkSlot =
+          mlir::go::cast<PointerType>(op.getRecvOk().getType()).getElementType().has_value();
+
+        if (!hasElemSlot && !hasRecvOkSlot)
+        {
+          mlir::LLVM::CondBrOp::create(
+            rewriter, loc, isSelected, op.getCaseDests()[0], op.getDefaultDest());
+        }
+        else
+        {
+          mlir::Block* storeBlock;
+          {
+            mlir::OpBuilder::InsertionGuard guard(rewriter);
+            storeBlock = rewriter.createBlock(op.getCaseDests()[0]);
+            if (hasElemSlot)
+            {
+              mlir::LLVM::StoreOp::create(rewriter, loc, recvVal, elemVal);
+            }
+            if (hasRecvOkSlot)
+            {
+              const mlir::Value twoI8 =
+                mlir::LLVM::ConstantOp::create(rewriter, loc, rewriter.getI8Type(), 2);
+              const mlir::Value okVal = mlir::LLVM::ICmpOp::create(
+                rewriter, loc, boolType, mlir::LLVM::ICmpPredicate::eq, statusVal, twoI8);
+              mlir::LLVM::StoreOp::create(rewriter, loc, okVal, adaptor.getRecvOk());
+            }
+            mlir::LLVM::BrOp::create(rewriter, loc, op.getCaseDests()[0]);
+          }
+          mlir::LLVM::CondBrOp::create(rewriter, loc, isSelected, storeBlock, op.getDefaultDest());
+        }
+        rewriter.eraseOp(op);
+        return success();
+      }
+
+      const mlir::Value got = createRuntimeCall(
+        rewriter,
+        loc,
+        "channelTryRecv",
+        this->getTypeConverter(),
+        { chanVal, elemVal, adaptor.getRecvOk() })[0];
+      mlir::LLVM::CondBrOp::create(rewriter, loc, got, op.getCaseDests()[0], op.getDefaultDest());
+      rewriter.eraseOp(op);
+      return success();
+    }
+
+    const bool needReadyArr = !hasDefaultAttr && caseCount > 2;
+    const bool needWaiterArr = !hasDefaultAttr && caseCount > 0;
+
     mlir::Value arrSize;
     mlir::Value chanArr;
     mlir::Value sendArr;
+    mlir::Value elemArr;
     mlir::Value readyArr;
     mlir::Value waiterArr;
 
     {
       mlir::OpBuilder::InsertionGuard guard(rewriter);
       rewriter.setInsertionPointToStart(&op->getParentRegion()->front());
-      arrSize = mlir::LLVM::ConstantOp::create(rewriter, loc, intType, op.getChannel().size());
-      const mlir::Value waiterWords =
-        mlir::LLVM::ConstantOp::create(rewriter, loc, intType, 1 + op.getChannel().size() * 6);
+      arrSize = mlir::LLVM::ConstantOp::create(rewriter, loc, intType, caseCount);
       chanArr = mlir::LLVM::AllocaOp::create(rewriter, loc, ptrType, chanType, arrSize);
       sendArr = mlir::LLVM::AllocaOp::create(rewriter, loc, ptrType, boolType, arrSize);
-      readyArr = mlir::LLVM::AllocaOp::create(rewriter, loc, ptrType, intType, arrSize);
-      waiterArr = mlir::LLVM::AllocaOp::create(rewriter, loc, ptrType, ptrType, waiterWords);
+      elemArr = mlir::LLVM::AllocaOp::create(rewriter, loc, ptrType, ptrType, arrSize);
+      if (needReadyArr)
+      {
+        readyArr = mlir::LLVM::AllocaOp::create(rewriter, loc, ptrType, intType, arrSize);
+      }
+      else
+      {
+        readyArr = mlir::LLVM::ZeroOp::create(rewriter, loc, ptrType);
+      }
+      if (needWaiterArr)
+      {
+        const mlir::Value waiterWords =
+          mlir::LLVM::ConstantOp::create(rewriter, loc, intType, 1 + caseCount * 6);
+        waiterArr = mlir::LLVM::AllocaOp::create(rewriter, loc, ptrType, ptrType, waiterWords);
+      }
+      else
+      {
+        waiterArr = mlir::LLVM::ZeroOp::create(rewriter, loc, ptrType);
+      }
     }
 
-    for (size_t i = 0; i < op.getChannel().size(); ++i)
+    for (size_t i = 0; i < caseCount; ++i)
     {
       const mlir::Value chanAddr = mlir::LLVM::GEPOp::create(
         rewriter,
@@ -2098,25 +2240,25 @@ struct ChanSelectOpLowering : ConvertOpToLLVMPattern<ChanSelectOp>
         mlir::LLVM::ConstantOp::create(rewriter, loc, boolType, op.getSend()[i] ? 1 : 0);
       mlir::LLVM::StoreOp::create(rewriter, loc, constValue, sendAddr);
 
-      const mlir::Value readyAddr = mlir::LLVM::GEPOp::create(
+      const mlir::Value elemAddr = mlir::LLVM::GEPOp::create(
         rewriter,
         loc,
         ptrType,
-        intType,
-        readyArr,
+        ptrType,
+        elemArr,
         mlir::SmallVector<mlir::LLVM::GEPArg>{ static_cast<int32_t>(i) });
-      mlir::LLVM::StoreOp::create(rewriter, loc, zeroValue, readyAddr);
+      mlir::LLVM::StoreOp::create(rewriter, loc, adaptor.getElem()[i], elemAddr);
     }
 
     // Replace the operation with the channel select runtime call.
     const mlir::Value hasDefault =
-      mlir::LLVM::ConstantOp::create(rewriter, loc, boolType, op.getHasDefault() ? 1 : 0);
+      mlir::LLVM::ConstantOp::create(rewriter, loc, boolType, hasDefaultAttr ? 1 : 0);
     const auto result = createRuntimeCall(
       rewriter,
       loc,
       "channelSelect",
       this->getTypeConverter(),
-      { chanArr, sendArr, readyArr, waiterArr, arrSize, hasDefault })[0];
+      { chanArr, sendArr, elemArr, readyArr, waiterArr, arrSize, hasDefault, adaptor.getRecvOk() })[0];
 
     // Create a compare block for each case.
     SmallVector<mlir::Block*> caseCmpBlocks;

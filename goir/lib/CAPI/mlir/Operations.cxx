@@ -2195,6 +2195,9 @@ MlirOperation mlirGoCreateChanSelectOp(
   const MlirAttribute send,
   const int nChans,
   const MlirValue* chans,
+  const int nElems,
+  const MlirValue* elems,
+  const MlirValue recvOk,
   const MlirBlock defaultDest,
   const MlirBlock exitDest,
   const int nCases,
@@ -2208,6 +2211,11 @@ MlirOperation mlirGoCreateChanSelectOp(
   mlir::SmallVector<mlir::Value> _chans;
   (void)unwrapList(nChans, chans, _chans);
 
+  mlir::SmallVector<mlir::Value> _elems;
+  (void)unwrapList(nElems, elems, _elems);
+
+  const auto _recvOk = unwrap(recvOk);
+
   const auto _defaultDest = unwrap(defaultDest);
   const auto _exitDest = unwrap(exitDest);
 
@@ -2218,7 +2226,16 @@ MlirOperation mlirGoCreateChanSelectOp(
 
   mlir::OpBuilder builder(_context);
   mlir::Operation* op = ::mlir::go::ChanSelectOp::create(
-    builder, _location, _hasDefault, _send, _chans, _defaultDest, _exitDest, _cases);
+    builder,
+    _location,
+    _hasDefault,
+    _send,
+    _chans,
+    _elems,
+    _recvOk,
+    _defaultDest,
+    _exitDest,
+    _cases);
   return wrap(op);
 }
 

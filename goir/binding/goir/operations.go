@@ -817,13 +817,16 @@ func unwrapBlockSlice(blocks []mlir.Block) *C.MlirBlock {
 	return &rawBlocks[0]
 }
 
-func NewChanSelectOp(ctx mlir.Context, hasDefault bool, send mlir.AttributeLike, chans []mlir.ValueLike, defaultDest, exitDest mlir.Block, cases []mlir.Block, location mlir.LocationLike) mlir.Operation {
+func NewChanSelectOp(ctx mlir.Context, hasDefault bool, send mlir.AttributeLike, chans []mlir.ValueLike, elems []mlir.ValueLike, recvOk mlir.ValueLike, defaultDest, exitDest mlir.Block, cases []mlir.Block, location mlir.LocationLike) mlir.Operation {
 	return wrapOperation(C.mlirGoCreateChanSelectOp(
 		unwrapContext(ctx),
 		C.bool(hasDefault),
 		unwrapAttribute(send),
 		C.int(len(chans)),
 		unwrapValueSlice(chans),
+		C.int(len(elems)),
+		unwrapValueSlice(elems),
+		unwrapValue(recvOk),
 		unwrapBlock(defaultDest),
 		unwrapBlock(exitDest),
 		C.int(len(cases)),
