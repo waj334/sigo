@@ -818,7 +818,7 @@ fixedbugs/issue16133.go	errorcheckdir	pass	done
 fixedbugs/issue16193.go	compile	pass	done	
 fixedbugs/issue16241.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue16241_64.go	errorcheck	skip	skip	skip: buildtag
-fixedbugs/issue16249.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+fixedbugs/issue16249.go	run	pass	done	
 fixedbugs/issue16306.go	compile	pass	done	
 fixedbugs/issue16317.go	compiledir	pass	done	
 fixedbugs/issue16331.go	run	xfail	qemu_run	qemu_run: exit status 1:
@@ -1287,7 +1287,7 @@ fixedbugs/issue39459.go	compile	pass	done
 fixedbugs/issue39472.go	compile	pass	done	
 fixedbugs/issue39505.go	compile	pass	done	
 fixedbugs/issue39505b.go	run	pass	done	
-fixedbugs/issue39541.go	run	xfail	qemu_run	qemu_run: timeout after 3m0s
+fixedbugs/issue39541.go	run	pass	done	
 fixedbugs/issue39651.go	run	pass	done	
 fixedbugs/issue40152.go	run	pass	done	
 fixedbugs/issue40252.go	rundir	pass	done	

@@ -118,9 +118,11 @@ func wake(t uint64) {
 	for ready != nil {
 		entry := ready
 		ready = ready.next
+		g := entry.g
+		entry.g = nil
 		entry.next = nil
 
-		if goreadyLocked(entry.g) {
+		if goreadyLocked(g) {
 			needsSchedule = true
 		}
 	}
@@ -143,6 +145,8 @@ func removeSleepEntry(target *sleepEntry) {
 			} else {
 				prev.next = curr.next
 			}
+			curr.next = nil
+			curr.g = nil
 			return
 		}
 		prev = curr

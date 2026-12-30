@@ -1272,7 +1272,7 @@ func channelSelect(chanArr *_channel, sendArr *bool, readyArr *int, waiterArr un
 	// probability when multiple cases are ready simultaneously.
 	start := 0
 	if count > 1 {
-		start = int(randn(uint32(count)))
+		start = int(cheaprandn(uint32(count)))
 	}
 
 	chosen := -1
@@ -1284,7 +1284,7 @@ func channelSelect(chanArr *_channel, sendArr *bool, readyArr *int, waiterArr un
 		}
 		if selectCaseReady(cc[i], ss[i]) {
 			readyCount++
-			if readyCount == 1 || randn(uint32(readyCount)) == 0 {
+			if readyCount == 1 || cheaprandn(uint32(readyCount)) == 0 {
 				chosen = i
 			}
 		}

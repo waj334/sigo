@@ -371,6 +371,22 @@ func boxFuncClosure(fn any) rtFunc {
 	return *(*rtFunc)(ef.value)
 }
 
+func validateMakeFuncResult0(typ Type, out []Value) {
+	if len(out) != 0 {
+		panic("reflect: function created by MakeFunc using " + typ.String() + " returned wrong number of results")
+	}
+}
+
+func validateMakeFuncResult1(typ Type, want Type, wantCommon *abi.Type, out []Value, target unsafe.Pointer) Value {
+	if len(out) != 1 {
+		panic("reflect: function created by MakeFunc using " + typ.String() + " returned wrong number of results")
+	}
+	if !out[0].IsValid() {
+		panic("reflect: function created by MakeFunc using " + typ.String() + " returned wrong type: have invalid, want " + want.String())
+	}
+	return out[0].assignTo("reflect.MakeFunc", wantCommon, target)
+}
+
 func validateMakeFuncResults(typ Type, out []Value) []Value {
 	nout := typ.NumOut()
 	if len(out) != nout {
@@ -409,38 +425,40 @@ func MakeFunc(typ Type, fn func(args []Value) (results []Value)) Value {
 	switch {
 	case nin == 0 && nout == 0:
 		rf = boxFuncClosure(func() {
-			callChecked(nil)
+			validateMakeFuncResult0(typ, fn(nil))
 		})
 	case nin == 0 && nout == 1:
 		outT := typ.Out(0)
+		outCommon := outT.common()
 		switch outT.Kind() {
 		case Bool:
 			rf = boxFuncClosure(func() bool {
-				return callChecked(nil)[0].Bool()
+				return validateMakeFuncResult1(typ, outT, outCommon, fn(nil), nil).Bool()
 			})
 		case Int, Int32:
 			rf = boxFuncClosure(func() int {
-				return int(callChecked(nil)[0].Int())
+				return int(validateMakeFuncResult1(typ, outT, outCommon, fn(nil), nil).Int())
 			})
 		case Uint, Uint32, Uintptr:
 			rf = boxFuncClosure(func() uintptr {
-				return uintptr(callChecked(nil)[0].Uint())
+				return uintptr(validateMakeFuncResult1(typ, outT, outCommon, fn(nil), nil).Uint())
 			})
 		case Pointer, UnsafePointer:
 			rf = boxFuncClosure(func() unsafe.Pointer {
-				return callChecked(nil)[0].pointer()
+				return validateMakeFuncResult1(typ, outT, outCommon, fn(nil), nil).pointer()
 			})
 		case Interface:
 			rf = boxFuncClosure(func() any {
-				r := callChecked(nil)[0]
+				var target rtEface
+				r := validateMakeFuncResult1(typ, outT, outCommon, fn(nil), unsafe.Pointer(&target))
 				return r.Interface()
 			})
 		case String:
 			rf = boxFuncClosure(func() string {
-				return callChecked(nil)[0].String()
+				return validateMakeFuncResult1(typ, outT, outCommon, fn(nil), nil).String()
 			})
 		default:
-			rf = boxFuncClosure(func() { callChecked(nil) })
+			rf = boxFuncClosure(func() { validateMakeFuncResult1(typ, outT, outCommon, fn(nil), nil) })
 		}
 	case nin == 1 && nout == 0:
 		inT := typ.In(0)
@@ -448,64 +466,66 @@ func MakeFunc(typ Type, fn func(args []Value) (results []Value)) Value {
 		case Pointer, UnsafePointer:
 			rf = boxFuncClosure(func(p unsafe.Pointer) {
 				v := Value{typ: inT.common(), ptr: p, flag: flag(inT.Kind())}
-				callChecked([]Value{v})
+				validateMakeFuncResult0(typ, fn([]Value{v}))
 			})
 		case Int, Int32:
 			rf = boxFuncClosure(func(a int) {
 				p := reflect_alloc(inT.Size())
 				*(*int)(p) = a
-				callChecked([]Value{{typ: inT.common(), ptr: p, flag: flag(inT.Kind()) | flagIndir}})
+				validateMakeFuncResult0(typ, fn([]Value{{typ: inT.common(), ptr: p, flag: flag(inT.Kind()) | flagIndir}}))
 			})
 		case Uint, Uint32, Uintptr:
 			rf = boxFuncClosure(func(a uintptr) {
 				p := reflect_alloc(inT.Size())
 				*(*uintptr)(p) = a
-				callChecked([]Value{{typ: inT.common(), ptr: p, flag: flag(inT.Kind()) | flagIndir}})
+				validateMakeFuncResult0(typ, fn([]Value{{typ: inT.common(), ptr: p, flag: flag(inT.Kind()) | flagIndir}}))
 			})
 		case Interface:
 			rf = boxFuncClosure(func(a any) {
 				p := reflect_alloc(unsafe.Sizeof(rtEface{}))
 				*(*any)(p) = a
-				callChecked([]Value{{typ: inT.common(), ptr: p, flag: flag(Interface) | flagIndir}})
+				validateMakeFuncResult0(typ, fn([]Value{{typ: inT.common(), ptr: p, flag: flag(Interface) | flagIndir}}))
 			})
 		default:
 			if inT.Size() == 0 {
 				type emptyArg struct{}
 				rf = boxFuncClosure(func(_ emptyArg) {
 					p := reflect_alloc(0)
-					callChecked([]Value{{typ: inT.common(), ptr: p, flag: flag(inT.Kind()) | flagIndir}})
+					validateMakeFuncResult0(typ, fn([]Value{{typ: inT.common(), ptr: p, flag: flag(inT.Kind()) | flagIndir}}))
 				})
 			} else if inT.Size() == 4 {
 				rf = boxFuncClosure(func(a uint32) {
 					p := reflect_alloc(4)
 					*(*uint32)(p) = a
-					callChecked([]Value{{typ: inT.common(), ptr: p, flag: flag(inT.Kind()) | flagIndir}})
+					validateMakeFuncResult0(typ, fn([]Value{{typ: inT.common(), ptr: p, flag: flag(inT.Kind()) | flagIndir}}))
 				})
 			} else if inT.Size() == 8 {
 				rf = boxFuncClosure(func(a [2]uint32) {
 					p := reflect_alloc(8)
 					*(*[2]uint32)(p) = a
-					callChecked([]Value{{typ: inT.common(), ptr: p, flag: flag(inT.Kind()) | flagIndir}})
+					validateMakeFuncResult0(typ, fn([]Value{{typ: inT.common(), ptr: p, flag: flag(inT.Kind()) | flagIndir}}))
 				})
 			} else {
-				rf = boxFuncClosure(func() { callChecked(nil) })
+				rf = boxFuncClosure(func() { validateMakeFuncResult0(typ, fn(nil)) })
 			}
 		}
 	case nin == 1 && nout == 1:
 		inT := typ.In(0)
 		outT := typ.Out(0)
+		outCommon := outT.common()
 		if inT.Kind() == Interface && outT.Kind() == Interface {
 			rf = boxFuncClosure(func(a any) any {
 				p := reflect_alloc(unsafe.Sizeof(rtEface{}))
 				*(*any)(p) = a
-				r := callChecked([]Value{{typ: inT.common(), ptr: p, flag: flag(Interface) | flagIndir}})[0]
+				var target rtEface
+				r := validateMakeFuncResult1(typ, outT, outCommon, fn([]Value{{typ: inT.common(), ptr: p, flag: flag(Interface) | flagIndir}}), unsafe.Pointer(&target))
 				return r.Interface()
 			})
 		} else if (inT.Kind() == Int || inT.Kind() == Int32) && (outT.Kind() == Int || outT.Kind() == Int32) {
 			rf = boxFuncClosure(func(a int) int {
 				p := reflect_alloc(inT.Size())
 				*(*int)(p) = a
-				r := callChecked([]Value{{typ: inT.common(), ptr: p, flag: flag(inT.Kind()) | flagIndir}})[0]
+				r := validateMakeFuncResult1(typ, outT, outCommon, fn([]Value{{typ: inT.common(), ptr: p, flag: flag(inT.Kind()) | flagIndir}}), nil)
 				return int(r.Int())
 			})
 		} else {
@@ -515,16 +535,17 @@ func MakeFunc(typ Type, fn func(args []Value) (results []Value)) Value {
 		in0 := typ.In(0)
 		in1 := typ.In(1)
 		out0 := typ.Out(0)
+		out0Common := out0.common()
 		if (in0.Kind() == Int || in0.Kind() == Int32) && (in1.Kind() == Int || in1.Kind() == Int32) && out0.Kind() == Bool {
 			rf = boxFuncClosure(func(a, b int) bool {
 				p0 := reflect_alloc(in0.Size())
 				*(*int)(p0) = a
 				p1 := reflect_alloc(in1.Size())
 				*(*int)(p1) = b
-				r := callChecked([]Value{
+				r := validateMakeFuncResult1(typ, out0, out0Common, fn([]Value{
 					{typ: in0.common(), ptr: p0, flag: flag(in0.Kind()) | flagIndir},
 					{typ: in1.common(), ptr: p1, flag: flag(in1.Kind()) | flagIndir},
-				})[0]
+				}), nil)
 				return r.Bool()
 			})
 		} else {
@@ -1859,6 +1880,27 @@ func (v Value) assignTo(context string, dst *abi.Type, target unsafe.Pointer) Va
 	if typesIdentical(v.typ, dst) {
 		fl := v.flag&(flagAddr|flagIndir) | v.flag.ro() | flag(dst.Kind())
 		return Value{typ: dst, ptr: v.ptr, flag: fl}
+	}
+	if dst.Kind() == abi.Interface && !dst.IsNonEmptyIface() {
+		if target == nil {
+			target = reflect_alloc(unsafe.Sizeof(rtEface{}))
+		}
+		if v.Kind() == Interface && v.IsNil() {
+			*(*rtEface)(target) = rtEface{}
+			return Value{typ: dst, ptr: target, flag: flag(Interface) | flagIndir}
+		}
+		var ef rtEface
+		if v.Kind() == Interface {
+			ef = *(*rtEface)(v.ptr)
+			if ef.typ != nil && v.typ.IsNonEmptyIface() {
+				ef.typ = (*abi.Itab)(unsafe.Pointer(ef.typ)).Typ
+			}
+		} else {
+			x := packEface(v)
+			ef = *(*rtEface)(unsafe.Pointer(&x))
+		}
+		*(*rtEface)(target) = ef
+		return Value{typ: dst, ptr: target, flag: flag(Interface) | flagIndir}
 	}
 	vt := toType(v.typ)
 	dt := toType(dst)

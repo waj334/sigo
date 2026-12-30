@@ -71,6 +71,7 @@ const (
 	slabNumClasses    = 10
 	slabNumPools      = slabNumClasses * 2 // 0..9 = scan, 10..19 = noscan
 	slabMaxFreeCache  = 4
+	slabBatchSpans    = 16
 	gcLocalPaceChunk  = uintptr(4096)
 )
 
@@ -180,6 +181,7 @@ type slabSpan struct {
 	classIdx   uint8
 	noscan     uint8
 	inGrayList uint8
+	subSpan    uint8
 	ownerCore  int8
 }
 
@@ -447,6 +449,7 @@ type _gc struct {
 	numSpanPages  uintptr
 	slabActive    [slabNumPools]*slabSpan
 	slabAll       [slabNumPools]*slabSpan
+	slabSearch    [slabNumPools]*slabSpan
 	graySpans     *slabSpan
 	freeSpans     *slabSpan
 	freeSpanCount uint32
@@ -1232,6 +1235,7 @@ func (gc *_gc) remark() {
 	gc.setPhase(gcSweep)
 	for i := 0; i < slabNumPools; i++ {
 		gc.slabActive[i] = nil
+		gc.slabSearch[i] = gc.slabAll[i]
 	}
 	gc.sweepPoolIdx = 0
 	gc.sweepSpan = gc.slabAll[0]
@@ -1363,19 +1367,28 @@ func (gc *_gc) detachAllLocalSlabsLocked() {
 //go:nosplit
 //go:nowritebarrier
 func (gc *_gc) drainFreeSpansLocked() {
+	var kept *slabSpan
+	var keptCount uint32
 	for gc.freeSpans != nil {
 		s := gc.freeSpans
 		gc.freeSpans = s.next
-		gc.freeSpanCount--
+		if s.subSpan != 0 {
+			s.next = kept
+			kept = s
+			keptCount++
+			continue
+		}
 		gc.setSpanDir(s, nil)
 		free(unsafe.Pointer(s))
 	}
+	gc.freeSpans = kept
+	gc.freeSpanCount = keptCount
 }
 
 //go:nosplit
 //go:nowritebarrier
 func (gc *_gc) recycleEmptySpanLocked(span *slabSpan, allowFree bool) {
-	if gc.freeSpanCount < slabMaxFreeCache || !allowFree {
+	if span.subSpan != 0 || gc.freeSpanCount < slabMaxFreeCache || !allowFree {
 		span.next = gc.freeSpans
 		gc.freeSpans = span
 		gc.freeSpanCount++
@@ -1427,6 +1440,9 @@ func (gc *_gc) sweep() {
 			}
 			if gc.slabActive[poolIdx] == span {
 				gc.slabActive[poolIdx] = nil
+			}
+			if gc.slabSearch[poolIdx] == span {
+				gc.slabSearch[poolIdx] = next
 			}
 			span.next = nil
 			gc.recycleEmptySpanLocked(span, true)
@@ -1547,6 +1563,7 @@ func (gc *_gc) fullGCLocked() {
 			}
 			curr = next
 		}
+		gc.slabSearch[p] = gc.slabAll[p]
 	}
 
 	// Sweep all large objects.
@@ -1592,9 +1609,11 @@ func (gc *_gc) fullGCLocked() {
 
 func (gc *_gc) fullGC() {
 	st := gcLock()
+	reapRetiredGoroutinesLocked()
 	state := gcStopWorld()
 	gc.fullGCLocked()
 	gcStartWorld(state)
+	reapRetiredGoroutinesLocked()
 	gcUnlock(st)
 }
 
@@ -1662,6 +1681,7 @@ func initgc() {
 	for i := 0; i < slabNumPools; i++ {
 		gc.slabActive[i] = nil
 		gc.slabAll[i] = nil
+		gc.slabSearch[i] = nil
 	}
 	gc.scanState = gcScanStack
 	gc.currentAddress = 0
@@ -1890,6 +1910,37 @@ func gcZeroWords(addr, size uintptr) {
 	}
 }
 
+// allocSlabSpanRawLocked allocates a 16-span (32 KiB) 2 KiB-aligned batch
+// and links spans 1..15 onto gc.freeSpans (marked subSpan = 1), falling back
+// to a single 2 KiB span when contiguous heap space is tight.
+// PRECONDITION: gcLock is held.
+//
+//go:nosplit
+//go:nowritebarrier
+func (gc *_gc) allocSlabSpanRawLocked() *slabSpan {
+	if raw := memalign(slabSpanSize, slabBatchSpans*slabSpanSize); raw != nil {
+		first := (*slabSpan)(raw)
+		first.subSpan = 1
+		gc.setSpanDir(first, first)
+		for i := uintptr(slabBatchSpans - 1); i >= 1; i-- {
+			s := (*slabSpan)(unsafe.Add(raw, i*slabSpanSize))
+			s.subSpan = 1
+			gc.setSpanDir(s, s)
+			s.next = gc.freeSpans
+			gc.freeSpans = s
+			gc.freeSpanCount++
+		}
+		return first
+	}
+	if raw := memalign(slabSpanSize, slabSpanAllocSize); raw != nil {
+		s := (*slabSpan)(raw)
+		s.subSpan = 0
+		gc.setSpanDir(s, s)
+		return s
+	}
+	return nil
+}
+
 // slabRefillLocked finds or allocates an unowned span with at least one free
 // slot for poolIdx, performing mutator sweep-assist when in gcSweep.
 // PRECONDITION: gcLock is held.
@@ -1900,7 +1951,8 @@ func gcZeroWords(addr, size uintptr) {
 func (gc *_gc) slabRefillLocked(poolIdx, classIdx, noscan uint8) *slabSpan {
 	// 1. Look for an existing unowned span in this pool with free slots (or
 	// sweep unswept spans inline during gcSweep as mutator assist).
-	for s := gc.slabAll[poolIdx]; s != nil; s = s.next {
+	for s := gc.slabSearch[poolIdx]; s != nil; s = s.next {
+		gc.slabSearch[poolIdx] = s.next
 		if s.ownerCore >= 0 {
 			continue
 		}
@@ -1924,19 +1976,21 @@ func (gc *_gc) slabRefillLocked(poolIdx, classIdx, noscan uint8) *slabSpan {
 		gc.freeSpans = span.next
 		gc.freeSpanCount--
 	} else {
-		// 3. Allocate a fresh 2 KiB aligned span via memalign.
-		raw := memalign(slabSpanSize, slabSpanAllocSize)
-		if raw == nil {
-			// Reap retired goroutine stacks before falling back to a full STW GC.
+		// 3. Allocate a fresh 2 KiB aligned span batch (or single fallback span).
+		span = gc.allocSlabSpanRawLocked()
+		if span == nil {
+			// Reap retired goroutine stacks and drain the stack pool before falling back to a full STW GC.
 			reapRetiredGoroutinesLocked()
-			raw = memalign(slabSpanSize, slabSpanAllocSize)
+			drainGoroutineStackPoolLocked()
+			span = gc.allocSlabSpanRawLocked()
 		}
-		if raw == nil {
+		if span == nil {
 			// Release cached spans or run a full STW GC to reclaim memory.
 			state := gcStopWorld()
 			gc.fullGCLocked()
 			gcStartWorld(state)
 			reapRetiredGoroutinesLocked()
+			drainGoroutineStackPoolLocked()
 
 			// Re-check pool after fullGC before calling memalign again.
 			if s := gc.slabActive[poolIdx]; s != nil && s.ownerCore < 0 && s.freeCount != 0 {
@@ -1947,16 +2001,11 @@ func (gc *_gc) slabRefillLocked(poolIdx, classIdx, noscan uint8) *slabSpan {
 				gc.freeSpans = span.next
 				gc.freeSpanCount--
 			} else {
-				raw = memalign(slabSpanSize, slabSpanAllocSize)
-				if raw == nil {
+				span = gc.allocSlabSpanRawLocked()
+				if span == nil {
 					abort()
 				}
-				span = (*slabSpan)(raw)
-				gc.setSpanDir(span, span)
 			}
-		} else {
-			span = (*slabSpan)(raw)
-			gc.setSpanDir(span, span)
 		}
 	}
 
@@ -2047,8 +2096,9 @@ func cCalloc(nmemb, size uintptr) unsafe.Pointer {
 	st := gcLock()
 	ptr := malloc(total)
 	if ptr == nil {
-		// Reap retired goroutine stacks and release cached empty slab spans first.
+		// Reap retired goroutine stacks, drain the stack pool, and release cached empty slab spans first.
 		reapRetiredGoroutinesLocked()
+		drainGoroutineStackPoolLocked()
 		if gcEnabled {
 			gc.drainFreeSpansLocked()
 		}
@@ -2059,6 +2109,7 @@ func cCalloc(nmemb, size uintptr) unsafe.Pointer {
 			gc.drainFreeSpansLocked()
 			gcStartWorld(state)
 			reapRetiredGoroutinesLocked()
+			drainGoroutineStackPoolLocked()
 			ptr = malloc(total)
 		}
 	}
@@ -2100,9 +2151,10 @@ func gcAllocLargeLocked(size uintptr, noscan uint8) unsafe.Pointer {
 
 	ptr := malloc(allocSize)
 	if ptr == nil {
-		// First reap retired goroutine stacks and drain cached empty spans back
+		// First reap retired goroutine stacks, drain the stack pool, and drain cached empty spans back
 		// to picolibc before paying for a full STW GC.
 		reapRetiredGoroutinesLocked()
+		drainGoroutineStackPoolLocked()
 		gc.drainFreeSpansLocked()
 		ptr = malloc(allocSize)
 		if ptr == nil {
@@ -2111,6 +2163,7 @@ func gcAllocLargeLocked(size uintptr, noscan uint8) unsafe.Pointer {
 			gc.drainFreeSpansLocked()
 			gcStartWorld(state)
 			reapRetiredGoroutinesLocked()
+			drainGoroutineStackPoolLocked()
 
 			ptr = malloc(allocSize)
 			if ptr == nil {

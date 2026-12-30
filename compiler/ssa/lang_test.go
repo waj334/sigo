@@ -222,7 +222,7 @@ func TestGoLanguageSuite(t *testing.T) {
 		t.Errorf("REGRESSION %s: baseline %s/%s, now %s\n%s", r.Path, base.Status, base.Step, r.Signature, r.Detail)
 	}
 	for _, r := range diff.Progressions {
-		msg := fmt.Sprintf("XPASS %s: baseline expected %s at %s; update the baseline", r.Path, baseline[r.Path].Status, baseline[r.Path].Step)
+		msg := fmt.Sprintf("XPASS %s (baseline expected %s at %s; update the baseline)", r.Path, baseline[r.Path].Status, baseline[r.Path].Step)
 		if *langStrictXPass {
 			t.Error(msg)
 		} else {

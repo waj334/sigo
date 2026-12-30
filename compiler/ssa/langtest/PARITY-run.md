@@ -2,7 +2,7 @@
 
 - **Go test suite version:** `go1.27.4` (`$GOROOT/test`)
 - **Target stage:** `run`
-- **Overall parity:** **2173 / 2246 (96.7%)** applicable tests passing (335 skipped)
+- **Overall parity:** **2174 / 2246 (96.8%)** applicable tests passing (335 skipped)
 
 ## Parity by Suite
 
@@ -14,8 +14,8 @@
 | `chan` | 19 | 16 | 15 | 1 | 3 | 93.8% |
 | `syntax` | 19 | 19 | 16 | 3 | 0 | 84.2% |
 | `typeparam` | 266 | 260 | 255 | 5 | 6 | 98.1% |
-| `fixedbugs` | 1860 | 1665 | 1621 | 44 | 195 | 97.4% |
-| **TOTAL** | **2581** | **2246** | **2173** | **73** | **335** | **96.7%** |
+| `fixedbugs` | 1860 | 1665 | 1622 | 43 | 195 | 97.4% |
+| **TOTAL** | **2581** | **2246** | **2174** | **72** | **335** | **96.8%** |
 
 ## Failures by Pipeline Step
 
@@ -24,21 +24,21 @@
 | `typecheck` | 2 |
 | `errorcheck` | 16 |
 | `qemu_build` | 2 |
-| `qemu_run` | 53 |
+| `qemu_run` | 52 |
 
 ## Top Failure Signatures
 
 | Count | Signature | Example |
 |---:|---|---|
-| 16 | `qemu_run: exit status 1:` | `fixedbugs/issue5963.go` |
-| 8 | `qemu_run: timeout after 45s` | `typeparam/chans.go` |
-| 7 | `errorcheck: missing error` | `fixedbugs/issue13319.go` |
-| 5 | `errorcheck: message mismatch` | `switch2.go` |
-| 4 | `errorcheck: unexpected error` | `syntax/semi2.go` |
-| 4 | `qemu_run: output mismatch` | `typeparam/issue50193.go` |
-| 3 | `qemu_run: exit status 1: panic: FAIL` | `fixedbugs/issue47087.go` |
-| 3 | `qemu_run: exit status 1: panic: never GC'd` | `fixedbugs/issue54343.go` |
-| 3 | `qemu_run: exit status 1: panic: not all finalizers are called` | `tinyfin.go` |
+| 16 | `qemu_run: exit status 1:` | `stackobj2.go` |
+| 8 | `qemu_run: timeout after 45s` | `fixedbugs/issue79186.go` |
+| 7 | `errorcheck: missing error` | `fixedbugs/issue22164.go` |
+| 5 | `errorcheck: message mismatch` | `fixedbugs/issue13273.go` |
+| 4 | `errorcheck: unexpected error` | `syntax/initvar.go` |
+| 4 | `qemu_run: output mismatch` | `typeparam/issue48645a.go` |
+| 3 | `qemu_run: exit status 1: panic: FAIL` | `zerosize.go` |
+| 3 | `qemu_run: exit status 1: panic: never GC'd` | `fixedbugs/issue46725.go` |
+| 3 | `qemu_run: exit status 1: panic: not all finalizers are called` | `fixedbugs/issue5493.go` |
 | 2 | `qemu_run: exit status 1: panic: heap object finalized at the wrong time` | `fixedbugs/issue32477.go` |
 | 2 | `qemu_run: exit status 1: panic: runtime error: invalid memory address or nil pointer dereference` | `fixedbugs/issue73476.go` |
 | 1 | `qemu_build: Linking firmware image...ld.lld-22: error: section '.bss' will not fit in region 'SSRAM23': overflowed by 264243536 bytes` | `nilptr.go` |
@@ -54,31 +54,31 @@
 | 1 | `qemu_run: exit status 1: panic: sync: condition wait outside a goroutine` | `init1.go` |
 | 1 | `qemu_run: exit status 1: panic: testfunc7` | `range4.go` |
 | 1 | `qemu_run: exit status 1: panic: yield stop` | `fixedbugs/issue71675.go` |
-| 1 | `qemu_run: timeout after 2m15s` | `fixedbugs/issue39541.go` |
+| 1 | `typecheck: issue4618.go:31: undefined: testing.AllocsPerRun` | `fixedbugs/issue4618.go` |
 
 ## Skipped Tests Breakdown
 
 | Count | Reason | Example |
 |---:|---|---|
-| 110 | `skip: gc_flag` | `escape_indir.go` |
-| 87 | `skip: buildtag` | `fixedbugs/issue9355.go` |
-| 33 | `skip: unsupported:runtime_introspection` | `fixedbugs/issue19467.go` |
-| 26 | `skip: meta_output` | `clearfat.go` |
-| 13 | `skip: upstream_skip` | `fixedbugs/issue20233.go` |
-| 10 | `skip: missing_stdlib:runtime/debug` | `fixedbugs/issue22781.go` |
-| 9 | `skip: missing_stdlib:os/exec` | `fixedbugs/issue33555.go` |
+| 110 | `skip: gc_flag` | `escape_array.go` |
+| 87 | `skip: buildtag` | `fixedbugs/issue74648.go` |
+| 33 | `skip: unsupported:runtime_introspection` | `fixedbugs/bug347.go` |
+| 26 | `skip: meta_output` | `strength.go` |
+| 13 | `skip: upstream_skip` | `shift1.go` |
+| 10 | `skip: missing_stdlib:runtime/debug` | `fixedbugs/issue18636.go` |
+| 9 | `skip: missing_stdlib:os/exec` | `const7.go` |
 | 6 | `skip: unsupported_action:runindir` | `fixedbugs/issue68526.go` |
 | 5 | `skip: unsupported_action:errorcheckandrundir` | `intrinsic.go` |
 | 3 | `skip: int_size` | `fixedbugs/issue23305.go` |
 | 3 | `skip: missing_stdlib:path/filepath` | `winbatch.go` |
-| 3 | `skip: missing_stdlib:syscall` | `fixedbugs/issue6403.go` |
-| 2 | `skip: missing_stdlib:flag` | `chan/doubleselect.go` |
+| 3 | `skip: missing_stdlib:syscall` | `sigchld.go` |
+| 2 | `skip: missing_stdlib:flag` | `fixedbugs/issue20298.go` |
 | 2 | `skip: missing_stdlib:math/big` | `fixedbugs/issue62360.go` |
 | 2 | `skip: missing_stdlib:regexp` | `fixedbugs/issue7690.go` |
 | 2 | `skip: missing_stdlib:runtime/trace` | `fixedbugs/issue73748a.go` |
-| 2 | `skip: missing_stdlib:text/tabwriter` | `fixedbugs/issue30116u.go` |
+| 2 | `skip: missing_stdlib:text/tabwriter` | `fixedbugs/issue30116.go` |
 | 2 | `skip: unsupported_action:buildrundir` | `retjmp.go` |
-| 2 | `skip: unsupported_action:errorcheckwithauto` | `live.go` |
+| 2 | `skip: unsupported_action:errorcheckwithauto` | `inline.go` |
 | 1 | `skip: missing_stdlib:/foo` | `import6.go` |
 | 1 | `skip: missing_stdlib:container/ring` | `chan/sieve2.go` |
 | 1 | `skip: missing_stdlib:crypto/md5` | `fixedbugs/bug257.go` |

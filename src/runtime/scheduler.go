@@ -72,6 +72,7 @@ type goroutine struct {
 	inRunQ       bool
 	chanSudog    sudog
 	chanVal4     uint32
+	cheaprand    uint32
 	sleepEntry   goroutineSleepEntry
 	alloc        *_arenaState
 }
@@ -98,6 +99,7 @@ var (
 	runTail              *goroutine
 	retiredGoroutines    *goroutine
 	hasRetiredGoroutines uint32
+	freeGoroutineStacks  uintptr
 	goroutineStackSize   uintptr
 
 	// coopSwitchScratch provides a tiny per-core scratch stack used only during
@@ -605,10 +607,33 @@ func schedule() bool {
 // releasing it between the collection and the retry lets them take the freed
 // memory first, and under steady allocation the retry never succeeds.
 func allocGoroutineStack(size uintptr, collect bool) unsafe.Pointer {
+	stdPool := size == goroutineStackSize && size >= unsafe.Sizeof(uintptr(0))
 	st := gcLock()
+	if stdPool {
+		if freeGoroutineStacks == 0 && atomic.LoadUint32(&hasRetiredGoroutines) != 0 {
+			reapRetiredGoroutinesLocked()
+		}
+		if freeGoroutineStacks != 0 {
+			stk := unsafe.Pointer(freeGoroutineStacks)
+			freeGoroutineStacks = *(*uintptr)(stk)
+			gcUnlock(st)
+			memset(stk, 0, size)
+			return stk
+		}
+	}
 	stack := malloc(size)
 	if stack == nil {
 		reapRetiredGoroutinesLocked()
+		if stdPool && freeGoroutineStacks != 0 {
+			stk := unsafe.Pointer(freeGoroutineStacks)
+			freeGoroutineStacks = *(*uintptr)(stk)
+			gcUnlock(st)
+			memset(stk, 0, size)
+			return stk
+		}
+		if !stdPool {
+			drainGoroutineStackPoolLocked()
+		}
 		if gcEnabled {
 			gc.drainFreeSpansLocked()
 		}
@@ -620,10 +645,50 @@ func allocGoroutineStack(size uintptr, collect bool) unsafe.Pointer {
 		gc.drainFreeSpansLocked()
 		gcStartWorld(state)
 		reapRetiredGoroutinesLocked()
+		if stdPool && freeGoroutineStacks != 0 {
+			stk := unsafe.Pointer(freeGoroutineStacks)
+			freeGoroutineStacks = *(*uintptr)(stk)
+			gcUnlock(st)
+			memset(stk, 0, size)
+			return stk
+		}
+		if !stdPool {
+			drainGoroutineStackPoolLocked()
+		}
 		stack = malloc(size)
 	}
 	gcUnlock(st)
 	return stack
+}
+
+// otherGoroutinesCanProgress reports whether any goroutine other than myG
+// (and gcmainG) can make progress and potentially exit to free stack memory.
+//
+//go:nosplit
+//go:nowritebarrier
+func otherGoroutinesCanProgress(myG *goroutine) bool {
+	if atomic.LoadUint32(&hasRetiredGoroutines) != 0 {
+		return true
+	}
+	state := schedLockAcquire()
+	canProgress := false
+	if headGoroutine != nil {
+		g := headGoroutine
+		for {
+			if g != myG && g != gcmainG {
+				if g.activeCore >= 0 || g.state != goroutineParked || g.sleepEntry.g != nil {
+					canProgress = true
+					break
+				}
+			}
+			g = g.next
+			if g == headGoroutine {
+				break
+			}
+		}
+	}
+	schedLockRelease(state)
+	return canProgress
 }
 
 func addGoroutine(f _func) {
@@ -648,8 +713,9 @@ func addGoroutine(f _func) {
 	}
 	stack := allocGoroutineStack(stackSize, canWait)
 	if stack == nil && canWait {
+		myG := getg()
 		for tries := 0; stack == nil && tries < 2_000_000 &&
-			headGoroutine != nil && headGoroutine.next != headGoroutine; tries++ {
+			otherGoroutinesCanProgress(myG); tries++ {
 			reapRetiredGoroutines()
 			gosched()
 			stack = allocGoroutineStack(stackSize, true)
@@ -1060,9 +1126,23 @@ func retireGoroutine(g *goroutine) {
 	atomic.StoreUint32(&hasRetiredGoroutines, 1)
 }
 
-// reapRetiredGoroutinesLocked frees stacks of exited goroutines while gcLock
-// is already held. Used by OOM recovery paths so unreaped stacks do not trigger
-// spurious out-of-memory aborts under tight heap budgets.
+// drainGoroutineStackPoolLocked releases cached standard-sized goroutine
+// stacks back to the C heap when an allocation runs low on memory.
+// PRECONDITION: gcLock is held.
+//
+//go:nosplit
+//go:nowritebarrier
+func drainGoroutineStackPoolLocked() {
+	for freeGoroutineStacks != 0 {
+		stk := unsafe.Pointer(freeGoroutineStacks)
+		freeGoroutineStacks = *(*uintptr)(stk)
+		free(stk)
+	}
+}
+
+// reapRetiredGoroutinesLocked frees or pools stacks of exited goroutines while
+// gcLock is already held. Used by OOM recovery and fullGC paths so unreaped
+// stacks do not trigger spurious out-of-memory aborts or false GC retention.
 // PRECONDITION: gcLock is held.
 //
 //go:nosplit
@@ -1082,7 +1162,12 @@ func reapRetiredGoroutinesLocked() {
 		g.next = nil
 
 		if g.stack != nil {
-			free(g.stack)
+			if g.__func.stackSize == goroutineStackSize && goroutineStackSize >= unsafe.Sizeof(uintptr(0)) {
+				*(*uintptr)(g.stack) = freeGoroutineStacks
+				freeGoroutineStacks = uintptr(g.stack)
+			} else {
+				free(g.stack)
+			}
 			g.stack = nil
 			g.stackTop = nil
 		}
@@ -1097,31 +1182,7 @@ func reapRetiredGoroutines() {
 	if atomic.LoadUint32(&hasRetiredGoroutines) == 0 {
 		return
 	}
-	state := schedLockAcquire()
-	g := retiredGoroutines
-	retiredGoroutines = nil
-	atomic.StoreUint32(&hasRetiredGoroutines, 0)
-	schedLockRelease(state)
-
-	for g != nil {
-		next := g.next
-		g.next = nil
-
-		if g.stack != nil {
-			st := gcLock()
-			free(g.stack)
-			gcUnlock(st)
-
-			g.stack = nil
-			g.stackTop = nil
-		}
-
-		if !gcEnabled {
-			st := gcLock()
-			free(unsafe.Pointer(g))
-			gcUnlock(st)
-		}
-
-		g = next
-	}
+	st := gcLock()
+	reapRetiredGoroutinesLocked()
+	gcUnlock(st)
 }

@@ -2,10 +2,14 @@ package runtime
 
 import "unsafe"
 
+// Keep head (0), next (1), and jb (2) at their fixed field indices: GoIR
+// lowering (FuncPass / LowerToLLVM) indexes jb at field 2 of deferStack.
 type deferStack struct {
-	head *deferFrame
-	next *deferStack
-	jb   jmp_buf
+	head        *deferFrame
+	next        *deferStack
+	jb          jmp_buf
+	inlineFrame deferFrame
+	inlineUsed  bool
 }
 
 type deferFrame struct {
@@ -99,11 +103,18 @@ func deferInit(isLongjmp int32, stack *deferStack) bool {
 	}
 }
 
-//go:nowritebarrier
 func deferPush(s *deferStack, fn _func) {
 	// Push the defer frame to the top of the defer stack for the current function.
-	// Always allocate via allocGC so defer machinery never depends on a
-	// temporary or full arena.
+	// Use the inline slot inside deferStack for the first defer in a frame so
+	// single-defer functions avoid heap allocation; fall back to allocGC for
+	// subsequent defers in the same frame.
+	if !s.inlineUsed {
+		s.inlineUsed = true
+		s.inlineFrame.fn = fn
+		s.inlineFrame.next = s.head
+		s.head = &s.inlineFrame
+		return
+	}
 	ptr := allocGC(unsafe.Sizeof(deferFrame{}))
 	frame := (*deferFrame)(ptr)
 	frame.fn = fn
