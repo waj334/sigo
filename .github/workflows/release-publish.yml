@@ -38,6 +38,10 @@ on:
         description: Append a SHA-256 checksums section from uploaded .sha256 files.
         type: boolean
         default: false
+      include_commits:
+        description: Append commit titles accumulated since the previous release of this tag.
+        type: boolean
+        default: false
       notes_header:
         description: Optional introductory text placed at the top of the release notes.
         type: string
@@ -75,6 +79,7 @@ jobs:
           replace-existing: ${{ inputs.replace_existing }}
           generate-notes: ${{ inputs.generate_notes }}
           include-checksums: ${{ inputs.include_checksums }}
+          include-commits: ${{ inputs.include_commits }}
           notes-header: ${{ inputs.notes_header }}
           token: ${{ github.token }}
 
@@ -98,5 +103,6 @@ jobs:
           replace-existing: ${{ inputs.replace_existing }}
           generate-notes: ${{ inputs.generate_notes }}
           include-checksums: ${{ inputs.include_checksums }}
+          include-commits: ${{ inputs.include_commits }}
           notes-header: ${{ inputs.notes_header }}
           token: ${{ github.token }}

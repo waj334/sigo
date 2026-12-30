@@ -34,6 +34,9 @@ inputs:
   include-checksums:
     description: Append a SHA-256 checksums section from uploaded .sha256 files.
     default: "false"
+  include-commits:
+    description: Append commit titles accumulated since the previous release of this tag.
+    default: "false"
   notes-header:
     description: Optional introductory text placed at the top of the release notes.
     default: ""
@@ -66,6 +69,7 @@ runs:
         REPLACE_EXISTING: ${{ inputs.replace-existing }}
         GENERATE_NOTES: ${{ inputs.generate-notes }}
         INCLUDE_CHECKSUMS: ${{ inputs.include-checksums }}
+        INCLUDE_COMMITS: ${{ inputs.include-commits }}
         NOTES_HEADER: ${{ inputs.notes-header }}
         ARTIFACTS_DIR: ${{ inputs.artifacts-dir }}
       run: |
@@ -104,6 +108,39 @@ runs:
           rm -rf "$tmp_bin"
         fi
 
+        changes_section=""
+        if [ "$INCLUDE_COMMITS" = "true" ]; then
+          prev_sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${TAG}" --jq '.sha' 2>/dev/null || true)
+          if [ -n "$prev_sha" ] && [ "$prev_sha" != "$GITHUB_SHA" ]; then
+            if compare_json=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${prev_sha}...${GITHUB_SHA}" 2>/dev/null); then
+              total_commits=$(jq -r '.total_commits // 0' <<<"$compare_json")
+              shown_commits=$(jq -r '.commits | length' <<<"$compare_json")
+              commit_lines=$(jq -r '.commits | reverse[] | "- \(.commit.message | split("\n")[0]) (\(.sha[:7]))"' <<<"$compare_json")
+              if [ -n "$commit_lines" ]; then
+                prev_short="${prev_sha::7}"
+                changes_section="### Changes since \`${prev_short}\`"$'\n\n'"${commit_lines}"
+                if [ "$total_commits" -gt "$shown_commits" ]; then
+                  extra=$((total_commits - shown_commits))
+                  changes_section+=$'\n'"- _...and ${extra} more commits_"
+                fi
+                changes_section+=$'\n\n'"**Full Changelog:** https://github.com/${GITHUB_REPOSITORY}/compare/${prev_short}...${short_sha}"
+              fi
+            else
+              echo "::warning::Could not compare ${prev_sha}...${GITHUB_SHA}; omitting commit list."
+            fi
+          elif [ -n "$prev_sha" ] && [ "$prev_sha" = "$GITHUB_SHA" ]; then
+            # Forced rebuild of the same commit: preserve any existing Changes section.
+            prev_body=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq '.body' 2>/dev/null || true)
+            if [ -n "$prev_body" ]; then
+              changes_section=$(awk '
+                /^### Changes/ { keep=1 }
+                /^### SHA-256 Checksums/ { keep=0 }
+                keep { print }
+              ' <<<"$prev_body" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}')
+            fi
+          fi
+        fi
+
         notes_file=$(mktemp)
         {
           if [ -n "$NOTES_HEADER" ]; then
@@ -119,6 +156,11 @@ runs:
           echo "- **Go Language:** \`${go_lang}\` (built with \`${go_ver}\`)"
           if [ "$REPLACE_EXISTING" = "true" ]; then
             echo "- **Date (UTC):** ${build_date}"
+          fi
+
+          if [ -n "$changes_section" ]; then
+            echo ""
+            printf '%s\n' "$changes_section"
           fi
 
           if [ "$INCLUDE_CHECKSUMS" = "true" ]; then

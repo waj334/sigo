@@ -82,4 +82,5 @@ jobs:
       prerelease: true
       replace_existing: true
       include_checksums: true
+      include_commits: true
       require_approval: false
