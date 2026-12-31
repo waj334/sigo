@@ -18,9 +18,12 @@ type Package struct {
 	scope     *Scope
 	imports   []*Package
 	complete  bool
-	fake      bool   // scope lookup errors are silently dropped if package is fake (internal use only)
-	cgo       bool   // uses of this package will be rewritten into uses of declarations from _cgo_gotypes.go
-	goVersion string // minimum Go version required for package (by Config.GoVersion, typically from go.mod)
+	fake       bool                    // scope lookup errors are silently dropped if package is fake (internal use only)
+	cgo        bool                    // uses of this package will be rewritten into uses of declarations from _cgo_gotypes.go
+	isCPackage bool                    // C header/interop package: declarations and fields exported by default
+	cTags      map[string]*TypeName    // secondary C tag namespace (struct/union/enum) when colliding with value symbols
+	cMeta      map[*object]*CObjectMeta // optional per-object C interop metadata (nil for non-C packages)
+	goVersion  string                  // minimum Go version required for package (by Config.GoVersion, typically from go.mod)
 }
 
 // NewPackage returns a new Package for the given package path and name.

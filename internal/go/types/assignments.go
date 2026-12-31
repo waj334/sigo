@@ -184,14 +184,14 @@ func (check *Checker) initVar(lhs *Var, x *operand, context string) {
 // lhsVar takes care of not counting a lhs identifier as a "use" of
 // that identifier. The result is nil if it is the blank identifier,
 // and Typ[Invalid] if it is an invalid lhs expression.
-func (check *Checker) lhsVar(lhs ast.Expr) Type {
+func (check *Checker) lhsVar(lhs ast.Expr) (Type, Object) {
 	// Determine if the lhs is a (possibly parenthesized) identifier.
 	ident, _ := ast.Unparen(lhs).(*ast.Ident)
 
 	// Don't evaluate lhs if it is the blank identifier.
 	if ident != nil && ident.Name == "_" {
 		check.recordDef(ident, nil)
-		return nil
+		return nil, nil
 	}
 
 	// If the lhs is an identifier denoting a variable v, this reference
@@ -219,14 +219,14 @@ func (check *Checker) lhsVar(lhs ast.Expr) Type {
 	}
 
 	if !x.isValid() || !isValid(x.typ()) {
-		return Typ[Invalid]
+		return Typ[Invalid], nil
 	}
 
 	// spec: "Each left-hand side operand must be addressable, a map index
 	// expression, or the blank identifier. Operands may be parenthesized."
 	switch x.mode() {
 	case invalid:
-		return Typ[Invalid]
+		return Typ[Invalid], nil
 	case variable, mapindex:
 		// ok
 	default:
@@ -235,21 +235,21 @@ func (check *Checker) lhsVar(lhs ast.Expr) Type {
 			check.expr(nil, &op, sel.X)
 			if op.mode() == mapindex {
 				check.errorf(&x, UnaddressableFieldAssign, "cannot assign to struct field %s in map", ExprString(x.expr))
-				return Typ[Invalid]
+				return Typ[Invalid], nil
 			}
 		}
 		check.errorf(&x, UnassignableOperand, "cannot assign to %s (neither addressable nor a map index expression)", x.expr)
-		return Typ[Invalid]
+		return Typ[Invalid], nil
 	}
 
-	return x.typ()
+	return x.typ(), x.cObj
 }
 
 // assignVar checks the assignment lhs = rhs (if x == nil), or lhs = x (if x != nil).
 // If x != nil, it must be the evaluation of rhs (and rhs will be ignored).
 // If the assignment check fails and x != nil, x.mode is set to invalid.
 func (check *Checker) assignVar(lhs, rhs ast.Expr, x *operand, context string) {
-	T := check.lhsVar(lhs) // nil if lhs is _
+	T, lhsCObj := check.lhsVar(lhs) // nil if lhs is _
 	if !isValid(T) {
 		if x != nil {
 			x.invalidate()
@@ -274,7 +274,11 @@ func (check *Checker) assignVar(lhs, rhs ast.Expr, x *operand, context string) {
 	if T == nil && context == "assignment" {
 		context = "assignment to _ identifier"
 	}
-	check.assignment(x, T, context)
+	if IsCObject(lhsCObj) {
+		check.cFieldAssignment(x, T, lhsCObj, context)
+	} else {
+		check.assignment(x, T, context)
+	}
 }
 
 // operandTypes returns the list of types for the given operands.

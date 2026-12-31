@@ -1,0 +1,52 @@
+diff --git a/internal/go/parser/parser.go b/internal/go/parser/parser.go
+index 09ac6a6..3449055 100644
+--- a/internal/go/parser/parser.go
++++ b/internal/go/parser/parser.go
+@@ -559,8 +559,14 @@ func (p *parser) parseTypeName(ident *ast.Ident) ast.Expr {
+ 
+ 	if p.tok == token.PERIOD {
+ 		// ident is a package name
++		dotLine := p.lineFor(p.pos)
+ 		p.next()
+-		sel := p.parseIdent()
++		var sel *ast.Ident
++		if p.tok.IsKeyword() && p.lineFor(p.pos) == dotLine {
++			sel = p.parseKeywordIdent()
++		} else {
++			sel = p.parseIdent()
++		}
+ 		return &ast.SelectorExpr{X: ident, Sel: sel}
+ 	}
+ 
+@@ -1667,6 +1673,12 @@ func (p *parser) parseElement() ast.Expr {
+ 		defer un(trace(p, "Element"))
+ 	}
+ 
++	if p.tok.IsKeyword() && p.peekIsColon() {
++		key := p.parseKeywordIdent()
++		colon := p.expect(token.COLON)
++		return &ast.KeyValueExpr{Key: key, Colon: colon, Value: p.parseValue()}
++	}
++
+ 	x := p.parseValue()
+ 	if p.tok == token.COLON {
+ 		colon := p.pos
+@@ -1728,12 +1740,15 @@ func (p *parser) parsePrimaryExpr(x ast.Expr) ast.Expr {
+ 		incNestLev(p)
+ 		switch p.tok {
+ 		case token.PERIOD:
++			dotLine := p.lineFor(p.pos)
+ 			p.next()
+-			switch p.tok {
+-			case token.IDENT:
++			switch {
++			case p.tok == token.IDENT:
+ 				x = p.parseSelector(x)
+-			case token.LPAREN:
++			case p.tok == token.LPAREN:
+ 				x = p.parseTypeAssertion(x)
++			case p.tok.IsKeyword() && p.lineFor(p.pos) == dotLine:
++				x = &ast.SelectorExpr{X: x, Sel: p.parseKeywordIdent()}
+ 			default:
+ 				pos := p.pos
+ 				p.errorExpected(pos, "selector or type assertion")

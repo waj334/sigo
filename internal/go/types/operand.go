@@ -62,6 +62,7 @@ type operand struct {
 	typ_  Type
 	val   constant.Value
 	id    builtinId
+	cObj  Object
 }
 
 func (x *operand) mode() operandMode {

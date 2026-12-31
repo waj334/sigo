@@ -285,7 +285,10 @@ GO_DEBUGGER_SRCS     		:= $(wildcard $(ROOT_DIR)/debugger/*.go) \
 							   $(wildcard $(ROOT_DIR)/debugger/*/*.go)
 GO_INTERNAL_SRCS     		:= $(wildcard $(ROOT_DIR)/internal/goroot/*.go) \
 							   $(wildcard $(ROOT_DIR)/internal/tui/*.go) \
-							   $(wildcard $(ROOT_DIR)/internal/version/*.go)
+							   $(wildcard $(ROOT_DIR)/internal/version/*.go) \
+							   $(wildcard $(ROOT_DIR)/internal/go/*/*.go) \
+							   $(wildcard $(ROOT_DIR)/internal/go/internal/*/*.go) \
+							   $(wildcard $(ROOT_DIR)/internal/go/internal/*/*/*.go)
 GO_GOIR_BINDING_SRCS 		:= $(wildcard $(ROOT_DIR)/goir/binding/goir/*.go)
 GO_COMPILER_SSA_SRCS 		:= $(wildcard $(ROOT_DIR)/compiler/ssa/*.go) \
 							   $(wildcard $(ROOT_DIR)/compiler/ssa/langtest/*.go) \

@@ -11,6 +11,7 @@ import (
 	"pkg.si-go.dev/sigo/internal/go/ast"
 	"pkg.si-go.dev/sigo/internal/go/constant"
 	. "pkg.si-go.dev/sigo/internal/go/internal/types/errors"
+	"pkg.si-go.dev/sigo/internal/go/token"
 	"strings"
 )
 
@@ -26,6 +27,8 @@ func (check *Checker) ident(x *operand, e *ast.Ident, wantType bool) {
 	case nil:
 		if e.Name == "_" {
 			check.error(e, InvalidBlank, "cannot use _ as value or type")
+		} else if token.Lookup(e.Name).IsKeyword() {
+			check.errorf(e, InvalidSyntaxTree, "unexpected keyword %s", e.Name)
 		} else if isValidName(e.Name) {
 			check.errorf(e, UndeclaredName, "undefined: %s", e.Name)
 		}

@@ -165,6 +165,10 @@ type Checker struct {
 	// for the duration of type-checking a specific object)
 	environment
 
+	// current C call state during call argument checking
+	cCallee Object
+	inCCall bool
+
 	// debugging
 	posStack []positioner // stack of source positions seen; used for panic tracing
 	indent   int          // indentation for tracing

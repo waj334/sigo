@@ -360,7 +360,7 @@ func (check *Checker) updateExprType(x ast.Expr, typ Type, final bool) {
 	}
 	if old.val != nil {
 		// If x is a constant, it must be representable as a value of typ.
-		c := operand{old.mode, x, old.typ, old.val, 0}
+		c := operand{old.mode, x, old.typ, old.val, 0, nil}
 		check.convertUntyped(&c, typ)
 		if !c.isValid() {
 			return
@@ -1125,6 +1125,7 @@ func (check *Checker) exprInternal(T *target, x *operand, e ast.Expr, hint Type)
 
 	case *ast.StarExpr:
 		check.exprOrType(x, e.X, false)
+		check.tryResolveCTagStar(x, e.X)
 		switch x.mode() {
 		case invalid:
 			goto Error

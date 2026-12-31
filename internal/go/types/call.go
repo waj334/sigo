@@ -248,6 +248,8 @@ func (check *Checker) callExpr(x *operand, call *ast.CallExpr) exprKind {
 	// ordinary function/method call
 	// signature may be generic
 	cgocall := x.mode() == cgofunc
+	cCallee := x.cObj
+	inCCall := cgocall || IsCObject(cCallee) || IsCType(x.typ())
 
 	// If the operand type is a type parameter, all types in its type set
 	// must have a common underlying type, which must be a signature.
@@ -309,7 +311,10 @@ func (check *Checker) callExpr(x *operand, call *ast.CallExpr) exprKind {
 
 	// evaluate arguments
 	args, atargs := check.genericExprList(call.Args)
+	prevCallee, prevInCCall := check.cCallee, check.inCCall
+	check.cCallee, check.inCCall = cCallee, inCCall
 	sig = check.arguments(call, sig, targs, xlist, args, atargs)
+	check.cCallee, check.inCCall = prevCallee, prevInCCall
 
 	if wasGeneric && sig.TypeParams().Len() == 0 {
 		// Update the recorded type of call.Fun to its instantiated type.
@@ -665,7 +670,11 @@ func (check *Checker) arguments(call *ast.CallExpr, sig *Signature, targs []Type
 	if len(args) > 0 {
 		context := check.sprintf("argument to %s", call.Fun)
 		for i, a := range args {
-			check.assignment(a, sigParams.vars[i].typ, context)
+			if check.inCCall {
+				check.cCallArgAssignment(a, sigParams.vars[i].typ, check.cCallee, i, sig.variadic, sig.params.Len(), context)
+			} else {
+				check.assignment(a, sigParams.vars[i].typ, context)
+			}
 		}
 	}
 
@@ -731,7 +740,15 @@ func (check *Checker) selector(x *operand, e *ast.SelectorExpr, wantType bool) {
 				}
 				check.objDecl(exp)
 			} else {
-				exp = pkg.scope.Lookup(sel)
+				if !check.checkCKeywordPkgSelector(e.Sel, pkg) {
+					goto Error
+				}
+				if pkg.isCPackage {
+					exp = pkg.lookupCSymbol(sel, wantType)
+					funcMode = cgofunc
+				} else {
+					exp = pkg.scope.Lookup(sel)
+				}
 				if exp == nil {
 					if !pkg.fake && isValidName(sel) {
 						// Try to give a better error message when selector matches an object name ignoring case.
@@ -751,6 +768,9 @@ func (check *Checker) selector(x *operand, e *ast.SelectorExpr, wantType bool) {
 				}
 			}
 			check.recordUse(e.Sel, exp)
+			if pkg.isCPackage {
+				x.cObj = exp
+			}
 
 			// Simplified version of the code for *ast.Idents:
 			// - imported objects are always fully initialized
@@ -847,6 +867,10 @@ func (check *Checker) selector(x *operand, e *ast.SelectorExpr, wantType bool) {
 			goto Error
 		}
 
+		if !check.checkCKeywordValueSelector(e.Sel, x.typ(), nil) {
+			goto Error
+		}
+
 		var why string
 		if isInterfacePtr(x.typ()) {
 			why = check.interfacePtrError(x.typ())
@@ -858,6 +882,9 @@ func (check *Checker) selector(x *operand, e *ast.SelectorExpr, wantType bool) {
 		goto Error
 	}
 	// obj != nil
+	if !check.checkCKeywordValueSelector(e.Sel, x.typ(), obj) {
+		goto Error
+	}
 
 	switch obj := obj.(type) {
 	case *Var:
@@ -874,6 +901,9 @@ func (check *Checker) selector(x *operand, e *ast.SelectorExpr, wantType bool) {
 			x.mode_ = value
 		}
 		x.typ_ = obj.typ
+		if IsCObject(obj) {
+			x.cObj = obj
+		}
 
 	case *Func:
 		check.objDecl(obj) // ensure fully set-up signature

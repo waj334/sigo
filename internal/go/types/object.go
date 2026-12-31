@@ -74,7 +74,7 @@ func isExported(name string) bool {
 // Id returns name if it is exported, otherwise it
 // returns the name qualified with the package path.
 func Id(pkg *Package, name string) string {
-	if isExported(name) {
+	if isExported(name) || (pkg != nil && pkg.isCPackage) {
 		return name
 	}
 	// unexported names need the package path for differentiation
@@ -122,7 +122,7 @@ func (obj *object) Type() Type { return obj.typ }
 // Exported reports whether the object is exported (starts with a capital letter).
 // It doesn't take into account whether the object is in a local (function) scope
 // or not.
-func (obj *object) Exported() bool { return isExported(obj.name) }
+func (obj *object) Exported() bool { return obj.isExportedObj() }
 
 // Id is a wrapper for Id(obj.Pkg(), obj.Name()).
 func (obj *object) Id() string { return Id(obj.pkg, obj.name) }
@@ -180,8 +180,8 @@ func (a *object) cmp(b *object) int {
 	}
 
 	// Exported functions before non-exported.
-	ea := isExported(a.name)
-	eb := isExported(b.name)
+	ea := a.Exported()
+	eb := b.Exported()
 	if ea != eb {
 		if ea {
 			return -1

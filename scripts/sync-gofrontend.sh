@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Mirror Go's frontend packages (token, scanner, ast, parser, constant, types)
-# and their two tiny internal dependencies (internal/goversion, internal/types/errors)
-# from a single Go toolchain GOROOT into internal/go/ so lexer, parser, AST,
-# constants, and typechecker always stay version-locked.
+# Mirror Go's frontend packages (token, scanner, ast, parser, printer, format,
+# constant, types) and their two tiny internal dependencies (internal/goversion,
+# internal/types/errors) from a single Go toolchain GOROOT into internal/go/ so
+# lexer, parser, AST, formatter, constants, and typechecker always stay
+# version-locked.
 #
 # Usage:
 #   ./scripts/sync-gofrontend.sh [GOROOT]
@@ -69,7 +70,7 @@ preserve_sigo_files
 rm -rf "${DEST_ROOT}"
 mkdir -p "${DEST_ROOT}"
 
-for pkg in token scanner ast parser constant types; do
+for pkg in token scanner ast parser printer format constant types; do
   copy_pkg "${SRC_GOROOT}/src/go/${pkg}" "${DEST_ROOT}/${pkg}"
 done
 copy_pkg "${SRC_GOROOT}/src/internal/goversion" "${DEST_ROOT}/internal/goversion"
@@ -88,6 +89,8 @@ replacements = {
     '"go/scanner"': f'"{mod_prefix}/scanner"',
     '"go/ast"': f'"{mod_prefix}/ast"',
     '"go/parser"': f'"{mod_prefix}/parser"',
+    '"go/printer"': f'"{mod_prefix}/printer"',
+    '"go/format"': f'"{mod_prefix}/format"',
     '"go/constant"': f'"{mod_prefix}/constant"',
     '"go/types"': f'"{mod_prefix}/types"',
     '"internal/goversion"': f'"{mod_prefix}/internal/goversion"',
@@ -130,11 +133,11 @@ if [[ -d "${PATCH_DIR}" ]]; then
   for p in "${PATCH_DIR}"/go-*.patch; do
     [[ -e "${p}" ]] || continue
     echo "Applying patch $(basename "${p}")..."
-    git -C "${REPO_ROOT}" apply --3way "${p}"
+    git -C "${REPO_ROOT}" apply "${p}" || git -C "${REPO_ROOT}" apply --3way "${p}"
   done
 fi
 
 echo "Synced internal/go frontend from ${SRC_GOROOT} (${GO_VERSION})."
-echo "Verifying build of ./internal/go/..."
-(cd "${REPO_ROOT}" && go build ./internal/go/...)
+echo "Verifying build and tests of ./internal/go/..."
+(cd "${REPO_ROOT}" && go test ./internal/go/...)
 echo "OK"

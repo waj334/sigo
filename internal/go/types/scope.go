@@ -78,8 +78,11 @@ func (s *Scope) Lookup(name string) Object { return resolve(name, s.elems[name])
 func (s *Scope) lookupIgnoringCase(name string, exported bool) []Object {
 	var matches []Object
 	for _, n := range s.Names() {
-		if (!exported || isExported(n)) && strings.EqualFold(n, name) {
-			matches = append(matches, s.Lookup(n))
+		if strings.EqualFold(n, name) {
+			obj := s.Lookup(n)
+			if !exported || obj.Exported() {
+				matches = append(matches, obj)
+			}
 		}
 	}
 	return matches

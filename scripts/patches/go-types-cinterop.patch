@@ -1,0 +1,365 @@
+diff --git a/internal/go/types/assignments.go b/internal/go/types/assignments.go
+index b7647c6..dec94ef 100644
+--- a/internal/go/types/assignments.go
++++ b/internal/go/types/assignments.go
+@@ -184,14 +184,14 @@ func (check *Checker) initVar(lhs *Var, x *operand, context string) {
+ // lhsVar takes care of not counting a lhs identifier as a "use" of
+ // that identifier. The result is nil if it is the blank identifier,
+ // and Typ[Invalid] if it is an invalid lhs expression.
+-func (check *Checker) lhsVar(lhs ast.Expr) Type {
++func (check *Checker) lhsVar(lhs ast.Expr) (Type, Object) {
+ 	// Determine if the lhs is a (possibly parenthesized) identifier.
+ 	ident, _ := ast.Unparen(lhs).(*ast.Ident)
+ 
+ 	// Don't evaluate lhs if it is the blank identifier.
+ 	if ident != nil && ident.Name == "_" {
+ 		check.recordDef(ident, nil)
+-		return nil
++		return nil, nil
+ 	}
+ 
+ 	// If the lhs is an identifier denoting a variable v, this reference
+@@ -219,14 +219,14 @@ func (check *Checker) lhsVar(lhs ast.Expr) Type {
+ 	}
+ 
+ 	if !x.isValid() || !isValid(x.typ()) {
+-		return Typ[Invalid]
++		return Typ[Invalid], nil
+ 	}
+ 
+ 	// spec: "Each left-hand side operand must be addressable, a map index
+ 	// expression, or the blank identifier. Operands may be parenthesized."
+ 	switch x.mode() {
+ 	case invalid:
+-		return Typ[Invalid]
++		return Typ[Invalid], nil
+ 	case variable, mapindex:
+ 		// ok
+ 	default:
+@@ -235,21 +235,21 @@ func (check *Checker) lhsVar(lhs ast.Expr) Type {
+ 			check.expr(nil, &op, sel.X)
+ 			if op.mode() == mapindex {
+ 				check.errorf(&x, UnaddressableFieldAssign, "cannot assign to struct field %s in map", ExprString(x.expr))
+-				return Typ[Invalid]
++				return Typ[Invalid], nil
+ 			}
+ 		}
+ 		check.errorf(&x, UnassignableOperand, "cannot assign to %s (neither addressable nor a map index expression)", x.expr)
+-		return Typ[Invalid]
++		return Typ[Invalid], nil
+ 	}
+ 
+-	return x.typ()
++	return x.typ(), x.cObj
+ }
+ 
+ // assignVar checks the assignment lhs = rhs (if x == nil), or lhs = x (if x != nil).
+ // If x != nil, it must be the evaluation of rhs (and rhs will be ignored).
+ // If the assignment check fails and x != nil, x.mode is set to invalid.
+ func (check *Checker) assignVar(lhs, rhs ast.Expr, x *operand, context string) {
+-	T := check.lhsVar(lhs) // nil if lhs is _
++	T, lhsCObj := check.lhsVar(lhs) // nil if lhs is _
+ 	if !isValid(T) {
+ 		if x != nil {
+ 			x.invalidate()
+@@ -274,7 +274,11 @@ func (check *Checker) assignVar(lhs, rhs ast.Expr, x *operand, context string) {
+ 	if T == nil && context == "assignment" {
+ 		context = "assignment to _ identifier"
+ 	}
+-	check.assignment(x, T, context)
++	if IsCObject(lhsCObj) {
++		check.cFieldAssignment(x, T, lhsCObj, context)
++	} else {
++		check.assignment(x, T, context)
++	}
+ }
+ 
+ // operandTypes returns the list of types for the given operands.
+diff --git a/internal/go/types/builtins.go b/internal/go/types/builtins.go
+index 00c78ca..b6448bf 100644
+--- a/internal/go/types/builtins.go
++++ b/internal/go/types/builtins.go
+@@ -816,7 +816,7 @@ func (check *Checker) builtin(x *operand, call *ast.CallExpr, id builtinId) (_ b
+ 			if x.mode() == variable || indirect {
+ 				mode = variable
+ 			}
+-			check.record(&operand{mode, selx, obj.Type(), nil, 0})
++			check.record(&operand{mode, selx, obj.Type(), nil, 0, nil})
+ 		}
+ 
+ 		// The field offset is considered a variable even if the field is declared before
+diff --git a/internal/go/types/call.go b/internal/go/types/call.go
+index 6e3d690..290ffd0 100644
+--- a/internal/go/types/call.go
++++ b/internal/go/types/call.go
+@@ -248,6 +248,8 @@ func (check *Checker) callExpr(x *operand, call *ast.CallExpr) exprKind {
+ 	// ordinary function/method call
+ 	// signature may be generic
+ 	cgocall := x.mode() == cgofunc
++	cCallee := x.cObj
++	inCCall := cgocall || IsCObject(cCallee) || IsCType(x.typ())
+ 
+ 	// If the operand type is a type parameter, all types in its type set
+ 	// must have a common underlying type, which must be a signature.
+@@ -309,7 +311,10 @@ func (check *Checker) callExpr(x *operand, call *ast.CallExpr) exprKind {
+ 
+ 	// evaluate arguments
+ 	args, atargs := check.genericExprList(call.Args)
++	prevCallee, prevInCCall := check.cCallee, check.inCCall
++	check.cCallee, check.inCCall = cCallee, inCCall
+ 	sig = check.arguments(call, sig, targs, xlist, args, atargs)
++	check.cCallee, check.inCCall = prevCallee, prevInCCall
+ 
+ 	if wasGeneric && sig.TypeParams().Len() == 0 {
+ 		// Update the recorded type of call.Fun to its instantiated type.
+@@ -665,7 +670,11 @@ func (check *Checker) arguments(call *ast.CallExpr, sig *Signature, targs []Type
+ 	if len(args) > 0 {
+ 		context := check.sprintf("argument to %s", call.Fun)
+ 		for i, a := range args {
+-			check.assignment(a, sigParams.vars[i].typ, context)
++			if check.inCCall {
++				check.cCallArgAssignment(a, sigParams.vars[i].typ, check.cCallee, i, sig.variadic, sig.params.Len(), context)
++			} else {
++				check.assignment(a, sigParams.vars[i].typ, context)
++			}
+ 		}
+ 	}
+ 
+@@ -731,7 +740,15 @@ func (check *Checker) selector(x *operand, e *ast.SelectorExpr, wantType bool) {
+ 				}
+ 				check.objDecl(exp)
+ 			} else {
+-				exp = pkg.scope.Lookup(sel)
++				if !check.checkCKeywordPkgSelector(e.Sel, pkg) {
++					goto Error
++				}
++				if pkg.isCPackage {
++					exp = pkg.lookupCSymbol(sel, wantType)
++					funcMode = cgofunc
++				} else {
++					exp = pkg.scope.Lookup(sel)
++				}
+ 				if exp == nil {
+ 					if !pkg.fake && isValidName(sel) {
+ 						// Try to give a better error message when selector matches an object name ignoring case.
+@@ -751,6 +768,9 @@ func (check *Checker) selector(x *operand, e *ast.SelectorExpr, wantType bool) {
+ 				}
+ 			}
+ 			check.recordUse(e.Sel, exp)
++			if pkg.isCPackage {
++				x.cObj = exp
++			}
+ 
+ 			// Simplified version of the code for *ast.Idents:
+ 			// - imported objects are always fully initialized
+@@ -847,6 +867,10 @@ func (check *Checker) selector(x *operand, e *ast.SelectorExpr, wantType bool) {
+ 			goto Error
+ 		}
+ 
++		if !check.checkCKeywordValueSelector(e.Sel, x.typ(), nil) {
++			goto Error
++		}
++
+ 		var why string
+ 		if isInterfacePtr(x.typ()) {
+ 			why = check.interfacePtrError(x.typ())
+@@ -858,6 +882,9 @@ func (check *Checker) selector(x *operand, e *ast.SelectorExpr, wantType bool) {
+ 		goto Error
+ 	}
+ 	// obj != nil
++	if !check.checkCKeywordValueSelector(e.Sel, x.typ(), obj) {
++		goto Error
++	}
+ 
+ 	switch obj := obj.(type) {
+ 	case *Var:
+@@ -874,6 +901,9 @@ func (check *Checker) selector(x *operand, e *ast.SelectorExpr, wantType bool) {
+ 			x.mode_ = value
+ 		}
+ 		x.typ_ = obj.typ
++		if IsCObject(obj) {
++			x.cObj = obj
++		}
+ 
+ 	case *Func:
+ 		check.objDecl(obj) // ensure fully set-up signature
+diff --git a/internal/go/types/check.go b/internal/go/types/check.go
+index 4a87bd4..e0cd685 100644
+--- a/internal/go/types/check.go
++++ b/internal/go/types/check.go
+@@ -165,6 +165,10 @@ type Checker struct {
+ 	// for the duration of type-checking a specific object)
+ 	environment
+ 
++	// current C call state during call argument checking
++	cCallee Object
++	inCCall bool
++
+ 	// debugging
+ 	posStack []positioner // stack of source positions seen; used for panic tracing
+ 	indent   int          // indentation for tracing
+diff --git a/internal/go/types/expr.go b/internal/go/types/expr.go
+index a2efff4..f0e61ca 100644
+--- a/internal/go/types/expr.go
++++ b/internal/go/types/expr.go
+@@ -360,7 +360,7 @@ func (check *Checker) updateExprType(x ast.Expr, typ Type, final bool) {
+ 	}
+ 	if old.val != nil {
+ 		// If x is a constant, it must be representable as a value of typ.
+-		c := operand{old.mode, x, old.typ, old.val, 0}
++		c := operand{old.mode, x, old.typ, old.val, 0, nil}
+ 		check.convertUntyped(&c, typ)
+ 		if !c.isValid() {
+ 			return
+@@ -1125,6 +1125,7 @@ func (check *Checker) exprInternal(T *target, x *operand, e ast.Expr, hint Type)
+ 
+ 	case *ast.StarExpr:
+ 		check.exprOrType(x, e.X, false)
++		check.tryResolveCTagStar(x, e.X)
+ 		switch x.mode() {
+ 		case invalid:
+ 			goto Error
+diff --git a/internal/go/types/literals.go b/internal/go/types/literals.go
+index 5394c17..d6acbf2 100644
+--- a/internal/go/types/literals.go
++++ b/internal/go/types/literals.go
+@@ -180,6 +180,9 @@ func (check *Checker) compositeLit(x *operand, e *ast.CompositeLit, hint Type) {
+ 					continue
+ 				}
+ 				obj, index, indirect := lookupFieldOrMethod(utyp, false, check.pkg, key.Name, false)
++				if !check.checkCKeywordStructField(key, base, obj) {
++					continue
++				}
+ 				if obj == nil {
+ 					alt, _, _ := lookupFieldOrMethod(utyp, false, check.pkg, key.Name, true)
+ 					msg := check.lookupError(base, key.Name, alt, true)
+@@ -200,7 +203,11 @@ func (check *Checker) compositeLit(x *operand, e *ast.CompositeLit, hint Type) {
+ 				}
+ 				check.recordUse(key, fld)
+ 				etyp := fld.typ
+-				check.assignment(x, etyp, "struct literal")
++				if IsCObject(fld) {
++					check.cFieldAssignment(x, etyp, fld, "struct literal")
++				} else {
++					check.assignment(x, etyp, "struct literal")
++				}
+ 				if alt, n := visited.insert(index, fld); n != 0 {
+ 					if fld == alt {
+ 						check.errorf(kv, DuplicateLitField, "duplicate field name %s in struct literal", fld.name)
+diff --git a/internal/go/types/named.go b/internal/go/types/named.go
+index 64edb15..d889f58 100644
+--- a/internal/go/types/named.go
++++ b/internal/go/types/named.go
+@@ -693,7 +693,7 @@ func (n *Named) resolveUnderlying() {
+ 
+ func (n *Named) lookupMethod(pkg *Package, name string, foldCase bool) (int, *Func) {
+ 	n.unpack()
+-	if samePkg(n.obj.pkg, pkg) || isExported(name) || foldCase {
++	if samePkg(n.obj.pkg, pkg) || isExported(name) || (n.obj.pkg != nil && n.obj.pkg.isCPackage) || foldCase {
+ 		// If n is an instance, we may not have yet instantiated all of its methods.
+ 		// Look up the method index in orig, and only instantiate method at the
+ 		// matching index (if any).
+diff --git a/internal/go/types/object.go b/internal/go/types/object.go
+index b4e80c2..cb3a0f5 100644
+--- a/internal/go/types/object.go
++++ b/internal/go/types/object.go
+@@ -74,7 +74,7 @@ func isExported(name string) bool {
+ // Id returns name if it is exported, otherwise it
+ // returns the name qualified with the package path.
+ func Id(pkg *Package, name string) string {
+-	if isExported(name) {
++	if isExported(name) || (pkg != nil && pkg.isCPackage) {
+ 		return name
+ 	}
+ 	// unexported names need the package path for differentiation
+@@ -122,7 +122,7 @@ func (obj *object) Type() Type { return obj.typ }
+ // Exported reports whether the object is exported (starts with a capital letter).
+ // It doesn't take into account whether the object is in a local (function) scope
+ // or not.
+-func (obj *object) Exported() bool { return isExported(obj.name) }
++func (obj *object) Exported() bool { return obj.isExportedObj() }
+ 
+ // Id is a wrapper for Id(obj.Pkg(), obj.Name()).
+ func (obj *object) Id() string { return Id(obj.pkg, obj.name) }
+@@ -180,8 +180,8 @@ func (a *object) cmp(b *object) int {
+ 	}
+ 
+ 	// Exported functions before non-exported.
+-	ea := isExported(a.name)
+-	eb := isExported(b.name)
++	ea := a.Exported()
++	eb := b.Exported()
+ 	if ea != eb {
+ 		if ea {
+ 			return -1
+diff --git a/internal/go/types/operand.go b/internal/go/types/operand.go
+index 9930164..dd56ee9 100644
+--- a/internal/go/types/operand.go
++++ b/internal/go/types/operand.go
+@@ -62,6 +62,7 @@ type operand struct {
+ 	typ_  Type
+ 	val   constant.Value
+ 	id    builtinId
++	cObj  Object
+ }
+ 
+ func (x *operand) mode() operandMode {
+diff --git a/internal/go/types/package.go b/internal/go/types/package.go
+index ac0c2e2..d6e3ef5 100644
+--- a/internal/go/types/package.go
++++ b/internal/go/types/package.go
+@@ -18,9 +18,12 @@ type Package struct {
+ 	scope     *Scope
+ 	imports   []*Package
+ 	complete  bool
+-	fake      bool   // scope lookup errors are silently dropped if package is fake (internal use only)
+-	cgo       bool   // uses of this package will be rewritten into uses of declarations from _cgo_gotypes.go
+-	goVersion string // minimum Go version required for package (by Config.GoVersion, typically from go.mod)
++	fake       bool                    // scope lookup errors are silently dropped if package is fake (internal use only)
++	cgo        bool                    // uses of this package will be rewritten into uses of declarations from _cgo_gotypes.go
++	isCPackage bool                    // C header/interop package: declarations and fields exported by default
++	cTags      map[string]*TypeName    // secondary C tag namespace (struct/union/enum) when colliding with value symbols
++	cMeta      map[*object]*CObjectMeta // optional per-object C interop metadata (nil for non-C packages)
++	goVersion  string                  // minimum Go version required for package (by Config.GoVersion, typically from go.mod)
+ }
+ 
+ // NewPackage returns a new Package for the given package path and name.
+diff --git a/internal/go/types/scope.go b/internal/go/types/scope.go
+index 7727647..4b2be3c 100644
+--- a/internal/go/types/scope.go
++++ b/internal/go/types/scope.go
+@@ -78,8 +78,11 @@ func (s *Scope) Lookup(name string) Object { return resolve(name, s.elems[name])
+ func (s *Scope) lookupIgnoringCase(name string, exported bool) []Object {
+ 	var matches []Object
+ 	for _, n := range s.Names() {
+-		if (!exported || isExported(n)) && strings.EqualFold(n, name) {
+-			matches = append(matches, s.Lookup(n))
++		if strings.EqualFold(n, name) {
++			obj := s.Lookup(n)
++			if !exported || obj.Exported() {
++				matches = append(matches, obj)
++			}
+ 		}
+ 	}
+ 	return matches
+diff --git a/internal/go/types/typexpr.go b/internal/go/types/typexpr.go
+index d08335a..da371f0 100644
+--- a/internal/go/types/typexpr.go
++++ b/internal/go/types/typexpr.go
+@@ -11,6 +11,7 @@ import (
+ 	"pkg.si-go.dev/sigo/internal/go/ast"
+ 	"pkg.si-go.dev/sigo/internal/go/constant"
+ 	. "pkg.si-go.dev/sigo/internal/go/internal/types/errors"
++	"pkg.si-go.dev/sigo/internal/go/token"
+ 	"strings"
+ )
+ 
+@@ -26,6 +27,8 @@ func (check *Checker) ident(x *operand, e *ast.Ident, wantType bool) {
+ 	case nil:
+ 		if e.Name == "_" {
+ 			check.error(e, InvalidBlank, "cannot use _ as value or type")
++		} else if token.Lookup(e.Name).IsKeyword() {
++			check.errorf(e, InvalidSyntaxTree, "unexpected keyword %s", e.Name)
+ 		} else if isValidName(e.Name) {
+ 			check.errorf(e, UndeclaredName, "undefined: %s", e.Name)
+ 		}

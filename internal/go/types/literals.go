@@ -180,6 +180,9 @@ func (check *Checker) compositeLit(x *operand, e *ast.CompositeLit, hint Type) {
 					continue
 				}
 				obj, index, indirect := lookupFieldOrMethod(utyp, false, check.pkg, key.Name, false)
+				if !check.checkCKeywordStructField(key, base, obj) {
+					continue
+				}
 				if obj == nil {
 					alt, _, _ := lookupFieldOrMethod(utyp, false, check.pkg, key.Name, true)
 					msg := check.lookupError(base, key.Name, alt, true)
@@ -200,7 +203,11 @@ func (check *Checker) compositeLit(x *operand, e *ast.CompositeLit, hint Type) {
 				}
 				check.recordUse(key, fld)
 				etyp := fld.typ
-				check.assignment(x, etyp, "struct literal")
+				if IsCObject(fld) {
+					check.cFieldAssignment(x, etyp, fld, "struct literal")
+				} else {
+					check.assignment(x, etyp, "struct literal")
+				}
 				if alt, n := visited.insert(index, fld); n != 0 {
 					if fld == alt {
 						check.errorf(kv, DuplicateLitField, "duplicate field name %s in struct literal", fld.name)
