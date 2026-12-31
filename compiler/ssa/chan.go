@@ -2,10 +2,10 @@ package ssa
 
 import (
 	"context"
-	"go/token"
+	"pkg.si-go.dev/sigo/internal/go/token"
 
-	"go/ast"
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/types"
 
 	"pkg.si-go.dev/go-mlir/mlir"
 	"pkg.si-go.dev/sigo/goir/binding/goir"

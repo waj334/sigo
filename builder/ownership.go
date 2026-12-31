@@ -3,9 +3,9 @@ package builder
 import (
 	"context"
 	"fmt"
-	"go/ast"
-	"go/token"
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/token"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"os"
 	"slices"
 	"sort"

@@ -8,8 +8,8 @@ package diag
 
 import (
 	"bytes"
-	"go/scanner"
-	"go/token"
+	"pkg.si-go.dev/sigo/internal/go/scanner"
+	"pkg.si-go.dev/sigo/internal/go/token"
 	"os"
 	"regexp"
 	"strconv"

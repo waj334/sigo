@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"go/token"
+	"pkg.si-go.dev/sigo/internal/go/token"
 	"hash/fnv"
 	"io"
 	"os"

@@ -1,7 +1,7 @@
 package ssa
 
 import (
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/types"
 
 	"pkg.si-go.dev/go-mlir/mlir"
 	"pkg.si-go.dev/sigo/goir/binding/goir"

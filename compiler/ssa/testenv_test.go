@@ -3,10 +3,10 @@ package ssa
 import (
 	"context"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/parser"
+	"pkg.si-go.dev/sigo/internal/go/token"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,7 +52,7 @@ type stdlibEnv struct {
 	sizes        *types.StdSizes
 	tags         []string
 	envList      []string
-	pkgs         map[string]*packages.Package
+	pkgs         map[string]*Package
 	cgoFuncNames map[string]bool
 	targetTriple string
 	targetLayout mlir.LLVMTargetDataRef
@@ -167,11 +167,10 @@ func newStdlibEnv() (*stdlibEnv, error) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName |
 			packages.NeedFiles |
+			packages.NeedCompiledGoFiles |
 			packages.NeedImports |
 			packages.NeedDeps |
-			packages.NeedTypes |
-			packages.NeedSyntax |
-			packages.NeedTypesInfo |
+			packages.NeedModule |
 			packages.NeedEmbedFiles |
 			packages.NeedEmbedPatterns,
 		Context: context.Background(),
@@ -180,20 +179,21 @@ func newStdlibEnv() (*stdlibEnv, error) {
 		BuildFlags: []string{
 			"-tags=" + strings.Join(defaultTestTags, ","),
 		},
-		Fset:    fset,
 		Tests:   false,
 		Overlay: overlay,
 	}
 
-	loaded, err := packages.Load(cfg, loadPatterns...)
+	rawLoaded, err := packages.Load(cfg, loadPatterns...)
 	if err != nil {
 		_ = os.RemoveAll(stageDir)
 		return nil, fmt.Errorf("load staged stdlib: %w", err)
 	}
 
-	pkgMap := make(map[string]*packages.Package, len(loaded)*2)
-	var collect func(p *packages.Package)
-	collect = func(p *packages.Package) {
+	loaded, _ := LoadAndTypeCheckPackages(rawLoaded, fset, sizes, overlay)
+
+	pkgMap := make(map[string]*Package, len(loaded)*2)
+	var collect func(p *Package)
+	collect = func(p *Package) {
 		if p == nil || p.PkgPath == "" || p.PkgPath == "C" {
 			return
 		}
@@ -287,7 +287,7 @@ func buildStagedGoEnv(stageDir string) []string {
 	return out
 }
 
-func hasNonCGoErrors(p *packages.Package) bool {
+func hasNonCGoErrors(p *Package) bool {
 	for _, e := range p.Errors {
 		if strings.Contains(e.Msg, "could not import C") ||
 			strings.Contains(e.Msg, "no metadata for C") {
@@ -323,8 +323,8 @@ func (e *stdlibEnv) NewMLIRModule(mlirCtx mlir.Context) mlir.Module {
 // precompiled export data or stubs.
 type stdlibImporter struct {
 	env   *stdlibEnv
-	local map[string]*packages.Package
-	used  map[string]*packages.Package
+	local map[string]*Package
+	used  map[string]*Package
 }
 
 func (i *stdlibImporter) Import(path string) (*types.Package, error) {
@@ -332,6 +332,9 @@ func (i *stdlibImporter) Import(path string) (*types.Package, error) {
 }
 
 func (i *stdlibImporter) ImportFrom(path, _ string, _ types.ImportMode) (*types.Package, error) {
+	if path == "unsafe" {
+		return types.Unsafe, nil
+	}
 	if pkg, ok := i.local[path]; ok {
 		i.used[path] = pkg
 		return pkg.Types, nil
@@ -348,13 +351,13 @@ func (i *stdlibImporter) ImportFrom(path, _ string, _ types.ImportMode) (*types.
 func (e *stdlibEnv) checkPackageFiles(
 	pkgPath string,
 	files []*ast.File,
-	localPkgs map[string]*packages.Package,
+	localPkgs map[string]*Package,
 	onError func(err error),
-) (*packages.Package, error) {
+) (*Package, error) {
 	imp := &stdlibImporter{
 		env:   e,
 		local: localPkgs,
-		used:  map[string]*packages.Package{},
+		used:  map[string]*Package{},
 	}
 
 	info := &types.Info{
@@ -379,7 +382,7 @@ func (e *stdlibEnv) checkPackageFiles(
 		return nil, err
 	}
 
-	return &packages.Package{
+	return &Package{
 		ID:         pkgPath,
 		Name:       tpkg.Name(),
 		PkgPath:    pkgPath,
@@ -394,7 +397,7 @@ func (e *stdlibEnv) checkPackageFiles(
 
 // loadLocalDir parses and type-checks a local Go package directory (such as a
 // test fixture package) against the real staged SiGo stdlib.
-func (e *stdlibEnv) loadLocalDir(pkgPath, dir string, localPkgs map[string]*packages.Package) (*packages.Package, error) {
+func (e *stdlibEnv) loadLocalDir(pkgPath, dir string, localPkgs map[string]*Package) (*Package, error) {
 	goFiles, err := filepath.Glob(filepath.Join(dir, "*.go"))
 	if err != nil {
 		return nil, err
@@ -424,7 +427,7 @@ func (e *stdlibEnv) loadLocalDir(pkgPath, dir string, localPkgs map[string]*pack
 // buildProgram assembles a fresh *Program containing the real SiGo runtime,
 // all transitive real stdlib imports, and the given test packages, running
 // SiGo's extra AST checks and topological package sort.
-func (e *stdlibEnv) buildProgram(testPkgs ...*packages.Package) (*Program, error) {
+func (e *stdlibEnv) buildProgram(testPkgs ...*Package) (*Program, error) {
 	// Run SiGo's extra AST checks on the test packages.
 	for _, pkg := range testPkgs {
 		for _, file := range pkg.Syntax {

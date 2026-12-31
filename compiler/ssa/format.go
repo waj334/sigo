@@ -3,7 +3,7 @@ package ssa
 import (
 	"context"
 	"fmt"
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"hash/fnv"
 	"io"
 )

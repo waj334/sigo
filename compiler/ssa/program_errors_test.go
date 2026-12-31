@@ -1,10 +1,10 @@
 package ssa
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/parser"
+	"pkg.si-go.dev/sigo/internal/go/token"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,7 +15,7 @@ import (
 func TestAddPackageReportsLeafDependencyErrorFirst(t *testing.T) {
 	prog := NewProgram(&ProgramConfig{})
 
-	leaf := &packages.Package{
+	leaf := &Package{
 		ID:      "golang.org/x/exp/constraints",
 		PkgPath: "golang.org/x/exp/constraints",
 		Errors: []packages.Error{
@@ -26,10 +26,10 @@ func TestAddPackageReportsLeafDependencyErrorFirst(t *testing.T) {
 		},
 	}
 
-	midA := &packages.Package{
+	midA := &Package{
 		ID:      "pkg.si-go.dev/drivers/core/primitives",
 		PkgPath: "pkg.si-go.dev/drivers/core/primitives",
-		Imports: map[string]*packages.Package{
+		Imports: map[string]*Package{
 			leaf.PkgPath: leaf,
 		},
 		Errors: []packages.Error{
@@ -42,10 +42,10 @@ func TestAddPackageReportsLeafDependencyErrorFirst(t *testing.T) {
 
 	// Second diamond importer of the same broken leaf package: its cascading
 	// errors must also be suppressed even though leaf was already visited.
-	midB := &packages.Package{
+	midB := &Package{
 		ID:      "pkg.si-go.dev/drivers/core/primitives/color",
 		PkgPath: "pkg.si-go.dev/drivers/core/primitives/color",
-		Imports: map[string]*packages.Package{
+		Imports: map[string]*Package{
 			leaf.PkgPath: leaf,
 		},
 		Errors: []packages.Error{
@@ -56,10 +56,10 @@ func TestAddPackageReportsLeafDependencyErrorFirst(t *testing.T) {
 		},
 	}
 
-	root := &packages.Package{
+	root := &Package{
 		ID:      "example.com/app",
 		PkgPath: "example.com/app",
-		Imports: map[string]*packages.Package{
+		Imports: map[string]*Package{
 			midA.PkgPath: midA,
 			midB.PkgPath: midB,
 		},
@@ -93,10 +93,10 @@ func TestAddPackageReportsLeafDependencyErrorFirst(t *testing.T) {
 func TestAddPackageHandlesImportCycleWithErrors(t *testing.T) {
 	prog := NewProgram(&ProgramConfig{})
 
-	pkgA := &packages.Package{
+	pkgA := &Package{
 		ID:      "example.com/a",
 		PkgPath: "example.com/a",
-		Imports: map[string]*packages.Package{},
+		Imports: map[string]*Package{},
 		Errors: []packages.Error{
 			{
 				Pos: "a.go:3:8",
@@ -104,10 +104,10 @@ func TestAddPackageHandlesImportCycleWithErrors(t *testing.T) {
 			},
 		},
 	}
-	pkgB := &packages.Package{
+	pkgB := &Package{
 		ID:      "example.com/b",
 		PkgPath: "example.com/b",
-		Imports: map[string]*packages.Package{
+		Imports: map[string]*Package{
 			pkgA.PkgPath: pkgA,
 		},
 	}
@@ -138,7 +138,7 @@ func TestResolveTargetArtifactsAndMainUnderGoWork(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	chipPkg := &packages.Package{
+	chipPkg := &Package{
 		ID:      "pkg.si-go.dev/chip/stm32",
 		Name:    "stm32",
 		PkgPath: "pkg.si-go.dev/chip/stm32",
@@ -149,7 +149,7 @@ func TestResolveTargetArtifactsAndMainUnderGoWork(t *testing.T) {
 			Dir:  chipDir,
 		},
 	}
-	drvPkg := &packages.Package{
+	drvPkg := &Package{
 		ID:      "pkg.si-go.dev/drivers/drv",
 		Name:    "drv",
 		PkgPath: "pkg.si-go.dev/drivers/drv",
@@ -162,7 +162,7 @@ func TestResolveTargetArtifactsAndMainUnderGoWork(t *testing.T) {
 			Dir:  driversDir,
 		},
 	}
-	appPkg := &packages.Package{
+	appPkg := &Package{
 		ID:      "example.com/app",
 		Name:    "main",
 		PkgPath: "example.com/app",
@@ -194,7 +194,7 @@ func TestResolveTargetArtifactsAndMainUnderGoWork(t *testing.T) {
 		prog.Files[".ld"] = []string{chipLinker, appLinker}
 		prog.Files[".yaml"] = []string{chipTargetCfg, appTargetCfg}
 
-		prog.resolveTargetArtifactsAndMain([]*packages.Package{appPkg})
+		prog.resolveTargetArtifactsAndMain([]*Package{appPkg})
 
 		if prog.LinkerScript != appLinker {
 			t.Fatalf("iter %d: LinkerScript = %q, want %q", i, prog.LinkerScript, appLinker)

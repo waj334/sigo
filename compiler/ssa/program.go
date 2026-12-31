@@ -5,12 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go/ast"
+	"pkg.si-go.dev/sigo/internal/go/ast"
 	"go/build/constraint"
-	"go/importer"
-	"go/parser"
-	"go/token"
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/parser"
+	"pkg.si-go.dev/sigo/internal/go/token"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"io/fs"
 	"maps"
 	"os"
@@ -104,9 +103,9 @@ func parseCGoPragmas(text string) (cleaned string, cflags []string, ldflags []st
 }
 
 type Program struct {
-	Packages        map[string]*packages.Package
-	OrderedPackages []*packages.Package
-	Types           map[*packages.Package]map[string]types.Type
+	Packages        map[string]*Package
+	OrderedPackages []*Package
+	Types           map[*Package]map[string]types.Type
 	Defines         map[string]string
 	Files           map[string][]string
 	LinkerScript    string
@@ -116,7 +115,7 @@ type Program struct {
 	Symbols         *SymbolInfoStore
 	Config          *ProgramConfig
 	MainFunc        string
-	RootPackage     *packages.Package // the package being built
+	RootPackage     *Package // the package being built
 	PackageInits    []*ast.Ident
 	EmbedContents   map[string][]byte      // keyed by qualified symbol name
 	CGoPreambles    []CGoPreamble          // C preambles extracted from import "C" doc comments
@@ -142,9 +141,8 @@ type Program struct {
 
 	mainTextOffset  *uint64
 	depTextOffsets  map[string]uint64
-	cgoOverlay      map[string][]byte
-	defaultImporter types.Importer
-	failedPackages  map[string]bool
+	cgoOverlay     map[string][]byte
+	failedPackages map[string]bool
 }
 
 // CGoOverlay returns the map of in-memory CGo overlay files created during
@@ -156,7 +154,7 @@ func (p *Program) CGoOverlay() map[string][]byte {
 // PackageInitPrioritySpan returns the exact number of initialization priority
 // slots consumed by pkg's InitOrder variables plus its top-level func init()
 // declarations (matching Builder.GeneratePackages).
-func PackageInitPrioritySpan(pkg *packages.Package) int {
+func PackageInitPrioritySpan(pkg *Package) int {
 	if pkg == nil {
 		return 0
 	}
@@ -175,10 +173,13 @@ func PackageInitPrioritySpan(pkg *packages.Package) int {
 }
 
 func (p *Program) Import(path string) (*types.Package, error) {
-	if pkg, ok := p.Packages[path]; ok {
+	if path == "unsafe" {
+		return types.Unsafe, nil
+	}
+	if pkg, ok := p.Packages[path]; ok && pkg.Types != nil {
 		return pkg.Types, nil
 	}
-	return p.defaultImporter.Import(path)
+	return nil, fmt.Errorf("could not import %s", path)
 }
 
 func (p *Program) ImportFrom(path, dir string, mode types.ImportMode) (*types.Package, error) {
@@ -187,9 +188,9 @@ func (p *Program) ImportFrom(path, dir string, mode types.ImportMode) (*types.Pa
 
 func NewProgram(config *ProgramConfig) *Program {
 	return &Program{
-		Packages:        map[string]*packages.Package{},
-		OrderedPackages: []*packages.Package{},
-		Types:           map[*packages.Package]map[string]types.Type{},
+		Packages:        map[string]*Package{},
+		OrderedPackages: []*Package{},
+		Types:           map[*Package]map[string]types.Type{},
 		Defines:         map[string]string{},
 		Files:           map[string][]string{},
 		EmbedContents:   map[string][]byte{},
@@ -204,7 +205,6 @@ func NewProgram(config *ProgramConfig) *Program {
 		SafeFiles:       map[string]bool{},
 		SafePackages:    map[string]bool{},
 		depTextOffsets:  map[string]uint64{},
-		defaultImporter: importer.Default(),
 		failedPackages:  map[string]bool{},
 	}
 }
@@ -270,10 +270,11 @@ func (p *Program) Parse(ctx context.Context) error {
 	}
 	p.cgoOverlay = overlay
 
-	// Create the parser configuration.
+	// Create the package-graph discovery configuration (syntax parsing and
+	// type-checking are performed by SiGo's internal/go frontend below).
 	listEnv, listTags := GoListConfig(p.Config.Environment, p.Config.Tags)
 	parserConfig := packages.Config{
-		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule | packages.NeedEmbedFiles | packages.NeedEmbedPatterns,
+		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule | packages.NeedEmbedFiles | packages.NeedEmbedPatterns,
 		Context: ctx,
 		Logf:    nil,
 		Dir:     p.Config.ModuleRoot,
@@ -281,7 +282,6 @@ func (p *Program) Parse(ctx context.Context) error {
 		BuildFlags: []string{
 			GoListTagsFlag(listTags),
 		},
-		Fset:    p.FileSet,
 		Tests:   false,
 		Overlay: overlay,
 	}
@@ -290,11 +290,12 @@ func (p *Program) Parse(ctx context.Context) error {
 	packagePaths := []string{"runtime", p.Config.PackagePath}
 	packagePaths = append(packagePaths, p.Config.AdditionalPackages...)
 
-	// Parse the packages.
-	pkgs, err := packages.Load(&parserConfig, packagePaths...)
+	// Load package metadata and parse + type-check with internal/go.
+	rawPkgs, err := packages.Load(&parserConfig, packagePaths...)
 	if err != nil {
 		return err
 	}
+	pkgs, _ := LoadAndTypeCheckPackages(rawPkgs, p.FileSet, p.Config.Sizes, overlay)
 
 	// Add all parse packages (including their imported packages).
 	for _, pkg := range pkgs {
@@ -356,8 +357,8 @@ func evalSymlinkDir(dir string) string {
 // and main entry-point symbol. Under go.work, every workspace `use` module has
 // pkg.Module.Main == true, so selection is anchored on the root `main` package
 // (and p.Config.ModuleRoot) rather than an arbitrary pkg.Module.Main entry.
-func (p *Program) resolveTargetArtifactsAndMain(rootPkgs []*packages.Package) {
-	var mainPkg *packages.Package
+func (p *Program) resolveTargetArtifactsAndMain(rootPkgs []*Package) {
+	var mainPkg *Package
 	for _, pkg := range rootPkgs {
 		if pkg != nil && pkg.PkgPath != "runtime" && pkg.Name == "main" {
 			mainPkg = pkg
@@ -783,10 +784,10 @@ func (p *Program) computePackageOrder() error {
 
 	// Emit packages in deterministic post-order over depSet.
 	state := make(map[string]int, len(allPaths))
-	order := make([]*packages.Package, 0, len(allPaths))
+	order := make([]*Package, 0, len(allPaths))
 
-	var visit func(pkg *packages.Package) error
-	visit = func(pkg *packages.Package) error {
+	var visit func(pkg *Package) error
+	visit = func(pkg *Package) error {
 		if pkg == nil {
 			return nil
 		}
@@ -855,7 +856,7 @@ func (p *Program) computePackageOrder() error {
 	return nil
 }
 
-func (p *Program) AddPackage(pkg *packages.Package) error {
+func (p *Program) AddPackage(pkg *Package) error {
 	if p.failedPackages == nil {
 		p.failedPackages = map[string]bool{}
 	}
@@ -863,7 +864,7 @@ func (p *Program) AddPackage(pkg *packages.Package) error {
 	return err
 }
 
-func (p *Program) addPackage(pkg *packages.Package) (err error, failed bool) {
+func (p *Program) addPackage(pkg *Package) (err error, failed bool) {
 	if pkg == nil {
 		return nil, false
 	}
@@ -1045,7 +1046,7 @@ func (p *Program) LookupType(pkgname, typename string) types.Type {
 	return nil
 }
 
-func (p *Program) resolveEmbedData(pkg *packages.Package) error {
+func (p *Program) resolveEmbedData(pkg *Package) error {
 	p.Symbols.mu.Lock()
 
 	type job struct {
@@ -1092,7 +1093,7 @@ func (p *Program) resolveEmbedData(pkg *packages.Package) error {
 	return nil
 }
 
-func (p *Program) resolveGoEmbedData(pkg *packages.Package, symbol string, info *SymbolInfo) ([]byte, error) {
+func (p *Program) resolveGoEmbedData(pkg *Package, symbol string, info *SymbolInfo) ([]byte, error) {
 	if len(pkg.EmbedFiles) == 0 {
 		return nil, fmt.Errorf("//go:embed: pattern %v matches no files for %s", info.EmbedPatterns, symbol)
 	}
@@ -1130,7 +1131,7 @@ func (p *Program) resolveGoEmbedData(pkg *packages.Package, symbol string, info 
 	return content, nil
 }
 
-func (p *Program) resolveAssetData(pkg *packages.Package, symbol string, info *SymbolInfo) ([]byte, error) {
+func (p *Program) resolveAssetData(pkg *Package, symbol string, info *SymbolInfo) ([]byte, error) {
 	formatInfo := asset.FormatInfo{}
 	haveFormat := false
 

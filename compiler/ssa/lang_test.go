@@ -8,11 +8,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/scanner"
-	"go/token"
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/parser"
+	"pkg.si-go.dev/sigo/internal/go/scanner"
+	"pkg.si-go.dev/sigo/internal/go/token"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"io"
 	"os"
 	"os/exec"
@@ -26,8 +26,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"golang.org/x/tools/go/packages"
 
 	"pkg.si-go.dev/go-mlir/mlir"
 	"pkg.si-go.dev/sigo/compiler/check"
@@ -720,7 +718,7 @@ type langPkg struct {
 	files   []string
 	syntax  []*ast.File
 	errors  []langError
-	checked *packages.Package
+	checked *Package
 }
 
 type langError struct {
@@ -809,7 +807,7 @@ func runLangCase(env *stdlibEnv, tc langtest.TestCase, stage langtest.Stage, pro
 
 	// Type-check in dependency (lexical) order.
 	setStep(langtest.StepTypecheck)
-	local := map[string]*packages.Package{}
+	local := map[string]*Package{}
 	for _, p := range pkgs {
 		if hasBlockingParseErrors(p.errors) {
 			// Like gc, do not type-check a package with syntax errors.
@@ -1024,7 +1022,7 @@ func runLangCase(env *stdlibEnv, tc langtest.TestCase, stage langtest.Stage, pro
 
 	// SSA / GoIR generation.
 	setStep(langtest.StepSSA)
-	testPkgs := make([]*packages.Package, 0, len(pkgs))
+	testPkgs := make([]*Package, 0, len(pkgs))
 	forceEmit := map[string]bool{}
 	for _, p := range pkgs {
 		testPkgs = append(testPkgs, p.checked)

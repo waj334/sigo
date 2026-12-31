@@ -1,12 +1,11 @@
 package builder
 
 import (
-	"go/parser"
-	"go/token"
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/parser"
+	"pkg.si-go.dev/sigo/internal/go/token"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"testing"
 
-	"golang.org/x/tools/go/packages"
 	"pkg.si-go.dev/sigo/compiler/ssa"
 )
 
@@ -19,7 +18,7 @@ func TestCollectLinkerDefinesTextOffsetPrecedence(t *testing.T) {
 	}
 	tp := types.NewPackage("pkg.si-go.dev/board/seeed/xiaonrf52840", "xiaonrf52840")
 	// Populate via OrderedPackages + Parse equivalent using Exported/package pragma path:
-	pkg := &packages.Package{
+	pkg := &ssa.Package{
 		ID:      tp.Path(),
 		Name:    tp.Name(),
 		PkgPath: tp.Path(),

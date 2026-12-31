@@ -2,8 +2,8 @@ package ssa
 
 import (
 	"context"
-	"go/ast"
-	"go/parser"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/parser"
 	"strings"
 	"testing"
 

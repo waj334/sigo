@@ -5,8 +5,8 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"go/ast"
-	"go/parser"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/parser"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +15,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/packages"
 	"pkg.si-go.dev/go-mlir/mlir"
 	"pkg.si-go.dev/sigo/goir/binding/goir"
 )
@@ -109,7 +108,7 @@ func buildTestdataModule(t *testing.T, env *stdlibEnv, mlirCtx mlir.Context, sou
 	// _testdata/src/<name>; all real SiGo stdlib packages (runtime,
 	// volatile, fmt, ...) are resolved automatically from env without
 	// stubbing.
-	localPkgs := map[string]*packages.Package{}
+	localPkgs := map[string]*Package{}
 	for _, importSpec := range parsedFile.Imports {
 		pkgPath := strings.Trim(importSpec.Path.Value, "\"")
 		if env.HasPackage(pkgPath) {

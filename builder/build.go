@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"maps"
 	"math/rand"
 	"os"

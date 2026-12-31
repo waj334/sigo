@@ -2,13 +2,12 @@ package ssa
 
 import (
 	"context"
-	"go/ast"
-	"go/constant"
-	"go/token"
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/constant"
+	"pkg.si-go.dev/sigo/internal/go/token"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"math"
 
-	"golang.org/x/tools/go/packages"
 	"pkg.si-go.dev/go-mlir/mlir"
 	"pkg.si-go.dev/sigo/goir/binding/goir"
 )
@@ -46,7 +45,7 @@ func isUnsafeLayoutCall(info *types.Info, call *ast.CallExpr) bool {
 	}
 }
 
-func (b *Builder) indexLayoutConsts(pkgs []*packages.Package) {
+func (b *Builder) indexLayoutConsts(pkgs []*Package) {
 	type constEntry struct {
 		expr ast.Expr
 		info *types.Info

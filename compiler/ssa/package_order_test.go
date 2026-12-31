@@ -1,15 +1,13 @@
 package ssa
 
 import (
-	"go/ast"
-	"go/importer"
-	"go/parser"
-	"go/token"
-	"go/types"
+	"fmt"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/parser"
+	"pkg.si-go.dev/sigo/internal/go/token"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"slices"
 	"testing"
-
-	"golang.org/x/tools/go/packages"
 )
 
 type syntheticPkgSpec struct {
@@ -27,13 +25,16 @@ func buildSyntheticProgramForOrder(t *testing.T, specs []syntheticPkgSpec) *Prog
 
 	parsedFiles := make(map[string]*ast.File, len(specs))
 	typesPkgs := make(map[string]*types.Package, len(specs))
-	goPkgs := make(map[string]*packages.Package, len(specs))
+	goPkgs := make(map[string]*Package, len(specs))
 
 	mapImporter := importerFunc(func(path string) (*types.Package, error) {
+		if path == "unsafe" {
+			return types.Unsafe, nil
+		}
 		if tp, ok := typesPkgs[path]; ok {
 			return tp, nil
 		}
-		return importer.Default().Import(path)
+		return nil, fmt.Errorf("unexpected import %q", path)
 	})
 
 	for _, spec := range specs {
@@ -63,7 +64,7 @@ func buildSyntheticProgramForOrder(t *testing.T, specs []syntheticPkgSpec) *Prog
 			t.Fatalf("parsePragmas %s: %v", spec.path, err)
 		}
 
-		goPkgs[spec.path] = &packages.Package{
+		goPkgs[spec.path] = &Package{
 			ID:        spec.path,
 			Name:      spec.name,
 			PkgPath:   spec.path,
@@ -71,7 +72,7 @@ func buildSyntheticProgramForOrder(t *testing.T, specs []syntheticPkgSpec) *Prog
 			Types:     tp,
 			TypesInfo: info,
 			Fset:      fset,
-			Imports:   make(map[string]*packages.Package),
+			Imports:   make(map[string]*Package),
 		}
 	}
 
@@ -87,12 +88,6 @@ func buildSyntheticProgramForOrder(t *testing.T, specs []syntheticPkgSpec) *Prog
 		t.Fatalf("computePackageOrder: %v", err)
 	}
 	return prog
-}
-
-type importerFunc func(path string) (*types.Package, error)
-
-func (f importerFunc) Import(path string) (*types.Package, error) {
-	return f(path)
 }
 
 func TestComputePackageOrderRuntimeWeakOverrideAndExtern(t *testing.T) {

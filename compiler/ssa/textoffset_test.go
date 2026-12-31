@@ -1,16 +1,14 @@
 package ssa
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/parser"
+	"pkg.si-go.dev/sigo/internal/go/token"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"testing"
-
-	"golang.org/x/tools/go/packages"
 )
 
-func parsePragmaTestPkg(t *testing.T, prog *Program, pkgPath, pkgName, src string) *packages.Package {
+func parsePragmaTestPkg(t *testing.T, prog *Program, pkgPath, pkgName, src string) *Package {
 	t.Helper()
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "board.go", src, parser.ParseComments)
@@ -21,7 +19,7 @@ func parsePragmaTestPkg(t *testing.T, prog *Program, pkgPath, pkgName, src strin
 	if err := prog.parsePragmas(f, tp); err != nil {
 		t.Fatalf("parsePragmas(%s): %v", pkgPath, err)
 	}
-	return &packages.Package{
+	return &Package{
 		ID:      pkgPath,
 		Name:    pkgName,
 		PkgPath: pkgPath,
@@ -55,7 +53,7 @@ func main() {}
 	pBase := parsePragmaTestPkg(t, prog, "example.com/board/base", "baseboard", boardBaseSrc)
 	pDerived := parsePragmaTestPkg(t, prog, "example.com/board/xiao", "xiaonrf52840", boardDerivedSrc)
 	pMain := parsePragmaTestPkg(t, prog, "example.com/app", "main", mainNoPragmaSrc)
-	prog.OrderedPackages = []*packages.Package{pBase, pDerived, pMain}
+	prog.OrderedPackages = []*Package{pBase, pDerived, pMain}
 
 	off, ok := prog.TextOffset()
 	if !ok || off != 0x27000 {
@@ -66,7 +64,7 @@ func main() {}
 	progNoBLFlag := NewProgram(&ProgramConfig{Tags: []string{"nrf52840"}, NoBootloader: true})
 	pBaseFlag := parsePragmaTestPkg(t, progNoBLFlag, "example.com/board/base", "baseboard", boardBaseSrc)
 	pMainFlag := parsePragmaTestPkg(t, progNoBLFlag, "example.com/app", "main", mainOverrideSrc)
-	progNoBLFlag.OrderedPackages = []*packages.Package{pBaseFlag, pMainFlag}
+	progNoBLFlag.OrderedPackages = []*Package{pBaseFlag, pMainFlag}
 
 	if offFlag, okFlag := progNoBLFlag.TextOffset(); okFlag || offFlag != 0 {
 		t.Fatalf("NoBootloader=true TextOffset() = (0x%x, %v), want (0, false)", offFlag, okFlag)
@@ -77,7 +75,7 @@ func main() {}
 	pBase2 := parsePragmaTestPkg(t, progNoBL, "example.com/board/base", "baseboard", boardBaseSrc)
 	pDerived2 := parsePragmaTestPkg(t, progNoBL, "example.com/board/xiao", "xiaonrf52840", boardDerivedSrc)
 	pMain2 := parsePragmaTestPkg(t, progNoBL, "example.com/app", "main", mainNoPragmaSrc)
-	progNoBL.OrderedPackages = []*packages.Package{pBase2, pDerived2, pMain2}
+	progNoBL.OrderedPackages = []*Package{pBase2, pDerived2, pMain2}
 
 	if off2, ok2 := progNoBL.TextOffset(); ok2 || off2 != 0 {
 		t.Fatalf("no_bootloader TextOffset() = (0x%x, %v), want (0, false)", off2, ok2)
@@ -87,7 +85,7 @@ func main() {}
 	progMain := NewProgram(&ProgramConfig{Tags: []string{"nrf52840"}})
 	pDerived3 := parsePragmaTestPkg(t, progMain, "example.com/board/xiao", "xiaonrf52840", boardDerivedSrc)
 	pMain3 := parsePragmaTestPkg(t, progMain, "example.com/app", "main", mainOverrideSrc)
-	progMain.OrderedPackages = []*packages.Package{pDerived3, pMain3}
+	progMain.OrderedPackages = []*Package{pDerived3, pMain3}
 
 	if off3, ok3 := progMain.TextOffset(); !ok3 || off3 != 0x1000 {
 		t.Fatalf("main override TextOffset() = (0x%x, %v), want (0x1000, true)", off3, ok3)

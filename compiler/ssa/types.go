@@ -3,8 +3,8 @@ package ssa
 import (
 	"context"
 	"fmt"
-	"go/ast"
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"strings"
 
 	"pkg.si-go.dev/go-mlir/mlir"

@@ -3,9 +3,9 @@ package ssa
 import (
 	"context"
 	"fmt"
-	"go/ast"
-	"go/token"
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/token"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -13,7 +13,6 @@ import (
 
 	"golang.org/x/exp/maps"
 	"golang.org/x/exp/slices"
-	"golang.org/x/tools/go/packages"
 	"pkg.si-go.dev/go-mlir/mlir"
 	"pkg.si-go.dev/sigo/goir/binding/goir"
 )
@@ -145,7 +144,7 @@ type Builder struct {
 	_noLoc     mlir.LocationLike
 	_noFileLoc mlir.FileLineColLoc
 
-	initPackageCounter map[*packages.Package]*atomic.Uint32
+	initPackageCounter map[*Package]*atomic.Uint32
 }
 
 type TypeParamMap map[any]types.Type
@@ -208,7 +207,7 @@ func NewBuilder(config Config) *Builder {
 
 		diFiles:            map[*token.File]mlir.LLVMDIFileAttr{},
 		compileUnits:       map[*token.File]mlir.LLVMDICompileUnitAttr{},
-		initPackageCounter: map[*packages.Package]*atomic.Uint32{},
+		initPackageCounter: map[*Package]*atomic.Uint32{},
 		declInfo:           map[ast.Decl]*types.Info{},
 		namedTypeOrigin:    map[*types.TypeName]types.Type{},
 	}
@@ -301,7 +300,7 @@ func NewBuilder(config Config) *Builder {
 	return builder
 }
 
-func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package) error {
+func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*Package) error {
 	// All operations should go to the module body by default.
 	ctx = newContextWithCurrentBlock(ctx)
 	moduleRegion := b.config.Module.Operation().Region(0)
@@ -370,7 +369,7 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 
 	targetPkgs := pkgs
 	if emitOnly != "" {
-		targetPkgs = make([]*packages.Package, 0, 1)
+		targetPkgs = make([]*Package, 0, 1)
 		for _, pkg := range pkgs {
 			if pkg.PkgPath == emitOnly {
 				targetPkgs = append(targetPkgs, pkg)
@@ -416,7 +415,7 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*packages.Package
 	//       dependent package.
 	initializedGlobals := map[*GlobalValue]struct{}{}
 	initPriority := 1
-	pkgInitPriority := make(map[*packages.Package]int, len(targetPkgs))
+	pkgInitPriority := make(map[*Package]int, len(targetPkgs))
 	for _, pkg := range targetPkgs {
 		pkgCtx := newContextWithInfo(ctx, pkg.TypesInfo)
 		for initIdx, initializer := range pkg.TypesInfo.InitOrder {
@@ -956,7 +955,7 @@ func (b *Builder) addFunctionDecl(ctx context.Context, decl *ast.FuncDecl) *func
 
 func (b *Builder) emitSyntheticVarInit(
 	ctx context.Context,
-	pkg *packages.Package,
+	pkg *Package,
 	initializer *types.Initializer,
 	gvars map[types.Object]*GlobalValue,
 	initIdx int,

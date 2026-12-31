@@ -1,7 +1,7 @@
 package check
 
 import (
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"strings"
 )
 

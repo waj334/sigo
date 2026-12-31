@@ -2,12 +2,11 @@ package ssa
 
 import (
 	"context"
-	"go/ast"
-	"go/token"
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/token"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"strings"
 
-	"golang.org/x/tools/go/packages"
 	"pkg.si-go.dev/go-mlir/mlir"
 	"pkg.si-go.dev/sigo/goir/binding/goir"
 )
@@ -33,7 +32,7 @@ const (
 // definition (`type Foo Bar`) across all loaded packages so named borrow/owner
 // wrappers such as `type FrameRef mem.Ref[FrameBuf]` inherit the ownership
 // classification of their underlying mem.* type.
-func (b *Builder) indexNamedTypeOrigins(pkgs []*packages.Package) {
+func (b *Builder) indexNamedTypeOrigins(pkgs []*Package) {
 	for _, pkg := range pkgs {
 		if pkg.TypesInfo == nil {
 			continue

@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"go/types"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"io"
 	"os"
 	"os/exec"
