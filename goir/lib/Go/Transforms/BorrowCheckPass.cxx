@@ -213,6 +213,12 @@ Place resolvePlace(Value ptr)
       cur = gep.getValue();
       continue;
     }
+    if (auto cgep = cur.getDefiningOp<CByteGEPOp>())
+    {
+      reversedPath.push_back(-1);
+      cur = cgep.getPtr();
+      continue;
+    }
     if (auto cast = cur.getDefiningOp<BitcastOp>())
     {
       cur = cast.getValue();
@@ -269,6 +275,11 @@ Value resolveRegionRoot(Value v)
     if (auto load = cur.getDefiningOp<LoadOp>())
     {
       cur = load.getOperand();
+      continue;
+    }
+    if (auto cgep = cur.getDefiningOp<CByteGEPOp>())
+    {
+      cur = cgep.getPtr();
       continue;
     }
     if (auto cast = cur.getDefiningOp<BitcastOp>())
@@ -761,6 +772,21 @@ void inferReceiverModes(ModuleOp module, const llvm::StringMap<FuncOp>& funcMap)
               }
               mutates = true;
               break;
+            }
+          }
+          else if (auto ccall = mlir::dyn_cast<CCallOp>(op))
+          {
+            const uint64_t readonlyMask = static_cast<uint64_t>(ccall.getReadonlyMask());
+            const auto ops = ccall.getCallOperands();
+            for (unsigned i = 0; i < ops.size(); ++i)
+            {
+              if (!recvPtrs.contains(ops[i]))
+                continue;
+              if (i >= 64 || (readonlyMask & (uint64_t(1) << i)) == 0)
+              {
+                mutates = true;
+                break;
+              }
             }
           }
           else if (mlir::isa<CallIndirectOp, InterfaceCallOp, InlineAsmOp>(op))
@@ -1274,6 +1300,29 @@ struct FuncBorrowChecker
               }
             }
           }
+          else if (auto cgep = mlir::dyn_cast<CByteGEPOp>(&op))
+          {
+            if (auto it = valLoans.find(cgep.getPtr()); it != valLoans.end())
+            {
+              auto& dst = valLoans[cgep.getResult()];
+              for (unsigned id : it->second)
+              {
+                if (!llvm::is_contained(dst, id))
+                {
+                  dst.push_back(id);
+                  changed = true;
+                }
+              }
+            }
+            if (auto roIt = readOnlyPtrs.find(cgep.getPtr()); roIt != readOnlyPtrs.end())
+            {
+              if (!readOnlyPtrs.count(cgep.getResult()))
+              {
+                readOnlyPtrs[cgep.getResult()] = roIt->second;
+                changed = true;
+              }
+            }
+          }
           else if (auto sliceAddr = mlir::dyn_cast<SliceAddrOp>(&op))
           {
             if (auto it = valLoans.find(sliceAddr.getSlice()); it != valLoans.end())
@@ -1327,6 +1376,18 @@ struct FuncBorrowChecker
                   dst.push_back(id);
                   changed = true;
                 }
+              }
+            }
+            if (isReadOnlyBorrowType(extract.getAggregate().getType()) ||
+                readOnlyPtrs.count(extract.getAggregate()))
+            {
+              if (!readOnlyPtrs.count(extract.getResult()))
+              {
+                LocationAttr loc = cleanLoc(extract.getLoc());
+                if (auto roIt = readOnlyPtrs.find(extract.getAggregate()); roIt != readOnlyPtrs.end())
+                  loc = roIt->second;
+                readOnlyPtrs[extract.getResult()] = loc;
+                changed = true;
               }
             }
           }
@@ -2143,6 +2204,82 @@ struct FuncBorrowChecker
                       /*isWrite=*/!calleeIsRo,
                       calleeIsRo ? "read" : "mutate");
                   }
+                }
+              }
+            }
+          }
+          continue;
+        }
+
+        // 10b. CCallOp: enforce const/mut borrow safety and noescape rules on
+        //      pointers passed to C functions inside checked/safe functions.
+        if (auto ccallOp = mlir::dyn_cast<CCallOp>(&op))
+        {
+          if (emitDiagnostics)
+          {
+            const StringRef callee = ccallOp.getCallee();
+            const uint64_t noescapeMask = static_cast<uint64_t>(ccallOp.getNoescapeMask());
+            const uint64_t readonlyMask = static_cast<uint64_t>(ccallOp.getReadonlyMask());
+            const bool isTrusted = fn->hasAttr("go.trusted");
+            const auto args = ccallOp.getCallOperands();
+
+            for (unsigned i = 0; i < args.size(); ++i)
+            {
+              Value arg = args[i];
+              const bool isPtrArg = mlir::isa<PointerType>(arg.getType()) || isBorrowHandleType(arg.getType());
+              if (!isPtrArg)
+                continue;
+
+              const bool isNoEscape = (i < 64) && ((noescapeMask & (uint64_t(1) << i)) != 0);
+              const bool isReadOnly = (i < 64) && ((readonlyMask & (uint64_t(1) << i)) != 0);
+
+              // Reject passing a read-only borrow (mem.Ref / Ref.Ptr()) to a
+              // mutable (non-const) C pointer parameter.
+              if (!isReadOnly)
+              {
+                if (auto roIt = readOnlyPtrs.find(arg); roIt != readOnlyPtrs.end())
+                {
+                  emitBorrowError(
+                    &op,
+                    "c_mut_on_ro",
+                    "cannot pass read-only borrow to mutable C parameter of `" + callee.str() + "`",
+                    std::make_pair(roIt->second, "read-only borrow originates here"));
+                }
+              }
+
+              // Check loan conflicts against local stack places passed to C.
+              Place argPlace = resolvePlace(arg);
+              if (argPlace.isValid() &&
+                  mlir::isa_and_nonnull<AllocaOp>(argPlace.root.getDefiningOp()))
+              {
+                checkLoanConflict(
+                  &op,
+                  activeLive,
+                  argPlace,
+                  /*isWrite=*/!isReadOnly,
+                  isReadOnly ? "read" : "mutate");
+              }
+
+              // In //sigo:safe (non-trusted) functions, reject passing a Go
+              // pointer to an escaping C pointer parameter (e.g. void *user_data
+              // without noescape); allow safe non-GC pointers (nil, .rodata
+              // cstrings, C trampolines, C globals, and integer-cast handles).
+              if (!isNoEscape && !isTrusted)
+              {
+                Operation* defOp = arg.getDefiningOp();
+                const bool isNonGCPtr =
+                  mlir::isa_and_nonnull<CCStringOp, CTrampolineOp, CGlobalOp, ZeroOp, IntToPtrOp>(defOp);
+                if (!isNonGCPtr)
+                {
+                  std::optional<std::pair<LocationAttr, std::string>> note;
+                  if (auto it = valLoans.find(arg); it != valLoans.end() && !it->second.empty())
+                    note = { loans[it->second.front()].originLoc, "borrow originates here" };
+                  emitBorrowError(
+                    &op,
+                    "c_escaping_pointer",
+                    "cannot pass Go pointer to escaping C parameter #" + std::to_string(i) +
+                      " of `" + callee.str() + "` in //sigo:safe function; mark C parameter noescape or pass a cgo.Handle / mem.Box",
+                    note);
                 }
               }
             }

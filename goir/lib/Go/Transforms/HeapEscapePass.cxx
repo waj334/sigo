@@ -537,6 +537,37 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
           .Case([&](OwnRegionResetOp) { return Result::DoesNotEscape; })
           .Case([&](OwnCheckAccessOp) { return Result::DoesNotEscape; })
           .Case([&](CallIndirectOp) { return Result::EscapesToHeap; })
+          .Case(
+            [&](CCallOp ccallOp)
+            {
+              const uint64_t noescapeMask = static_cast<uint64_t>(ccallOp.getNoescapeMask());
+              const auto operands = ccallOp.getCallOperands();
+              for (size_t i = 0; i < operands.size(); ++i)
+              {
+                if (operands[i] == val)
+                {
+                  if (i >= 64 || (noescapeMask & (uint64_t(1) << i)) == 0)
+                  {
+                    return Result::EscapesToHeap;
+                  }
+                }
+              }
+              return Result::DoesNotEscape;
+            })
+          .Case(
+            [&](CByteGEPOp gepOp)
+            {
+              if (gepOp.getPtr() != val)
+              {
+                return Result::DoesNotEscape;
+              }
+              SmallVector<int64_t, 9> nextFields(fieldStack.begin(), fieldStack.end());
+              nextFields.back() = -1;
+              return this->analyzeValue(
+                gepOp.getResult(), visited, indirectionDepth, callStack, nextFields);
+            })
+          .Case([&](CBitfieldLoadOp) { return Result::DoesNotEscape; })
+          .Case([&](CBitfieldStoreOp) { return Result::DoesNotEscape; })
           .Case([&](InterfaceCallOp) { return Result::EscapesToHeap; })
           .Case([&](DeferOp) { return Result::EscapesToHeap; })
           .Case([&](GoOp) { return Result::EscapesToHeap; })
@@ -996,6 +1027,17 @@ struct HeapEscapePass : public impl::HeapEscapePassBase<HeapEscapePass>
           inner.storedField = -1;
           return inner;
         })
+      .Case(
+        [&](CByteGEPOp gepOp) -> AddrInfo
+        {
+          AddrInfo inner = this->isEscapingAddress(gepOp.getPtr());
+          inner.storedField = -1;
+          return inner;
+        })
+      .Case([&](CGlobalOp) -> AddrInfo { return { true, nullptr, -1 }; })
+      .Case([&](CCallOp) -> AddrInfo { return { true, nullptr, -1 }; })
+      .Case([&](CTrampolineOp) -> AddrInfo { return { true, nullptr, -1 }; })
+      .Case([&](CCStringOp) -> AddrInfo { return { true, nullptr, -1 }; })
       .Case([&](MapAddrOp) -> AddrInfo { return { true, nullptr, -1 }; })
       .Case([&](CallOp) -> AddrInfo { return { true, nullptr, -1 }; })
       .Case([&](CallIndirectOp) -> AddrInfo { return { true, nullptr, -1 }; })

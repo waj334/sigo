@@ -18,6 +18,151 @@ import (
 	"pkg.si-go.dev/sigo/internal/go/types"
 )
 
+// writeCGoExportHeaders generates `_cgo_export.h` header files for every
+// package containing `//export FuncName` Go functions and returns a map of
+// package directory -> generated include directory (plus the ordered list of
+// all generated include directories for C preamble compilation).
+func writeCGoExportHeaders(buildDir string, program *ssa.Program, wordSize int64) (map[string]string, []string, error) {
+	if program == nil || len(program.CGoExports) == 0 {
+		return nil, nil, nil
+	}
+	pkgDirs := make([]string, 0, len(program.CGoExports))
+	for d := range program.CGoExports {
+		pkgDirs = append(pkgDirs, d)
+	}
+	sort.Strings(pkgDirs)
+
+	byPkg := make(map[string]string, len(pkgDirs))
+	var allDirs []string
+	for _, pkgDir := range pkgDirs {
+		exports := program.CGoExports[pkgDir]
+		if len(exports) == 0 {
+			continue
+		}
+		genDir := filepath.Join(buildDir, "cgo_export", sanitizeFileComponent(pkgDir))
+		if err := os.MkdirAll(genDir, 0o755); err != nil {
+			return nil, nil, err
+		}
+		hdr := generateCGoExportHeader(exports, wordSize)
+		if err := os.WriteFile(filepath.Join(genDir, "_cgo_export.h"), []byte(hdr), 0o644); err != nil {
+			return nil, nil, err
+		}
+		byPkg[pkgDir] = genDir
+		allDirs = append(allDirs, genDir)
+	}
+	return byPkg, allDirs, nil
+}
+
+func generateCGoExportHeader(exports []ssa.CGoExportDecl, wordSize int64) string {
+	var b strings.Builder
+	b.WriteString("#pragma once\n")
+	b.WriteString("#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n\n")
+	b.WriteString("typedef int8_t GoInt8;\ntypedef uint8_t GoUint8;\n")
+	b.WriteString("typedef int16_t GoInt16;\ntypedef uint16_t GoUint16;\n")
+	b.WriteString("typedef int32_t GoInt32;\ntypedef uint32_t GoUint32;\n")
+	b.WriteString("typedef int64_t GoInt64;\ntypedef uint64_t GoUint64;\n")
+	if wordSize == 8 {
+		b.WriteString("typedef int64_t GoInt;\ntypedef uint64_t GoUint;\n")
+	} else {
+		b.WriteString("typedef int32_t GoInt;\ntypedef uint32_t GoUint;\n")
+	}
+	b.WriteString("typedef uintptr_t GoUintptr;\n")
+	b.WriteString("typedef float GoFloat32;\ntypedef double GoFloat64;\n")
+	b.WriteString("typedef struct { const char *p; ptrdiff_t n; } GoString;\n")
+	b.WriteString("typedef struct { void *data; GoInt len; GoInt cap; } GoSlice;\n\n")
+	b.WriteString("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
+
+	for _, exp := range exports {
+		if exp.Signature == nil {
+			fmt.Fprintf(&b, "extern void %s(void);\n", exp.ExportName)
+			continue
+		}
+		res := exp.Signature.Results()
+		retType := "void"
+		if res != nil && res.Len() == 1 {
+			retType = goTypeToCExportType(res.At(0).Type())
+		} else if res != nil && res.Len() > 1 {
+			retStruct := fmt.Sprintf("struct %s_return", exp.ExportName)
+			fmt.Fprintf(&b, "%s {\n", retStruct)
+			for i := 0; i < res.Len(); i++ {
+				fmt.Fprintf(&b, "    %s r%d;\n", goTypeToCExportType(res.At(i).Type()), i)
+			}
+			b.WriteString("};\n")
+			retType = retStruct
+		}
+
+		params := exp.Signature.Params()
+		var pdecls []string
+		if params != nil {
+			for i := 0; i < params.Len(); i++ {
+				p := params.At(i)
+				pname := p.Name()
+				if pname == "" || pname == "_" {
+					pname = fmt.Sprintf("p%d", i)
+				}
+				pdecls = append(pdecls, goTypeToCExportType(p.Type())+" "+pname)
+			}
+		}
+		plist := "void"
+		if len(pdecls) > 0 {
+			plist = strings.Join(pdecls, ", ")
+		}
+		fmt.Fprintf(&b, "extern %s %s(%s);\n", retType, exp.ExportName, plist)
+	}
+
+	b.WriteString("\n#ifdef __cplusplus\n}\n#endif\n")
+	return b.String()
+}
+
+func goTypeToCExportType(t types.Type) string {
+	if t == nil {
+		return "void"
+	}
+	u := types.Unalias(t).Underlying()
+	switch x := u.(type) {
+	case *types.Basic:
+		switch x.Kind() {
+		case types.Bool:
+			return "bool"
+		case types.Int8:
+			return "GoInt8"
+		case types.Uint8:
+			return "GoUint8"
+		case types.Int16:
+			return "GoInt16"
+		case types.Uint16:
+			return "GoUint16"
+		case types.Int32:
+			return "GoInt32"
+		case types.Uint32:
+			return "GoUint32"
+		case types.Int64:
+			return "GoInt64"
+		case types.Uint64:
+			return "GoUint64"
+		case types.Int:
+			return "GoInt"
+		case types.Uint:
+			return "GoUint"
+		case types.Uintptr:
+			return "GoUintptr"
+		case types.Float32:
+			return "GoFloat32"
+		case types.Float64:
+			return "GoFloat64"
+		case types.UnsafePointer:
+			return "void *"
+		case types.String:
+			return "GoString"
+		}
+	case *types.Pointer:
+		return goTypeToCExportType(x.Elem()) + " *"
+	case *types.Slice:
+		return "GoSlice"
+	}
+	return "void *"
+}
+
 // mergeCBitcodeModules compiles any referenced `static inline` C header
 // helpers (from native `import "c/..."` packages) and co-located `.c` source
 // files to LLVM bitcode (.bc) and links them into llvmModule via
@@ -29,6 +174,7 @@ func mergeCBitcodeModules(
 	ccPath string,
 	targetFlags []string,
 	includePaths []string,
+	cgoExportDirs map[string]string,
 ) error {
 	if program == nil {
 		return nil
@@ -125,7 +271,12 @@ func mergeCBitcodeModules(
 		if err != nil {
 			return fmt.Errorf("reading C source %s: %w", cFile, err)
 		}
-		inc := append(append([]string(nil), filepath.Dir(cFile)), allIncludes...)
+		cDir := filepath.Dir(cFile)
+		inc := []string{cDir}
+		if genDir := cgoExportDirs[cDir]; genDir != "" {
+			inc = append(inc, genDir)
+		}
+		inc = append(inc, allIncludes...)
 		bcPath, err := compileCachedCBitcode(
 			options,
 			ccPath,

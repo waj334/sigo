@@ -90,7 +90,9 @@ func parseClangAST(jsonData []byte, ptrSize int64) (*ImportedPackage, error) {
 		ptrSize = 4
 	}
 
-	out := &ImportedPackage{}
+	out := &ImportedPackage{
+		PointerSize: ptrSize,
+	}
 	lt := &locTracker{}
 
 	// Track named records/typedefs/funcs/vars/consts by index so later complete
@@ -472,12 +474,17 @@ func extractFuncDecl(n *clangNode, file string, line int, ptrSize int64) CFuncDe
 					pNoEscape = true
 				}
 			}
+			if isKnownNoEscapeLibcFunc(n.Name) && (pt.Kind == KindPointer || pt.Kind == KindVoidPtr) {
+				pNoEscape = true
+			}
 			params = append(params, CParamDecl{
 				Name:     child.Name,
 				Type:     pt,
 				ConstPtr: pConstPtr,
 				NoEscape: pNoEscape,
 			})
+		case "NoEscapeAttr":
+			fnNoEscape = true
 		case "AsmLabelAttr":
 			// Preserve explicit __asm__("sym") link names if present.
 			if child.Name != "" {
@@ -508,6 +515,16 @@ func extractFuncDecl(n *clangNode, file string, line int, ptrSize int64) CFuncDe
 	}
 }
 
+func isKnownNoEscapeLibcFunc(name string) bool {
+	switch name {
+	case "snprintf", "vsnprintf", "sprintf", "vsprintf", "printf", "vprintf",
+		"strlen", "strnlen", "strcmp", "strncmp", "strchr", "strrchr", "strstr",
+		"memcpy", "memmove", "memset", "memcmp", "memchr", "bzero":
+		return true
+	}
+	return false
+}
+
 func extractVarDecl(n *clangNode, file string, line int, ptrSize int64) CVarDecl {
 	tref := parseQualType(n.Type.QualType, n.Type.DesugaredQualType, ptrSize)
 	return CVarDecl{
@@ -522,17 +539,47 @@ func extractVarDecl(n *clangNode, file string, line int, ptrSize int64) CVarDecl
 	}
 }
 
+// stripAttributes removes balanced `__attribute__((...))` annotations anywhere
+// in a Clang qualType without truncating surrounding parameter lists.
+func stripAttributes(s string) string {
+	for {
+		idx := strings.Index(s, "__attribute__")
+		if idx < 0 {
+			return strings.TrimSpace(s)
+		}
+		j := idx + len("__attribute__")
+		for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+			j++
+		}
+		if j >= len(s) || s[j] != '(' {
+			// Malformed/unparenthesized attribute; cut to end as fallback.
+			return strings.TrimSpace(s[:idx])
+		}
+		depth := 0
+		end := j
+		for end < len(s) {
+			if s[end] == '(' {
+				depth++
+			} else if s[end] == ')' {
+				depth--
+				if depth == 0 {
+					end++
+					break
+				}
+			}
+			end++
+		}
+		s = strings.TrimSpace(s[:idx] + " " + s[end:])
+	}
+}
+
 // extractFuncReturnQualType extracts the return type prefix from a Clang
 // function qualType like `int (const char *, struct stat *)` or
 // `void (*)(int) (int)` -> `int` / `void (*)(int)`.
 func extractFuncReturnQualType(qt string) string {
-	qt = strings.TrimSpace(qt)
+	qt = stripAttributes(qt)
 	if qt == "" {
 		return ""
-	}
-	// Strip trailing attributes like `__attribute__((...))`.
-	if idx := strings.Index(qt, "__attribute__"); idx >= 0 {
-		qt = strings.TrimSpace(qt[:idx])
 	}
 	// Walk backward from the final ')' to locate the matching '(' of the
 	// function parameter list.
@@ -590,20 +637,40 @@ func parseQualType(qualType, desugared string, ptrSize int64) CTypeRef {
 }
 
 func parseSingleQualType(qt string, ptrSize int64) CTypeRef {
-	s := strings.TrimSpace(qt)
-	// Strip trailing __attribute__((...)) / address_space qualifiers.
-	for {
-		idx := strings.Index(s, "__attribute__")
-		if idx < 0 {
-			break
+	s := stripAttributes(qt)
+
+	// Peel trailing qualifiers first so pointer types like `const T *` preserve
+	// leading `const`/`volatile` on the pointee instead of stripping it as a
+	// top-level pointer qualifier.
+	s, _, ptrVolatile := peelTrailingQualifiers(s)
+
+	// Pointer type: `T *` (or `T *restrict`, `T *const`, `const T *`).
+	if strings.HasSuffix(s, "*") && !strings.Contains(s, "(*") {
+		baseStr := strings.TrimSpace(s[:len(s)-1])
+		base, baseConst, baseVol := peelQualifiers(baseStr)
+		if base == "void" {
+			return CTypeRef{
+				Kind:       KindVoidPtr,
+				IsConst:    baseConst,
+				IsVolatile: ptrVolatile || baseVol,
+			}
 		}
-		s = strings.TrimSpace(s[:idx])
+		elem := parseSingleQualType(baseStr, ptrSize)
+		return CTypeRef{
+			Kind:       KindPointer,
+			Elem:       &elem,
+			IsConst:    baseConst || elem.IsConst,
+			IsVolatile: ptrVolatile || baseVol,
+			IsCharPtr:  isCharElem(base, elem),
+		}
 	}
 
-	isVolatile := false
+	isVolatile := ptrVolatile
 	isConst := false
-	// Peel leading/trailing qualifiers for the outermost type.
-	s, isConst, isVolatile = peelQualifiers(s)
+	// Peel remaining leading/trailing qualifiers for non-pointer types.
+	var leadVol bool
+	s, isConst, leadVol = peelQualifiers(s)
+	isVolatile = isVolatile || leadVol
 
 	// Function pointer: `ret (*)(args...)` or `ret (* const)(args...)`.
 	if fnRef, ok := tryParseFuncPtrQualType(s, ptrSize); ok {
@@ -623,7 +690,7 @@ func parseSingleQualType(qt string, ptrSize int64) CTypeRef {
 				return CTypeRef{
 					Kind:       KindPointer,
 					Elem:       &elem,
-					IsConst:    elem.IsConst,
+					IsConst:    isConst || elem.IsConst,
 					IsVolatile: isVolatile,
 					IsCharPtr:  isCharElem(elemStr, elem),
 				}
@@ -637,27 +704,6 @@ func parseSingleQualType(qt string, ptrSize int64) CTypeRef {
 					IsVolatile: isVolatile,
 				}
 			}
-		}
-	}
-
-	// Pointer type: `T *` (or `T *restrict`, `T *const`).
-	if strings.HasSuffix(s, "*") {
-		baseStr := strings.TrimSpace(s[:len(s)-1])
-		base, baseConst, baseVol := peelQualifiers(baseStr)
-		if base == "void" {
-			return CTypeRef{
-				Kind:       KindVoidPtr,
-				IsConst:    baseConst,
-				IsVolatile: isVolatile || baseVol,
-			}
-		}
-		elem := parseSingleQualType(baseStr, ptrSize)
-		return CTypeRef{
-			Kind:       KindPointer,
-			Elem:       &elem,
-			IsConst:    baseConst || elem.IsConst,
-			IsVolatile: isVolatile,
-			IsCharPtr:  isCharElem(base, elem),
 		}
 	}
 
@@ -795,6 +841,46 @@ func findMatchingBracket(s string) int {
 		}
 	}
 	return -1
+}
+
+func peelTrailingQualifiers(s string) (clean string, isConst, isVolatile bool) {
+	s = strings.TrimSpace(s)
+	for {
+		changed := false
+		for _, kw := range []string{
+			" const", " volatile", " restrict", " __restrict", " __restrict__",
+			" _Nonnull", " _Nullable", " _Null_unspecified",
+			" __nonnull", " __nullable", " __null_unspecified",
+		} {
+			if rest, ok := strings.CutSuffix(s, kw); ok {
+				if kw == " const" {
+					isConst = true
+				} else if kw == " volatile" {
+					isVolatile = true
+				}
+				s = strings.TrimSpace(rest)
+				changed = true
+			}
+		}
+		for _, kw := range []string{
+			"*const", "*volatile", "*restrict", "*__restrict", "*__restrict__",
+			"*_Nonnull", "*_Nullable", "*_Null_unspecified",
+		} {
+			if rest, ok := strings.CutSuffix(s, kw); ok {
+				if kw == "*const" {
+					isConst = true
+				} else if kw == "*volatile" {
+					isVolatile = true
+				}
+				s = strings.TrimSpace(rest) + "*"
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	return s, isConst, isVolatile
 }
 
 func peelQualifiers(s string) (clean string, isConst, isVolatile bool) {

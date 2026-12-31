@@ -96,7 +96,7 @@ struct StrictSafetyPass : impl::StrictSafetyPassBase<StrictSafetyPass>
               fname.contains("/src/strconv/") || fname.contains("/src/strings/") ||
               fname.contains("/src/bytes/") || fname.contains("/src/syscall/") ||
               fname.contains("/src/time/") || fname.contains("/src/math/") ||
-              fname.contains("/src/testing/"))
+              fname.contains("/src/testing/") || fname.contains("__sigo_testrunner"))
           {
             continue;
           }

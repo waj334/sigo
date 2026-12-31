@@ -53,7 +53,11 @@ var cTypeAliases = []struct{ cName, goType string }{
 	{"int", "int32"},
 	{"uint", "uint32"},
 	{"long", "int32"},
+	{"ulong", "uint32"},
+	{"longlong", "int64"},
+	{"ulonglong", "uint64"},
 	{"short", "int16"},
+	{"ushort", "uint16"},
 	{"char", "int8"},
 	{"uchar", "uint8"},
 	{"float", "float32"},
@@ -68,9 +72,12 @@ var cTypeAliases = []struct{ cName, goType string }{
 	{"uint32_t", "uint32"},
 	{"uint64_t", "uint64"},
 	{"size_t", "uintptr"},
+	{"ssize_t", "int32"},
 	{"uintptr_t", "uintptr"},
+	{"intptr_t", "int32"},
 	{"ptrdiff_t", "int"},
 	{"bool", "bool"},
+	{"_Bool", "bool"},
 }
 
 type cParam struct {
@@ -341,7 +348,8 @@ func generateCGoFileFromAST(pkgName string, funcs []ASTFuncDecl, structs []cStru
 	// Emit struct type definitions for referenced C typedef structs (defined in preamble text).
 	resolvedStructs := make(map[string]bool)
 	for _, s := range structs {
-		if !referenced[s.name] {
+		needBase := referenced[s.name] || referenced["struct_"+s.name] || referenced["sizeof_"+s.name] || referenced["sizeof_struct_"+s.name]
+		if !needBase {
 			continue
 		}
 		fmt.Fprintf(&sb, "type _cgo_%s struct {\n", s.name)
@@ -350,16 +358,28 @@ func generateCGoFileFromAST(pkgName string, funcs []ASTFuncDecl, structs []cStru
 		}
 		sb.WriteString("}\n\n")
 		resolvedStructs[s.name] = true
+		if referenced["struct_"+s.name] || referenced["sizeof_struct_"+s.name] {
+			fmt.Fprintf(&sb, "type _cgo_struct_%s = _cgo_%s\n\n", s.name, s.name)
+			resolvedStructs["struct_"+s.name] = true
+		}
 	}
 
-	// Emit opaque struct placeholders for type names from included headers
-	// that are not primitive aliases and not already emitted above.
+	// Emit opaque struct/union/enum placeholders for type names from included
+	// headers that are not primitive aliases and not already emitted above.
 	primitiveSet := make(map[string]bool)
 	for _, alias := range cTypeAliases {
 		primitiveSet[alias.cName] = true
 	}
 	for _, name := range cgoNames {
-		if typeNames[name] && !primitiveSet[name] && !resolvedStructs[name] {
+		if resolvedStructs[name] || primitiveSet[name] {
+			continue
+		}
+		if strings.HasPrefix(name, "enum_") {
+			fmt.Fprintf(&sb, "type _cgo_%s = int32\n\n", name)
+			resolvedStructs[name] = true
+			continue
+		}
+		if typeNames[name] {
 			// If the typedef was resolved to a primitive Go type, emit a
 			// type alias (e.g. type _cgo_err_t = int8) instead of an
 			// opaque struct placeholder.
@@ -368,14 +388,119 @@ func generateCGoFileFromAST(pkgName string, funcs []ASTFuncDecl, structs []cStru
 			} else {
 				fmt.Fprintf(&sb, "type _cgo_%s struct{}\n\n", name)
 			}
+			resolvedStructs[name] = true
 		}
 	}
 
-	// Emit function stubs for referenced C functions.
-	for _, fn := range funcs {
-		if !referenced[fn.Name] {
+	// Emit C.sizeof_<T> constants for any referenced sizeof_* names.
+	for _, name := range cgoNames {
+		target, ok := strings.CutPrefix(name, "sizeof_")
+		if !ok || target == "" {
 			continue
 		}
+		if sz, ok := cgoPrimitiveSize(target); ok {
+			fmt.Fprintf(&sb, "const _cgo_%s = uintptr(%d)\n", name, sz)
+		} else if resolvedStructs[target] {
+			fmt.Fprintf(&sb, "const _cgo_%s = unsafe.Sizeof(_cgo_%s{})\n", name, target)
+		} else if strings.HasPrefix(target, "enum_") {
+			fmt.Fprintf(&sb, "const _cgo_%s = uintptr(4)\n", name)
+		}
+	}
+
+	// Emit built-in upstream CGo helper functions (`C.CString`, `C.CBytes`,
+	// `C.GoString`, `C.GoStringN`, `C.GoBytes`) when referenced.
+	needMalloc := referenced["CString"] || referenced["CBytes"]
+	needStrlen := referenced["GoString"]
+	if needMalloc {
+		sb.WriteString("\n//sigo:extern __sigo_cgo_malloc malloc\nfunc __sigo_cgo_malloc(size uintptr) unsafe.Pointer\n")
+	}
+	if needStrlen {
+		sb.WriteString("\n//sigo:extern __sigo_cgo_strlen strlen\nfunc __sigo_cgo_strlen(s unsafe.Pointer) uintptr\n")
+	}
+	if referenced["CString"] {
+		sb.WriteString(`
+func _cgo_CString(s string) *_cgo_char {
+	n := len(s)
+	p := __sigo_cgo_malloc(uintptr(n) + 1)
+	if p == nil {
+		return nil
+	}
+	if n > 0 {
+		copy(unsafe.Slice((*byte)(p), n), s)
+	}
+	*(*byte)(unsafe.Add(p, n)) = 0
+	return (*_cgo_char)(p)
+}
+`)
+	}
+	if referenced["CBytes"] {
+		sb.WriteString(`
+func _cgo_CBytes(b []byte) unsafe.Pointer {
+	n := len(b)
+	allocSize := uintptr(n)
+	if allocSize == 0 {
+		allocSize = 1
+	}
+	p := __sigo_cgo_malloc(allocSize)
+	if p == nil {
+		return nil
+	}
+	if n > 0 {
+		copy(unsafe.Slice((*byte)(p), n), b)
+	}
+	return p
+}
+`)
+	}
+	if referenced["GoString"] {
+		sb.WriteString(`
+func _cgo_GoString(p *_cgo_char) string {
+	if p == nil {
+		return ""
+	}
+	n := int(__sigo_cgo_strlen(unsafe.Pointer(p)))
+	if n <= 0 {
+		return ""
+	}
+	dst := make([]byte, n)
+	copy(dst, unsafe.Slice((*byte)(unsafe.Pointer(p)), n))
+	return string(dst)
+}
+`)
+	}
+	if referenced["GoStringN"] {
+		sb.WriteString(`
+func _cgo_GoStringN(p *_cgo_char, n _cgo_int) string {
+	if p == nil || n <= 0 {
+		return ""
+	}
+	dst := make([]byte, int(n))
+	copy(dst, unsafe.Slice((*byte)(unsafe.Pointer(p)), int(n)))
+	return string(dst)
+}
+`)
+	}
+	if referenced["GoBytes"] {
+		sb.WriteString(`
+func _cgo_GoBytes(p unsafe.Pointer, n _cgo_int) []byte {
+	if p == nil || n <= 0 {
+		return nil
+	}
+	dst := make([]byte, int(n))
+	copy(dst, unsafe.Slice((*byte)(p), int(n)))
+	return dst
+}
+`)
+	}
+
+	// Emit function stubs for referenced C functions (deduplicated across
+	// repeated header redeclarations such as `free` in <stdlib.h>).
+	emittedFuncs := make(map[string]bool)
+	for _, fn := range funcs {
+		if !referenced[fn.Name] || emittedFuncs[fn.Name] {
+			continue
+		}
+		emittedFuncs[fn.Name] = true
 
 		// For static functions, use the __sigo_wrap_ link name so the
 		// linker finds the generated non-static wrapper.
@@ -406,4 +531,18 @@ func generateCGoFileFromAST(pkgName string, funcs []ASTFuncDecl, structs []cStru
 	}
 
 	return sb.String()
+}
+
+func cgoPrimitiveSize(name string) (int, bool) {
+	switch name {
+	case "char", "schar", "uchar", "bool", "_Bool", "int8_t", "uint8_t":
+		return 1, true
+	case "short", "ushort", "int16_t", "uint16_t":
+		return 2, true
+	case "int", "uint", "long", "ulong", "float", "int32_t", "uint32_t", "size_t", "ssize_t", "uintptr_t", "intptr_t", "ptrdiff_t":
+		return 4, true
+	case "longlong", "ulonglong", "double", "int64_t", "uint64_t":
+		return 8, true
+	}
+	return 0, false
 }

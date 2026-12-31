@@ -645,6 +645,12 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	goir.SetTargetDataLayout(mlirModule, targetLayout)
 	goir.SetTargetTriple(mlirModule, triplet)
 
+	// Generate `_cgo_export.h` headers for any packages using `//export FuncName`.
+	cgoExportDirs, cgoExportIncList, err := writeCGoExportHeaders(options.BuildDir, program, sizes.WordSize)
+	if err != nil {
+		return errors.Join(ErrCodeGeneratorError, fmt.Errorf("generating _cgo_export.h: %w", err))
+	}
+
 	// Compile C preamble to an object file using clang -c.
 	// Preambles were extracted during Parse via the CGo overlay pre-scan.
 	var preambleObjFile string
@@ -683,7 +689,8 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		// Write preamble to a temp .c file and compile (or reuse cached preamble.o).
 		preambleC := filepath.Join(options.BuildDir, "preamble.c")
 		preambleObjFile = filepath.Join(options.BuildDir, "preamble.o")
-		preambleIncludePaths := append(cIncludePaths, program.CGOIncludePaths...)
+		preambleIncludePaths := append(append([]string(nil), cIncludePaths...), program.CGOIncludePaths...)
+		preambleIncludePaths = append(preambleIncludePaths, cgoExportIncList...)
 
 		clangArgs := clangTargetFlags(
 			triplet,
@@ -959,7 +966,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	// Compile & merge per-package C inline helpers and co-located `.c` files
 	// into the LLVM module BEFORE running LLVM optimization passes so LLVM
 	// inlines `static inline` C functions directly into Go callers.
-	if err := mergeCBitcodeModules(options, program, llvmModule, clangPath, cTargetFlags, cIncludePaths); err != nil {
+	if err := mergeCBitcodeModules(options, program, llvmModule, clangPath, cTargetFlags, cIncludePaths, cgoExportDirs); err != nil {
 		return errors.Join(ErrCodeGeneratorError, err)
 	}
 

@@ -366,14 +366,28 @@ func (check *Checker) cAssignment(x *operand, T Type, pmeta CParamMeta, context 
 		return
 	}
 
-	// Rule 3: Any `*U` -> C `void *` (`unsafe.Pointer`).
+	// Rule 3: mem.Ref[U] / mem.Mut[U] borrow handles -> C pointers.
+	if kind, elemT := unpackMemBorrowType(x.typ()); kind != "" {
+		isVoid := isCVoidPtrType(T, pmeta.IsVoidPtr)
+		tptr, isPtr := Tu.(*Pointer)
+		if isVoid || (isPtr && Identical(elemT, tptr.base)) {
+			if kind == "Ref" && !pmeta.ConstPtr {
+				check.errorf(x, IncompatibleAssign, "cannot pass read-only %s to mutable C pointer %s in %s (expected const C pointer or mem.Mut)", x.typ(), T, context)
+				x.invalidate()
+				return
+			}
+			return
+		}
+	}
+
+	// Rule 4: Any `*U` -> C `void *` (`unsafe.Pointer`).
 	if isCVoidPtrType(T, pmeta.IsVoidPtr) {
 		if _, isPtr := Unalias(x.typ()).Underlying().(*Pointer); isPtr {
 			return
 		}
 	}
 
-	// Rule 4: Fixed-size array pointer `*[N]E` (or opted-in `[]E`) -> C `E *`.
+	// Rule 5: Fixed-size array pointer `*[N]E` (or opted-in `[]E`) -> C `E *`.
 	if tptr, ok := Tu.(*Pointer); ok {
 		switch xu := Unalias(x.typ()).Underlying().(type) {
 		case *Pointer:
@@ -398,6 +412,27 @@ func isCVoidPtrType(T Type, explicit bool) bool {
 	}
 	b, ok := Unalias(T).Underlying().(*Basic)
 	return ok && b.kind == UnsafePointer
+}
+
+// unpackMemBorrowType inspects t and returns ("Ref", elem) for mem.Ref[T] or
+// ("Mut", elem) for mem.Mut[T], or ("", nil) otherwise.
+func unpackMemBorrowType(t Type) (string, Type) {
+	named, ok := Unalias(t).(*Named)
+	if !ok || named == nil || named.obj == nil || named.obj.pkg == nil {
+		return "", nil
+	}
+	if named.obj.pkg.path != "mem" {
+		return "", nil
+	}
+	name := named.obj.name
+	if name != "Ref" && name != "Mut" {
+		return "", nil
+	}
+	targs := named.TypeArgs()
+	if targs == nil || targs.Len() != 1 {
+		return "", nil
+	}
+	return name, targs.At(0)
 }
 
 func isCCharPtrType(T Type, explicit bool) bool {

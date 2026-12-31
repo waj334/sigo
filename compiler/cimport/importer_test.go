@@ -431,6 +431,12 @@ func TestClangImportRealSysrootHeaders(t *testing.T) {
 	if _, ok := snSig.Params().At(2).Type().(*types.Pointer); !ok {
 		t.Fatalf("expected snprintf param 2 (fmt) to be pointer, got %s", snSig.Params().At(2).Type())
 	}
+	if snMeta := types.GetCObjectMeta(snprintfObj); snMeta == nil || len(snMeta.ParamMeta) < 3 || !snMeta.ParamMeta[0].NoEscape || !snMeta.ParamMeta[2].NoEscape {
+		t.Fatalf("expected snprintf pointer params to be marked NoEscape, got %+v", snMeta)
+	}
+	if szInt, ok := stdioPkg.Scope().Lookup("sizeof_int").(*types.Const); !ok || szInt == nil {
+		t.Fatal("expected sizeof_int constant in c/stdio")
+	}
 
 	// Real lwIP <lwip/pbuf.h> (if present in sysroot)
 	if _, err := os.Stat(filepath.Join(sysrootInc, "lwip", "pbuf.h")); err == nil {

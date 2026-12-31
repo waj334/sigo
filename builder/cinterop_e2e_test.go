@@ -222,3 +222,253 @@ func TestNativeCInterop(t *testing.T) {
 		}
 	}
 }
+
+func TestPhase4SafeCInteropAndCGoParityQEMU(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping Phase 4 QEMU test in -short mode")
+	}
+	sigoRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigoc := filepath.Join(sigoRoot, "bin", "sigoc")
+	if _, err := os.Stat(sigoc); err != nil {
+		t.Skipf("bin/sigoc not built (%v)", err)
+	}
+	if _, err := exec.LookPath("qemu-system-arm"); err != nil {
+		t.Skip("qemu-system-arm not installed")
+	}
+
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "CC=") || strings.HasPrefix(kv, "LD=") ||
+			strings.HasPrefix(kv, "GOWORK=") || strings.HasPrefix(kv, "GOROOT=")
+	})
+	env = append(env, "GOWORK=off", "SIGOROOT="+sigoRoot)
+
+	// Subtest 1: //sigo:safe + --safety=strict with noescape C calls,
+	// mem.Borrow / mem.BorrowMut, //export + _cgo_export.h, and legacy CGo helpers.
+	t.Run("SafeNoEscapeExportAndCGoHelpers", func(t *testing.T) {
+		dir := t.TempDir()
+		files := map[string]string{
+			"go.mod": "module example.com/phase4e2e\n\ngo 1.24\n",
+			"bridge.h": `#ifndef BRIDGE_H
+#define BRIDGE_H
+#include <stdint.h>
+
+struct vec2 {
+    int32_t x;
+    int32_t y;
+};
+
+int32_t vec2_sum(const struct vec2 *v __attribute__((noescape)));
+void vec2_scale(struct vec2 *v __attribute__((noescape)), int32_t k);
+int32_t call_exported_go_double(int32_t n);
+void stash_ptr(void *p);
+#endif
+`,
+			"bridge.c": `#include "bridge.h"
+#include "_cgo_export.h"
+
+static void *saved_ptr = 0;
+
+int32_t vec2_sum(const struct vec2 *v) {
+    return v->x + v->y;
+}
+
+void vec2_scale(struct vec2 *v, int32_t k) {
+    v->x *= k;
+    v->y *= k;
+}
+
+int32_t call_exported_go_double(int32_t n) {
+    return GoDouble(n);
+}
+
+void stash_ptr(void *p) {
+    saved_ptr = p;
+}
+`,
+			"safe_part.go": `package phase4e2e
+
+import (
+	"mem"
+	"c/./bridge.h"
+)
+
+//export GoDouble
+func GoDouble(n int32) int32 {
+	return n * 2
+}
+
+//sigo:safe
+func safeScaleAndSum(x, y, k int32) int32 {
+	v := bridge.vec2{x: x, y: y}
+	m := mem.BorrowMut(&v)
+	bridge.vec2_scale(m, k)
+	r := mem.Borrow(&v)
+	return bridge.vec2_sum(r)
+}
+`,
+			"cgo_helpers_test.go": `package phase4e2e
+
+/*
+#include <stdlib.h>
+typedef struct pair {
+	int a;
+	int b;
+} pair;
+*/
+import "C"
+import (
+	"testing"
+	"unsafe"
+	"c/./bridge.h"
+)
+
+//sigo:trusted
+func TestPhase4All(t *testing.T) {
+	// 1. //sigo:safe + --safety=strict + mem.Borrow/BorrowMut + noescape C calls
+	if got := safeScaleAndSum(3, 4, 5); got != 35 {
+		t.Fatalf("safeScaleAndSum(3,4,5) = %d, want 35", got)
+	}
+
+	// 2. //export GoDouble called from bridge.c via auto-generated _cgo_export.h
+	if got := bridge.call_exported_go_double(21); got != 42 {
+		t.Fatalf("call_exported_go_double(21) = %d, want 42", got)
+	}
+
+	// 3. C.sizeof_* and C.struct_* aliases
+	if C.sizeof_int != 4 {
+		t.Fatalf("C.sizeof_int = %d, want 4", C.sizeof_int)
+	}
+	if C.sizeof_struct_pair != 8 {
+		t.Fatalf("C.sizeof_struct_pair = %d, want 8", C.sizeof_struct_pair)
+	}
+	var p C.struct_pair
+	p.a = 10
+	p.b = 20
+	if p.a+p.b != 30 {
+		t.Fatalf("C.struct_pair mismatch")
+	}
+
+	// 4. Built-in C.CString / C.GoString / C.GoStringN / C.CBytes / C.GoBytes
+	cs := C.CString("phase4-ok")
+	defer C.free(unsafe.Pointer(cs))
+	if got := C.GoString(cs); got != "phase4-ok" {
+		t.Fatalf("C.GoString = %q, want phase4-ok", got)
+	}
+	if got := C.GoStringN(cs, 6); got != "phase4" {
+		t.Fatalf("C.GoStringN = %q, want phase4", got)
+	}
+	cb := C.CBytes([]byte{9, 8, 7})
+	defer C.free(cb)
+	back := C.GoBytes(cb, 3)
+	if len(back) != 3 || back[0] != 9 || back[1] != 8 || back[2] != 7 {
+		t.Fatalf("C.GoBytes mismatch: %v", back)
+	}
+}
+`,
+		}
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		cmd := exec.Command(sigoc, "test", "--no-tui", "-v", "--cpu=mps2an500", "--safety=strict", "-O", "2", ".")
+		cmd.Dir = dir
+		cmd.Env = env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("sigoc test --safety=strict failed: %v\n%s", err, out)
+		}
+	})
+
+	// Subtest 2: Verify //sigo:safe rejects passing a Go pointer to an escaping
+	// C parameter (without noescape).
+	t.Run("SafeRejectsEscapingCPointer", func(t *testing.T) {
+		dir := t.TempDir()
+		files := map[string]string{
+			"go.mod": "module example.com/phase4neg1\n\ngo 1.24\n",
+			"esc.h": `void stash_ptr(void *p);
+`,
+			"esc_test.go": `package phase4neg1
+
+import (
+	"testing"
+	"c/./esc.h"
+)
+
+//sigo:safe
+func badEscape() {
+	x := int32(7)
+	esc.stash_ptr(&x)
+}
+
+func TestBadEscape(t *testing.T) {
+	badEscape()
+}
+`,
+		}
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command(sigoc, "test", "--no-tui", "--compile-only", "--cpu=mps2an500", ".")
+		cmd.Dir = dir
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected //sigo:safe escaping C pointer to fail compilation, but it succeeded:\n%s", out)
+		}
+		if !strings.Contains(string(out), "escaping C parameter") {
+			t.Fatalf("expected escaping C parameter diagnostic, got:\n%s", out)
+		}
+	})
+
+	// Subtest 3: Verify passing read-only mem.Ref[T] to a mutable C `T *`
+	// parameter is rejected at type-check time.
+	t.Run("RejectsRefToMutableCParam", func(t *testing.T) {
+		dir := t.TempDir()
+		files := map[string]string{
+			"go.mod": "module example.com/phase4neg2\n\ngo 1.24\n",
+			"mut.h": `#include <stdint.h>
+void mutate_i32(int32_t *p __attribute__((noescape)));
+`,
+			"mut_test.go": `package phase4neg2
+
+import (
+	"mem"
+	"testing"
+	"c/./mut.h"
+)
+
+//sigo:safe
+func badMut() {
+	x := int32(7)
+	r := mem.Borrow(&x)
+	mut.mutate_i32(r)
+}
+
+func TestBadMut(t *testing.T) {
+	badMut()
+}
+`,
+		}
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command(sigoc, "test", "--no-tui", "--compile-only", "--cpu=mps2an500", ".")
+		cmd.Dir = dir
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected mem.Ref -> mutable C param to fail compilation, but it succeeded:\n%s", out)
+		}
+		if !strings.Contains(string(out), "cannot pass read-only") {
+			t.Fatalf("expected read-only mem.Ref diagnostic, got:\n%s", out)
+		}
+	})
+}

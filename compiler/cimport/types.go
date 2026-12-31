@@ -237,6 +237,60 @@ func BuildTypesPackage(ip *ImportedPackage) *types.Package {
 		pkg.Scope().Insert(cObj)
 	}
 
+	// Pass 5b: insert upstream CGo compatibility tag aliases (`struct_T`,
+	// `union_T`, `enum_T`) and `sizeof_*` constants.
+	insertConst := func(name string, val int64) {
+		if name == "" || pkg.Scope().Lookup(name) != nil {
+			return
+		}
+		cObj := types.NewConst(token.NoPos, pkg, name, types.Typ[types.UntypedInt], constant.MakeInt64(val))
+		types.SetCObjectMeta(cObj, &types.CObjectMeta{})
+		pkg.Scope().Insert(cObj)
+	}
+	for i := range ip.Types {
+		td := &ip.Types[i]
+		if td.Name == "" {
+			continue
+		}
+		if !td.IsTypedef && td.TagKind != types.CTagNone {
+			prefix := tagPrefix(td.TagKind)
+			aliasName := prefix + "_" + td.Name
+			if nt := tagTypes[prefix+" "+td.Name]; nt != nil && pkg.Scope().Lookup(aliasName) == nil {
+				tn := types.NewTypeName(token.NoPos, pkg, aliasName, nt)
+				types.SetCObjectMeta(tn, types.GetCObjectMeta(nt.Obj()))
+				pkg.Scope().Insert(tn)
+			}
+			if td.ByteSize >= 0 {
+				insertConst("sizeof_"+aliasName, td.ByteSize)
+				insertConst("sizeof_"+td.Name, td.ByteSize)
+			}
+		} else if td.ByteSize >= 0 {
+			insertConst("sizeof_"+td.Name, td.ByteSize)
+		}
+	}
+	ptrSz := ip.PointerSize
+	if ptrSz <= 0 {
+		ptrSz = 4
+	}
+	for _, prim := range []struct {
+		name string
+		size int64
+	}{
+		{"char", 1}, {"schar", 1}, {"uchar", 1}, {"bool", 1}, {"_Bool", 1},
+		{"short", 2}, {"ushort", 2},
+		{"int", 4}, {"uint", 4},
+		{"long", ptrSz}, {"ulong", ptrSz},
+		{"longlong", 8}, {"ulonglong", 8},
+		{"float", 4}, {"double", 8},
+		{"size_t", ptrSz}, {"ssize_t", ptrSz}, {"uintptr_t", ptrSz}, {"intptr_t", ptrSz},
+		{"int8_t", 1}, {"uint8_t", 1},
+		{"int16_t", 2}, {"uint16_t", 2},
+		{"int32_t", 4}, {"uint32_t", 4},
+		{"int64_t", 8}, {"uint64_t", 8},
+	} {
+		insertConst("sizeof_"+prim.name, prim.size)
+	}
+
 	pkg.MarkComplete()
 	return pkg
 }

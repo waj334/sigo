@@ -499,6 +499,20 @@ func (b *Builder) coerceCValue(
 		val = b.emitExpr(ctx, argExpr)[0]
 	}
 
+	// 2b. mem.Ref[U] / mem.Mut[U] -> C pointer (`*T` or `void *`): extract
+	// field 0 (`ptr *U`) so BorrowCheckPass preserves read-only & loan tracking.
+	if elemU, ok := memBorrowElemType(srcT); ok {
+		fieldPtrT := b.GetStoredType(ctx, types.NewPointer(elemU))
+		ext := goir.NewExtractOperation(b.ctx, 0, fieldPtrT, val, location)
+		appendOperation(ctx, ext)
+		res := resultOf(ext)
+		dstStored := b.cFieldStoredType(ctx, dstT)
+		if !res.Type().Equal(dstStored) {
+			return b.bitcastTo(ctx, res, dstStored, location)
+		}
+		return res
+	}
+
 	// 3. Any *T -> void* (unsafe.Pointer).
 	if basic, ok := dstUnder.(*types.Basic); ok && basic.Kind() == types.UnsafePointer {
 		if _, isPtr := types.Unalias(srcT).Underlying().(*types.Pointer); isPtr {
@@ -633,6 +647,25 @@ func (b *Builder) tryEmitCTrampoline(ctx context.Context, argExpr ast.Expr, loca
 		return resultOf(op), true
 	}
 	return nil, false
+}
+
+func memBorrowElemType(T types.Type) (types.Type, bool) {
+	named, ok := types.Unalias(T).(*types.Named)
+	if !ok || named == nil || named.Obj() == nil || named.Obj().Pkg() == nil {
+		return nil, false
+	}
+	if named.Obj().Pkg().Path() != "mem" {
+		return nil, false
+	}
+	n := named.Obj().Name()
+	if n != "Ref" && n != "Mut" {
+		return nil, false
+	}
+	targs := named.TypeArgs()
+	if targs == nil || targs.Len() != 1 {
+		return nil, false
+	}
+	return targs.At(0), true
 }
 
 func isCCharPointerGoType(T types.Type) bool {

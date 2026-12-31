@@ -146,6 +146,7 @@ type ImportedPackage struct {
 	PkgPath       string       `json:"pkgPath"`
 	PkgName       string       `json:"pkgName"`
 	IncludeExpr   string       `json:"includeExpr,omitempty"`
+	PointerSize   int64        `json:"pointerSize,omitempty"`
 	Deps          []DepStamp   `json:"deps,omitempty"`
 	Types         []CTypeDecl  `json:"types,omitempty"`
 	Funcs         []CFuncDecl  `json:"funcs,omitempty"`

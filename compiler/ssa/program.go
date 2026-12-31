@@ -38,6 +38,7 @@ var embedRegex = regexp.MustCompile(`^//[\t\f\v ]*go:embed[\t\f\v ]+(.+)$`)
 var defineRegex = regexp.MustCompile(`^//[\t\f\v ]*sigo:define[\t\f\v ]+([A-Za-z_][A-Za-z0-9_]*)(?:[\t\f\v ]+(.*?))?[\t\f\v ]*$`)
 var clibRegex = regexp.MustCompile(`^//[\t\f\v ]*sigo:clib[\t\f\v ]+(.+?)[\t\f\v ]*$`)
 var cflagRegex = regexp.MustCompile(`^//[\t\f\v ]*sigo:cflag[\t\f\v ]+(.+?)[\t\f\v ]*$`)
+var cgoExportRegex = regexp.MustCompile(`^//export[\t\f\v ]+([A-Za-z_][A-Za-z0-9_]*)[\t\f\v ]*$`)
 var assetRegex = regexp.MustCompile(`//[ \t\f\v]*sigo:asset[ \t\f\v]+([^ \t\f\v]+)(?:[ \t\f\v]+(.*))?$`)
 
 // lifetimeRegex matches //sigo:lifetime <Mapping> [disjoint], where <Mapping>
@@ -67,6 +68,15 @@ type ProgramConfig struct {
 	CpuName            string
 	NoBootloader       bool
 	IncludePaths       []string // system include paths for C preprocessing
+}
+
+// CGoExportDecl records a Go function annotated with `//export FuncName`
+// for automatic `_cgo_export.h` header generation.
+type CGoExportDecl struct {
+	ExportName string
+	GoFuncName string
+	PkgDir     string
+	Signature  *types.Signature
 }
 
 // CGoPreamble holds a C preamble extracted from an import "C" doc comment
@@ -128,6 +138,7 @@ type Program struct {
 	CImportedPkgs   map[string]*cimport.ImportedPackage
 	cInlineMu       sync.Mutex
 	CInlineFuncs    map[string]map[string]bool // cPkgPath -> set of referenced static inline C func names
+	CGoExports      map[string][]CGoExportDecl // pkgDir -> //export declarations for _cgo_export.h
 
 	// NodeStackSize records per-AST-node stack-size overrides from
 	// //sigo:stacksize N pragmas attached to *ast.GoStmt or *ast.FuncLit
@@ -1406,6 +1417,37 @@ func (p *Program) parsePragmas(file *ast.File, pkg *types.Package) error {
 		for _, comment := range commentGroup.List {
 			if matches := defineRegex.FindStringSubmatch(comment.Text); len(matches) > 0 {
 				p.Defines[matches[1]] = matches[2]
+				continue
+			}
+
+			// Standard Go CGo `//export FuncName` directive on a top-level Go function.
+			if matches := cgoExportRegex.FindStringSubmatch(comment.Text); len(matches) > 0 {
+				if fd, ok := targetDecl.(*ast.FuncDecl); ok && fd.Recv == nil && symbolName != "" {
+					exportName := matches[1]
+					info := p.Symbols.GetSymbolInfo(symbolName)
+					info.Exported = true
+					info.IsRequired = true
+					info.LinkName = exportName
+					var sig *types.Signature
+					if pkg != nil {
+						if fnObj, ok := pkg.Scope().Lookup(fd.Name.Name).(*types.Func); ok {
+							sig, _ = fnObj.Type().(*types.Signature)
+						}
+					}
+					pkgDir := ""
+					if fileName != "" {
+						pkgDir = filepath.Dir(fileName)
+					}
+					if p.CGoExports == nil {
+						p.CGoExports = make(map[string][]CGoExportDecl)
+					}
+					p.CGoExports[pkgDir] = append(p.CGoExports[pkgDir], CGoExportDecl{
+						ExportName: exportName,
+						GoFuncName: fd.Name.Name,
+						PkgDir:     pkgDir,
+						Signature:  sig,
+					})
+				}
 				continue
 			}
 
