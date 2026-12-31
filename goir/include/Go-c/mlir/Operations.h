@@ -1092,6 +1092,28 @@ extern "C"
     const MlirStringRef value,
     const MlirLocation location);
 
+  MlirOperation mlirGoCreateCVaStartOperation(
+    const MlirContext context,
+    const MlirValue ap,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateCVaEndOperation(
+    const MlirContext context,
+    const MlirValue ap,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateCVaCopyOperation(
+    const MlirContext context,
+    const MlirValue dst,
+    const MlirValue src,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateCVaArgOperation(
+    const MlirContext context,
+    const MlirType resultType,
+    const MlirValue ap,
+    const MlirLocation location);
+
 #ifdef __cplusplus
 }
 #endif

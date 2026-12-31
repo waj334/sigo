@@ -213,6 +213,10 @@ func (b *Builder) resolvePreparedAddr(ctx context.Context, p preparedLHS) mlir.V
 	case lhsSelector:
 		basePtr := b.resolvePreparedAddr(ctx, *p.base)
 		return b.selectFieldFromBase(ctx, p.selExpr, basePtr, p.loc)
+	case lhsCGlobal:
+		return b.emitCGlobalAddr(ctx, p.cVar, p.loc)
+	case lhsCField:
+		return b.emitCFieldAddrFromBase(ctx, p.cBasePtr, p.cVar, p.loc)
 	default:
 		panic("unexpected preparedLHS kind")
 	}
@@ -1223,6 +1227,11 @@ func (b *Builder) emitReturn(ctx context.Context, stmt *ast.ReturnStmt) {
 				idx++
 			}
 		}
+	}
+
+	// End active C va_list before returning from a C-variadic Go function.
+	if state != nil && !state.vaSlot.IsNull() {
+		appendOperation(ctx, goir.NewCVaEndOperation(b.ctx, state.vaSlot, b.location(ctx, stmt.End())))
 	}
 
 	// Create the return operation in the current block.

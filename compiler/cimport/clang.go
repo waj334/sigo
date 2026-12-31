@@ -31,16 +31,18 @@ type clangNode struct {
 	Name               string         `json:"name"`
 	MangledName        string         `json:"mangledName"`
 	StorageClass       string         `json:"storageClass"`
-	TagUsed            string         `json:"tagUsed"`
-	CompleteDefinition bool           `json:"completeDefinition"`
-	IsImplicit         bool           `json:"isImplicit"`
-	IsBitfield         bool           `json:"isBitfield"`
+	TagUsed            string          `json:"tagUsed"`
+	CompleteDefinition bool            `json:"completeDefinition"`
+	IsImplicit         bool            `json:"isImplicit"`
+	IsBitfield         bool            `json:"isBitfield"`
+	IsTagOwned         bool            `json:"isTagOwned"`
 	Inline             bool            `json:"inline"`
 	Variadic           bool            `json:"variadic"`
 	Value              json.RawMessage `json:"value"`
 	Loc                *clangLoc       `json:"loc"`
-	Type               *clangQualType `json:"type"`
-	Inner              []clangNode    `json:"inner"`
+	Type               *clangQualType  `json:"type"`
+	Decl               *clangNode      `json:"decl"`
+	Inner              []clangNode     `json:"inner"`
 }
 
 type locTracker struct {
@@ -239,17 +241,24 @@ func tryHandleAnonRecordTypedef(
 	out *ImportedPackage,
 ) bool {
 	qt := strings.TrimSpace(td.Type.QualType)
-	if !strings.Contains(qt, "(unnamed ") && !strings.Contains(qt, "(anonymous ") {
+	if strings.HasPrefix(qt, "enum ") {
 		return false
 	}
-	// Find referenced anonymous RecordDecl via ownedTagDecl/inner ElaboratedType->RecordType
-	// or fall back to the most recent anonymous RecordDecl.
+	// Find referenced anonymous RecordDecl via inner RecordType->decl.id (Clang 20
+	// emits `qualType: "struct <TypedefName>"` with `isTagOwned: true` and `decl.id`
+	// pointing to the preceding anonymous RecordDecl) or older `(unnamed ...)` form.
 	var rec *clangNode
 	var findRef func(nodes []clangNode)
 	findRef = func(nodes []clangNode) {
 		for i := range nodes {
 			if rec != nil {
 				return
+			}
+			if nodes[i].Decl != nil && nodes[i].Decl.ID != "" {
+				if r, ok := anonRecords[nodes[i].Decl.ID]; ok {
+					rec = r
+					return
+				}
 			}
 			if nodes[i].ID != "" {
 				if r, ok := anonRecords[nodes[i].ID]; ok {
@@ -261,7 +270,7 @@ func tryHandleAnonRecordTypedef(
 		}
 	}
 	findRef(td.Inner)
-	if rec == nil && len(anonRecordOrder) > 0 {
+	if rec == nil && (strings.Contains(qt, "(unnamed ") || strings.Contains(qt, "(anonymous ")) && len(anonRecordOrder) > 0 {
 		rec = anonRecordOrder[len(anonRecordOrder)-1]
 	}
 	if rec == nil {
@@ -603,11 +612,28 @@ func extractFuncReturnQualType(qt string) string {
 
 // parseQualType parses a Clang qualType (and optional desugaredQualType) into
 // a structured CTypeRef.
+func isVAListQualType(s string) bool {
+	s = strings.TrimSpace(s)
+	switch s {
+	case "va_list", "__builtin_va_list", "__gnuc_va_list",
+		"struct __va_list", "struct __va_list_tag",
+		"struct __va_list_tag[1]", "struct __va_list_tag *":
+		return true
+	}
+	return false
+}
+
 func parseQualType(qualType, desugared string, ptrSize int64) CTypeRef {
 	raw := strings.TrimSpace(qualType)
 	des := strings.TrimSpace(desugared)
 	if raw == "" {
 		raw = des
+	}
+	if isVAListQualType(raw) || isVAListQualType(des) {
+		return CTypeRef{
+			Kind:      KindVAList,
+			CQualType: raw,
+		}
 	}
 	ref := parseSingleQualType(raw, ptrSize)
 	ref.CQualType = raw
@@ -727,9 +753,17 @@ func parseSingleQualType(qt string, ptrSize int64) CTypeRef {
 		}
 	}
 	if name, ok := strings.CutPrefix(s, "enum "); ok {
+		name = strings.TrimSpace(name)
+		if strings.Contains(name, "(unnamed ") || strings.Contains(name, "(anonymous ") {
+			return CTypeRef{
+				Kind:       KindInt32,
+				IsConst:    isConst,
+				IsVolatile: isVolatile,
+			}
+		}
 		return CTypeRef{
 			Kind:       KindNamed,
-			Name:       strings.TrimSpace(name),
+			Name:       name,
 			TagKind:    types.CTagEnum,
 			IsConst:    isConst,
 			IsVolatile: isVolatile,

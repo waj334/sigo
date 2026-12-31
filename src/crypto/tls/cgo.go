@@ -2,13 +2,10 @@
 
 package tls
 
-/*
-#cgo LDFLAGS: -lsigo_tls -lmbedtls -lmbedx509 -lmbedcrypto
-#include <sigo_tls.h>
-*/
-import "C"
+//sigo:clib sigo_tls mbedtls mbedx509 mbedcrypto
 
 import (
+	"c/sigo_tls"
 	"errors"
 	"io"
 	"net"
@@ -18,25 +15,25 @@ import (
 	"unsafe"
 )
 
-// Normalized status codes mirrored from sigo_tls.h / sigo_psa_driver.h.
+// Normalized status codes imported directly from <sigo_tls.h>.
 const (
-	sigoTLSOK             int32 = 0
-	sigoTLSEOF            int32 = 1
-	sigoTLSErrWantRead    int32 = -1
-	sigoTLSErrWantWrite   int32 = -2
-	sigoTLSErrTimeout     int32 = -3
-	sigoTLSErrVerify      int32 = -4
-	sigoTLSErrIO          int32 = -5
-	sigoTLSErrAlloc       int32 = -6
-	sigoTLSErrUnsupported int32 = -7
-	sigoTLSErrInvalid     int32 = -8
-	sigoTLSErrInternal    int32 = -9
-	sigoTLSErrBufTooSmall int32 = -10
-	sigoTLSErrEntropy     int32 = -11
+	sigoTLSOK             int32 = sigo_tls.SIGO_TLS_OK
+	sigoTLSEOF            int32 = sigo_tls.SIGO_TLS_EOF
+	sigoTLSErrWantRead    int32 = sigo_tls.SIGO_TLS_ERR_WANT_READ
+	sigoTLSErrWantWrite   int32 = sigo_tls.SIGO_TLS_ERR_WANT_WRITE
+	sigoTLSErrTimeout     int32 = sigo_tls.SIGO_TLS_ERR_TIMEOUT
+	sigoTLSErrVerify      int32 = sigo_tls.SIGO_TLS_ERR_VERIFY
+	sigoTLSErrIO          int32 = sigo_tls.SIGO_TLS_ERR_IO
+	sigoTLSErrAlloc       int32 = sigo_tls.SIGO_TLS_ERR_ALLOC
+	sigoTLSErrUnsupported int32 = sigo_tls.SIGO_TLS_ERR_UNSUPPORTED
+	sigoTLSErrInvalid     int32 = sigo_tls.SIGO_TLS_ERR_INVALID
+	sigoTLSErrInternal    int32 = sigo_tls.SIGO_TLS_ERR_INTERNAL
+	sigoTLSErrBufTooSmall int32 = sigo_tls.SIGO_TLS_ERR_BUF_TOO_SMALL
+	sigoTLSErrEntropy     int32 = sigo_tls.SIGO_TLS_ERR_ENTROPY
 
-	sigoTLSVerifyNone     int32 = 0
-	sigoTLSVerifyOptional int32 = 1
-	sigoTLSVerifyRequired int32 = 2
+	sigoTLSVerifyNone     int32 = sigo_tls.SIGO_TLS_VERIFY_NONE
+	sigoTLSVerifyOptional int32 = sigo_tls.SIGO_TLS_VERIFY_OPTIONAL
+	sigoTLSVerifyRequired int32 = sigo_tls.SIGO_TLS_VERIFY_REQUIRED
 )
 
 //sigo:extern runtimeCalloc runtime.cCalloc
@@ -52,18 +49,18 @@ var (
 
 func ensureMbedInit() {
 	mbedInitOnce.Do(func() {
-		C.sigo_tls_init(
+		sigo_tls.sigo_tls_init(
 			nonstandard.PointerOf(tlsCalloc),
 			nonstandard.PointerOf(tlsFree),
 			nonstandard.PointerOf(tlsEntropyPoll),
 			nonstandard.PointerOf(tlsCurrentTime),
 			nonstandard.PointerOf(tlsMonotonicMs),
 		)
-		C.sigo_tls_set_rng_lock(
+		sigo_tls.sigo_tls_set_rng_lock(
 			nonstandard.PointerOf(tlsRNGLock),
 			nonstandard.PointerOf(tlsRNGUnlock),
 		)
-		C.sigo_tls_set_crypto_hooks(
+		sigo_tls.sigo_tls_set_crypto_hooks(
 			nonstandard.PointerOf(tlsOpaqueSign),
 			nonstandard.PointerOf(tlsOpaquePubkey),
 			nonstandard.PointerOf(tlsVerifyP256),
@@ -436,7 +433,7 @@ func tlsPeerVerify(bioCtx unsafe.Pointer, der *byte, derLen uint32, depth int32,
 // ---------------------------------------------------------------------------
 
 func freeRawConfig(raw unsafe.Pointer) {
-	C.sigo_tls_config_free(raw)
+	sigo_tls.sigo_tls_config_free(raw)
 }
 
 func (c *Config) acquireCompiled(serverName string) (*compiledConfig, error) {
@@ -465,20 +462,20 @@ func (c *Config) acquireCompiled(serverName string) (*compiledConfig, error) {
 
 func (c *Config) buildCompiled(serverName string, initialRefs int) (*compiledConfig, error) {
 	ensureMbedInit()
-	raw := C.sigo_tls_config_new()
+	raw := sigo_tls.sigo_tls_config_new()
 	if raw == nil {
 		return nil, errors.New("tls: failed to allocate native config")
 	}
 
 	var signerHandle uint32
 	cleanup := func() {
-		C.sigo_tls_config_free(raw)
+		sigo_tls.sigo_tls_config_free(raw)
 		if signerHandle != 0 {
 			unregisterSigner(signerHandle)
 		}
 	}
 
-	if rc := C.sigo_tls_config_set_versions(raw, C.uint16_t(c.MinVersion), C.uint16_t(c.MaxVersion)); rc != sigoTLSOK {
+	if rc := sigo_tls.sigo_tls_config_set_versions(raw, c.MinVersion, c.MaxVersion); rc != sigoTLSOK {
 		cleanup()
 		return nil, mapTLSError(rc, 0, 0, false)
 	}
@@ -494,16 +491,16 @@ func (c *Config) buildCompiled(serverName string, initialRefs int) (*compiledCon
 			authmode = sigoTLSVerifyNone
 		}
 	}
-	if rc := C.sigo_tls_config_set_authmode(raw, C.int32_t(authmode)); rc != sigoTLSOK {
+	if rc := sigo_tls.sigo_tls_config_set_authmode(raw, authmode); rc != sigoTLSOK {
 		cleanup()
 		return nil, mapTLSError(rc, 0, 0, false)
 	}
 
 	if c.SkipTimeVerify {
-		C.sigo_tls_config_set_skip_time_verify(raw, C.int32_t(1))
+		sigo_tls.sigo_tls_config_set_skip_time_verify(raw, 1)
 	}
 	if c.VerifyPeerCertificate != nil {
-		C.sigo_tls_config_set_peer_verify_cb(raw, nonstandard.PointerOf(tlsPeerVerify))
+		sigo_tls.sigo_tls_config_set_peer_verify_cb(raw, nonstandard.PointerOf(tlsPeerVerify))
 	}
 
 	// Load Root CAs from x509.CertPool.
@@ -512,7 +509,7 @@ func (c *Config) buildCompiled(serverName string, initialRefs int) (*compiledCon
 			if len(blob) == 0 {
 				continue
 			}
-			rc := C.sigo_tls_config_add_ca(raw, (*C.uint8_t)(unsafe.Pointer(&blob[0])), uint32(len(blob)))
+			rc := sigo_tls.sigo_tls_config_add_ca(raw, &blob[0], uint32(len(blob)))
 			if rc != sigoTLSOK {
 				cleanup()
 				return nil, mapTLSError(rc, 0, 0, false)
@@ -531,7 +528,7 @@ func (c *Config) buildCompiled(serverName string, initialRefs int) (*compiledCon
 			if len(blob) == 0 {
 				continue
 			}
-			rc := C.sigo_tls_config_add_ca(raw, (*C.uint8_t)(unsafe.Pointer(&blob[0])), uint32(len(blob)))
+			rc := sigo_tls.sigo_tls_config_add_ca(raw, &blob[0], uint32(len(blob)))
 			if rc != sigoTLSOK {
 				cleanup()
 				return nil, mapTLSError(rc, 0, 0, false)
@@ -546,7 +543,7 @@ func (c *Config) buildCompiled(serverName string, initialRefs int) (*compiledCon
 			cleanup()
 			return nil, err
 		}
-		rc := C.sigo_tls_config_set_alpn(raw, (*C.uint8_t)(unsafe.Pointer(&wire[0])), uint32(len(wire)))
+		rc := sigo_tls.sigo_tls_config_set_alpn(raw, &wire[0], uint32(len(wire)))
 		if rc != sigoTLSOK {
 			cleanup()
 			return nil, mapTLSError(rc, 0, 0, false)
@@ -578,7 +575,7 @@ func (c *Config) buildCompiled(serverName string, initialRefs int) (*compiledCon
 			if len(blob) == 0 {
 				continue
 			}
-			rc := C.sigo_tls_config_add_client_cert(raw, (*C.uint8_t)(unsafe.Pointer(&blob[0])), uint32(len(blob)))
+			rc := sigo_tls.sigo_tls_config_add_client_cert(raw, &blob[0], uint32(len(blob)))
 			if rc != sigoTLSOK {
 				cleanup()
 				return nil, mapTLSError(rc, 0, 0, false)
@@ -591,15 +588,15 @@ func (c *Config) buildCompiled(serverName string, initialRefs int) (*compiledCon
 				return nil, ErrUnsupported
 			}
 			signerHandle = registerSigner(clientCert.Signer)
-			rc := C.sigo_tls_config_set_client_opaque_key(raw, C.uint32_t(signerHandle))
+			rc := sigo_tls.sigo_tls_config_set_client_opaque_key(raw, signerHandle)
 			if rc != sigoTLSOK {
 				cleanup()
 				return nil, mapTLSError(rc, 0, 0, false)
 			}
 		} else if len(clientCert.PrivateKey) > 0 {
-			rc := C.sigo_tls_config_set_client_key(
+			rc := sigo_tls.sigo_tls_config_set_client_key(
 				raw,
-				(*C.uint8_t)(unsafe.Pointer(&clientCert.PrivateKey[0])),
+				&clientCert.PrivateKey[0],
 				uint32(len(clientCert.PrivateKey)),
 			)
 			if rc != sigoTLSOK {
@@ -641,18 +638,18 @@ func encodeALPNWire(protos []string) ([]byte, error) {
 // ---------------------------------------------------------------------------
 
 func sigoEnsureSeeded() int32 {
-	return int32(C.sigo_tls_ensure_seeded())
+	return sigo_tls.sigo_tls_ensure_seeded()
 }
 
 func sigoConnNew(cfg unsafe.Pointer, serverName string, bioCtx unsafe.Pointer) unsafe.Pointer {
-	var sniPtr unsafe.Pointer
+	var sniPtr *int8
 	var sniBuf []byte
 	if serverName != "" {
 		sniBuf = make([]byte, len(serverName)+1)
 		copy(sniBuf, serverName)
-		sniPtr = unsafe.Pointer(&sniBuf[0])
+		sniPtr = (*int8)(unsafe.Pointer(&sniBuf[0]))
 	}
-	return C.sigo_tls_conn_new(
+	return sigo_tls.sigo_tls_conn_new(
 		cfg,
 		sniPtr,
 		bioCtx,
@@ -662,49 +659,49 @@ func sigoConnNew(cfg unsafe.Pointer, serverName string, bioCtx unsafe.Pointer) u
 }
 
 func sigoConnFree(raw unsafe.Pointer) {
-	C.sigo_tls_conn_free(raw)
+	sigo_tls.sigo_tls_conn_free(raw)
 }
 
 func sigoHandshake(raw unsafe.Pointer) int32 {
-	return int32(C.sigo_tls_handshake(raw))
+	return sigo_tls.sigo_tls_handshake(raw)
 }
 
 func sigoRead(raw unsafe.Pointer, dst []byte) (int, int32) {
 	var nread uint32
-	rc := int32(C.sigo_tls_read(raw, (*C.uint8_t)(unsafe.Pointer(&dst[0])), uint32(len(dst)), &nread))
+	rc := sigo_tls.sigo_tls_read(raw, &dst[0], uint32(len(dst)), &nread)
 	return int(nread), rc
 }
 
 func sigoWrite(raw unsafe.Pointer, src []byte) (int, int32) {
 	var nwritten uint32
-	rc := int32(C.sigo_tls_write(raw, (*C.uint8_t)(unsafe.Pointer(&src[0])), uint32(len(src)), &nwritten))
+	rc := sigo_tls.sigo_tls_write(raw, &src[0], uint32(len(src)), &nwritten)
 	return int(nwritten), rc
 }
 
 func sigoCloseNotify(raw unsafe.Pointer) int32 {
-	return int32(C.sigo_tls_close_notify(raw))
+	return sigo_tls.sigo_tls_close_notify(raw)
 }
 
 func sigoLastError(raw unsafe.Pointer) int32 {
-	return int32(C.sigo_tls_last_error(raw))
+	return sigo_tls.sigo_tls_last_error(raw)
 }
 
 func sigoVerifyResult(raw unsafe.Pointer) uint32 {
-	return uint32(C.sigo_tls_verify_result(raw))
+	return sigo_tls.sigo_tls_verify_result(raw)
 }
 
 func sigoVersion(raw unsafe.Pointer) uint16 {
-	return uint16(C.sigo_tls_version(raw))
+	return sigo_tls.sigo_tls_version(raw)
 }
 
 func sigoCipherSuite(raw unsafe.Pointer) uint16 {
-	return uint16(C.sigo_tls_ciphersuite_id(raw))
+	return sigo_tls.sigo_tls_ciphersuite_id(raw)
 }
 
 func sigoALPN(raw unsafe.Pointer) string {
 	var buf [64]byte
 	var outLen uint32
-	rc := int32(C.sigo_tls_alpn(raw, (*C.uint8_t)(unsafe.Pointer(&buf[0])), uint32(len(buf)), &outLen))
+	rc := sigo_tls.sigo_tls_alpn(raw, &buf[0], uint32(len(buf)), &outLen)
 	if rc == sigoTLSOK {
 		if outLen == 0 {
 			return ""
@@ -713,7 +710,7 @@ func sigoALPN(raw unsafe.Pointer) string {
 	}
 	if rc == sigoTLSErrBufTooSmall && outLen > 0 {
 		dyn := make([]byte, int(outLen))
-		rc = int32(C.sigo_tls_alpn(raw, (*C.uint8_t)(unsafe.Pointer(&dyn[0])), outLen, &outLen))
+		rc = sigo_tls.sigo_tls_alpn(raw, &dyn[0], outLen, &outLen)
 		if rc == sigoTLSOK {
 			return string(dyn[:outLen])
 		}
@@ -722,12 +719,12 @@ func sigoALPN(raw unsafe.Pointer) string {
 }
 
 func sigoTakeNewSessionTicket(raw unsafe.Pointer) bool {
-	return int32(C.sigo_tls_take_new_session_ticket(raw)) != 0
+	return sigo_tls.sigo_tls_take_new_session_ticket(raw) != 0
 }
 
 func sigoSessionSave(raw unsafe.Pointer) ([]byte, bool) {
 	var need uint32
-	rc := int32(C.sigo_tls_session_save(raw, nil, 0, &need))
+	rc := sigo_tls.sigo_tls_session_save(raw, nil, 0, &need)
 	if rc != sigoTLSErrBufTooSmall && rc != sigoTLSOK {
 		return nil, false
 	}
@@ -736,7 +733,7 @@ func sigoSessionSave(raw unsafe.Pointer) ([]byte, bool) {
 	}
 	buf := make([]byte, int(need))
 	var written uint32
-	rc = int32(C.sigo_tls_session_save(raw, (*C.uint8_t)(unsafe.Pointer(&buf[0])), need, &written))
+	rc = sigo_tls.sigo_tls_session_save(raw, &buf[0], need, &written)
 	if rc != sigoTLSOK || written == 0 {
 		return nil, false
 	}
@@ -747,7 +744,7 @@ func sigoSessionLoad(raw unsafe.Pointer, data []byte) int32 {
 	if len(data) == 0 {
 		return sigoTLSErrInvalid
 	}
-	return int32(C.sigo_tls_session_load(raw, (*C.uint8_t)(unsafe.Pointer(&data[0])), uint32(len(data))))
+	return sigo_tls.sigo_tls_session_load(raw, &data[0], uint32(len(data)))
 }
 
 // ---------------------------------------------------------------------------

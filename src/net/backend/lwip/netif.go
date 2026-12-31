@@ -1,113 +1,63 @@
 package lwip
 
-/*
-#include <lwip/netif.h>
-#include <lwip/dhcp.h>
-#include <lwip/ip_addr.h>
-#include <lwip/etharp.h>
-#include <netif/ethernet.h>
-#include <stdlib.h>
-#include <string.h>
-
-extern err_t go_netif_init(struct netif *netif);
-extern err_t go_netif_linkoutput(struct netif *netif, struct pbuf *p);
-
-static inline struct netif* _go_netif_add(struct netif *n, void *state) {
-    ip4_addr_t ipaddr, netmask, gw;
-    IP4_ADDR(&ipaddr, 0, 0, 0, 0);
-    IP4_ADDR(&netmask, 0, 0, 0, 0);
-    IP4_ADDR(&gw, 0, 0, 0, 0);
-    return netif_add(n, &ipaddr, &netmask, &gw, state, go_netif_init, ethernet_input);
-}
-
-static inline void _go_dhcp_start(struct netif *n) {
-    dhcp_start(n);
-}
-
-static inline void _go_netif_set_hwaddr(struct netif *n, uint8_t *addr) {
-    n->hwaddr_len = 6;
-    memcpy(n->hwaddr, addr, 6);
-}
-
-static inline void _go_netif_set_mtu(struct netif *n, uint16_t mtu) {
-    n->mtu = mtu;
-}
-
-static inline void _go_netif_set_flags(struct netif *n, uint8_t flags) {
-    n->flags = flags;
-}
-
-static inline void _go_netif_set_output(struct netif *n) {
-    n->output = etharp_output;
-}
-
-static inline void _go_netif_set_linkoutput(struct netif *n) {
-    n->linkoutput = go_netif_linkoutput;
-}
-
-static inline struct netif* _go_netif_alloc(void) {
-    return (struct netif*)calloc(1, sizeof(struct netif));
-}
-*/
-import "C"
 import (
+	lwipc "c/./lwip_headers.h"
 	"net/device"
 	"runtime"
 	"unsafe"
 )
 
 func (ni *NetInterface) init() {
-	raw := C._go_netif_alloc()
+	raw := (*lwipc.netif)(lwipc.calloc(1, lwipc.sizeof_struct_netif))
 	if raw == nil {
 		runtime.GC()
-		raw = C._go_netif_alloc()
+		raw = (*lwipc.netif)(lwipc.calloc(1, lwipc.sizeof_struct_netif))
 	}
-	n := (*netif)(C._go_netif_add(raw, unsafe.Pointer(ni)))
+	var zeroIP lwipc.ip4_addr_t
+	n := (*netif)(lwipc.netif_add(raw, &zeroIP, &zeroIP, &zeroIP, unsafe.Pointer(ni), goNetifInit, lwipc.ethernet_input))
 	ni.iface = n
 	n.SetDefault()
 	n.SetUp()
 	n.SetLinkUp()
-	C._go_dhcp_start(n.raw())
+	lwipc.dhcp_start(n.raw())
 }
 
-//go:export goNetifInit go_netif_init
-func goNetifInit(n *C.netif) C.err_t {
+func goNetifInit(n *lwipc.netif) lwipc.err_t {
 	iface := (*netif)(n)
 	ni := (*NetInterface)(iface.State())
 
 	if ni == nil || ni.device == nil {
-		return C.err_t(errLowLevelNetifError)
+		return lwipc.err_t(errLowLevelNetifError)
 	}
 
 	mac, err := ni.device.MACAddress()
 	if err != nil {
-		return C.err_t(errLowLevelNetifError)
+		return lwipc.err_t(errLowLevelNetifError)
 	}
-	C._go_netif_set_hwaddr(iface.raw(), (*C.uint8_t)(unsafe.Pointer(&mac[0])))
-	C._go_netif_set_mtu(iface.raw(), 1500)
+	n.hwaddr_len = 6
+	for i := 0; i < 6; i++ {
+		n.hwaddr[i] = mac[i]
+	}
+	n.mtu = 1500
+	n.flags = uint8(netifFlagBroadcast | netifFlagEthARP | netifFlagLinkUp | netifFlagEthernet)
+	n.output = lwipc.etharp_output
+	n.linkoutput = goNetifLinkoutput
 
-	flags := uint8(netifFlagBroadcast | netifFlagEthARP | netifFlagLinkUp | netifFlagEthernet)
-	C._go_netif_set_flags(iface.raw(), C.uint8_t(flags))
-
-	C._go_netif_set_output(iface.raw())
-	C._go_netif_set_linkoutput(iface.raw())
-
-	return C.err_t(errOk)
+	return lwipc.err_t(errOk)
 }
 
-//go:export goNetifLinkoutput go_netif_linkoutput
-func goNetifLinkoutput(n *C.netif, p *C.pbuf) C.err_t {
+func goNetifLinkoutput(n *lwipc.netif, p *lwipc.pbuf) lwipc.err_t {
 	iface := (*netif)(n)
 	ni := (*NetInterface)(iface.State())
 
 	if ni == nil || ni.device == nil {
-		return C.err_t(errLowLevelNetifError)
+		return lwipc.err_t(errLowLevelNetifError)
 	}
 
 	buf := (*packetBuffer)(p)
 	totalLen := buf.TotalLen()
 	if int(totalLen) > len(ni.txFrame) {
-		return C.err_t(errBuf)
+		return lwipc.err_t(errBuf)
 	}
 	frame := ni.txFrame[:totalLen]
 	if totalLen > 0 {
@@ -115,9 +65,9 @@ func goNetifLinkoutput(n *C.netif, p *C.pbuf) C.err_t {
 	}
 
 	if err := ni.device.SendEthernet(frame); err != nil {
-		return C.err_t(errLowLevelNetifError)
+		return lwipc.err_t(errLowLevelNetifError)
 	}
-	return C.err_t(errOk)
+	return lwipc.err_t(errOk)
 }
 
 // IPAddress returns the current IPv4 address assigned to this interface,
@@ -127,6 +77,22 @@ func (ni *NetInterface) IPAddress() [4]byte {
 		return [4]byte{}
 	}
 	return ni.iface.IP4Addr()
+}
+
+// SetStaticIP stops DHCP on ni and configures a static IPv4 address, netmask,
+// and default gateway.
+func (ni *NetInterface) SetStaticIP(ip, netmask, gw [4]byte) {
+	queueOperation(func() {
+		if ni.iface == nil {
+			return
+		}
+		lwipc.dhcp_stop(ni.iface.raw())
+		var ipAddr, maskAddr, gwAddr lwipc.ip4_addr_t
+		ipAddr.addr = uint32(ip[0]) | uint32(ip[1])<<8 | uint32(ip[2])<<16 | uint32(ip[3])<<24
+		maskAddr.addr = uint32(netmask[0]) | uint32(netmask[1])<<8 | uint32(netmask[2])<<16 | uint32(netmask[3])<<24
+		gwAddr.addr = uint32(gw[0]) | uint32(gw[1])<<8 | uint32(gw[2])<<16 | uint32(gw[3])<<24
+		lwipc.netif_set_addr(ni.iface.raw(), &ipAddr, &maskAddr, &gwAddr)
+	})
 }
 
 func (ni *NetInterface) feedFrame(frame device.RxFrame) {

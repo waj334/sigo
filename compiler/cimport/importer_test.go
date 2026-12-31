@@ -476,3 +476,72 @@ type importerFn func(path string) (*types.Package, error)
 func (f importerFn) Import(path string) (*types.Package, error) {
 	return f(path)
 }
+
+func TestClangImportAnonTypedefStructLayout(t *testing.T) {
+	clangBin, sysrootInc := findTestClangAndSysroot(t)
+	tmpDir := t.TempDir()
+	hdrPath := filepath.Join(tmpDir, "anon_layout.h")
+	hdr := `
+#include <stdint.h>
+typedef struct {
+    uint32_t size;
+    uint32_t version;
+} inner_t;
+
+typedef struct {
+    int32_t _version;
+    void (*_cb)(void);
+    inner_t nested;
+    uint32_t size;
+    int32_t _magic;
+} adapter_funcs_t;
+`
+	if err := os.WriteFile(hdrPath, []byte(hdr), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var incPaths []string
+	if sysrootInc != "" {
+		incPaths = []string{sysrootInc}
+	}
+	imp := cimport.NewImporter(cimport.Config{
+		ClangPath: clangBin,
+		TargetFlags: []string{
+			"--target=thumbv7em-unknown-none-eabi",
+			"-mthumb",
+			"-mcpu=cortex-m7",
+		},
+		IncludePaths: incPaths,
+		CacheDir:     t.TempDir(),
+		PointerSize:  4,
+	})
+	tp, _, err := imp.ImportHeader("c/./anon_layout.h", tmpDir, nil)
+	if err != nil {
+		t.Fatalf("ImportHeader failed: %v", err)
+	}
+	obj := tp.Scope().Lookup("adapter_funcs_t")
+	if obj == nil {
+		t.Fatal("expected adapter_funcs_t in package scope")
+	}
+	meta := types.GetCObjectMeta(obj)
+	if meta == nil || meta.ByteSize != 24 || meta.ByteAlign != 4 {
+		t.Fatalf("expected ByteSize=24 ByteAlign=4 on adapter_funcs_t, got %+v", meta)
+	}
+	st := obj.Type().Underlying().(*types.Struct)
+	want := map[string]int64{
+		"_version": 0,
+		"_cb":      4,
+		"nested":   8,
+		"size":     16, // must NOT be shadowed by nested.size at offset 8
+		"_magic":   20,
+	}
+	for i := 0; i < st.NumFields(); i++ {
+		f := st.Field(i)
+		fm := types.GetCObjectMeta(f)
+		if fm == nil {
+			t.Fatalf("field %s missing CObjectMeta", f.Name())
+		}
+		if fm.ByteOffset != want[f.Name()] {
+			t.Fatalf("field %s ByteOffset=%d, want %d", f.Name(), fm.ByteOffset, want[f.Name()])
+		}
+	}
+}

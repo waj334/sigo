@@ -14,7 +14,7 @@ import (
 	"pkg.si-go.dev/sigo/internal/go/types"
 )
 
-const cacheSchemaVersion = "cimport-v1"
+const cacheSchemaVersion = "cimport-v4"
 
 // Importer resolves `"c/..."` header imports and CGo preambles into cached
 // *types.Package instances backed by the bundled Clang compiler.

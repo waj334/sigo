@@ -45,14 +45,18 @@ func parseRecordLayouts(dump string) map[string]RecordLayout {
 	layouts := make(map[string]RecordLayout)
 
 	var cur *RecordLayout
+	var allowedIndents []int
 	flush := func() {
 		if cur != nil && cur.Name != "" {
-			layouts[cur.Tag+" "+cur.Name] = *cur
+			if cur.Tag != "" {
+				layouts[cur.Tag+" "+cur.Name] = *cur
+			}
 			if _, exists := layouts[cur.Name]; !exists {
 				layouts[cur.Name] = *cur
 			}
 		}
 		cur = nil
+		allowedIndents = nil
 	}
 
 	for _, line := range strings.Split(dump, "\n") {
@@ -74,6 +78,7 @@ func parseRecordLayouts(dump string) map[string]RecordLayout {
 		}
 		left := strings.TrimSpace(line[:bar])
 		rightRaw := line[bar+1:]
+		indent := len(rightRaw) - len(strings.TrimLeft(rightRaw, " "))
 		right := strings.TrimSpace(rightRaw)
 
 		// Footer: `[sizeof=14, align=1]`
@@ -83,7 +88,8 @@ func parseRecordLayouts(dump string) map[string]RecordLayout {
 			continue
 		}
 
-		// Record header: `0 | struct pkt` or `0 | union foo`
+		// Record header: `0 | struct pkt`, `0 | union foo`, or (for anonymous
+		// typedef structs/unions in Clang 20+) `0 | typedef_name`.
 		if cur.Name == "" {
 			if strings.HasPrefix(right, "struct ") || strings.HasPrefix(right, "union ") {
 				parts := strings.SplitN(right, " ", 2)
@@ -97,15 +103,38 @@ func parseRecordLayouts(dump string) map[string]RecordLayout {
 				}
 				cur.Tag = tag
 				cur.Name = name
+				allowedIndents = []int{indent + 2}
+			} else if left == "0" && right != "" && !strings.ContainsAny(right, " ()[]*") {
+				// Anonymous typedef record (e.g. `typedef struct { ... } Foo;`).
+				cur.Tag = ""
+				cur.Name = right
+				allowedIndents = []int{indent + 2}
 			}
 			continue
 		}
 
-		// Field line: left is either `<byte>` or `<byte>:<bitStart>-<bitEnd>`.
-		if left == "" || strings.HasPrefix(right, "struct ") && strings.Contains(right, "(anonymous") ||
-			strings.HasPrefix(right, "union ") && strings.Contains(right, "(anonymous") {
+		if left == "" || len(allowedIndents) == 0 {
 			continue
 		}
+
+		// Pop finished anonymous nested record scopes.
+		for len(allowedIndents) > 1 && allowedIndents[len(allowedIndents)-1] > indent {
+			allowedIndents = allowedIndents[:len(allowedIndents)-1]
+		}
+		if indent != allowedIndents[len(allowedIndents)-1] {
+			// Skip fields inside named nested structs/unions (they have their
+			// own top-level record layout dump and must not shadow outer fields).
+			continue
+		}
+
+		// Anonymous nested struct/union header: flatten its children into cur.
+		if (strings.HasPrefix(right, "struct ") || strings.HasPrefix(right, "union ")) &&
+			(strings.Contains(right, "(anonymous") || strings.Contains(right, "(unnamed")) &&
+			extractLayoutFieldName(right) == "" {
+			allowedIndents = append(allowedIndents, indent+2)
+			continue
+		}
+
 		fl, ok := parseOffsetSpec(left)
 		if !ok {
 			continue

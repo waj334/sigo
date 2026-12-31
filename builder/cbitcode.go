@@ -195,6 +195,29 @@ func mergeCBitcodeModules(
 		allCFlags = append(allCFlags, m.CFlags...)
 	}
 
+	// Collect per-package `//sigo:cflag` flags so co-located `.c` files and
+	// `static inline` header helpers compile with their package's include paths
+	// and defines without leaking across unrelated packages.
+	pkgCFlagsByDir := make(map[string][]string)
+	cImportFlags := make(map[string][]string)
+	cImportDirs := make(map[string][]string)
+	for _, pkg := range program.Packages {
+		if pkg == nil {
+			continue
+		}
+		if pkg.Dir != "" && len(pkg.CFlags) > 0 {
+			pkgCFlagsByDir[pkg.Dir] = append(pkgCFlagsByDir[pkg.Dir], pkg.CFlags...)
+		}
+		for cpath := range pkg.CImports {
+			if pkg.Dir != "" {
+				cImportDirs[cpath] = append(cImportDirs[cpath], pkg.Dir)
+			}
+			if len(pkg.CFlags) > 0 {
+				cImportFlags[cpath] = append(cImportFlags[cpath], pkg.CFlags...)
+			}
+		}
+	}
+
 	// 1. Emit & merge bitcode for referenced `static inline` C header functions.
 	// Collect from both SSA-recorded calls and TypesInfo.Uses so per-package
 	// `.goir.bc` cache hits still merge every referenced inline C helper.
@@ -245,12 +268,16 @@ func mergeCBitcodeModules(
 			if wrapperSrc == "" {
 				continue
 			}
+			inc := append([]string(nil), cImportDirs[cpath]...)
+			inc = append(inc, allIncludes...)
+			cf := append([]string(nil), cImportFlags[cpath]...)
+			cf = append(cf, allCFlags...)
 			bcPath, err := compileCachedCBitcode(
 				options,
 				ccPath,
 				targetFlags,
-				allIncludes,
-				allCFlags,
+				inc,
+				cf,
 				"cinline_"+sanitizeFileComponent(cpath),
 				wrapperSrc,
 			)
@@ -277,12 +304,14 @@ func mergeCBitcodeModules(
 			inc = append(inc, genDir)
 		}
 		inc = append(inc, allIncludes...)
+		cf := append([]string(nil), pkgCFlagsByDir[cDir]...)
+		cf = append(cf, allCFlags...)
 		bcPath, err := compileCachedCBitcode(
 			options,
 			ccPath,
 			targetFlags,
 			inc,
-			allCFlags,
+			cf,
 			"csrc_"+sanitizeFileComponent(cFile),
 			string(srcBytes),
 		)
@@ -378,9 +407,9 @@ func compileCachedCBitcode(
 		ccPath = "clang"
 	}
 
-	args := make([]string, 0, len(targetFlags)+len(includes)+len(cflags)+10)
+	args := make([]string, 0, len(targetFlags)+len(includes)+len(cflags)+12)
 	args = append(args, targetFlags...)
-	args = append(args, "-O1", "-emit-llvm", "-c", "-fno-builtin")
+	args = append(args, "-O1", "-emit-llvm", "-c", "-fno-builtin", "-ffunction-sections", "-fdata-sections")
 	if options.GenerateDebugInfo {
 		args = append(args, "-g")
 	}

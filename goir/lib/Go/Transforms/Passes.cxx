@@ -414,6 +414,10 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<CGlobalOp>();
     target.addLegalOp<CTrampolineOp>();
     target.addLegalOp<CCStringOp>();
+    target.addLegalOp<CVaStartOp>();
+    target.addLegalOp<CVaEndOp>();
+    target.addLegalOp<CVaCopyOp>();
+    target.addLegalOp<CVaArgOp>();
     target.addLegalOp<ChangeInterfaceOp>();
     target.addLegalOp<ChanOfStateOp>();
     target.addLegalOp<ChanRangeOp>();
@@ -1990,6 +1994,22 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
     {
       signalPassFailure();
       return;
+    }
+
+    // Upgrade any Go functions marked with `"go.cvararg"` (trailing `cgo.VarArgs`)
+    // to C-ABI variadic LLVM functions.
+    for (auto fnOp : module.getOps<mlir::LLVM::LLVMFuncOp>())
+    {
+      if (fnOp->hasAttr("go.cvararg"))
+      {
+        const auto curTy = fnOp.getFunctionType();
+        if (!curTy.isVarArg())
+        {
+          fnOp.setFunctionType(mlir::LLVM::LLVMFunctionType::get(
+            curTy.getReturnType(), curTy.getParams(), /*isVarArg=*/true));
+        }
+        fnOp->removeAttr("go.cvararg");
+      }
     }
 
     // Populate @runtime.staticItabTable in .rodata with pointers to all

@@ -27,6 +27,7 @@ const (
 	KindFloat32   CTypeKind = "float32"
 	KindFloat64   CTypeKind = "float64"
 	KindVoidPtr   CTypeKind = "voidptr"
+	KindVAList    CTypeKind = "valist"
 	KindPointer   CTypeKind = "ptr"
 	KindArray     CTypeKind = "array"
 	KindFunc      CTypeKind = "func"

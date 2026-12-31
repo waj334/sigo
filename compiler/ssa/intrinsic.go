@@ -95,6 +95,12 @@ func isIntrinsic(symbol string) bool {
 		"mem.NoEscape",
 		"mem.typeDescriptor",
 
+		"runtime/cgo.Func",
+		"runtime/cgo.VarArgs.VAList",
+		"runtime/cgo.NextArg",
+		"runtime/cgo.NextVAListArg",
+		"runtime/cgo.CopyVAList",
+
 		"nonstandard.PointerOf":
 		return true
 	default:
@@ -169,6 +175,49 @@ func (b *Builder) emitIntrinsic(ctx context.Context, expr *ast.CallExpr) []mlir.
 		op := goir.NewTypeHasPointersOperation(b.ctx, b.i1, targetT, location)
 		appendOperation(ctx, op)
 		return resultsOf(op)
+	case "runtime/cgo.Func":
+		typeMap := resolveTypeParams(ctx, expr, currentInfo(ctx))
+		targs := typeMap.IndexArgs()
+		if len(targs) != 1 {
+			panic("runtime/cgo.Func requires exactly 1 type argument")
+		}
+		sig, ok := baseType(targs[0]).(*types.Signature)
+		if !ok {
+			panic("runtime/cgo.Func type argument must be a function type")
+		}
+		rawPtr := b.emitExpr(ctx, expr.Args[0])[0]
+		if isCFuncPtrType(targs[0]) {
+			return []mlir.ValueLike{b.bitcastTo(ctx, rawPtr, b.ptr, location)}
+		}
+		return []mlir.ValueLike{b.emitCgoFuncValue(ctx, rawPtr, sig, location)}
+	case "runtime/cgo.VarArgs.VAList":
+		sel := expr.Fun.(*ast.SelectorExpr)
+		var apPtr mlir.Value
+		if isPointer(b.typeOf(ctx, sel.X)) {
+			apPtr = b.emitExpr(ctx, sel.X)[0].AsValue()
+		} else {
+			apPtr = b.addressOf(ctx, sel.X, location)
+		}
+		vaListT := b.cgoVAListMLIRType()
+		loadOp := goir.NewLoadOperation(b.ctx, apPtr, vaListT, location)
+		appendOperation(ctx, loadOp)
+		return resultsOf(loadOp)
+	case "runtime/cgo.NextArg", "runtime/cgo.NextVAListArg":
+		typeMap := resolveTypeParams(ctx, expr, currentInfo(ctx))
+		targs := typeMap.IndexArgs()
+		if len(targs) != 1 {
+			panic("runtime/cgo.NextArg requires exactly 1 type argument")
+		}
+		resT := b.GetStoredType(ctx, targs[0])
+		apPtr := b.emitExpr(ctx, expr.Args[0])[0]
+		op := goir.NewCVaArgOperation(b.ctx, resT, apPtr, location)
+		appendOperation(ctx, op)
+		return resultsOf(op)
+	case "runtime/cgo.CopyVAList":
+		dstPtr := b.emitExpr(ctx, expr.Args[0])[0]
+		srcPtr := b.emitExpr(ctx, expr.Args[1])[0]
+		appendOperation(ctx, goir.NewCVaCopyOperation(b.ctx, dstPtr, srcPtr, location))
+		return nil
 	case "mem.NoEscape":
 		typeMap := resolveTypeParams(ctx, expr, currentInfo(ctx))
 		targs := typeMap.IndexArgs()

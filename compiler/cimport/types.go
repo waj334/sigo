@@ -18,8 +18,9 @@ func BuildTypesPackage(ip *ImportedPackage) *types.Package {
 	// enum, and typedef so self-referential and mutually-recursive C types
 	// (e.g. `struct pbuf { struct pbuf *next; }`) resolve cleanly.
 	tagTypes := make(map[string]*types.Named)  // key: "struct name", "union name", "enum name"
-	namedTypes := make(map[string]*types.Named) // key: ordinary type name
+	namedTypes := make(map[string]*types.Named) // key: struct/union/enum tag name
 	typedefDecls := make(map[string]*CTypeDecl)
+	var typedefOrder []string
 	recordDecls := make([]*CTypeDecl, 0, len(ip.Types))
 
 	// Track names of functions/vars so tag/value collisions (e.g. `struct stat`
@@ -38,21 +39,10 @@ func BuildTypesPackage(ip *ImportedPackage) *types.Package {
 			continue
 		}
 		if td.IsTypedef {
-			typedefDecls[td.Name] = td
-			if _, exists := namedTypes[td.Name]; !exists {
-				tn := types.NewTypeName(token.NoPos, pkg, td.Name, nil)
-				nt := types.NewNamed(tn, types.Typ[types.Int32], nil) // filled in Pass 2
-				namedTypes[td.Name] = nt
-				types.SetCObjectMeta(tn, &types.CObjectMeta{
-					ByteSize:   td.ByteSize,
-					ByteAlign:  td.ByteAlign,
-					HeaderFile: td.HeaderFile,
-					HeaderLine: td.HeaderLine,
-				})
-				if !valueNames[td.Name] && pkg.Scope().Lookup(td.Name) == nil {
-					pkg.Scope().Insert(tn)
-				}
+			if _, exists := typedefDecls[td.Name]; !exists {
+				typedefOrder = append(typedefOrder, td.Name)
 			}
+			typedefDecls[td.Name] = td
 			continue
 		}
 
@@ -82,33 +72,52 @@ func BuildTypesPackage(ip *ImportedPackage) *types.Package {
 	}
 
 	b := &typeBuilder{
-		pkg:          pkg,
-		tagTypes:     tagTypes,
-		namedTypes:   namedTypes,
-		typedefDecls: typedefDecls,
-		resolving:    make(map[string]bool),
+		pkg:              pkg,
+		tagTypes:         tagTypes,
+		namedTypes:       namedTypes,
+		typedefDecls:     typedefDecls,
+		resolvedTypedefs: make(map[string]types.Type),
+		resolving:        make(map[string]bool),
 	}
 
-	// Pass 2a: populate typedef underlying types.
-	for _, td := range ip.Types {
-		if !td.IsTypedef || td.Name == "" || td.Underlying == nil {
+	// Pass 2a: materialize C typedefs as Go type aliases (matching C semantics
+	// where `typedef uint8_t u8_t` and `typedef ip4_addr_t ip_addr_t` are
+	// transparent aliases rather than incompatible distinct defined types).
+	for _, name := range typedefOrder {
+		td := typedefDecls[name]
+		if td == nil || td.Underlying == nil {
 			continue
 		}
-		nt := namedTypes[td.Name]
-		if nt == nil {
+		target := b.resolveTypedef(name)
+		if target == nil {
 			continue
 		}
-		u := b.resolveTypeRef(*td.Underlying)
-		// Avoid *Named -> *Named cycles; set underlying to u.Underlying() if u is *Named.
-		if _, isNamed := u.(*types.Named); isNamed {
-			// Preserve alias semantics when typedef aliases an existing named C type.
-			u = u.Underlying()
-		}
-		nt.SetUnderlying(u)
-		if _, isSig := u.(*types.Signature); isSig {
-			if m := types.GetCObjectMeta(nt.Obj()); m != nil {
-				m.IsFuncPtr = true
+		if !valueNames[name] && pkg.Scope().Lookup(name) == nil {
+			tn := types.NewTypeName(token.NoPos, pkg, name, nil)
+			_ = types.NewAlias(tn, target)
+			meta := &types.CObjectMeta{
+				ByteSize:   td.ByteSize,
+				ByteAlign:  td.ByteAlign,
+				HeaderFile: td.HeaderFile,
+				HeaderLine: td.HeaderLine,
+				IsFuncPtr:  isFuncUnderlying(target),
 			}
+			// Inherit struct/union layout metadata when aliasing a named C record.
+			if nt, ok := types.Unalias(target).(*types.Named); ok {
+				if m := types.GetCObjectMeta(nt.Obj()); m != nil {
+					if meta.ByteSize < 0 {
+						meta.ByteSize = m.ByteSize
+					}
+					if meta.ByteAlign < 0 {
+						meta.ByteAlign = m.ByteAlign
+					}
+					meta.TagKind = m.TagKind
+					meta.IsUnion = m.IsUnion
+					meta.Packed = m.Packed
+				}
+			}
+			types.SetCObjectMeta(tn, meta)
+			pkg.Scope().Insert(tn)
 		}
 	}
 
@@ -154,6 +163,7 @@ func BuildTypesPackage(ip *ImportedPackage) *types.Package {
 				IsCCharPtr: p.Type.IsCharPtr,
 				IsVoidPtr:  p.Type.Kind == KindVoidPtr,
 				IsFuncPtr:  p.Type.Kind == KindFunc || isFuncUnderlying(pt),
+				IsVAList:   p.Type.Kind == KindVAList,
 			}
 			paramMeta = append(paramMeta, pm)
 			_ = j
@@ -296,11 +306,45 @@ func BuildTypesPackage(ip *ImportedPackage) *types.Package {
 }
 
 type typeBuilder struct {
-	pkg          *types.Package
-	tagTypes     map[string]*types.Named
-	namedTypes   map[string]*types.Named
-	typedefDecls map[string]*CTypeDecl
-	resolving    map[string]bool
+	pkg              *types.Package
+	tagTypes         map[string]*types.Named
+	namedTypes       map[string]*types.Named
+	typedefDecls     map[string]*CTypeDecl
+	resolvedTypedefs map[string]types.Type
+	resolving        map[string]bool
+	vaListType       *types.Named
+}
+
+func (b *typeBuilder) getVAListType() *types.Named {
+	if b.vaListType != nil {
+		return b.vaListType
+	}
+	tn := types.NewTypeName(token.NoPos, b.pkg, "va_list", nil)
+	f := types.NewField(token.NoPos, b.pkg, "_", types.NewArray(types.Typ[types.Uintptr], 3), false)
+	nt := types.NewNamed(tn, types.NewStruct([]*types.Var{f}, nil), nil)
+	types.SetCObjectMeta(tn, &types.CObjectMeta{
+		IsVAList: true,
+	})
+	b.vaListType = nt
+	return nt
+}
+
+func (b *typeBuilder) resolveTypedef(name string) types.Type {
+	if t, ok := b.resolvedTypedefs[name]; ok {
+		return t
+	}
+	if b.resolving[name] {
+		return types.Typ[types.UnsafePointer]
+	}
+	td := b.typedefDecls[name]
+	if td == nil || td.Underlying == nil {
+		return nil
+	}
+	b.resolving[name] = true
+	t := b.resolveTypeRef(*td.Underlying)
+	delete(b.resolving, name)
+	b.resolvedTypedefs[name] = t
+	return t
 }
 
 func (b *typeBuilder) buildStructFields(fields []CFieldDecl, packed bool) []*types.Var {
@@ -371,6 +415,8 @@ func (b *typeBuilder) resolveTypeRef(ref CTypeRef) types.Type {
 		return types.Typ[types.Float64]
 	case KindVoidPtr:
 		return types.Typ[types.UnsafePointer]
+	case KindVAList:
+		return b.getVAListType()
 	case KindPointer:
 		if ref.Elem == nil || ref.Elem.Kind == KindVoid {
 			return types.Typ[types.UnsafePointer]
@@ -403,9 +449,18 @@ func (b *typeBuilder) resolveTypeRef(ref CTypeRef) types.Type {
 			if nt, ok := b.tagTypes[tagPrefix(ref.TagKind)+" "+ref.Name]; ok {
 				return nt
 			}
-		}
-		if nt, ok := b.namedTypes[ref.Name]; ok {
-			return nt
+			if ref.TagKind == types.CTagEnum {
+				return types.Typ[types.Int32]
+			}
+		} else {
+			if _, isTd := b.typedefDecls[ref.Name]; isTd {
+				if t := b.resolveTypedef(ref.Name); t != nil {
+					return t
+				}
+			}
+			if nt, ok := b.namedTypes[ref.Name]; ok {
+				return nt
+			}
 		}
 		// Unknown forward-referenced C tag: synthesize an opaque struct on demand.
 		if ref.TagKind == types.CTagStruct || ref.TagKind == types.CTagUnion {

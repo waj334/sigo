@@ -45,6 +45,10 @@ func CheckAST(fset *token.FileSet, pkg *types.Package, file *ast.File, info *typ
 	ast.Inspect(file, func(node ast.Node) bool {
 		var checkErr error
 		switch node := node.(type) {
+		case *ast.FuncDecl:
+			checkErr = checkCgoVarArgsFunc(node.Type, node.Recv != nil, fset, info)
+		case *ast.FuncLit:
+			checkErr = checkCgoVarArgsFunc(node.Type, false, fset, info)
 		case *ast.CallExpr:
 			switch Fun := node.Fun.(type) {
 			case *ast.IndexExpr:
@@ -59,6 +63,8 @@ func CheckAST(fset *token.FileSet, pkg *types.Package, file *ast.File, info *typ
 						switch obj.FullName() {
 						case "asm.InlineWithResult":
 							checkErr = checkInlineWithResultCall(node, fset, info)
+						case "runtime/cgo.Func":
+							checkErr = checkCgoFuncCall(node, fset, info)
 						}
 					}
 				}
@@ -519,4 +525,68 @@ func exprIs(expr ast.Expr, typeName string, info *types.Info) bool {
 		return false
 	}
 	return true
+}
+
+func checkCgoFuncCall(expr *ast.CallExpr, fset *token.FileSet, info *types.Info) error {
+	resT := info.TypeOf(expr)
+	if resT == nil {
+		return nil
+	}
+	if _, ok := types.Unalias(resT).Underlying().(*types.Signature); !ok {
+		return types.Error{
+			Fset: fset,
+			Pos:  expr.Pos(),
+			Msg:  fmt.Sprintf("cgo.Func type argument %s must be a function type", resT),
+		}
+	}
+	return nil
+}
+
+func checkCgoVarArgsFunc(ft *ast.FuncType, hasRecv bool, fset *token.FileSet, info *types.Info) error {
+	if ft == nil || ft.Params == nil || len(ft.Params.List) == 0 {
+		return nil
+	}
+	totalParams := 0
+	for _, field := range ft.Params.List {
+		n := len(field.Names)
+		if n == 0 {
+			n = 1
+		}
+		totalParams += n
+	}
+	idx := 0
+	for _, field := range ft.Params.List {
+		n := len(field.Names)
+		if n == 0 {
+			n = 1
+		}
+		if t := info.TypeOf(field.Type); t != nil {
+			if named, ok := types.Unalias(t).(*types.Named); ok && named.Obj() != nil && named.Obj().Pkg() != nil &&
+				named.Obj().Pkg().Path() == "runtime/cgo" && named.Obj().Name() == "VarArgs" {
+				if hasRecv {
+					return types.Error{
+						Fset: fset,
+						Pos:  field.Pos(),
+						Msg:  "cgo.VarArgs cannot be used on a method with a receiver",
+					}
+				}
+				if idx+n != totalParams || n != 1 {
+					return types.Error{
+						Fset: fset,
+						Pos:  field.Pos(),
+						Msg:  "cgo.VarArgs must be the single final parameter of the function",
+					}
+				}
+				if totalParams < 2 {
+					return types.Error{
+						Fset: fset,
+						Pos:  field.Pos(),
+						Msg:  "C variadic function with cgo.VarArgs requires at least one fixed parameter before it",
+					}
+				}
+			}
+		}
+		idx += n
+	}
+	return nil
 }

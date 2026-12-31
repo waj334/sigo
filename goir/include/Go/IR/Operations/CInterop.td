@@ -137,4 +137,33 @@ def CCStringOp : Go_Op<"c.cstring", [Pure]> {
     }];
 }
 
+//===----------------------------------------------------------------------===//
+// go.c.va_start / go.c.va_end / go.c.va_copy / go.c.va_arg
+//===----------------------------------------------------------------------===//
+
+def CVaStartOp : Go_Op<"c.va_start"> {
+    let summary = "Initialize a C va_list stack slot in a variadic function";
+    let arguments = (ins Go_Pointer:$ap);
+    let assemblyFormat = "$ap attr-dict `:` type($ap)";
+}
+
+def CVaEndOp : Go_Op<"c.va_end"> {
+    let summary = "Finalize a C va_list stack slot before returning";
+    let arguments = (ins Go_Pointer:$ap);
+    let assemblyFormat = "$ap attr-dict `:` type($ap)";
+}
+
+def CVaCopyOp : Go_Op<"c.va_copy"> {
+    let summary = "Copy a C va_list stack slot";
+    let arguments = (ins Go_Pointer:$dst, Go_Pointer:$src);
+    let assemblyFormat = "$dst `,` $src attr-dict `:` type($dst) `,` type($src)";
+}
+
+def CVaArgOp : Go_Op<"c.va_arg"> {
+    let summary = "Extract the next variadic argument of the result type from a C va_list";
+    let arguments = (ins Go_Pointer:$ap);
+    let results = (outs Go_Type:$result);
+    let assemblyFormat = "$ap attr-dict `:` type($ap) `->` type($result)";
+}
+
 #endif // GO_OPERATIONS_CINTEROP_TD

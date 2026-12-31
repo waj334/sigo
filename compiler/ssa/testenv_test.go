@@ -17,6 +17,7 @@ import (
 
 	"pkg.si-go.dev/go-mlir/mlir"
 	"pkg.si-go.dev/sigo/compiler/check"
+	"pkg.si-go.dev/sigo/compiler/cimport"
 	"pkg.si-go.dev/sigo/compiler/pipeline"
 	"pkg.si-go.dev/sigo/goir/binding/goir"
 	"pkg.si-go.dev/sigo/internal/goroot"
@@ -189,7 +190,21 @@ func newStdlibEnv() (*stdlibEnv, error) {
 		return nil, fmt.Errorf("load staged stdlib: %w", err)
 	}
 
-	loaded, _ := LoadAndTypeCheckPackages(rawLoaded, fset, sizes, overlay)
+	clangBin := filepath.Join(sigoRoot, "bin", "clang")
+	if _, err := os.Stat(clangBin); err != nil {
+		clangBin = "clang"
+	}
+	cImp := cimport.NewImporter(cimport.Config{
+		ClangPath: clangBin,
+		TargetFlags: []string{
+			"--target=" + testTargetTriple,
+			"-mthumb",
+			"-mcpu=" + testTargetCPU,
+		},
+		IncludePaths: cIncludePaths,
+		PointerSize:  sizes.WordSize,
+	})
+	loaded, _ := LoadAndTypeCheckPackagesWithCImport(rawLoaded, fset, sizes, overlay, cImp)
 
 	pkgMap := make(map[string]*Package, len(loaded)*2)
 	var collect func(p *Package)

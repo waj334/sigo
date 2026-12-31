@@ -60,6 +60,8 @@ type funcData struct {
 	dropType     string
 	isTrusted    bool
 	isSafe       bool
+	isCVarArg    bool
+	vaSlot       mlir.Value
 
 	// bodyContextHook, if set, runs after emitFunc has prepared the entry
 	// block (params bound, captures resolved, labeled blocks created) and
@@ -174,7 +176,11 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 		inputs[0].l = b.location(ctx, data.signature.Recv().Pos())
 	}
 
-	for i := 0; i < data.signature.Params().Len(); i++ {
+	fixedParamCount := data.signature.Params().Len()
+	if data.isCVarArg && fixedParamCount > 0 {
+		fixedParamCount--
+	}
+	for i := 0; i < fixedParamCount; i++ {
 		param := data.signature.Params().At(i)
 		inputs[argOffset+i].t = data.mlirType.Input(i)
 		inputs[argOffset+i].l = b.location(ctx, param.Pos())
@@ -255,14 +261,47 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 			}
 		}
 
+		// Initialize C-ABI va_list stack slot for functions ending in `cgo.VarArgs`.
+		var vaListMLIRT mlir.TypeLike
+		if data.isCVarArg {
+			vaListMLIRT = b.cgoVAListMLIRType()
+			allocaOp := goir.NewAllocaOperation(b.ctx, goir.NewPointerType(vaListMLIRT), vaListMLIRT, 1, false, prologueLoc)
+			allocaOp.SetAttributeByName("prologueInit", mlir.NewUnitAttr(b.ctx))
+			appendOperation(ctx, allocaOp)
+			vaSlot := resultOf(allocaOp).AsValue()
+			appendOperation(ctx, goir.NewCVaStartOperation(b.ctx, vaSlot, prologueLoc))
+			data.vaSlot = vaSlot
+		}
+
 		// Handle function parameter values.
 		if data.signature.Params().Len() > 0 {
 			arg := argOffset
+			paramIdx := 0
 			for _, field := range data.funcType.Params.List {
+				if len(field.Names) == 0 {
+					if !data.isCVarArg || paramIdx < fixedParamCount {
+						arg++
+					}
+					paramIdx++
+					continue
+				}
 				for _, name := range field.Names {
 					argVar := b.objectOf(ctx, name)
+					if data.isCVarArg && paramIdx == fixedParamCount {
+						if argVar != nil && name.Name != "_" {
+							data.locals[argVar] = &LocalValue{
+								ptr: data.vaSlot,
+								T:   vaListMLIRT,
+								b:   b,
+								obj: argVar,
+							}
+						}
+						paramIdx++
+						continue
+					}
 					argVal := entryBlock.Argument(arg)
 					arg++
+					paramIdx++
 					if b.bindReadOnlyParam(ctx, data, argVar, argVal.AsValue()) {
 						continue
 					}
@@ -344,6 +383,10 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 				zeroValues = append(zeroValues, value)
 			}
 
+			if !data.vaSlot.IsNull() {
+				appendOperation(ctx, goir.NewCVaEndOperation(b.ctx, data.vaSlot, endLocation))
+			}
+
 			returnOp := goir.NewReturnOperation(b.ctx, zeroValues, endLocation)
 			appendOperation(ctx, returnOp)
 		}
@@ -395,6 +438,9 @@ func (b *Builder) emitFunc(ctx context.Context, data *funcData) {
 	)
 	if data.abiExported {
 		state.AddAttributes(b.namedOf("go.exported", mlir.NewUnitAttr(b.ctx)))
+	}
+	if data.isCVarArg {
+		state.AddAttributes(b.namedOf("go.cvararg", mlir.NewUnitAttr(b.ctx)))
 	}
 
 	if data.signature != nil && data.signature.Recv() != nil {

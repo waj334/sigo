@@ -6272,25 +6272,40 @@ struct CCallOpLowering : ConvertOpToLLVMPattern<CCallOp>
     const auto fnType = mlir::LLVM::LLVMFunctionType::get(llvmRetType, paramTypes, isVariadic);
     const StringRef callee = op.getCallee();
 
-    if (module && !goConv.hasSymbol(callee) && !module.lookupSymbol(callee))
+    if (module)
     {
-      OpBuilder::InsertionGuard guard(rewriter);
-      rewriter.setInsertionPointToStart(module.getBody());
-      auto fnOp = mlir::LLVM::LLVMFuncOp::create(
-        rewriter, rewriter.getUnknownLoc(), callee, fnType, mlir::LLVM::Linkage::External);
-      const uint64_t noescapeMask = static_cast<uint64_t>(op.getNoescapeMask());
-      const uint64_t readonlyMask = static_cast<uint64_t>(op.getReadonlyMask());
-      for (int32_t i = 0; i < fixedCount && i < 64; ++i)
-      {
-        if (isa<mlir::LLVM::LLVMPointerType>(paramTypes[i]))
+      auto attachAttrs = [&](mlir::LLVM::LLVMFuncOp fnOp) {
+        const uint64_t noescapeMask = static_cast<uint64_t>(op.getNoescapeMask());
+        const uint64_t readonlyMask = static_cast<uint64_t>(op.getReadonlyMask());
+        for (int32_t i = 0; i < fixedCount && i < 64; ++i)
         {
-          if (readonlyMask & (uint64_t(1) << i))
-            fnOp.setArgAttr(i, mlir::LLVM::LLVMDialect::getReadonlyAttrName(), rewriter.getUnitAttr());
-          if (noescapeMask & (uint64_t(1) << i))
-            fnOp.setArgAttr(i, mlir::LLVM::LLVMDialect::getNoCaptureAttrName(), rewriter.getUnitAttr());
+          if (isa<mlir::LLVM::LLVMPointerType>(paramTypes[i]))
+          {
+            if (readonlyMask & (uint64_t(1) << i))
+              fnOp.setArgAttr(i, mlir::LLVM::LLVMDialect::getReadonlyAttrName(), rewriter.getUnitAttr());
+            if (noescapeMask & (uint64_t(1) << i))
+              fnOp.setArgAttr(i, mlir::LLVM::LLVMDialect::getNoCaptureAttrName(), rewriter.getUnitAttr());
+          }
+        }
+      };
+
+      if (auto existing = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(callee))
+      {
+        if (existing.isExternal() && existing.getFunctionType() != fnType)
+        {
+          existing.setFunctionType(fnType);
+          attachAttrs(existing);
         }
       }
-      goConv.registerSymbol(callee);
+      else if (!goConv.hasSymbol(callee) && !module.lookupSymbol(callee))
+      {
+        OpBuilder::InsertionGuard guard(rewriter);
+        rewriter.setInsertionPointToStart(module.getBody());
+        auto fnOp = mlir::LLVM::LLVMFuncOp::create(
+          rewriter, rewriter.getUnknownLoc(), callee, fnType, mlir::LLVM::Linkage::External);
+        attachAttrs(fnOp);
+        goConv.registerSymbol(callee);
+      }
     }
 
     mlir::Value errnoAddr;
@@ -6585,8 +6600,28 @@ struct CTrampolineOpLowering : ConvertOpToLLVMPattern<CTrampolineOp>
     OpAdaptor adaptor,
     ConversionPatternRewriter& rewriter) const override
   {
-    const auto ptrType = mlir::LLVM::LLVMPointerType::get(rewriter.getContext());
-    rewriter.replaceOpWithNewOp<mlir::LLVM::AddressOfOp>(op, ptrType, op.getCallee());
+    auto* ctx = rewriter.getContext();
+    const auto& goConv = goConverter(this->getTypeConverter());
+    auto module = goConv.getModule();
+    const StringRef sym = op.getCallee();
+
+    if (module && !goConv.hasSymbol(sym) && !module.lookupSymbol(sym))
+    {
+      OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPointToStart(module.getBody());
+      const auto voidTy = mlir::LLVM::LLVMVoidType::get(ctx);
+      const auto fnTy = mlir::LLVM::LLVMFunctionType::get(voidTy, {}, /*isVarArg=*/false);
+      mlir::LLVM::LLVMFuncOp::create(
+        rewriter,
+        rewriter.getUnknownLoc(),
+        sym,
+        fnTy,
+        mlir::LLVM::Linkage::External);
+      goConv.registerSymbol(sym);
+    }
+
+    const auto ptrType = mlir::LLVM::LLVMPointerType::get(ctx);
+    rewriter.replaceOpWithNewOp<mlir::LLVM::AddressOfOp>(op, ptrType, sym);
     return success();
   }
 };
@@ -6633,6 +6668,198 @@ struct CCStringOpLowering : ConvertOpToLLVMPattern<CCStringOp>
     return success();
   }
 };
+
+static void ensureVaIntrinsicDecl(
+  ConversionPatternRewriter& rewriter,
+  const mlir::go::LLVMTypeConverter& goConv,
+  StringRef name,
+  mlir::LLVM::LLVMFunctionType fnType)
+{
+  auto module = goConv.getModule();
+  if (module && !goConv.hasSymbol(name) && !module.lookupSymbol(name))
+  {
+    OpBuilder::InsertionGuard guard(rewriter);
+    rewriter.setInsertionPointToStart(module.getBody());
+    mlir::LLVM::LLVMFuncOp::create(
+      rewriter, rewriter.getUnknownLoc(), name, fnType, mlir::LLVM::Linkage::External);
+    goConv.registerSymbol(name);
+  }
+}
+
+struct CVaStartOpLowering : ConvertOpToLLVMPattern<CVaStartOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    CVaStartOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    auto* ctx = rewriter.getContext();
+    const auto& goConv = goConverter(this->getTypeConverter());
+    const auto voidTy = mlir::LLVM::LLVMVoidType::get(ctx);
+    const auto ptrTy = mlir::LLVM::LLVMPointerType::get(ctx);
+    const auto fnTy = mlir::LLVM::LLVMFunctionType::get(voidTy, { ptrTy }, /*isVarArg=*/false);
+    ensureVaIntrinsicDecl(rewriter, goConv, "llvm.va_start.p0", fnTy);
+    rewriter.replaceOpWithNewOp<mlir::LLVM::CallOp>(
+      op, fnTy, mlir::FlatSymbolRefAttr::get(ctx, "llvm.va_start.p0"), ValueRange{ adaptor.getAp() });
+    return success();
+  }
+};
+
+struct CVaEndOpLowering : ConvertOpToLLVMPattern<CVaEndOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    CVaEndOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    auto* ctx = rewriter.getContext();
+    const auto& goConv = goConverter(this->getTypeConverter());
+    const auto voidTy = mlir::LLVM::LLVMVoidType::get(ctx);
+    const auto ptrTy = mlir::LLVM::LLVMPointerType::get(ctx);
+    const auto fnTy = mlir::LLVM::LLVMFunctionType::get(voidTy, { ptrTy }, /*isVarArg=*/false);
+    ensureVaIntrinsicDecl(rewriter, goConv, "llvm.va_end.p0", fnTy);
+    rewriter.replaceOpWithNewOp<mlir::LLVM::CallOp>(
+      op, fnTy, mlir::FlatSymbolRefAttr::get(ctx, "llvm.va_end.p0"), ValueRange{ adaptor.getAp() });
+    return success();
+  }
+};
+
+struct CVaCopyOpLowering : ConvertOpToLLVMPattern<CVaCopyOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    CVaCopyOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    auto* ctx = rewriter.getContext();
+    const auto& goConv = goConverter(this->getTypeConverter());
+    const auto voidTy = mlir::LLVM::LLVMVoidType::get(ctx);
+    const auto ptrTy = mlir::LLVM::LLVMPointerType::get(ctx);
+    const auto fnTy =
+      mlir::LLVM::LLVMFunctionType::get(voidTy, { ptrTy, ptrTy }, /*isVarArg=*/false);
+    ensureVaIntrinsicDecl(rewriter, goConv, "llvm.va_copy.p0", fnTy);
+    rewriter.replaceOpWithNewOp<mlir::LLVM::CallOp>(
+      op,
+      fnTy,
+      mlir::FlatSymbolRefAttr::get(ctx, "llvm.va_copy.p0"),
+      ValueRange{ adaptor.getDst(), adaptor.getSrc() });
+    return success();
+  }
+};
+
+struct CVaArgOpLowering : ConvertOpToLLVMPattern<CVaArgOp>
+{
+  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+
+  LogicalResult matchAndRewrite(
+    CVaArgOp op,
+    OpAdaptor adaptor,
+    ConversionPatternRewriter& rewriter) const override
+  {
+    auto* ctx = rewriter.getContext();
+    const auto loc = op.getLoc();
+    const auto& goConv = goConverter(this->getTypeConverter());
+    auto module = goConv.getModule();
+
+    const mlir::Type resTy = this->typeConverter->convertType(op.getResult().getType());
+    if (!resTy)
+      return op->emitError("failed to convert go.c.va_arg result type");
+
+    const auto ptrTy = mlir::LLVM::LLVMPointerType::get(ctx);
+    const auto i8Ty = rewriter.getI8Type();
+    const auto i32Ty = rewriter.getI32Type();
+    const auto intPtrTy = this->getTypeConverter()->getIndexType();
+    const uint64_t ptrBytes = this->getTypeConverter()->getPointerBitwidth() / 8;
+
+    const mlir::DataLayout dl(module);
+    const uint64_t elemSize = dl.getTypeSize(resTy);
+    const uint64_t elemAlign = std::max<uint64_t>(ptrBytes, dl.getTypeABIAlignment(resTy));
+    const uint64_t argBytes = ((elemSize + ptrBytes - 1) / ptrBytes) * ptrBytes;
+
+    auto tripleAttr = module->getAttrOfType<mlir::StringAttr>("llvm.target_triple");
+    const StringRef triple = tripleAttr ? tripleAttr.getValue() : "";
+
+    Value ap = adaptor.getAp();
+    if (triple.starts_with("xtensa"))
+    {
+      // Xtensa ABI: struct __va_list_tag { ptr __va_stk; ptr __va_reg; i32 __va_ndx; }
+      // Register save area holds bytes [0..24); stack overflow starts at byte offset 32.
+      Value stk = mlir::LLVM::LoadOp::create(rewriter, loc, ptrTy, ap, /*alignment=*/4);
+      Value regSlot = mlir::LLVM::GEPOp::create(
+        rewriter, loc, ptrTy, i8Ty, ap, ArrayRef<mlir::LLVM::GEPArg>{ int32_t(4) });
+      Value reg = mlir::LLVM::LoadOp::create(rewriter, loc, ptrTy, regSlot, /*alignment=*/4);
+      Value ndxSlot = mlir::LLVM::GEPOp::create(
+        rewriter, loc, ptrTy, i8Ty, ap, ArrayRef<mlir::LLVM::GEPArg>{ int32_t(8) });
+      Value origNdx = mlir::LLVM::LoadOp::create(rewriter, loc, i32Ty, ndxSlot, /*alignment=*/4);
+
+      Value alignedNdx = origNdx;
+      if (elemAlign > 4)
+      {
+        Value addMask = mlir::LLVM::ConstantOp::create(rewriter, loc, i32Ty, int32_t(elemAlign - 1));
+        Value andMask =
+          mlir::LLVM::ConstantOp::create(rewriter, loc, i32Ty, int32_t(~(elemAlign - 1)));
+        Value bumped = mlir::LLVM::AddOp::create(rewriter, loc, origNdx, addMask);
+        alignedNdx = mlir::LLVM::AndOp::create(rewriter, loc, bumped, andMask);
+      }
+
+      Value argBytesVal = mlir::LLVM::ConstantOp::create(rewriter, loc, i32Ty, int32_t(argBytes));
+      Value endInRegs = mlir::LLVM::AddOp::create(rewriter, loc, alignedNdx, argBytesVal);
+      Value regLimit = mlir::LLVM::ConstantOp::create(rewriter, loc, i32Ty, int32_t(24));
+      Value inRegs = mlir::LLVM::ICmpOp::create(
+        rewriter, loc, mlir::LLVM::ICmpPredicate::ule, endInRegs, regLimit);
+
+      Value stkBase = mlir::LLVM::ConstantOp::create(rewriter, loc, i32Ty, int32_t(32));
+      Value belowStk = mlir::LLVM::ICmpOp::create(
+        rewriter, loc, mlir::LLVM::ICmpPredicate::ult, alignedNdx, stkBase);
+      Value stkNdx = mlir::LLVM::SelectOp::create(rewriter, loc, belowStk, stkBase, alignedNdx);
+
+      Value regElem = mlir::LLVM::GEPOp::create(
+        rewriter, loc, ptrTy, i8Ty, reg, ArrayRef<mlir::LLVM::GEPArg>{ alignedNdx });
+      Value stkElem = mlir::LLVM::GEPOp::create(
+        rewriter, loc, ptrTy, i8Ty, stk, ArrayRef<mlir::LLVM::GEPArg>{ stkNdx });
+      Value elemPtr = mlir::LLVM::SelectOp::create(rewriter, loc, inRegs, regElem, stkElem);
+
+      Value stkNext = mlir::LLVM::AddOp::create(rewriter, loc, stkNdx, argBytesVal);
+      Value finalNdx = mlir::LLVM::SelectOp::create(rewriter, loc, inRegs, endInRegs, stkNext);
+      mlir::LLVM::StoreOp::create(rewriter, loc, finalNdx, ndxSlot, /*alignment=*/4);
+
+      rewriter.replaceOpWithNewOp<mlir::LLVM::LoadOp>(
+        op, resTy, elemPtr, /*alignment=*/static_cast<unsigned>(elemAlign));
+      return success();
+    }
+
+    // ARM32 (AAPCS) and RISC-V 32 (ILP32): va_list holds a direct pointer into
+    // the variadic argument area; align up to max(ptrSize, abiAlign), load, and advance.
+    Value curPtr = mlir::LLVM::LoadOp::create(
+      rewriter, loc, ptrTy, ap, /*alignment=*/static_cast<unsigned>(ptrBytes));
+    if (elemAlign > ptrBytes)
+    {
+      Value curInt = mlir::LLVM::PtrToIntOp::create(rewriter, loc, intPtrTy, curPtr);
+      Value addMask = mlir::LLVM::ConstantOp::create(
+        rewriter, loc, intPtrTy, rewriter.getIntegerAttr(intPtrTy, int64_t(elemAlign - 1)));
+      Value andMask = mlir::LLVM::ConstantOp::create(
+        rewriter, loc, intPtrTy, rewriter.getIntegerAttr(intPtrTy, ~int64_t(elemAlign - 1)));
+      Value bumped = mlir::LLVM::AddOp::create(rewriter, loc, curInt, addMask);
+      Value alignedInt = mlir::LLVM::AndOp::create(rewriter, loc, bumped, andMask);
+      curPtr = mlir::LLVM::IntToPtrOp::create(rewriter, loc, ptrTy, alignedInt);
+    }
+
+    Value nextPtr = mlir::LLVM::GEPOp::create(
+      rewriter, loc, ptrTy, i8Ty, curPtr, ArrayRef<mlir::LLVM::GEPArg>{ int32_t(argBytes) });
+    mlir::LLVM::StoreOp::create(
+      rewriter, loc, nextPtr, ap, /*alignment=*/static_cast<unsigned>(ptrBytes));
+
+    rewriter.replaceOpWithNewOp<mlir::LLVM::LoadOp>(
+      op, resTy, curPtr, /*alignment=*/static_cast<unsigned>(elemAlign));
+    return success();
+  }
+};
 } // namespace transforms::LLVM
 
 void populateGoToLLVMConversionPatterns(
@@ -6667,6 +6894,10 @@ void populateGoToLLVMConversionPatterns(
       transforms::LLVM::CGlobalOpLowering,
       transforms::LLVM::CTrampolineOpLowering,
       transforms::LLVM::CCStringOpLowering,
+      transforms::LLVM::CVaStartOpLowering,
+      transforms::LLVM::CVaEndOpLowering,
+      transforms::LLVM::CVaCopyOpLowering,
+      transforms::LLVM::CVaArgOpLowering,
       transforms::LLVM::ChangeInterfaceOpLowering,
       transforms::LLVM::ChanOfStateOpLowering,
       transforms::LLVM::ChanRangeOpLowering,

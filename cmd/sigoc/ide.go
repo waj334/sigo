@@ -71,6 +71,7 @@ var ideVersionCmd = &cobra.Command{
 			return ideVersionResult{
 				Sigoc:              version.Short(),
 				IDEInterface:       ideInterfaceVersion,
+				Capabilities:       []string{"lsp", "fmt", "cimport"},
 				Version:            version.Resolve(),
 				RecommendedModules: recommended,
 			}, nil
@@ -81,6 +82,7 @@ var ideVersionCmd = &cobra.Command{
 type ideVersionResult struct {
 	Sigoc              string            `json:"sigoc"`
 	IDEInterface       int               `json:"ideInterface"`
+	Capabilities       []string          `json:"capabilities,omitempty"`
 	Version            version.Info      `json:"version"`
 	RecommendedModules map[string]string `json:"recommendedModules,omitempty"`
 }

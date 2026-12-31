@@ -18,6 +18,14 @@ func isCFuncPtrType(T types.Type) bool {
 	if T == nil {
 		return false
 	}
+	if alias, ok := T.(*types.Alias); ok && types.IsCObject(alias.Obj()) {
+		if _, isSig := alias.Underlying().(*types.Signature); isSig {
+			return true
+		}
+		if m := types.GetCObjectMeta(alias.Obj()); m != nil && m.IsFuncPtr {
+			return true
+		}
+	}
 	u := types.Unalias(T)
 	if named, ok := u.(*types.Named); ok && types.IsCObject(named.Obj()) {
 		if _, isSig := named.Underlying().(*types.Signature); isSig {
@@ -442,6 +450,15 @@ func (b *Builder) emitCFuncPtrCall(ctx context.Context, expr *ast.CallExpr, sig 
 		resultTypes = append(resultTypes, b.cFieldStoredType(ctx, sig.Results().At(i).Type()))
 	}
 
+	// If fnPtrVal is a Go closure struct (e.g. from `cb := cPkg.cb_t(ptr)`),
+	// invoke it via `go.call_closure` which invokes our zero-alloc C-call thunk.
+	if _, isPtr := goir.AsPointerType(fnPtrVal.Type()); !isPtr {
+		signatureTypeAttr := mlir.NewTypeAttr(b.GetType(ctx, sig))
+		op := goir.NewClosureCallOperation(b.ctx, signatureTypeAttr, fnPtrVal, resultTypes, operands, location)
+		appendOperation(ctx, op)
+		return resultsOf(op)
+	}
+
 	callOp := goir.NewCallIndirectOperation(b.ctx, fnPtrVal, resultTypes, operands, location)
 	appendOperation(ctx, callOp)
 	return resultsOf(callOp)
@@ -475,11 +492,19 @@ func (b *Builder) coerceCValue(
 		}
 	}
 
-	// 2. Non-capturing Go function or function literal -> C function pointer (`go.c.trampoline`).
+	// 2. Non-capturing Go function or function literal -> C function pointer (`go.c.trampoline`),
+	//    or unwrapping `cgo.Func[Fn](ptr)` / `cPkg.cb_t(ptr)` directly to `ptr`.
 	if _, isSig := dstUnder.(*types.Signature); isSig || pmeta.IsFuncPtr || isCFuncPtrType(dstT) {
 		if argExpr != nil {
 			if isNil(srcT) {
 				return b.emitZeroValue(ctx, types.Typ[types.UnsafePointer], location)
+			}
+			if rawPtrExpr, ok := b.matchRawCFuncCastExpr(ctx, argExpr); ok {
+				rawVal := b.emitExpr(ctx, rawPtrExpr)[0]
+				if !rawVal.Type().Equal(b.ptr) {
+					return b.bitcastTo(ctx, rawVal, b.ptr, location)
+				}
+				return rawVal
 			}
 			if tramp, ok := b.tryEmitCTrampoline(ctx, argExpr, location); ok {
 				return tramp
@@ -489,6 +514,12 @@ func (b *Builder) coerceCValue(
 			val = b.emitExpr(ctx, argExpr)[0]
 		}
 		if val != nil && !val.Type().Equal(b.ptr) {
+			if _, isPtr := goir.AsPointerType(val.Type()); !isPtr {
+				// Closure struct produced by `cgo.Func` / `cPkg.cb_t`: raw C ptr is in field 1.
+				ext := goir.NewExtractOperation(b.ctx, 1, b.ptr, val, location)
+				appendOperation(ctx, ext)
+				return resultOf(ext)
+			}
 			return b.bitcastTo(ctx, val, b.ptr, location)
 		}
 		return val
@@ -520,10 +551,14 @@ func (b *Builder) coerceCValue(
 		}
 	}
 
-	// 4. *[N]E -> *E or opt-in []E -> *E.
+	// 4. unsafe.Pointer -> *E, *[N]E -> *E, or opt-in []E -> *E.
 	if dstPtr, ok := dstUnder.(*types.Pointer); ok {
 		dstStored := b.cFieldStoredType(ctx, dstT)
 		switch srcU := types.Unalias(srcT).Underlying().(type) {
+		case *types.Basic:
+			if srcU.Kind() == types.UnsafePointer {
+				return b.bitcastTo(ctx, val, dstStored, location)
+			}
 		case *types.Pointer:
 			if arr, ok := types.Unalias(srcU.Elem()).Underlying().(*types.Array); ok && types.Identical(arr.Elem(), dstPtr.Elem()) {
 				gep := goir.NewCByteGEPOperation(b.ctx, dstStored, val, 0, location)
@@ -725,3 +760,194 @@ func (b *Builder) isCFieldSelector(ctx context.Context, expr *ast.SelectorExpr) 
 // emitCFuncLiteralOrNamedCheck prevents unused fmt import while formatting
 // clear error messages if needed.
 var _ = fmt.Sprintf
+
+func isCgoVarArgsType(T types.Type) bool {
+	if T == nil {
+		return false
+	}
+	named, ok := types.Unalias(T).(*types.Named)
+	return ok && named != nil && named.Obj() != nil && named.Obj().Pkg() != nil &&
+		named.Obj().Pkg().Path() == "runtime/cgo" && named.Obj().Name() == "VarArgs"
+}
+
+func hasTrailingCgoVarArgs(sig *types.Signature) bool {
+	if sig == nil || sig.Recv() != nil || sig.Params().Len() < 2 {
+		return false
+	}
+	return isCgoVarArgsType(sig.Params().At(sig.Params().Len() - 1).Type())
+}
+
+func (b *Builder) createCVarArgFuncMLIRType(ctx context.Context, sig *types.Signature) goir.FunctionType {
+	n := sig.Params().Len() - 1
+	inputs := make([]mlir.TypeLike, n)
+	for i := 0; i < n; i++ {
+		inputs[i] = b.GetStoredType(ctx, sig.Params().At(i).Type())
+	}
+	results := make([]mlir.TypeLike, sig.Results().Len())
+	for i := 0; i < sig.Results().Len(); i++ {
+		results[i] = b.GetStoredType(ctx, sig.Results().At(i).Type())
+	}
+	return goir.NewFunctionType(b.ctx, nil, inputs, results)
+}
+
+// matchRawCFuncCastExpr recognizes `cgo.Func[Fn](ptr)` or `cPkg.cb_t(ptr)` and
+// returns the underlying raw pointer expression.
+func (b *Builder) matchRawCFuncCastExpr(ctx context.Context, expr ast.Expr) (ast.Expr, bool) {
+	inner, ok := ast.Unparen(expr).(*ast.CallExpr)
+	if !ok || len(inner.Args) != 1 {
+		return nil, false
+	}
+	info := currentInfo(ctx)
+	if obj, ok := b.objectOf(ctx, inner.Fun).(*types.Func); ok && qualifiedFuncName(obj) == "runtime/cgo.Func" {
+		return inner.Args[0], true
+	}
+	if tv, ok := info.Types[inner.Fun]; ok && tv.IsType() && isCFuncPtrType(tv.Type) {
+		if isUnsafePointer(b.typeOf(ctx, inner.Args[0])) {
+			return inner.Args[0], true
+		}
+	}
+	return nil, false
+}
+
+// matchDirectCFuncCastCall matches `cgo.Func[Fn](ptr)(args...)` and
+// `cPkg.cb_t(ptr)(args...)` so direct invocations lower straight to a single
+// `go.call_indirect` without synthesizing or calling a closure thunk.
+func (b *Builder) matchDirectCFuncCastCall(ctx context.Context, call *ast.CallExpr) (ast.Expr, *types.Signature, bool) {
+	inner, ok := ast.Unparen(call.Fun).(*ast.CallExpr)
+	if !ok || len(inner.Args) != 1 {
+		return nil, nil, false
+	}
+	info := currentInfo(ctx)
+	if obj, ok := b.objectOf(ctx, inner.Fun).(*types.Func); ok && qualifiedFuncName(obj) == "runtime/cgo.Func" {
+		if tv, ok := info.Types[inner]; ok {
+			if sig, ok := baseType(tv.Type).(*types.Signature); ok {
+				return inner.Args[0], sig, true
+			}
+		}
+	}
+	if tv, ok := info.Types[inner.Fun]; ok && tv.IsType() && isCFuncPtrType(tv.Type) {
+		if isUnsafePointer(b.typeOf(ctx, inner.Args[0])) {
+			if sig, ok := baseType(tv.Type).(*types.Signature); ok {
+				return inner.Args[0], sig, true
+			}
+		}
+	}
+	return nil, nil, false
+}
+
+// emitRawCFuncPtrCall lowers a direct `cgo.Func[Fn](ptr)(args...)` or
+// `cPkg.cb_t(ptr)(args...)` call directly to `go.call_indirect` in the caller's
+// section (e.g. `.iram1`) with zero wrapper overhead.
+func (b *Builder) emitRawCFuncPtrCall(ctx context.Context, expr *ast.CallExpr, rawPtrExpr ast.Expr, sig *types.Signature) []mlir.ValueLike {
+	location := b.location(ctx, expr.Lparen)
+	fnPtrVal := b.emitExpr(ctx, rawPtrExpr)[0]
+	if !fnPtrVal.Type().Equal(b.ptr) {
+		fnPtrVal = b.bitcastTo(ctx, fnPtrVal, b.ptr, location)
+	}
+
+	fixedParams := sig.Params().Len()
+	if sig.Variadic() && fixedParams > 0 {
+		fixedParams--
+	}
+
+	operands := make([]mlir.ValueLike, 0, len(expr.Args))
+	for i, argExpr := range expr.Args {
+		if i < fixedParams {
+			paramT := sig.Params().At(i).Type()
+			operands = append(operands, b.coerceCValue(ctx, argExpr, nil, b.typeOf(ctx, argExpr), paramT, types.CParamMeta{}, location))
+		} else {
+			operands = append(operands, b.emitCVariadicArg(ctx, argExpr, location))
+		}
+	}
+
+	resultTypes := make([]mlir.TypeLike, 0, sig.Results().Len())
+	for i := 0; i < sig.Results().Len(); i++ {
+		resultTypes = append(resultTypes, b.cFieldStoredType(ctx, sig.Results().At(i).Type()))
+	}
+
+	callOp := goir.NewCallIndirectOperation(b.ctx, fnPtrVal, resultTypes, operands, location)
+	appendOperation(ctx, callOp)
+	return resultsOf(callOp)
+}
+
+// emitCgoFuncValue wraps an opaque C function pointer into a zero-allocation
+// Go function value `{thunk, rawPtr}` whose thunk forwards calls to
+// `go.call_indirect rawPtr(args...)`.
+func (b *Builder) emitCgoFuncValue(ctx context.Context, rawPtr mlir.ValueLike, sig *types.Signature, location mlir.LocationLike) mlir.Value {
+	thunkSym, thunkFuncT := b.getOrCreateCFuncThunk(ctx, sig)
+	addrOp := goir.NewAddressOfOperation(b.ctx, thunkSym, goir.NewPointerType(thunkFuncT), location)
+	appendOperation(ctx, addrOp)
+	return b.createFunctionValue(ctx, resultOf(addrOp), rawPtr, 0, location)
+}
+
+func (b *Builder) getOrCreateCFuncThunk(ctx context.Context, sig *types.Signature) (string, goir.FunctionType) {
+	key := b.canonicalTypeKey(ctx, sig)
+	thunkSym := fmt.Sprintf("__sigo_cfunc_thunk_%x", hashString64(key))
+
+	b.thunkMutex.Lock()
+	defer b.thunkMutex.Unlock()
+
+	if existing, ok := b.thunkTypes[thunkSym]; ok {
+		return thunkSym, existing.t
+	}
+
+	numParams := sig.Params().Len()
+	paramTypes := make([]mlir.TypeLike, numParams+1)
+	paramLocs := make([]mlir.LocationLike, numParams+1)
+	paramTypes[0] = b.ptr
+	paramLocs[0] = b._noLoc
+	for i := 0; i < numParams; i++ {
+		paramTypes[i+1] = b.GetStoredType(ctx, sig.Params().At(i).Type())
+		paramLocs[i+1] = b._noLoc
+	}
+
+	resultTypes := make([]mlir.TypeLike, sig.Results().Len())
+	for i := 0; i < sig.Results().Len(); i++ {
+		resultTypes[i] = b.GetStoredType(ctx, sig.Results().At(i).Type())
+	}
+
+	region := mlir.NewRegion()
+	thunkCtx := newContextWithRegion(ctx, region)
+	thunkCtx = newContextWithCurrentBlock(thunkCtx)
+
+	entryBlock := mlir.NewBlock(paramTypes, paramLocs)
+	region.AppendOwnedBlock(entryBlock)
+	buildBlock(thunkCtx, entryBlock, func() {
+		rawFn := entryBlock.Argument(0)
+		forwardArgs := make([]mlir.ValueLike, 0, numParams)
+		for i := 1; i < entryBlock.NumArguments(); i++ {
+			forwardArgs = append(forwardArgs, entryBlock.Argument(i))
+		}
+		callOp := goir.NewCallIndirectOperation(b.ctx, rawFn, resultTypes, forwardArgs, b._noLoc)
+		appendOperation(thunkCtx, callOp)
+		returnOp := goir.NewReturnOperation(b.ctx, resultsOf(callOp), b._noLoc)
+		appendOperation(thunkCtx, returnOp)
+	})
+
+	thunkFuncType := goir.NewFunctionType(b.ctx, nil, paramTypes, resultTypes)
+	funcOp := mlir.NewOperationState("go.func", b._noLoc).
+		AddOwnedRegions(region).
+		AddAttributes(
+			mlir.NewNamedAttribute("function_type", mlir.NewTypeAttr(thunkFuncType)),
+			mlir.NewNamedAttribute("sym_name", mlir.NewStringAttr(b.config.Ctx, thunkSym)),
+			mlir.NewNamedAttribute("sym_visibility", mlir.NewStringAttr(b.config.Ctx, "private")),
+			mlir.NewNamedAttribute("llvm.linkage", mlir.NewLLVMLinkageAttr(b.ctx, mlir.LLVMLinkageLinkonceODR))).
+		Create()
+
+	b.addToModuleMutex.Lock()
+	b.addToModule[thunkSym] = funcOp
+	b.addToModuleMutex.Unlock()
+
+	b.thunks[thunkSym] = struct{}{}
+	b.thunkTypes[thunkSym] = thunkType{t: thunkFuncType}
+	return thunkSym, thunkFuncType
+}
+
+func hashString64(s string) uint64 {
+	var h uint64 = 14695981039346656037
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= 1099511628211
+	}
+	return h
+}

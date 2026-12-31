@@ -25,6 +25,7 @@ type CParamMeta struct {
 	IsVoidPtr  bool // C `void *` or `const void *` (accepts any *T)
 	IsSlicePtr bool // C `T *` opting into direct []T slice-to-pointer decay
 	IsFuncPtr  bool // C function pointer (accepts non-capturing Go funcs)
+	IsVAList   bool // C `va_list` / `__builtin_va_list` parameter
 }
 
 // CObjectMeta attaches C-language metadata to an Object belonging to a C
@@ -43,6 +44,7 @@ type CObjectMeta struct {
 	IsVoidPtr  bool         // C `void *` or `const void *` field/var
 	IsSlicePtr bool         // C `T *` opting into direct []T decay
 	IsFuncPtr  bool         // C function pointer field/var
+	IsVAList   bool         // C `va_list` / `__builtin_va_list` type
 	BitOffset  int          // bitfield bit offset within storage unit
 	BitWidth   int          // bitfield width in bits (> 0 if bitfield)
 	ByteOffset int64        // exact target byte offset from Clang layout (-1 if unset)
@@ -342,6 +344,9 @@ func (check *Checker) cAssignment(x *operand, T Type, pmeta CParamMeta, context 
 			check.assignment(x, T, context)
 			return
 		}
+		if basic, ok := Unalias(x.typ()).Underlying().(*Basic); ok && basic.kind == UnsafePointer {
+			return
+		}
 		if xsig, ok := Unalias(x.typ()).Underlying().(*Signature); ok {
 			if !cSignaturesCompatible(xsig, tsig) {
 				check.assignment(x, T, context)
@@ -366,6 +371,11 @@ func (check *Checker) cAssignment(x *operand, T Type, pmeta CParamMeta, context 
 		return
 	}
 
+	// Rule 2b: runtime/cgo.VAList <-> C `va_list`.
+	if (pmeta.IsVAList || isVAListType(T)) && isVAListType(x.typ()) {
+		return
+	}
+
 	// Rule 3: mem.Ref[U] / mem.Mut[U] borrow handles -> C pointers.
 	if kind, elemT := unpackMemBorrowType(x.typ()); kind != "" {
 		isVoid := isCVoidPtrType(T, pmeta.IsVoidPtr)
@@ -387,9 +397,14 @@ func (check *Checker) cAssignment(x *operand, T Type, pmeta CParamMeta, context 
 		}
 	}
 
-	// Rule 5: Fixed-size array pointer `*[N]E` (or opted-in `[]E`) -> C `E *`.
+	// Rule 5: unsafe.Pointer (void *), fixed-size array pointer `*[N]E`, or
+	// opted-in `[]E` -> C `E *`.
 	if tptr, ok := Tu.(*Pointer); ok {
 		switch xu := Unalias(x.typ()).Underlying().(type) {
+		case *Basic:
+			if xu.kind == UnsafePointer {
+				return
+			}
 		case *Pointer:
 			if arr, ok := Unalias(xu.base).Underlying().(*Array); ok && Identical(arr.elem, tptr.base) {
 				return
@@ -447,24 +462,111 @@ func isCCharPtrType(T Type, explicit bool) bool {
 	return ok && (b.kind == Int8 || b.kind == Uint8)
 }
 
+func isVAListType(t Type) bool {
+	if t == nil {
+		return false
+	}
+	named, ok := Unalias(t).(*Named)
+	if !ok || named == nil || named.obj == nil || named.obj.pkg == nil {
+		return false
+	}
+	if named.obj.pkg.path == "runtime/cgo" && named.obj.name == "VAList" {
+		return true
+	}
+	if meta := GetCObjectMeta(named.obj); meta != nil && meta.IsVAList {
+		return true
+	}
+	return false
+}
+
+func isCFuncPtrTypedef(t Type) bool {
+	if t == nil {
+		return false
+	}
+	if alias, ok := t.(*Alias); ok && alias != nil && alias.obj != nil && IsCObject(alias.obj) {
+		if _, isSig := Unalias(t).Underlying().(*Signature); isSig {
+			return true
+		}
+	}
+	if named, ok := t.(*Named); ok && named != nil && named.obj != nil && IsCObject(named.obj) {
+		if _, isSig := named.Underlying().(*Signature); isSig {
+			return true
+		}
+	}
+	return false
+}
+
+func isCgoVarArgsType(t Type) bool {
+	if t == nil {
+		return false
+	}
+	named, ok := Unalias(t).(*Named)
+	return ok && named != nil && named.obj != nil && named.obj.pkg != nil &&
+		named.obj.pkg.path == "runtime/cgo" && named.obj.name == "VarArgs"
+}
+
 func cSignaturesCompatible(a, b *Signature) bool {
-	if a.variadic != b.variadic {
+	// Allow a Go function with trailing `cgo.VarArgs` to match a C variadic
+	// function pointer (`void (*)(..., ...)`).
+	aParams := a.params.Len()
+	aVar := a.variadic
+	if !aVar && aParams > 0 && isCgoVarArgsType(a.params.vars[aParams-1].typ) {
+		aParams--
+		aVar = true
+	}
+	bParams := b.params.Len()
+	bVar := b.variadic
+	if bVar && bParams > 0 {
+		// C variadic signatures in cimport append a synthetic `args ...any` param.
+		bParams--
+	}
+	if aVar != bVar {
 		return false
 	}
-	if a.params.Len() != b.params.Len() || a.results.Len() != b.results.Len() {
+	if aParams != bParams || a.results.Len() != b.results.Len() {
 		return false
 	}
-	for i := 0; i < a.params.Len(); i++ {
-		if !Identical(a.params.vars[i].typ, b.params.vars[i].typ) {
+	for i := 0; i < aParams; i++ {
+		if !cParamCompatible(a.params.vars[i].typ, b.params.vars[i].typ) {
 			return false
 		}
 	}
 	for i := 0; i < a.results.Len(); i++ {
-		if !Identical(a.results.vars[i].typ, b.results.vars[i].typ) {
+		if !cParamCompatible(a.results.vars[i].typ, b.results.vars[i].typ) {
 			return false
 		}
 	}
 	return true
+}
+
+func cParamCompatible(goParam, cParam Type) bool {
+	if Identical(goParam, cParam) {
+		return true
+	}
+	if isVAListType(goParam) && isVAListType(cParam) {
+		return true
+	}
+	// C pointer (`*T`, `void *`) and C function-pointer (`void (*)(...)`)
+	// parameters/results are all single raw pointers in the C ABI. Allow Go
+	// callbacks to use `unsafe.Pointer` (or `*byte` for C `char *`).
+	goU := Unalias(goParam).Underlying()
+	cU := Unalias(cParam).Underlying()
+	if b, ok := goU.(*Basic); ok && b.kind == UnsafePointer {
+		switch cU.(type) {
+		case *Pointer, *Signature:
+			return true
+		}
+	}
+	if gp, ok := goU.(*Pointer); ok {
+		if cp, ok := cU.(*Pointer); ok {
+			gb, gok := Unalias(gp.base).Underlying().(*Basic)
+			cb, cok := Unalias(cp.base).Underlying().(*Basic)
+			if gok && cok && (gb.kind == Int8 || gb.kind == Uint8) && (cb.kind == Int8 || cb.kind == Uint8) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // verifyNonCapturingCFunc checks that x represents a non-capturing function
@@ -477,9 +579,21 @@ func (check *Checker) verifyNonCapturingCFunc(x *operand, context string) bool {
 	}
 	expr := ast.Unparen(x.expr)
 
-	// Already a C-originated function or C function-pointer value.
-	if IsCObject(x.cObj) || IsCType(x.typ()) {
+	// Already a C-originated function, C function-pointer typedef, or `cgo.Func[Fn](ptr)`.
+	if IsCObject(x.cObj) || IsCType(x.typ()) || isCFuncPtrTypedef(x.typ()) {
 		return true
+	}
+	if call, ok := expr.(*ast.CallExpr); ok {
+		if idx, ok := call.Fun.(*ast.IndexExpr); ok {
+			if sel, ok := idx.X.(*ast.SelectorExpr); ok {
+				if id, ok := sel.X.(*ast.Ident); ok {
+					if pname, ok := check.lookup(id.Name).(*PkgName); ok && pname.imported != nil &&
+						pname.imported.path == "runtime/cgo" && sel.Sel.Name == "Func" {
+						return true
+					}
+				}
+			}
+		}
 	}
 
 	switch e := expr.(type) {

@@ -1047,3 +1047,37 @@ func NewCCStringOperation(ctx mlir.Context, resultType mlir.TypeLike, value stri
 		unwrapLocation(location),
 	))
 }
+
+func NewCVaStartOperation(ctx mlir.Context, ap mlir.ValueLike, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateCVaStartOperation(
+		unwrapContext(ctx),
+		unwrapValue(ap),
+		unwrapLocation(location),
+	))
+}
+
+func NewCVaEndOperation(ctx mlir.Context, ap mlir.ValueLike, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateCVaEndOperation(
+		unwrapContext(ctx),
+		unwrapValue(ap),
+		unwrapLocation(location),
+	))
+}
+
+func NewCVaCopyOperation(ctx mlir.Context, dst, src mlir.ValueLike, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateCVaCopyOperation(
+		unwrapContext(ctx),
+		unwrapValue(dst),
+		unwrapValue(src),
+		unwrapLocation(location),
+	))
+}
+
+func NewCVaArgOperation(ctx mlir.Context, resultType mlir.TypeLike, ap mlir.ValueLike, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateCVaArgOperation(
+		unwrapContext(ctx),
+		unwrapType(resultType),
+		unwrapValue(ap),
+		unwrapLocation(location),
+	))
+}

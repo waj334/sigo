@@ -2606,3 +2606,54 @@ MlirOperation mlirGoCreateCCStringOperation(
     builder, _location, unwrap(resultType), builder.getStringAttr(unwrap(value)));
   return wrap(op);
 }
+
+MlirOperation mlirGoCreateCVaStartOperation(
+  const MlirContext context,
+  const MlirValue ap,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _location = unwrap(location);
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::CVaStartOp::create(builder, _location, unwrap(ap));
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateCVaEndOperation(
+  const MlirContext context,
+  const MlirValue ap,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _location = unwrap(location);
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::CVaEndOp::create(builder, _location, unwrap(ap));
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateCVaCopyOperation(
+  const MlirContext context,
+  const MlirValue dst,
+  const MlirValue src,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _location = unwrap(location);
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::CVaCopyOp::create(builder, _location, unwrap(dst), unwrap(src));
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateCVaArgOperation(
+  const MlirContext context,
+  const MlirType resultType,
+  const MlirValue ap,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _location = unwrap(location);
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::CVaArgOp::create(
+    builder, _location, unwrap(resultType), unwrap(ap));
+  return wrap(op);
+}

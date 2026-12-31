@@ -935,6 +935,7 @@ func (b *Builder) addFunctionDecl(ctx context.Context, decl *ast.FuncDecl) *func
 		dropType:       symbolInfo.DropType,
 		isTrusted:      isTrusted,
 		isSafe:         isSafe,
+		isCVarArg:      hasTrailingCgoVarArgs(signature),
 	}
 
 	if data.isGeneric {
@@ -947,7 +948,11 @@ func (b *Builder) addFunctionDecl(ctx context.Context, decl *ast.FuncDecl) *func
 	b.funcDeclDataMutex.Unlock()
 
 	if !data.isGeneric {
-		data.mlirType = b.GetType(ctx, obj.Type()).(goir.FunctionType)
+		if data.isCVarArg {
+			data.mlirType = b.createCVarArgFuncMLIRType(ctx, signature)
+		} else {
+			data.mlirType = b.GetType(ctx, obj.Type()).(goir.FunctionType)
+		}
 	}
 
 	return data

@@ -491,3 +491,53 @@ func TestCInteropMetadataAccessors(t *testing.T) {
 		t.Fatalf("unexpected bitfield metadata: %+v", flagsMeta)
 	}
 }
+
+func TestCInteropCallbackPointerCompatibility(t *testing.T) {
+	cpkg := buildTestCPackage()
+	i8 := types.Typ[types.Int8]
+	i32 := types.Typ[types.Int32]
+	innerCb := types.NewSignatureType(
+		nil, nil, nil,
+		types.NewTuple(types.NewParam(token.NoPos, cpkg, "x", i32)),
+		types.NewTuple(types.NewParam(token.NoPos, cpkg, "", i32)),
+		false,
+	)
+	regCbSig := types.NewSignatureType(
+		nil, nil, nil,
+		types.NewTuple(
+			types.NewParam(token.NoPos, cpkg, "name", types.NewPointer(i8)),
+			types.NewParam(token.NoPos, cpkg, "out", types.NewPointer(i32)),
+			types.NewParam(token.NoPos, cpkg, "cb", innerCb),
+		),
+		types.NewTuple(types.NewParam(token.NoPos, cpkg, "", i32)),
+		false,
+	)
+	fReg := types.NewField(token.NoPos, cpkg, "reg", regCbSig, false)
+	types.SetCObjectMeta(fReg, &types.CObjectMeta{IsFuncPtr: true})
+	opsName := types.NewTypeName(token.NoPos, cpkg, "ops", nil)
+	_ = types.NewNamed(opsName, types.NewStruct([]*types.Var{fReg}, nil), nil)
+	cpkg.Scope().Insert(opsName)
+
+	src := `package main
+import ("c/demo"; "unsafe")
+func myReg(name *byte, out unsafe.Pointer, cb unsafe.Pointer) int32 { return 0 }
+func f() {
+	var o demo.ops
+	o.reg = myReg
+}
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "test.go", src, 0)
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+	var errs []error
+	conf := types.Config{
+		Importer: mapImporter{"c/demo": cpkg},
+		Error:    func(e error) { errs = append(errs, e) },
+	}
+	_, _ = conf.Check("main", fset, []*ast.File{file}, nil)
+	if len(errs) > 0 {
+		t.Fatalf("unexpected errors: %v", errs)
+	}
+}

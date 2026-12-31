@@ -196,6 +196,14 @@ func (x *operand) convertibleTo(check *Checker, T Type, cause *string) bool {
 	if isUnsafePointer(Vu) && (isPointer(Tu) || isUintptr(Tu)) {
 		return true
 	}
+	// SiGo C interop: allow converting unsafe.Pointer to/from a C-imported
+	// function-pointer typedef (e.g. `cPkg.cb_t(rawPtr)`).
+	if isUnsafePointer(Vu) && isCFuncPtrTypedef(origT) {
+		return true
+	}
+	if isCFuncPtrTypedef(x.typ()) && isUnsafePointer(Tu) {
+		return true
+	}
 
 	// "V is a slice, T is an array or pointer-to-array type,
 	// and the slice and array types have identical element types."

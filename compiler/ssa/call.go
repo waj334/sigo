@@ -464,6 +464,12 @@ func (b *Builder) emitCallExpr(ctx context.Context, expr *ast.CallExpr) []mlir.V
 		value := b.emitTypeConversion(ctx, X, srcType, destType, location)
 		return []mlir.ValueLike{value}
 	} else {
+		// Direct zero-overhead C-ABI indirect calls for `cgo.Func[Fn](ptr)(args...)`
+		// and C function-pointer typedef casts `cPkg.cb_t(ptr)(args...)`.
+		if rawPtrExpr, sig, ok := b.matchDirectCFuncCastCall(ctx, expr); ok {
+			return b.emitRawCFuncPtrCall(ctx, expr, rawPtrExpr, sig)
+		}
+
 		// Native Clang-imported C function calls (`go.c.call`) and C function-pointer calls.
 		if funcObj, ok := b.objectOf(ctx, expr.Fun).(*types.Func); ok && types.IsCObject(funcObj) {
 			return b.emitCCallExpr(ctx, expr, funcObj)

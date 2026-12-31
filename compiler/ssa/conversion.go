@@ -196,9 +196,19 @@ func (b *Builder) emitTypeConversion(ctx context.Context, X mlir.ValueLike, src 
 				result = resultOf(op).AsValue()
 			case typeIs[*types.Pointer](dest):
 				result = b.bitcastTo(ctx, X, destType, location)
+			case isCFuncPtrType(dest):
+				return b.bitcastTo(ctx, X, b.ptr, location)
 			default:
 				panic("unhandled")
 			}
+		case isCFuncPtrType(src) && isUnsafePointer(dest):
+			if _, isPtr := goir.AsPointerType(X.Type()); isPtr {
+				return b.bitcastTo(ctx, X, b.ptr, location)
+			}
+			// Extract raw C function pointer stored in closure field 1 (captures).
+			ext := goir.NewExtractOperation(b.ctx, 1, b.ptr, X, location)
+			appendOperation(ctx, ext)
+			return resultOf(ext).AsValue()
 		default:
 			panic("unhandled")
 		}

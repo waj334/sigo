@@ -472,3 +472,185 @@ func TestBadMut(t *testing.T) {
 		}
 	})
 }
+
+// TestVarArgsAndOpaqueCFuncQEMU exercises:
+//   - cgo.Func[Fn](rawPtr)(args...) direct calls and stored Go func values
+//   - C function-pointer typedef casts `hdr.math_cb_t(rawPtr)` + round-trip to unsafe.Pointer
+//   - cgo.VarArgs exported C variadic functions:
+//     * cgo.NextArg[T](&args) with int32, int64 (8-byte aligned), and pointer args
+//     * args.VAList() forwarded to stdio.vsnprintf and to Go helper taking cgo.VAList
+//     * cgo.CopyVAList + cgo.NextVAListArg[T]
+//
+// Verified at runtime in QEMU on both ARM Cortex-M7 (mps2an500) and RISC-V (rv32virt),
+// plus compile-verified on Xtensa (esp32s3).
+func TestVarArgsAndOpaqueCFuncQEMU(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping QEMU E2E test in short mode")
+	}
+
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigoc := filepath.Join(root, "bin", "sigoc")
+	if _, err := os.Stat(sigoc); err != nil {
+		t.Skipf("bin/sigoc not built: %v", err)
+	}
+	if _, err := exec.LookPath("qemu-system-arm"); err != nil {
+		t.Skip("qemu-system-arm not on PATH")
+	}
+
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module example.com/cvarargse2e\n\ngo 1.24\n",
+		"bridge.h": `#pragma once
+#include <stdint.h>
+
+typedef int32_t (*math_cb_t)(int32_t a, int32_t b);
+
+void *get_add_fn(void);
+void *get_mul_fn(void);
+int32_t invoke_cb_from_c(math_cb_t cb, int32_t a, int32_t b);
+int64_t call_go_variadic_sum(int32_t seed, int32_t a, int64_t b, int32_t *p);
+int32_t call_go_variadic_fmt(char *out, uint32_t cap, int32_t x, const char *tag);
+`,
+		"bridge.c": `#include "bridge.h"
+
+extern int64_t go_variadic_sum(int32_t seed, ...);
+extern int32_t go_variadic_fmt(char *out, uint32_t cap, const char *fmt, ...);
+
+static int32_t c_add(int32_t a, int32_t b) { return a + b; }
+static int32_t c_mul(int32_t a, int32_t b) { return a * b; }
+
+void *get_add_fn(void) { return (void *)c_add; }
+void *get_mul_fn(void) { return (void *)c_mul; }
+
+int32_t invoke_cb_from_c(math_cb_t cb, int32_t a, int32_t b) {
+    return cb(a, b);
+}
+
+int64_t call_go_variadic_sum(int32_t seed, int32_t a, int64_t b, int32_t *p) {
+    return go_variadic_sum(seed, a, b, p);
+}
+
+int32_t call_go_variadic_fmt(char *out, uint32_t cap, int32_t x, const char *tag) {
+    return go_variadic_fmt(out, cap, "%s=%d", tag, x);
+}
+`,
+		"interop_test.go": `package cvarargse2e
+
+import (
+	"c/./bridge.h"
+	"c/stdio"
+	"runtime/cgo"
+	"testing"
+	"unsafe"
+)
+
+//sigo:export goVariadicSum go_variadic_sum
+func goVariadicSum(seed int32, args cgo.VarArgs) int64 {
+	ap := args.VAList()
+	var apCopy cgo.VAList
+	cgo.CopyVAList(&apCopy, &ap)
+	aCopy := cgo.NextVAListArg[int32](&apCopy)
+
+	a := cgo.NextArg[int32](&args)
+	b := cgo.NextArg[int64](&args)
+	p := cgo.NextArg[*int32](&args)
+	if aCopy != a {
+		return -999
+	}
+	return int64(seed) + int64(a) + b + int64(*p)
+}
+
+func formatViaVAList(out *byte, cap uint32, fmt *byte, ap cgo.VAList) int32 {
+	return stdio.vsnprintf(unsafe.Pointer(out), uintptr(cap), unsafe.Pointer(fmt), ap)
+}
+
+//sigo:export goVariadicFmt go_variadic_fmt
+func goVariadicFmt(out *byte, cap uint32, fmt *byte, args cgo.VarArgs) int32 {
+	return formatViaVAList(out, cap, fmt, args.VAList())
+}
+
+func TestVarArgsAndOpaqueCFunc(t *testing.T) {
+	addPtr := bridge.get_add_fn()
+	mulPtr := bridge.get_mul_fn()
+
+	// 1. Direct zero-overhead cgo.Func[Fn](ptr)(args...)
+	if got := cgo.Func[func(int32, int32) int32](addPtr)(17, 25); got != 42 {
+		t.Fatalf("direct cgo.Func add = %d, want 42", got)
+	}
+
+	// 2. Stored Go func value from cgo.Func[Fn](ptr)
+	mulFn := cgo.Func[func(int32, int32) int32](mulPtr)
+	if got := mulFn(6, 7); got != 42 {
+		t.Fatalf("stored cgo.Func mul = %d, want 42", got)
+	}
+
+	// 3. Optional complement: C function-pointer typedef casts
+	if got := bridge.math_cb_t(addPtr)(11, 22); got != 33 {
+		t.Fatalf("direct math_cb_t cast = %d, want 33", got)
+	}
+	storedCB := bridge.math_cb_t(mulPtr)
+	if got := storedCB(5, 9); got != 45 {
+		t.Fatalf("stored math_cb_t = %d, want 45", got)
+	}
+	if unsafe.Pointer(storedCB) != mulPtr {
+		t.Fatalf("unsafe.Pointer(storedCB) mismatch")
+	}
+	if got := bridge.invoke_cb_from_c(storedCB, 8, 9); got != 72 {
+		t.Fatalf("invoke_cb_from_c(storedCB) = %d, want 72", got)
+	}
+
+	// 4. Go-implemented C variadic function pulling int32 + int64 + *int32 + CopyVAList
+	pv := int32(100)
+	if got := bridge.call_go_variadic_sum(1, 20, 0x100000005, &pv); got != 0x10000007e {
+		t.Fatalf("call_go_variadic_sum = %#x, want 0x10000007e", got)
+	}
+
+	// 5. Go-implemented C variadic function forwarding cgo.VAList -> stdio.vsnprintf
+	var buf [32]byte
+	n := bridge.call_go_variadic_fmt(unsafe.Pointer(&buf[0]), uint32(len(buf)), 42, "ok")
+	if n != 5 || string(buf[:n]) != "ok=42" {
+		t.Fatalf("call_go_variadic_fmt = (%d, %q), want (5, \"ok=42\")", n, string(buf[:n]))
+	}
+}
+`,
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	env := append(os.Environ(), "SIGOROOT="+root)
+
+	t.Run("ARM_CortexM7_QEMU", func(t *testing.T) {
+		cmd := exec.Command(sigoc, "test", "--no-tui", "-v", "--cpu=mps2an500", "-O", "2", ".")
+		cmd.Dir = dir
+		cmd.Env = env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("ARM QEMU test failed: %v\n%s", err, out)
+		}
+	})
+
+	if _, err := exec.LookPath("qemu-system-riscv32"); err == nil {
+		t.Run("RISCV32_QEMU", func(t *testing.T) {
+			cmd := exec.Command(sigoc, "test", "--no-tui", "-v", "--cpu=rv32virt", "-O", "2", ".")
+			cmd.Dir = dir
+			cmd.Env = env
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("RISC-V QEMU test failed: %v\n%s", err, out)
+			}
+		})
+	}
+
+	t.Run("Xtensa_ESP32S3_Compile", func(t *testing.T) {
+		cmd := exec.Command(sigoc, "test", "--no-tui", "--compile-only", "--cpu=esp32s3", "-O", "2", ".")
+		cmd.Dir = dir
+		cmd.Env = env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("Xtensa compile failed: %v\n%s", err, out)
+		}
+	})
+}

@@ -380,7 +380,7 @@ func (b *Builder) namedTypeIdentifierImpl(ctx context.Context, T *types.Named, v
 	} else {
 		identifier = qualifiedName(T.Obj().Name(), pkg)
 	}
-	if pkg != nil && T.Obj().Parent() != pkg.Scope() {
+	if pkg != nil && !pkg.IsCPackage() && T.Obj().Parent() != pkg.Scope() && T.Obj().Pos().IsValid() {
 		// Decimal: the runtime strips "$local_<digits>" from type names.
 		identifier = fmt.Sprintf("%s$local_%d", identifier, b.locationHash(T.Obj().Pos()))
 	}
@@ -412,7 +412,24 @@ func (b *Builder) namedTypeIdentifierImpl(ctx context.Context, T *types.Named, v
 	return identifier + "[" + strings.Join(args, ",") + "]"
 }
 
+func (b *Builder) cgoVAListMLIRType() goir.NamedType {
+	underlying := goir.NewArrayType(b.uiptr, 3)
+	return goir.NewNamedType(underlying, "runtime/cgo.VAList", mlir.NewArrayAttr[mlir.AttributeLike](b.ctx, nil))
+}
+
 func (b *Builder) createNamedType(ctx context.Context, T *types.Named) goir.NamedType {
+	// Canonicalize runtime/cgo.VAList and C-imported va_list types to the
+	// same MLIR named type so LLVMTypeConverter lowers both to the target's
+	// exact C ABI va_list representation.
+	if T.Obj() != nil {
+		if meta := types.GetCObjectMeta(T.Obj()); meta != nil && meta.IsVAList {
+			return b.cgoVAListMLIRType()
+		}
+		if T.Obj().Pkg() != nil && T.Obj().Pkg().Path() == "runtime/cgo" && T.Obj().Name() == "VAList" {
+			return b.cgoVAListMLIRType()
+		}
+	}
+
 	// Within a generic instance, build Node[T] as the concrete instance it
 	// denotes (e.g. Node[uint64]) so every use of an instance gets the same
 	// identifier and layout.

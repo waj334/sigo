@@ -1,52 +1,7 @@
 package fmt
 
-/*
-#include <stdio.h>
-#include <stdint.h>
-#include <string.h>
-
-// All scalar values cross the Go/C boundary by pointer. This avoids depending
-// on the caller and Clang agreeing about the ABI locations of 64-bit and
-// floating-point arguments. memcpy also avoids alignment and aliasing issues.
-static int32_t fmt_int(void *buf, int32_t sz, void *f, const void *vp) {
-    int32_t v;
-    memcpy(&v, vp, sizeof(v));
-    return (int32_t)snprintf((char*)buf, (size_t)sz, (const char*)f, v);
-}
-
-static int32_t fmt_uint(void *buf, int32_t sz, void *f, const void *vp) {
-    uint32_t v;
-    memcpy(&v, vp, sizeof(v));
-    return (int32_t)snprintf((char*)buf, (size_t)sz, (const char*)f, v);
-}
-
-static int32_t fmt_long(void *buf, int32_t sz, void *f, const void *vp) {
-    int64_t v;
-    memcpy(&v, vp, sizeof(v));
-    return (int32_t)snprintf((char*)buf, (size_t)sz, (const char*)f, v);
-}
-
-static int32_t fmt_ulong(void *buf, int32_t sz, void *f, const void *vp) {
-    uint64_t v;
-    memcpy(&v, vp, sizeof(v));
-    return (int32_t)snprintf((char*)buf, (size_t)sz, (const char*)f, v);
-}
-
-static int32_t fmt_double(void *buf, int32_t sz, void *f, const void *vp) {
-    double v;
-    memcpy(&v, vp, sizeof(v));
-    return (int32_t)snprintf((char*)buf, (size_t)sz, (const char*)f, v);
-}
-
-static int32_t fmt_ptr(void *buf, int32_t sz, void *f, const void *vp) {
-    void *v;
-    memcpy(&v, vp, sizeof(v));
-    return (int32_t)snprintf((char*)buf, (size_t)sz, (const char*)f, v);
-}
-*/
-import "C"
-
 import (
+	"c/stdio"
 	"internal/abi"
 	"internal/strconv"
 	"io"
@@ -1580,23 +1535,23 @@ func cFormatIs64Bit(kind cFormatKind) bool {
 	return kind == cFormatInt64 || kind == cFormatUint64
 }
 
-// callCFormat invokes a fixed-signature C wrapper. Values are always passed by
-// pointer so that no integer-pair or VFP argument ABI is involved at this
-// boundary.
+// callCFormat invokes picolibc's variadic snprintf directly via native C interop.
 func callCFormat(kind cFormatKind, buf unsafe.Pointer, size int, format, value unsafe.Pointer) int {
+	b := (*int8)(buf)
+	f := (*int8)(format)
 	switch kind {
 	case cFormatInt32:
-		return int(C.fmt_int(buf, C.int32_t(size), format, value))
+		return int(stdio.snprintf(b, uintptr(size), f, *(*int32)(value)))
 	case cFormatUint32:
-		return int(C.fmt_uint(buf, C.int32_t(size), format, value))
+		return int(stdio.snprintf(b, uintptr(size), f, *(*uint32)(value)))
 	case cFormatInt64:
-		return int(C.fmt_long(buf, C.int32_t(size), format, value))
+		return int(stdio.snprintf(b, uintptr(size), f, *(*int64)(value)))
 	case cFormatUint64:
-		return int(C.fmt_ulong(buf, C.int32_t(size), format, value))
+		return int(stdio.snprintf(b, uintptr(size), f, *(*uint64)(value)))
 	case cFormatDouble:
-		return int(C.fmt_double(buf, C.int32_t(size), format, value))
+		return int(stdio.snprintf(b, uintptr(size), f, *(*float64)(value)))
 	case cFormatPointer:
-		return int(C.fmt_ptr(buf, C.int32_t(size), format, value))
+		return int(stdio.snprintf(b, uintptr(size), f, *(*unsafe.Pointer)(value)))
 	default:
 		return -1
 	}

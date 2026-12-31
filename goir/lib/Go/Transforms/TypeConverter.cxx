@@ -28,8 +28,13 @@ CoreTypeConverter::CoreTypeConverter(mlir::ModuleOp module)
   mlir::DataLayout dataLayout(module);
   const uint64_t indexTypeWidth = dataLayout.getTypeSizeInBits(IndexType::get(module.getContext()));
 
-  // Add Go-specific type conversions
-  this->addConversion([&](NamedType T) { return this->convertType(baseType(T)); });
+  // Add Go-specific type conversions. Preserve runtime/cgo.VAList until
+  // LLVMTypeConverter lowers it to the target's exact C ABI va_list type.
+  this->addConversion([&](NamedType T) -> mlir::Type {
+    if (T.getName().getValue() == "runtime/cgo.VAList")
+      return T;
+    return this->convertType(baseType(T));
+  });
 
   this->addConversion(
     [&](FunctionType T)
@@ -139,7 +144,22 @@ LLVMTypeConverter::LLVMTypeConverter(mlir::ModuleOp module, const mlir::LowerToL
   , m_module(module)
   , m_mlirDataLayout(module)
 {
-  this->addConversion([&](const NamedType T) { return this->convertType(baseType(T)); });
+  this->addConversion([&](const NamedType T) -> mlir::Type {
+    if (T.getName().getValue() == "runtime/cgo.VAList")
+    {
+      auto tripleAttr = m_module->getAttrOfType<mlir::StringAttr>("llvm.target_triple");
+      const StringRef triple = tripleAttr ? tripleAttr.getValue() : "";
+      const auto i32Ty = mlir::IntegerType::get(T.getContext(), 32);
+      if (triple.starts_with("xtensa"))
+        return mlir::LLVM::LLVMArrayType::get(i32Ty, 3);
+      if (triple.starts_with("riscv32"))
+        return mlir::LLVM::LLVMPointerType::get(T.getContext());
+      if (triple.starts_with("arm") || triple.starts_with("thumb"))
+        return mlir::LLVM::LLVMArrayType::get(i32Ty, 1);
+      return mlir::LLVM::LLVMPointerType::get(T.getContext());
+    }
+    return this->convertType(baseType(T));
+  });
 
   this->addConversion(
     [&](const ArrayType T)
