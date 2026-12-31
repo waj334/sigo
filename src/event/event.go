@@ -2,10 +2,10 @@
 // (or any goroutine) raises and one goroutine waits on, with an optional
 // timeout.
 //
-// It is the parking counterpart of mailbox: mailbox.Recv yields in a loop
-// until a value arrives, while Event.Wait parks the goroutine until Signal,
-// so the core can idle. Event carries no data; pair it with a queue,
-// a ring or a register when the waiter needs to know what happened.
+// Wait and WaitTimeout park the calling goroutine until Signal is called so
+// the core can idle. Event carries no data; pair it with a queue, a ring, a
+// register, or a buffered channel (sent via non-blocking select from an ISR)
+// when the waiter needs to know what happened.
 package event
 
 import (

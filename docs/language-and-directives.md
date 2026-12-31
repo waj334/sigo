@@ -65,7 +65,7 @@ func startWorker() {
 }
 ```
 
-> **Interrupt Handler Rule**: Interrupt handlers execute preemptively outside goroutine context. Blocking `chan` operations, blocking `sync.Mutex.Lock()`, and `sync.Cond.Wait()` are not allowed in an ISR. Non-blocking channel sends and receives **are** supported inside an ISR when written in a `select` statement with a mandatory `default:` branch (e.g. `select { case ch <- val: default: }`); the compiler rejects bare channel sends/receives, `for range ch`, and `select` without `default:` inside `//sigo:interrupt` functions. You can also use `sync/atomic`, `volatile`, `sync.NewCriticalSection`, `mailbox`, or `event.Event.Signal` (to wake a goroutine parked in `Wait` / `WaitTimeout`).
+> **Interrupt Handler Rule**: Interrupt handlers execute preemptively outside goroutine context. Blocking `chan` operations, blocking `sync.Mutex.Lock()`, and `sync.Cond.Wait()` are not allowed in an ISR. Non-blocking channel sends and receives **are** supported inside an ISR when written in a `select` statement with a mandatory `default:` branch (e.g. `select { case ch <- val: default: }`); the compiler rejects bare channel sends/receives, `for range ch`, and `select` without `default:` inside `//sigo:interrupt` functions. You can also use `sync/atomic`, `volatile`, `sync.NewCriticalSection`, or `event.Event.Signal` (to wake a goroutine parked in `Wait` / `WaitTimeout`).
 
 ---
 
@@ -134,7 +134,7 @@ A package without `main` built to a `.flm` output is compiled freestanding, as a
 ## Supported Standard Library Packages
 
 ### Native SiGo Implementations (`src/`)
-`arena`, `asm`, `asset`, `bufio`, `cache`, `cmp`, `container/list`, `container/ring`, `crypto` (including hardware-friendly `crypto/tls` via mbedTLS), `embed`, `encoding/binary`, `event`, `encoding/hex`, `fmt`, `io`, `iter`, `log`, `mailbox`, `math`, `math/rand`, `mem`, `net` (lwIP TCP/UDP/DNS/SNTP), `nonstandard`, `os` (bare-metal env, stdio hooks, `os.Exit`), `pool`, `reflect`, `runtime`, `safe/binary`, `safe/bytes`, `safe/collections`, `safe/errors`, `safe/fmt`, `safe/hash`, `safe/io`, `safe/json`, `safe/strconv`, `safe/sync`, `sort`, `sync`, `sync/atomic`, `testing`, `time`, `unsafe`, `volatile`.
+`arena`, `asm`, `asset`, `bufio`, `cache`, `cmp`, `container/list`, `container/ring`, `crypto` (including hardware-friendly `crypto/tls` via mbedTLS), `embed`, `encoding/binary`, `event`, `encoding/hex`, `fmt`, `io`, `iter`, `log`, `math`, `math/rand`, `mem`, `net` (lwIP TCP/UDP/DNS/SNTP), `nonstandard`, `os` (bare-metal env, stdio hooks, `os.Exit`), `pool`, `reflect`, `runtime`, `safe/binary`, `safe/bytes`, `safe/collections`, `safe/errors`, `safe/fmt`, `safe/hash`, `safe/io`, `safe/json`, `safe/strconv`, `safe/sync`, `sort`, `sync`, `sync/atomic`, `testing`, `time`, `unsafe`, `volatile`.
 
 ### Host Go Standard Library Packages Staged Automatically (`src/index.yaml`)
 `bytes`, `cmp`, `context`, `errors`, `io`, `math`, `math/bits`, `net/netip`, `net/url`, `path`, `slices`, `strconv`, `strings`, `unicode`, `unicode/utf8`, `unique`, `weak`.
