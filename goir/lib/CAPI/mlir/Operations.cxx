@@ -2389,3 +2389,220 @@ MlirOperation mlirGoCreateOwnCheckAccessOperation(
     ::mlir::go::OwnCheckAccessOp::create(builder, _location, _target, _kind);
   return wrap(op);
 }
+
+//===----------------------------------------------------------------------===//
+// C Interop Operations
+//===----------------------------------------------------------------------===//
+
+MlirOperation mlirGoCreateAlignedLoadOperation(
+  const MlirContext context,
+  const MlirValue x,
+  const MlirType resultType,
+  const bool isVolatile,
+  const int64_t alignment,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _x = unwrap(x);
+  const auto _resultType = unwrap(resultType);
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  auto volAttr = isVolatile ? mlir::UnitAttr::get(_context) : mlir::UnitAttr();
+  auto alignAttr = alignment > 0 ? builder.getI64IntegerAttr(alignment) : mlir::IntegerAttr();
+  mlir::Operation* op =
+    ::mlir::go::LoadOp::create(builder, _location, _resultType, _x, volAttr, mlir::UnitAttr(), alignAttr);
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateAlignedStoreOperation(
+  const MlirContext context,
+  const MlirValue value,
+  const MlirValue address,
+  const bool isVolatile,
+  const int64_t alignment,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _value = unwrap(value);
+  const auto _address = unwrap(address);
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  auto volAttr = isVolatile ? mlir::UnitAttr::get(_context) : mlir::UnitAttr();
+  auto alignAttr = alignment > 0 ? builder.getI64IntegerAttr(alignment) : mlir::IntegerAttr();
+  mlir::Operation* op =
+    ::mlir::go::StoreOp::create(builder, _location, _value, _address, volAttr, mlir::UnitAttr(), alignAttr);
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateCCallOperation(
+  const MlirContext context,
+  const MlirStringRef callee,
+  const int nResults,
+  const MlirType* resultTypes,
+  const int nOperands,
+  const MlirValue* operands,
+  const bool isVariadic,
+  const int32_t fixedParamCount,
+  const int64_t noescapeMask,
+  const int64_t readonlyMask,
+  const bool errnoOut,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _location = unwrap(location);
+
+  mlir::SmallVector<mlir::Type> resTypes;
+  resTypes.reserve(nResults);
+  for (int i = 0; i < nResults; ++i)
+    resTypes.push_back(unwrap(resultTypes[i]));
+
+  mlir::SmallVector<mlir::Value> ops;
+  ops.reserve(nOperands);
+  for (int i = 0; i < nOperands; ++i)
+    ops.push_back(unwrap(operands[i]));
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::CCallOp::create(
+    builder,
+    _location,
+    resTypes,
+    builder.getStringAttr(unwrap(callee)),
+    ops,
+    isVariadic ? mlir::UnitAttr::get(_context) : mlir::UnitAttr(),
+    builder.getI32IntegerAttr(fixedParamCount),
+    builder.getI64IntegerAttr(noescapeMask),
+    builder.getI64IntegerAttr(readonlyMask),
+    errnoOut ? mlir::UnitAttr::get(_context) : mlir::UnitAttr());
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateCBitfieldLoadOperation(
+  const MlirContext context,
+  const MlirType resultType,
+  const MlirValue ptr,
+  const int64_t byteOffset,
+  const int32_t bitOffset,
+  const int32_t bitWidth,
+  const bool isSigned,
+  const bool isVolatile,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::CBitfieldLoadOp::create(
+    builder,
+    _location,
+    unwrap(resultType),
+    unwrap(ptr),
+    builder.getI64IntegerAttr(byteOffset),
+    builder.getI32IntegerAttr(bitOffset),
+    builder.getI32IntegerAttr(bitWidth),
+    isSigned ? mlir::UnitAttr::get(_context) : mlir::UnitAttr(),
+    isVolatile ? mlir::UnitAttr::get(_context) : mlir::UnitAttr());
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateCBitfieldStoreOperation(
+  const MlirContext context,
+  const MlirValue value,
+  const MlirValue ptr,
+  const int64_t byteOffset,
+  const int32_t bitOffset,
+  const int32_t bitWidth,
+  const bool isVolatile,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::CBitfieldStoreOp::create(
+    builder,
+    _location,
+    unwrap(value),
+    unwrap(ptr),
+    builder.getI64IntegerAttr(byteOffset),
+    builder.getI32IntegerAttr(bitOffset),
+    builder.getI32IntegerAttr(bitWidth),
+    isVolatile ? mlir::UnitAttr::get(_context) : mlir::UnitAttr());
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateCByteGEPOperation(
+  const MlirContext context,
+  const MlirType resultType,
+  const MlirValue ptr,
+  const int64_t byteOffset,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::CByteGEPOp::create(
+    builder, _location, unwrap(resultType), unwrap(ptr), builder.getI64IntegerAttr(byteOffset));
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateCGlobalOperation(
+  const MlirContext context,
+  const MlirType resultType,
+  const MlirStringRef symbol,
+  const MlirType elementType,
+  const bool isVolatile,
+  const bool isConst,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::CGlobalOp::create(
+    builder,
+    _location,
+    unwrap(resultType),
+    builder.getStringAttr(unwrap(symbol)),
+    mlir::TypeAttr::get(unwrap(elementType)),
+    isVolatile ? mlir::UnitAttr::get(_context) : mlir::UnitAttr(),
+    isConst ? mlir::UnitAttr::get(_context) : mlir::UnitAttr());
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateCTrampolineOperation(
+  const MlirContext context,
+  const MlirType resultType,
+  const MlirStringRef callee,
+  const MlirType signature,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::CTrampolineOp::create(
+    builder,
+    _location,
+    unwrap(resultType),
+    mlir::FlatSymbolRefAttr::get(_context, unwrap(callee)),
+    mlir::TypeAttr::get(unwrap(signature)));
+  return wrap(op);
+}
+
+MlirOperation mlirGoCreateCCStringOperation(
+  const MlirContext context,
+  const MlirType resultType,
+  const MlirStringRef value,
+  const MlirLocation location)
+{
+  const auto _context = unwrap(context);
+  const auto _location = unwrap(location);
+
+  mlir::OpBuilder builder(_context);
+  mlir::Operation* op = ::mlir::go::CCStringOp::create(
+    builder, _location, unwrap(resultType), builder.getStringAttr(unwrap(value)));
+  return wrap(op);
+}

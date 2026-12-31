@@ -3,8 +3,6 @@ package builder
 import (
 	"errors"
 	"fmt"
-	"go/parser"
-	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,6 +13,9 @@ import (
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
 	"golang.org/x/tools/go/packages"
+
+	"pkg.si-go.dev/sigo/internal/go/parser"
+	"pkg.si-go.dev/sigo/internal/go/token"
 )
 
 // stagedModule is a module from the module cache that has cgo files.

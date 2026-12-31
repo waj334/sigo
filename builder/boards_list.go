@@ -1,10 +1,7 @@
 package builder
 
 import (
-	"go/ast"
 	"go/build/constraint"
-	"go/parser"
-	"go/token"
 	"io/fs"
 	"os"
 	"path"
@@ -14,6 +11,10 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/parser"
+	"pkg.si-go.dev/sigo/internal/go/token"
 )
 
 // BoardModule is the module of SiGo's board support packages.

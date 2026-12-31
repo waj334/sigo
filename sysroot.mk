@@ -31,13 +31,23 @@
 # Toolchain selection
 # ---------------------------------------------------------------------
 
-ifneq (,$(findstring clang,$(CC)))
+ROOT_DIR ?= $(CURDIR)
+
+# Prefer SiGo's bundled Clang/LLVM fork so bitcode sysroots always match
+# sigoc and bundled ld.lld bitcode format versions.
+_BUNDLED_CLANG := $(firstword $(wildcard $(ROOT_DIR)/bin/clang $(ROOT_DIR)/build/llvm/install/bin/clang))
+
+ifneq ($(_BUNDLED_CLANG),)
+	SYSROOT_CC ?= $(_BUNDLED_CLANG)
+else ifneq (,$(findstring clang,$(CC)))
 	SYSROOT_CC ?= $(CC)
 else
 	SYSROOT_CC ?= $(shell which clang)
 endif
 
-ifneq (,$(findstring clang,$(CXX)))
+ifneq ($(_BUNDLED_CLANG),)
+	SYSROOT_CXX ?= $(dir $(_BUNDLED_CLANG))clang++
+else ifneq (,$(findstring clang,$(CXX)))
 	SYSROOT_CXX ?= $(CXX)
 else
 	SYSROOT_CXX ?= $(shell which clang++)
@@ -49,12 +59,13 @@ ifeq ($(SYSROOT_CC),)
 $(error No clang found. Set SYSROOT_CC explicitly or install clang.)
 endif
 
-_SYSROOT_TOOLCHAIN_BIN := $(dir $(realpath $(SYSROOT_CC)))
+_LLVM_TOOLS_AR := $(firstword $(wildcard $(dir $(realpath $(SYSROOT_CC)))llvm-ar $(ROOT_DIR)/build/llvm/install/bin/llvm-ar))
+_SYSROOT_TOOLCHAIN_BIN := $(if $(_LLVM_TOOLS_AR),$(dir $(_LLVM_TOOLS_AR)),)
 
-SYSROOT_AR     ?= $(_SYSROOT_TOOLCHAIN_BIN)llvm-ar
-SYSROOT_NM     ?= $(_SYSROOT_TOOLCHAIN_BIN)llvm-nm
-SYSROOT_RANLIB ?= $(_SYSROOT_TOOLCHAIN_BIN)llvm-ranlib
-SYSROOT_STRIP  ?= $(_SYSROOT_TOOLCHAIN_BIN)llvm-strip
+SYSROOT_AR     ?= $(if $(_SYSROOT_TOOLCHAIN_BIN),$(_SYSROOT_TOOLCHAIN_BIN)llvm-ar,$(shell which llvm-ar))
+SYSROOT_NM     ?= $(if $(_SYSROOT_TOOLCHAIN_BIN),$(_SYSROOT_TOOLCHAIN_BIN)llvm-nm,$(shell which llvm-nm))
+SYSROOT_RANLIB ?= $(if $(_SYSROOT_TOOLCHAIN_BIN),$(_SYSROOT_TOOLCHAIN_BIN)llvm-ranlib,$(shell which llvm-ranlib))
+SYSROOT_STRIP  ?= $(if $(_SYSROOT_TOOLCHAIN_BIN),$(_SYSROOT_TOOLCHAIN_BIN)llvm-strip,$(shell which llvm-strip))
 
 SYSROOT_CLANG_RESOURCE_DIR ?= $(shell $(SYSROOT_CC) -print-resource-dir)
 
@@ -119,6 +130,11 @@ CRT_COMMON_CFLAGS = \
 # Accumulator
 # ---------------------------------------------------------------------
 ALL_SYSROOT_TARGETS :=
+ALL_SYSROOT_BC_TARGETS :=
+
+# Bitcode ThinLTO sysroot compilation flags: emit unoptimized, optnone-free
+# ThinLTO bitcode so ld.lld optimizes at link time (--lto-O0..3).
+SYSROOT_BC_CFLAGS := -O0 -Xclang -disable-O0-optnone -flto=thin
 
 # ---------------------------------------------------------------------
 # Linker flag derivation
@@ -386,6 +402,150 @@ $$($(strip $(1))_SYSROOT)/include/.mbedtls-headers: \
 	@cp -a $$($(strip $(1))_$$(SYSROOT_PRIMARY_OPT)_MBEDTLS_BD)/stage/include/. $$($(strip $(1))_SYSROOT)/include/
 	@touch $$@
 
+# -- Per-target ThinLTO bitcode sysroot (lib/bc & lib/bc-size) -------
+# Compiles picolibc (speed + size variants), lwIP, and Mbed TLS once as
+# ThinLTO bitcode .a archives (-O0 -Xclang -disable-O0-optnone -flto=thin),
+# keeping compiler-rt builtins and compiler-synthesized mem* libcalls native.
+$(strip $(1))_BC_BD      := $$($(strip $(1))_BUILD)/bc
+$(strip $(1))_BC_LIBDIR  := $$($(strip $(1))_SYSROOT)/lib/bc
+$(strip $(1))_BCS_BD     := $$($(strip $(1))_BUILD)/bc-size
+$(strip $(1))_BCS_LIBDIR := $$($(strip $(1))_SYSROOT)/lib/bc-size
+$(strip $(1))_BC_TC      := $$($(strip $(1))_BC_BD)/tc-$(strip $(1))-bc.cmake
+
+$$($(strip $(1))_BC_TC):
+	$$(call generate_toolchain,$$@,$$($(strip $(1))_TARGET),$$($(strip $(1))_CMAKEARCH),$$($(strip $(1))_CFLAGS),$$($(strip $(1))_SYSROOT),$$($(strip $(1))_CC),$$($(strip $(1))_CXX))
+
+$$($(strip $(1))_BC_LIBDIR)/libc.a: \
+		$$($(strip $(1))_BC_TC) \
+		$$($(strip $(1))_RES_DIR)/include
+	@echo "---- picolibc bitcode [$(strip $(1)) / bc] ----"
+	$$(CMAKE) $$(PICOLIBC_SRC) \
+		-G Ninja \
+		-B $$($(strip $(1))_BC_BD)/picolibc \
+		-DCMAKE_TOOLCHAIN_FILE=$$($(strip $(1))_BC_TC) \
+		-DCMAKE_BUILD_TYPE=None \
+		-DCMAKE_C_FLAGS="$$(SYSROOT_BC_CFLAGS) $$(PICOLIBC_COMMON_CFLAGS)" \
+		-DCMAKE_INSTALL_PREFIX=$$($(strip $(1))_BC_BD)/picolibc/stage \
+		-DCMAKE_INSTALL_INCLUDEDIR=include \
+		-DCMAKE_INSTALL_LIBDIR=lib \
+		-D__THREAD_LOCAL_STORAGE=OFF \
+		-D__THREAD_LOCAL_STORAGE_API=OFF \
+		-D__THREAD_LOCAL_STORAGE_STACK_GUARD=OFF \
+		-DPOSIX_IO=ON \
+		-DPOSIX_CONSOLE=ON \
+		-DTINY_STDIO=ON \
+		-D__IO_FLOAT=ON \
+		-D__PREFER_SIZE_OVER_SPEED=OFF
+	$$(CMAKE) --build $$($(strip $(1))_BC_BD)/picolibc --target install
+	@mkdir -p $$($(strip $(1))_BC_LIBDIR)
+	@found=$$$$(find $$($(strip $(1))_BC_BD)/picolibc/stage -name 'libc.a' -print -quit); \
+	cp -f "$$$$found" "$$@"; \
+	native_tmp=$$$$(mktemp -d); \
+	trap 'rm -rf "$$$$native_tmp"' EXIT; \
+	for m in $$$$($$(SYSROOT_AR) t "$$@" | grep -E '(^|/)(__?aeabi_.*|aeabi_.*|memcpy|memset|memmove|memcmp|memchr|bzero|strlen|strcmp|strcpy|stpcpy)\..*\.obj$$$$'); do \
+		(cd "$$$$native_tmp" && $$(SYSROOT_AR) x "$$@" "$$$$m" && \
+		 if [ "$$$$(head -c 2 "$$$$m" 2>/dev/null)" = "BC" ]; then \
+		   "$$($(strip $(1))_CC)" --target=$$($(strip $(1))_TARGET) $$($(strip $(1))_CFLAGS) -O2 -ffunction-sections -fdata-sections -x ir -c "$$$$m" -o "$$$$m.native" && \
+		   mv -f "$$$$m.native" "$$$$m" && $$(SYSROOT_AR) r "$$@" "$$$$m"; \
+		 fi); \
+	done
+
+$$($(strip $(1))_BCS_LIBDIR)/libc.a: \
+		$$($(strip $(1))_BC_TC) \
+		$$($(strip $(1))_RES_DIR)/include
+	@echo "---- picolibc bitcode [$(strip $(1)) / bc-size] ----"
+	$$(CMAKE) $$(PICOLIBC_SRC) \
+		-G Ninja \
+		-B $$($(strip $(1))_BCS_BD)/picolibc \
+		-DCMAKE_TOOLCHAIN_FILE=$$($(strip $(1))_BC_TC) \
+		-DCMAKE_BUILD_TYPE=None \
+		-DCMAKE_C_FLAGS="$$(SYSROOT_BC_CFLAGS) $$(PICOLIBC_COMMON_CFLAGS)" \
+		-DCMAKE_INSTALL_PREFIX=$$($(strip $(1))_BCS_BD)/picolibc/stage \
+		-DCMAKE_INSTALL_INCLUDEDIR=include \
+		-DCMAKE_INSTALL_LIBDIR=lib \
+		-D__THREAD_LOCAL_STORAGE=OFF \
+		-D__THREAD_LOCAL_STORAGE_API=OFF \
+		-D__THREAD_LOCAL_STORAGE_STACK_GUARD=OFF \
+		-DPOSIX_IO=ON \
+		-DPOSIX_CONSOLE=ON \
+		-DTINY_STDIO=ON \
+		-D__IO_FLOAT=ON \
+		-D__PREFER_SIZE_OVER_SPEED=ON
+	$$(CMAKE) --build $$($(strip $(1))_BCS_BD)/picolibc --target install
+	@mkdir -p $$($(strip $(1))_BCS_LIBDIR)
+	@found=$$$$(find $$($(strip $(1))_BCS_BD)/picolibc/stage -name 'libc.a' -print -quit); \
+	cp -f "$$$$found" "$$@"; \
+	native_tmp=$$$$(mktemp -d); \
+	trap 'rm -rf "$$$$native_tmp"' EXIT; \
+	for m in $$$$($$(SYSROOT_AR) t "$$@" | grep -E '(^|/)(__?aeabi_.*|aeabi_.*|memcpy|memset|memmove|memcmp|memchr|bzero|strlen|strcmp|strcpy|stpcpy)\..*\.obj$$$$'); do \
+		(cd "$$$$native_tmp" && $$(SYSROOT_AR) x "$$@" "$$$$m" && \
+		 if [ "$$$$(head -c 2 "$$$$m" 2>/dev/null)" = "BC" ]; then \
+		   "$$($(strip $(1))_CC)" --target=$$($(strip $(1))_TARGET) $$($(strip $(1))_CFLAGS) -Oz -ffunction-sections -fdata-sections -x ir -c "$$$$m" -o "$$$$m.native" && \
+		   mv -f "$$$$m.native" "$$$$m" && $$(SYSROOT_AR) r "$$@" "$$$$m"; \
+		 fi); \
+	done
+
+$$($(strip $(1))_BC_LIBDIR)/libclang_rt.builtins.a: \
+		$$($(strip $(1))_$$(SYSROOT_PRIMARY_OPT)_LIBDIR)/libclang_rt.builtins.a
+	@mkdir -p $$($(strip $(1))_BC_LIBDIR) $$($(strip $(1))_BCS_LIBDIR)
+	cp -f "$$<" "$$@"
+	cp -f "$$<" "$$($(strip $(1))_BCS_LIBDIR)/libclang_rt.builtins.a"
+
+$$($(strip $(1))_BC_LIBDIR)/liblwip.a: \
+		$$(LWIP_BUILD_SRC)/lwipopts.h \
+		$$($(strip $(1))_BC_TC) \
+		$$($(strip $(1))_SYSROOT)/include/.picolibc-headers \
+		$$($(strip $(1))_RES_DIR)/.builtins-ready
+	@echo "---- lwip bitcode [$(strip $(1)) / bc] ----"
+	@mkdir -p $$(BUILD_DIR)
+	@while ! mkdir "$$(BUILD_DIR)/.lwip-cfg.lock" 2>/dev/null; do sleep 0.1; done; \
+	trap 'rmdir "$$(BUILD_DIR)/.lwip-cfg.lock" 2>/dev/null || true' EXIT; \
+	$$(CMAKE) $$(LWIP_BUILD_SRC) \
+		-G Ninja \
+		-B $$($(strip $(1))_BC_BD)/lwip \
+		-DCMAKE_TOOLCHAIN_FILE=$$($(strip $(1))_BC_TC) \
+		-DCMAKE_BUILD_TYPE=None \
+		-DCMAKE_INSTALL_PREFIX=$$($(strip $(1))_BC_BD)/lwip/stage \
+		-DCMAKE_C_FLAGS="$$(SYSROOT_BC_CFLAGS) $$(COMMON_CFLAGS)"
+	$$(CMAKE) --build $$($(strip $(1))_BC_BD)/lwip --target install
+	@mkdir -p $$($(strip $(1))_BC_LIBDIR) $$($(strip $(1))_BCS_LIBDIR)
+	cp -f $$($(strip $(1))_BC_BD)/lwip/stage/lib/liblwip.a "$$@"
+	cp -f "$$@" "$$($(strip $(1))_BCS_LIBDIR)/liblwip.a"
+
+$$($(strip $(1))_BC_LIBDIR)/libsigo_tls.a: \
+		$$($(strip $(1))_BC_TC) \
+		$$($(strip $(1))_SYSROOT)/include/.picolibc-headers \
+		$$($(strip $(1))_RES_DIR)/.builtins-ready \
+		$$(wildcard $$(MBEDTLS_BUILD_SRC)/*)
+	@echo "---- mbedtls bitcode [$(strip $(1)) / bc] ----"
+	$$(CMAKE) $$(MBEDTLS_BUILD_SRC) \
+		-G Ninja \
+		-B $$($(strip $(1))_BC_BD)/mbedtls \
+		-DCMAKE_TOOLCHAIN_FILE=$$($(strip $(1))_BC_TC) \
+		-DCMAKE_BUILD_TYPE=None \
+		-DCMAKE_INSTALL_PREFIX=$$($(strip $(1))_BC_BD)/mbedtls/stage \
+		-DCMAKE_C_FLAGS="$$(SYSROOT_BC_CFLAGS) $$(COMMON_CFLAGS)"
+	$$(CMAKE) --build $$($(strip $(1))_BC_BD)/mbedtls --target install
+	@mkdir -p $$($(strip $(1))_BC_LIBDIR) $$($(strip $(1))_BCS_LIBDIR)
+	@for a in $$($(strip $(1))_BC_BD)/mbedtls/stage/lib/*.a; do \
+		[ -f "$$$$a" ] && cp -f "$$$$a" "$$($(strip $(1))_BC_LIBDIR)/" && cp -f "$$$$a" "$$($(strip $(1))_BCS_LIBDIR)/"; \
+	done
+
+.PHONY: sysroot-$(strip $(1))-bc
+sysroot-$(strip $(1))-bc: \
+	$$($(strip $(1))_SYSROOT)/include/.picolibc-headers \
+	$$($(strip $(1))_SYSROOT)/include/.lwip-headers \
+	$$($(strip $(1))_SYSROOT)/include/.mbedtls-headers \
+	$$($(strip $(1))_RES_DIR)/.builtins-ready \
+	$$($(strip $(1))_BC_LIBDIR)/libc.a \
+	$$($(strip $(1))_BCS_LIBDIR)/libc.a \
+	$$($(strip $(1))_BC_LIBDIR)/libclang_rt.builtins.a \
+	$$($(strip $(1))_BC_LIBDIR)/liblwip.a \
+	$$($(strip $(1))_BC_LIBDIR)/libsigo_tls.a
+	@echo "---- bitcode sysroot ready: $$($(strip $(1))_BC_LIBDIR) ----"
+
+ALL_SYSROOT_BC_TARGETS += sysroot-$(strip $(1))-bc
+
 # -- Per-target phony ------------------------------------------------
 .PHONY: sysroot-$(strip $(1)) clean-sysroot-$(strip $(1))
 
@@ -425,7 +585,9 @@ endif
 # ---------------------------------------------------------------------
 # Aggregate targets
 # ---------------------------------------------------------------------
-.PHONY: sysroots clean-sysroots print-sysroot-toolchain
+.PHONY: sysroots sysroots-bc clean-sysroots print-sysroot-toolchain
+
+sysroots-bc: $(ALL_SYSROOT_BC_TARGETS)
 
 ifeq ($(SYSROOTS_PREBUILT),1)
 sysroots:

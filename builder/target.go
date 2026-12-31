@@ -6,9 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -18,6 +15,9 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/parser"
+	"pkg.si-go.dev/sigo/internal/go/token"
 	"pkg.si-go.dev/sigo/internal/version"
 	"pkg.si-go.dev/sigo/llvm/tablegen"
 	"pkg.si-go.dev/sigo/programmer/elfimg"

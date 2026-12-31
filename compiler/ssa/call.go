@@ -464,6 +464,16 @@ func (b *Builder) emitCallExpr(ctx context.Context, expr *ast.CallExpr) []mlir.V
 		value := b.emitTypeConversion(ctx, X, srcType, destType, location)
 		return []mlir.ValueLike{value}
 	} else {
+		// Native Clang-imported C function calls (`go.c.call`) and C function-pointer calls.
+		if funcObj, ok := b.objectOf(ctx, expr.Fun).(*types.Func); ok && types.IsCObject(funcObj) {
+			return b.emitCCallExpr(ctx, expr, funcObj)
+		}
+		if isCFuncPtrType(tv.Type) {
+			if sig, ok := baseType(tv.Type).(*types.Signature); ok {
+				return b.emitCFuncPtrCall(ctx, expr, sig)
+			}
+		}
+
 		opArgs := b.extractCallOpArgs(ctx, expr)
 		switch opArgs.calleeType {
 		case calleeIsClosure:

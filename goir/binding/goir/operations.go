@@ -917,3 +917,133 @@ func NewOwnCheckAccessOperation(ctx mlir.Context, target mlir.ValueLike, kind Ac
 		unwrapLocation(location),
 	))
 }
+
+//===----------------------------------------------------------------------===//
+// C Interop Operations
+//===----------------------------------------------------------------------===//
+
+func NewAlignedLoadOperation(ctx mlir.Context, x mlir.ValueLike, resultType mlir.TypeLike, isVolatile bool, alignment int64, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateAlignedLoadOperation(
+		unwrapContext(ctx),
+		unwrapValue(x),
+		unwrapType(resultType),
+		C.bool(isVolatile),
+		C.int64_t(alignment),
+		unwrapLocation(location),
+	))
+}
+
+func NewAlignedStoreOperation(ctx mlir.Context, value, address mlir.ValueLike, isVolatile bool, alignment int64, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateAlignedStoreOperation(
+		unwrapContext(ctx),
+		unwrapValue(value),
+		unwrapValue(address),
+		C.bool(isVolatile),
+		C.int64_t(alignment),
+		unwrapLocation(location),
+	))
+}
+
+func NewCCallOperation(
+	ctx mlir.Context,
+	callee string,
+	resultTypes []mlir.TypeLike,
+	operands []mlir.ValueLike,
+	isVariadic bool,
+	fixedParamCount int32,
+	noescapeMask int64,
+	readonlyMask int64,
+	errnoOut bool,
+	location mlir.LocationLike,
+) mlir.Operation {
+	calleeRef := mlir.NewStringRef(callee)
+	defer calleeRef.Destroy()
+	return wrapOperation(C.mlirGoCreateCCallOperation(
+		unwrapContext(ctx),
+		unwrapStringRef(calleeRef),
+		C.int(len(resultTypes)),
+		unwrapTypeSlice(resultTypes),
+		C.int(len(operands)),
+		unwrapValueSlice(operands),
+		C.bool(isVariadic),
+		C.int32_t(fixedParamCount),
+		C.int64_t(noescapeMask),
+		C.int64_t(readonlyMask),
+		C.bool(errnoOut),
+		unwrapLocation(location),
+	))
+}
+
+func NewCBitfieldLoadOperation(ctx mlir.Context, resultType mlir.TypeLike, ptr mlir.ValueLike, byteOffset int64, bitOffset, bitWidth int32, isSigned, isVolatile bool, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateCBitfieldLoadOperation(
+		unwrapContext(ctx),
+		unwrapType(resultType),
+		unwrapValue(ptr),
+		C.int64_t(byteOffset),
+		C.int32_t(bitOffset),
+		C.int32_t(bitWidth),
+		C.bool(isSigned),
+		C.bool(isVolatile),
+		unwrapLocation(location),
+	))
+}
+
+func NewCBitfieldStoreOperation(ctx mlir.Context, value, ptr mlir.ValueLike, byteOffset int64, bitOffset, bitWidth int32, isVolatile bool, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateCBitfieldStoreOperation(
+		unwrapContext(ctx),
+		unwrapValue(value),
+		unwrapValue(ptr),
+		C.int64_t(byteOffset),
+		C.int32_t(bitOffset),
+		C.int32_t(bitWidth),
+		C.bool(isVolatile),
+		unwrapLocation(location),
+	))
+}
+
+func NewCByteGEPOperation(ctx mlir.Context, resultType mlir.TypeLike, ptr mlir.ValueLike, byteOffset int64, location mlir.LocationLike) mlir.Operation {
+	return wrapOperation(C.mlirGoCreateCByteGEPOperation(
+		unwrapContext(ctx),
+		unwrapType(resultType),
+		unwrapValue(ptr),
+		C.int64_t(byteOffset),
+		unwrapLocation(location),
+	))
+}
+
+func NewCGlobalOperation(ctx mlir.Context, resultType mlir.TypeLike, symbol string, elementType mlir.TypeLike, isVolatile, isConst bool, location mlir.LocationLike) mlir.Operation {
+	symRef := mlir.NewStringRef(symbol)
+	defer symRef.Destroy()
+	return wrapOperation(C.mlirGoCreateCGlobalOperation(
+		unwrapContext(ctx),
+		unwrapType(resultType),
+		unwrapStringRef(symRef),
+		unwrapType(elementType),
+		C.bool(isVolatile),
+		C.bool(isConst),
+		unwrapLocation(location),
+	))
+}
+
+func NewCTrampolineOperation(ctx mlir.Context, resultType mlir.TypeLike, callee string, signature mlir.TypeLike, location mlir.LocationLike) mlir.Operation {
+	calleeRef := mlir.NewStringRef(callee)
+	defer calleeRef.Destroy()
+	return wrapOperation(C.mlirGoCreateCTrampolineOperation(
+		unwrapContext(ctx),
+		unwrapType(resultType),
+		unwrapStringRef(calleeRef),
+		unwrapType(signature),
+		unwrapLocation(location),
+	))
+}
+
+func NewCCStringOperation(ctx mlir.Context, resultType mlir.TypeLike, value string, location mlir.LocationLike) mlir.Operation {
+	valRef := mlir.NewStringRef(value)
+	defer valRef.Destroy()
+	return wrapOperation(C.mlirGoCreateCCStringOperation(
+		unwrapContext(ctx),
+		unwrapType(resultType),
+		unwrapStringRef(valRef),
+		unwrapLocation(location),
+	))
+}

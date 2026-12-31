@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/packages"
 	"pkg.si-go.dev/sigo/compiler/ssa/internal/asset"
@@ -124,6 +125,9 @@ type Program struct {
 	CGODefines      []string               // extra defines from #cgo CFLAGS: -D... (NAME or NAME=VALUE)
 	CGOStaticFuncs  map[string]ASTFuncDecl // static C functions needing __sigo_wrap_ wrappers
 	CImporter       *cimport.Importer      // Clang header importer for native `import "c/..."` packages
+	CImportedPkgs   map[string]*cimport.ImportedPackage
+	cInlineMu       sync.Mutex
+	CInlineFuncs    map[string]map[string]bool // cPkgPath -> set of referenced static inline C func names
 
 	// NodeStackSize records per-AST-node stack-size overrides from
 	// //sigo:stacksize N pragmas attached to *ast.GoStmt or *ast.FuncLit
@@ -317,9 +321,17 @@ func (p *Program) Parse(ctx context.Context) error {
 	}
 	pkgs, allByPath := LoadAndTypeCheckPackagesWithCImport(rawPkgs, p.FileSet, p.Config.Sizes, overlay, p.CImporter)
 
-	// Aggregate //sigo:clib and cModules linker flags across loaded packages.
+	// Aggregate //sigo:clib, cModules linker flags, and imported C packages.
+	if p.CImportedPkgs == nil {
+		p.CImportedPkgs = make(map[string]*cimport.ImportedPackage)
+	}
 	for _, pkg := range allByPath {
 		p.CGOLDFlags = append(p.CGOLDFlags, pkg.CLDFlags...)
+		for cpath, cip := range pkg.CImports {
+			if cip != nil {
+				p.CImportedPkgs[cpath] = cip
+			}
+		}
 	}
 	p.CGOLDFlags = append(p.CGOLDFlags, p.CImporter.LDFlags()...)
 

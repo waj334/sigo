@@ -50,6 +50,10 @@ func unwrapLLVMTargetDataRef(ref mlir.LLVMTargetDataRef) C.LLVMTargetDataRef {
 	return C.LLVMTargetDataRef(ref.Ptr())
 }
 
+func unwrapLLVMModuleRef(ref mlir.LLVMModuleRef) C.LLVMModuleRef {
+	return C.LLVMModuleRef(ref.Ptr())
+}
+
 func unwrapModule(module mlir.Module) C.MlirModule {
 	return C.MlirModule{ptr: module.Ptr()}
 }

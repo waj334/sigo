@@ -423,14 +423,19 @@ func (b *Builder) createNamedType(ctx context.Context, T *types.Named) goir.Name
 	}
 
 	identifier := b.namedTypeIdentifier(ctx, T)
-	underlyingCtx := ctx
-	switch types.Unalias(T.Underlying()).(type) {
-	case *types.Struct, *types.Interface:
-		underlyingCtx = newContextWithIdentifier(ctx, identifier)
-	default:
-		underlyingCtx = newContextWithIdentifier(ctx, "")
+	var underlyingType mlir.TypeLike
+	if backing := b.cStructBackingType(T); backing != nil {
+		underlyingType = backing
+	} else {
+		underlyingCtx := ctx
+		switch types.Unalias(T.Underlying()).(type) {
+		case *types.Struct, *types.Interface:
+			underlyingCtx = newContextWithIdentifier(ctx, identifier)
+		default:
+			underlyingCtx = newContextWithIdentifier(ctx, "")
+		}
+		underlyingType = b.getTypeImpl(underlyingCtx, T.Underlying())
 	}
-	underlyingType := b.getTypeImpl(underlyingCtx, T.Underlying())
 
 	// Direct methods.
 	entries := make([]mlir.AttributeLike, 0, T.NumMethods())
@@ -874,6 +879,9 @@ func (b *Builder) GetStoredType(ctx context.Context, T types.Type) mlir.TypeLike
 	if t, ok := b.lookupBasicType(resolved); ok {
 		return t
 	}
+	if isCFuncPtrType(resolved) {
+		return b.ptr
+	}
 	if _, isSig := baseType(resolved).(*types.Signature); isSig {
 		return b._func
 	}
@@ -893,6 +901,9 @@ func (b *Builder) getStoredTypeImpl(ctx context.Context, T types.Type) mlir.Type
 	// First attempt to resolve type params.
 	T = resolveType(ctx, T)
 
+	if isCFuncPtrType(T) {
+		return b.ptr
+	}
 	switch baseType(T).(type) {
 	case *types.Signature:
 		// This variable is a function, so use the _func struct type.

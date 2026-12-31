@@ -565,10 +565,17 @@ func parseQualType(qualType, desugared string, ptrSize int64) CTypeRef {
 	ref := parseSingleQualType(raw, ptrSize)
 	ref.CQualType = raw
 	if ref.Kind == KindNamed && des != "" && des != raw {
+		dref := parseSingleQualType(des, ptrSize)
+		// If the raw type string did not parse as a clean identifier (e.g. it
+		// contained Clang nullability/address-space/attribute annotations),
+		// fall back to the desugared type directly.
+		if strings.ContainsAny(ref.Name, " *()[]") {
+			dref.CQualType = raw
+			return dref
+		}
 		// Check if the underlying desugared type is a primitive scalar, void*,
 		// char*, or function pointer so callers/metadata know the exact C kind,
 		// while preserving named struct/union/enum/typedef names.
-		dref := parseSingleQualType(des, ptrSize)
 		if dref.IsCharPtr {
 			ref.IsCharPtr = true
 		}
@@ -805,7 +812,11 @@ func peelQualifiers(s string) (clean string, isConst, isVolatile bool) {
 				changed = true
 			}
 		}
-		for _, kw := range []string{" const", " volatile", " restrict", " __restrict", " __restrict__"} {
+		for _, kw := range []string{
+			" const", " volatile", " restrict", " __restrict", " __restrict__",
+			" _Nonnull", " _Nullable", " _Null_unspecified",
+			" __nonnull", " __nullable", " __null_unspecified",
+		} {
 			if rest, ok := strings.CutSuffix(s, kw); ok {
 				if kw == " const" {
 					isConst = true
@@ -813,6 +824,21 @@ func peelQualifiers(s string) (clean string, isConst, isVolatile bool) {
 					isVolatile = true
 				}
 				s = strings.TrimSpace(rest)
+				changed = true
+			}
+		}
+		// Handle qualifiers attached directly to `*` without whitespace (e.g. `char *__restrict`).
+		for _, kw := range []string{
+			"*const", "*volatile", "*restrict", "*__restrict", "*__restrict__",
+			"*_Nonnull", "*_Nullable", "*_Null_unspecified",
+		} {
+			if rest, ok := strings.CutSuffix(s, kw); ok {
+				if kw == "*const" {
+					isConst = true
+				} else if kw == "*volatile" {
+					isVolatile = true
+				}
+				s = strings.TrimSpace(rest) + "*"
 				changed = true
 			}
 		}

@@ -13,6 +13,7 @@ add_mlir_public_c_api_library(CGoIR
         MLIRParser
         LLVMBitWriter
         LLVMBitReader
+        LLVMLinker
         LLVMTransformUtils
         LLVMTarget
         LLVMSupport

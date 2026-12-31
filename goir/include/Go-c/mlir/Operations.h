@@ -1008,6 +1008,90 @@ extern "C"
     const mlirGoAccessKind kind,
     const MlirLocation location);
 
+  //===----------------------------------------------------------------------===//
+  // C Interop Operations
+  //===----------------------------------------------------------------------===//
+
+  MlirOperation mlirGoCreateAlignedLoadOperation(
+    const MlirContext context,
+    const MlirValue x,
+    const MlirType resultType,
+    const bool isVolatile,
+    const int64_t alignment,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateAlignedStoreOperation(
+    const MlirContext context,
+    const MlirValue value,
+    const MlirValue address,
+    const bool isVolatile,
+    const int64_t alignment,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateCCallOperation(
+    const MlirContext context,
+    const MlirStringRef callee,
+    const int nResults,
+    const MlirType* resultTypes,
+    const int nOperands,
+    const MlirValue* operands,
+    const bool isVariadic,
+    const int32_t fixedParamCount,
+    const int64_t noescapeMask,
+    const int64_t readonlyMask,
+    const bool errnoOut,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateCBitfieldLoadOperation(
+    const MlirContext context,
+    const MlirType resultType,
+    const MlirValue ptr,
+    const int64_t byteOffset,
+    const int32_t bitOffset,
+    const int32_t bitWidth,
+    const bool isSigned,
+    const bool isVolatile,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateCBitfieldStoreOperation(
+    const MlirContext context,
+    const MlirValue value,
+    const MlirValue ptr,
+    const int64_t byteOffset,
+    const int32_t bitOffset,
+    const int32_t bitWidth,
+    const bool isVolatile,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateCByteGEPOperation(
+    const MlirContext context,
+    const MlirType resultType,
+    const MlirValue ptr,
+    const int64_t byteOffset,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateCGlobalOperation(
+    const MlirContext context,
+    const MlirType resultType,
+    const MlirStringRef symbol,
+    const MlirType elementType,
+    const bool isVolatile,
+    const bool isConst,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateCTrampolineOperation(
+    const MlirContext context,
+    const MlirType resultType,
+    const MlirStringRef callee,
+    const MlirType signature,
+    const MlirLocation location);
+
+  MlirOperation mlirGoCreateCCStringOperation(
+    const MlirContext context,
+    const MlirType resultType,
+    const MlirStringRef value,
+    const MlirLocation location);
+
 #ifdef __cplusplus
 }
 #endif

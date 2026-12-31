@@ -55,6 +55,9 @@ func (b *Builder) emitCompositeLiteralOfType(ctx context.Context, expr *ast.Comp
 	case *types.Slice:
 		return b.emitSliceLiteral(ctx, expr, litType)
 	case *types.Struct:
+		if types.IsCType(litType) {
+			return b.emitCStructLiteral(ctx, expr, litType)
+		}
 		return b.emitStructLiteral(ctx, expr, litType)
 	default:
 		panic("unhandled")

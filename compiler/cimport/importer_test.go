@@ -417,8 +417,19 @@ func TestClangImportRealSysrootHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ImportHeader c/stdio failed: %v", err)
 	}
-	if stdioPkg.Scope().Lookup("snprintf") == nil {
-		t.Fatal("expected snprintf in c/stdio")
+	snprintfObj, ok := stdioPkg.Scope().Lookup("snprintf").(*types.Func)
+	if !ok || snprintfObj == nil {
+		t.Fatal("expected snprintf func in c/stdio")
+	}
+	snSig := snprintfObj.Type().(*types.Signature)
+	if snSig.Params().Len() != 4 || !snSig.Variadic() {
+		t.Fatalf("unexpected snprintf signature: %s", snSig)
+	}
+	if _, ok := snSig.Params().At(0).Type().(*types.Pointer); !ok {
+		t.Fatalf("expected snprintf param 0 to be pointer, got %s", snSig.Params().At(0).Type())
+	}
+	if _, ok := snSig.Params().At(2).Type().(*types.Pointer); !ok {
+		t.Fatalf("expected snprintf param 2 (fmt) to be pointer, got %s", snSig.Params().At(2).Type())
 	}
 
 	// Real lwIP <lwip/pbuf.h> (if present in sysroot)

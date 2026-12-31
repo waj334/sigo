@@ -57,11 +57,22 @@ def LoadOp : Go_Op<"load", [AlwaysSpeculatable]> {
         %0 = go.load %a : i32
     ```
     }];
-    let arguments = (ins Go_Pointer:$operand, OptionalAttr<UnitAttr>:$isVolatile, OptionalAttr<UnitAttr>:$isAtomic);
+    let arguments = (ins
+        Go_Pointer:$operand,
+        OptionalAttr<UnitAttr>:$isVolatile,
+        OptionalAttr<UnitAttr>:$isAtomic,
+        OptionalAttr<I64Attr>:$alignment);
     let results = (outs Go_Type:$result);
     let assemblyFormat = [{
-        $operand (`volatile` $isVolatile^)? (`atomic` $isAtomic^)? attr-dict-with-keyword `:` functional-type(operands, results)
+        $operand (`volatile` $isVolatile^)? (`atomic` $isAtomic^)? (`align` $alignment^)? attr-dict-with-keyword `:` functional-type(operands, results)
     }];
+    let builders = [
+        OpBuilder<(ins "::mlir::Type":$result, "::mlir::Value":$operand,
+                       CArg<"::mlir::UnitAttr", "{}">:$isVolatile,
+                       CArg<"::mlir::UnitAttr", "{}">:$isAtomic), [{
+            build($_builder, $_state, result, operand, isVolatile, isAtomic, ::mlir::IntegerAttr());
+        }]>
+    ];
 }
 
 //===----------------------------------------------------------------------===//
@@ -86,10 +97,18 @@ def StoreOp : Go_Op<"store", [
             Go_Type:$value,
             Go_Pointer:$addr,
             OptionalAttr<UnitAttr>:$isVolatile,
-            OptionalAttr<UnitAttr>:$isAtomic);
+            OptionalAttr<UnitAttr>:$isAtomic,
+            OptionalAttr<I64Attr>:$alignment);
     let assemblyFormat = [{
-        $value `into` $addr (`volatile` $isVolatile^)? (`atomic` $isAtomic^)? attr-dict-with-keyword `:` functional-type(operands, results)
+        $value `into` $addr (`volatile` $isVolatile^)? (`atomic` $isAtomic^)? (`align` $alignment^)? attr-dict-with-keyword `:` functional-type(operands, results)
     }];
+    let builders = [
+        OpBuilder<(ins "::mlir::Value":$value, "::mlir::Value":$addr,
+                       CArg<"::mlir::UnitAttr", "{}">:$isVolatile,
+                       CArg<"::mlir::UnitAttr", "{}">:$isAtomic), [{
+            build($_builder, $_state, value, addr, isVolatile, isAtomic, ::mlir::IntegerAttr());
+        }]>
+    ];
     let hasVerifier = 1;
     let extraClassDefinition = [{
         ::mlir::SmallVector<::mlir::Type> $cppClass::resolveOperandTypes() {

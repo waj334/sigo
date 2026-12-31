@@ -109,3 +109,51 @@ func LoadAndSpliceModuleBytecode(dstModule mlir.Module, path string, priorityBas
 func FinalizeMergedModule(module mlir.Module) {
 	C.mlirGoFinalizeMergedModule(unwrapModule(module))
 }
+
+// LinkBitcodeFile parses an LLVM bitcode (.bc) file into dstModule's context
+// and merges it into dstModule via llvm::Linker::linkModules. When
+// internalizeInline is true, imported inline/weak/linkonce functions are
+// marked internal so LLVM inlines them into Go callers and DCE strips unused ones.
+func LinkBitcodeFile(dstModule mlir.LLVMModuleRef, bcPath string, internalizeInline bool) error {
+	refPath := mlir.NewStringRef(bcPath)
+	defer refPath.Destroy()
+	var errRef C.MlirStringRef
+	ok := bool(C.mlirGoLinkBitcodeFile(
+		unwrapLLVMModuleRef(dstModule),
+		unwrapStringRef(refPath),
+		C.bool(internalizeInline),
+		&errRef,
+	))
+	if errRef.data != nil {
+		defer C.mlirStringRefDestroy(&errRef)
+		if !ok {
+			return fmt.Errorf("%s", C.GoStringN(errRef.data, C.int(errRef.length)))
+		}
+	}
+	if !ok {
+		return fmt.Errorf("failed to link LLVM bitcode %s", bcPath)
+	}
+	return nil
+}
+
+// WriteBitcodeFile serializes module as LLVM bitcode (.bc) to bcPath.
+func WriteBitcodeFile(module mlir.LLVMModuleRef, bcPath string) error {
+	refPath := mlir.NewStringRef(bcPath)
+	defer refPath.Destroy()
+	var errRef C.MlirStringRef
+	ok := bool(C.mlirGoWriteBitcodeFile(
+		unwrapLLVMModuleRef(module),
+		unwrapStringRef(refPath),
+		&errRef,
+	))
+	if errRef.data != nil {
+		defer C.mlirStringRefDestroy(&errRef)
+		if !ok {
+			return fmt.Errorf("%s", C.GoStringN(errRef.data, C.int(errRef.length)))
+		}
+	}
+	if !ok {
+		return fmt.Errorf("failed to write LLVM bitcode to %s", bcPath)
+	}
+	return nil
+}

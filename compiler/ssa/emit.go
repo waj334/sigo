@@ -25,6 +25,8 @@ const (
 	lhsArrPtr
 	lhsArrayElem
 	lhsSelector
+	lhsCGlobal
+	lhsCField
 )
 
 type preparedLHS struct {
@@ -32,6 +34,8 @@ type preparedLHS struct {
 	lval     Value
 	base     *preparedLHS
 	selExpr  *ast.SelectorExpr
+	cVar     *types.Var
+	cBasePtr mlir.Value
 	val1     mlir.ValueLike
 	val2     mlir.ValueLike
 	arrayLen int64
@@ -112,6 +116,17 @@ func (b *Builder) prepareAssignExpr(ctx context.Context, lhs ast.Expr) preparedL
 		}
 	case *ast.SelectorExpr:
 		loc := b.location(ctx, expr.Pos())
+		if cGlobal, ok := b.isCGlobalSelector(ctx, expr); ok {
+			return preparedLHS{kind: lhsCGlobal, cVar: cGlobal, loc: loc}
+		}
+		if cSel, cFld, ok := b.isCFieldSelector(ctx, expr); ok {
+			return preparedLHS{
+				kind:     lhsCField,
+				cVar:     cFld,
+				cBasePtr: b.emitCRecvBasePtr(ctx, expr, cSel, loc),
+				loc:      loc,
+			}
+		}
 		info := currentInfo(ctx)
 		if _, ok := info.Selections[expr]; ok {
 			xType := resolveType(ctx, b.typeOf(ctx, expr.X))
@@ -218,6 +233,22 @@ func (b *Builder) storePreparedAssign(ctx context.Context, stmt *ast.AssignStmt,
 	location := b.location(ctx, stmt.Pos())
 	for i, p := range prepared {
 		if p.kind == lhsSkip {
+			continue
+		}
+		if p.kind == lhsCGlobal {
+			var rhsExpr ast.Expr
+			if len(stmt.Rhs) == len(rvals) {
+				rhsExpr = stmt.Rhs[i]
+			}
+			b.emitCGlobalStore(ctx, p.cVar, rhsExpr, rvals[i], rhsTypes[i], location)
+			continue
+		}
+		if p.kind == lhsCField {
+			var rhsExpr ast.Expr
+			if len(stmt.Rhs) == len(rvals) {
+				rhsExpr = stmt.Rhs[i]
+			}
+			b.emitCFieldStoreToBase(ctx, p.cBasePtr, p.cVar, rhsExpr, rvals[i], rhsTypes[i], location)
 			continue
 		}
 		lhsT := b.typeOf(ctx, stmt.Lhs[i])
@@ -1403,6 +1434,9 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 			}
 			return b.values(val)
 		default:
+			if v, ok := obj.(*types.Var); ok && types.IsCObject(v) {
+				return b.values(b.emitCGlobalLoad(ctx, v, location))
+			}
 			value := b.valueOf(ctx, expr.Sel)
 			return b.values(value.Load(ctx, location))
 		}
@@ -1699,6 +1733,9 @@ func (b *Builder) emitSelectorExpr(ctx context.Context, expr *ast.SelectorExpr) 
 			// Create the function value.
 			return []mlir.ValueLike{b.createFunctionValue(ctx, wrapperAddr, argsValue, 0, location)}
 		case *types.Var:
+			if types.IsCObject(obj) {
+				return []mlir.ValueLike{b.emitCFieldLoad(ctx, expr, sel, obj, location)}
+			}
 			if value, ok := b.emitSelectFromValue(ctx, expr, sel, location); ok {
 				return []mlir.ValueLike{value}
 			}
@@ -1761,6 +1798,12 @@ func (b *Builder) emitSelectFromValue(ctx context.Context, expr *ast.SelectorExp
 func (b *Builder) emitSelectAddr(ctx context.Context, expr *ast.SelectorExpr) mlir.Value {
 	info := currentInfo(ctx)
 	location := b.location(ctx, expr.Pos())
+	if cGlobal, ok := b.isCGlobalSelector(ctx, expr); ok {
+		return b.emitCGlobalAddr(ctx, cGlobal, location)
+	}
+	if cSel, cFld, ok := b.isCFieldSelector(ctx, expr); ok {
+		return b.emitCFieldAddr(ctx, expr, cSel, cFld, location)
+	}
 	selectedType := b.typeOf(ctx, expr)
 
 	// Handle declared functions separately.

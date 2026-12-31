@@ -1,6 +1,7 @@
 #ifndef GO_C_DIALECTS_H
 #define GO_C_DIALECTS_H
 
+#include <llvm-c/Core.h>
 #include <llvm-c/Target.h>
 
 #include <mlir-c/IR.h>
@@ -107,6 +108,17 @@ extern "C"
     int32_t priorityBase);
 
   void mlirGoFinalizeMergedModule(MlirModule module);
+
+  bool mlirGoLinkBitcodeFile(
+    LLVMModuleRef dstModule,
+    MlirStringRef bcPath,
+    bool internalizeInline,
+    MlirStringRef* outError);
+
+  bool mlirGoWriteBitcodeFile(
+    LLVMModuleRef module,
+    MlirStringRef bcPath,
+    MlirStringRef* outError);
 
 #ifdef __cplusplus
 }

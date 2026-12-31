@@ -956,6 +956,13 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		addConstantGlobals(llvmModule, options, fpuEnabled, uint(stackAlignment), numCores, targetLayout)
 	}
 
+	// Compile & merge per-package C inline helpers and co-located `.c` files
+	// into the LLVM module BEFORE running LLVM optimization passes so LLVM
+	// inlines `static inline` C functions directly into Go callers.
+	if err := mergeCBitcodeModules(options, program, llvmModule, clangPath, cTargetFlags, cIncludePaths); err != nil {
+		return errors.Join(ErrCodeGeneratorError, err)
+	}
+
 	if options.DumpIR {
 		err := dumpModule(llvmModule, options.Output+".dump.ll")
 		if err != nil {
@@ -1093,12 +1100,14 @@ type linkOptions struct {
 func link(options linkOptions, buildOptions BuildOptions) error {
 	sigoRoot := buildOptions.Environment.Value("SIGOROOT")
 
-	// Determine sysroot and optimization-matched library directory.
+	// Determine sysroot and library directory (preferring ThinLTO bitcode
+	// sysroots when present for supported targets, falling back to per-opt
+	// native multilibs).
 	sysroot := filepath.Join(sigoRoot, "sysroots", sysrootName(options.triplet, options.floatEnabled, options.sysroot))
 	if _, err := os.Stat(sysroot); errors.Is(err, os.ErrNotExist) {
 		return errors.Join(ErrCompilerFailed, fmt.Errorf("sysroot not found: %s", sysroot))
 	}
-	sysrootLibDir, err := resolveSysrootLibDir(sysroot, buildOptions.Optimization)
+	sysrootLibDir, isBitcodeSysroot, err := resolveSysrootLibDirWithLTO(sysroot, buildOptions.Optimization, options.triplet)
 	if err != nil {
 		return errors.Join(ErrCompilerFailed, err)
 	}
@@ -1110,6 +1119,9 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 	}
 
 	objectOut := filepath.Join(buildOptions.BuildDir, "firmware.o")
+	if isBitcodeSysroot && !options.freestanding {
+		objectOut = filepath.Join(buildOptions.BuildDir, "firmware.bc")
+	}
 	if options.freestanding {
 		if err := options.targetMachine.EmitToFile(
 			options.module,
@@ -1169,13 +1181,17 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 	}
 	sem := make(chan struct{}, workers)
 
-	// Emit firmware.o concurrently with linker script preprocessing and .S assembly
-	// (skipped when partitioned LLVM object files were already compiled/cached).
+	// Emit firmware.o (or firmware.bc when linking against ThinLTO bitcode
+	// sysroots) concurrently with linker script preprocessing and .S assembly.
 	if len(options.prebuiltObjects) == 0 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := options.targetMachine.EmitToFile(
+			if isBitcodeSysroot {
+				if err := goir.WriteBitcodeFile(options.module, objectOut); err != nil {
+					emitErr = errors.Join(ErrCodeGeneratorError, err)
+				}
+			} else if err := options.targetMachine.EmitToFile(
 				options.module,
 				objectOut,
 				mlir.LLVMObjectFile,
@@ -1304,6 +1320,16 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 		args = append(args, "-g")
 	}
 	args = append(args, deadDebugRelocArgs...)
+
+	if isBitcodeSysroot {
+		args = append(args, "--lto-O"+lldLTOOptLevel(buildOptions.Optimization))
+		if !cacheDisabled(buildOptions) {
+			ltoCache := filepath.Join(sigoCacheRoot(buildOptions.Environment), "thinlto-v1")
+			if err := os.MkdirAll(ltoCache, 0o755); err == nil {
+				args = append(args, "--thinlto-cache-dir="+ltoCache)
+			}
+		}
+	}
 
 	// Fold identical functions and read-only data whose addresses no one
 	// observes: the object files carry address-significance tables. Not on
@@ -1721,6 +1747,38 @@ func sysrootOptDir(optLevel string) string {
 		return "Oz"
 	default: // "0", "d", ""
 		return "O0"
+	}
+}
+
+// resolveSysrootLibDirWithLTO checks for ThinLTO bitcode sysroots
+// (`sysroots/<abi>/lib/bc` or `bc-size` for -Os/-Oz) when present for
+// non-Xtensa targets, falling back to per-opt-level native multilibs.
+func resolveSysrootLibDirWithLTO(sysroot, optLevel, triplet string) (libDir string, isBitcode bool, err error) {
+	if !strings.HasPrefix(triplet, "xtensa") && os.Getenv("SIGO_DISABLE_BITCODE_SYSROOT") != "1" {
+		bcName := "bc"
+		norm := normalizeOptimizationLevel(optLevel)
+		if norm == "s" || norm == "z" {
+			bcName = "bc-size"
+		}
+		bcDir := filepath.Join(sysroot, "lib", bcName)
+		if _, lcErr := os.Stat(filepath.Join(bcDir, "libc.a")); lcErr == nil {
+			return bcDir, true, nil
+		}
+	}
+	dir, err := resolveSysrootLibDir(sysroot, optLevel)
+	return dir, false, err
+}
+
+func lldLTOOptLevel(optLevel string) string {
+	switch normalizeOptimizationLevel(optLevel) {
+	case "0", "d", "":
+		return "0"
+	case "1":
+		return "1"
+	case "3":
+		return "3"
+	default: // "2", "s", "z"
+		return "2"
 	}
 }
 

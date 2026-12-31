@@ -407,6 +407,13 @@ struct LowerToCorePass : impl::LowerToCorePassBase<LowerToCorePass>
     target.addLegalOp<BoundsCheckOp>();
     target.addLegalOp<func::CallIndirectOp>();
     target.addLegalOp<CallIndirectOp>();
+    target.addLegalOp<CCallOp>();
+    target.addLegalOp<CBitfieldLoadOp>();
+    target.addLegalOp<CBitfieldStoreOp>();
+    target.addLegalOp<CByteGEPOp>();
+    target.addLegalOp<CGlobalOp>();
+    target.addLegalOp<CTrampolineOp>();
+    target.addLegalOp<CCStringOp>();
     target.addLegalOp<ChangeInterfaceOp>();
     target.addLegalOp<ChanOfStateOp>();
     target.addLegalOp<ChanRangeOp>();

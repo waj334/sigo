@@ -3,10 +3,15 @@
 #include <fstream>
 #include <iostream>
 
+#include <llvm/Bitcode/BitcodeReader.h>
+#include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/DebugInfo/DWARF/DWARFCompileUnit.h>
 #include <llvm/IR/DataLayout.h>
+#include <llvm/IR/Module.h>
+#include <llvm/Linker/Linker.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/JSON.h>
+#include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/ToolOutputFile.h>
 #include <llvm/Support/raw_os_ostream.h>
 
@@ -1046,4 +1051,131 @@ void mlirGoFinalizeMergedModule(MlirModule module)
 
   for (mlir::Operation* op : toErase)
     op->erase();
+}
+
+static MlirStringRef allocErrorStringRef(const std::string& msg)
+{
+  if (msg.empty())
+    return { nullptr, 0 };
+  char* buf = static_cast<char*>(std::malloc(msg.size() + 1));
+  std::memcpy(buf, msg.data(), msg.size());
+  buf[msg.size()] = '\0';
+  return { buf, msg.size() };
+}
+
+bool mlirGoLinkBitcodeFile(
+  LLVMModuleRef dstModule,
+  MlirStringRef bcPath,
+  bool internalizeInline,
+  MlirStringRef* outError)
+{
+  if (outError)
+    *outError = { nullptr, 0 };
+
+  llvm::Module* dst = llvm::unwrap(dstModule);
+  if (!dst)
+  {
+    if (outError)
+      *outError = allocErrorStringRef("destination LLVM module is null");
+    return false;
+  }
+
+  const llvm::StringRef path = unwrap(bcPath);
+  auto bufOrErr = llvm::MemoryBuffer::getFile(path);
+  if (!bufOrErr)
+  {
+    if (outError)
+      *outError = allocErrorStringRef("reading bitcode " + path.str() + ": " + bufOrErr.getError().message());
+    return false;
+  }
+
+  auto modOrErr = llvm::parseBitcodeFile(bufOrErr.get()->getMemBufferRef(), dst->getContext());
+  if (!modOrErr)
+  {
+    std::string errMsg;
+    llvm::raw_string_ostream os(errMsg);
+    os << modOrErr.takeError();
+    if (outError)
+      *outError = allocErrorStringRef("parsing bitcode " + path.str() + ": " + errMsg);
+    return false;
+  }
+
+  std::unique_ptr<llvm::Module> src = std::move(*modOrErr);
+  // Align data layout and target triple to the destination module so
+  // llvm::Linker does not reject minor equivalent triple/layout strings.
+  if (src->getDataLayoutStr().empty() || src->getDataLayoutStr() != dst->getDataLayoutStr())
+    src->setDataLayout(dst->getDataLayout());
+  if (src->getTargetTriple() != dst->getTargetTriple())
+    src->setTargetTriple(dst->getTargetTriple());
+
+  std::vector<std::string> toInternalize;
+  if (internalizeInline)
+  {
+    for (llvm::Function& fn : *src)
+    {
+      if (fn.isDeclaration())
+        continue;
+      if (fn.hasAvailableExternallyLinkage() || fn.hasLinkOnceLinkage() ||
+          fn.hasWeakLinkage() || fn.hasFnAttribute(llvm::Attribute::InlineHint) ||
+          fn.hasFnAttribute(llvm::Attribute::AlwaysInline) ||
+          fn.getName().starts_with("__sigo_cinline_"))
+      {
+        // Keep external linkage during linkModules so dst's external
+        // declarations resolve to src's definitions; internalize afterwards.
+        toInternalize.push_back(fn.getName().str());
+      }
+    }
+  }
+
+  if (llvm::Linker::linkModules(*dst, std::move(src)))
+  {
+    if (outError)
+      *outError = allocErrorStringRef("llvm::Linker::linkModules failed for " + path.str());
+    return false;
+  }
+
+  for (const std::string& name : toInternalize)
+  {
+    if (llvm::Function* fn = dst->getFunction(name); fn && !fn->isDeclaration())
+    {
+      fn->setLinkage(llvm::GlobalValue::InternalLinkage);
+    }
+  }
+  return true;
+}
+
+bool mlirGoWriteBitcodeFile(
+  LLVMModuleRef module,
+  MlirStringRef bcPath,
+  MlirStringRef* outError)
+{
+  if (outError)
+    *outError = { nullptr, 0 };
+
+  llvm::Module* mod = llvm::unwrap(module);
+  if (!mod)
+  {
+    if (outError)
+      *outError = allocErrorStringRef("LLVM module is null");
+    return false;
+  }
+
+  const llvm::StringRef path = unwrap(bcPath);
+  std::error_code ec;
+  llvm::raw_fd_ostream os(path, ec, llvm::sys::fs::OF_None);
+  if (ec)
+  {
+    if (outError)
+      *outError = allocErrorStringRef("opening bitcode output " + path.str() + ": " + ec.message());
+    return false;
+  }
+  llvm::WriteBitcodeToFile(*mod, os);
+  os.flush();
+  if (os.has_error())
+  {
+    if (outError)
+      *outError = allocErrorStringRef("writing bitcode output " + path.str() + ": " + os.error().message());
+    return false;
+  }
+  return true;
 }

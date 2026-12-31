@@ -182,3 +182,37 @@ func (e plainError) RuntimeError() {}
 func (e plainError) Error() string {
 	return string(e)
 }
+
+// cgoErrno represents a non-zero C errno value returned by a 2-value C call.
+type cgoErrno int32
+
+func (e cgoErrno) Error() string {
+	n := int(e)
+	if n == 0 {
+		return "errno 0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	neg := n < 0
+	u := uint(n)
+	if neg {
+		u = uint(-n)
+	}
+	for u > 0 {
+		i--
+		buf[i] = byte('0' + u%10)
+		u /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return "errno " + string(buf[i:])
+}
+
+func cgoErrnoError(code int32) error {
+	if code == 0 {
+		return nil
+	}
+	return cgoErrno(code)
+}
