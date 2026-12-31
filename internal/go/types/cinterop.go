@@ -144,24 +144,39 @@ func IsCType(t Type) bool {
 func baseObject(obj Object) *object {
 	switch o := obj.(type) {
 	case *PkgName:
-		return &o.object
+		if o != nil {
+			return &o.object
+		}
 	case *Const:
-		return &o.object
+		if o != nil {
+			return &o.object
+		}
 	case *TypeName:
-		return &o.object
+		if o != nil {
+			return &o.object
+		}
 	case *Var:
-		return &o.object
+		if o != nil {
+			return &o.object
+		}
 	case *Func:
-		return &o.object
+		if o != nil {
+			return &o.object
+		}
 	case *Label:
-		return &o.object
+		if o != nil {
+			return &o.object
+		}
 	case *Builtin:
-		return &o.object
+		if o != nil {
+			return &o.object
+		}
 	case *Nil:
-		return &o.object
-	default:
-		return nil
+		if o != nil {
+			return &o.object
+		}
 	}
+	return nil
 }
 
 func (obj *object) isExportedObj() bool {

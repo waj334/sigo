@@ -1,0 +1,396 @@
+package cimport
+
+import (
+	"pkg.si-go.dev/sigo/internal/go/constant"
+	"pkg.si-go.dev/sigo/internal/go/token"
+	"pkg.si-go.dev/sigo/internal/go/types"
+)
+
+// BuildTypesPackage materializes an ImportedPackage into an in-memory
+// *types.Package marked with MarkCPackage(), complete with CObjectMeta,
+// secondary C tag namespace entries, flattened anonymous nested struct/union
+// fields, and enum / #define constants.
+func BuildTypesPackage(ip *ImportedPackage) *types.Package {
+	pkg := types.NewPackage(ip.PkgPath, ip.PkgName)
+	pkg.MarkCPackage()
+
+	// Pass 1: allocate shell *types.Named objects for every struct, union,
+	// enum, and typedef so self-referential and mutually-recursive C types
+	// (e.g. `struct pbuf { struct pbuf *next; }`) resolve cleanly.
+	tagTypes := make(map[string]*types.Named)  // key: "struct name", "union name", "enum name"
+	namedTypes := make(map[string]*types.Named) // key: ordinary type name
+	typedefDecls := make(map[string]*CTypeDecl)
+	recordDecls := make([]*CTypeDecl, 0, len(ip.Types))
+
+	// Track names of functions/vars so tag/value collisions (e.g. `struct stat`
+	// + `stat()`) place the tag in pkg.InsertCTag rather than colliding in Scope.
+	valueNames := make(map[string]bool, len(ip.Funcs)+len(ip.Vars))
+	for i := range ip.Funcs {
+		valueNames[ip.Funcs[i].Name] = true
+	}
+	for i := range ip.Vars {
+		valueNames[ip.Vars[i].Name] = true
+	}
+
+	for i := range ip.Types {
+		td := &ip.Types[i]
+		if td.Name == "" {
+			continue
+		}
+		if td.IsTypedef {
+			typedefDecls[td.Name] = td
+			if _, exists := namedTypes[td.Name]; !exists {
+				tn := types.NewTypeName(token.NoPos, pkg, td.Name, nil)
+				nt := types.NewNamed(tn, types.Typ[types.Int32], nil) // filled in Pass 2
+				namedTypes[td.Name] = nt
+				types.SetCObjectMeta(tn, &types.CObjectMeta{
+					ByteSize:   td.ByteSize,
+					ByteAlign:  td.ByteAlign,
+					HeaderFile: td.HeaderFile,
+					HeaderLine: td.HeaderLine,
+				})
+				if !valueNames[td.Name] && pkg.Scope().Lookup(td.Name) == nil {
+					pkg.Scope().Insert(tn)
+				}
+			}
+			continue
+		}
+
+		// Struct, union, or enum tag.
+		recordDecls = append(recordDecls, td)
+		tn := types.NewTypeName(token.NoPos, pkg, td.Name, nil)
+		nt := types.NewNamed(tn, types.NewStruct(nil, nil), nil) // filled in Pass 2
+		types.SetCObjectMeta(tn, &types.CObjectMeta{
+			TagKind:    td.TagKind,
+			IsUnion:    td.IsUnion,
+			Packed:     td.Packed,
+			ByteSize:   td.ByteSize,
+			ByteAlign:  td.ByteAlign,
+			HeaderFile: td.HeaderFile,
+			HeaderLine: td.HeaderLine,
+		})
+
+		tagKey := tagPrefix(td.TagKind) + " " + td.Name
+		tagTypes[tagKey] = nt
+		if _, exists := namedTypes[td.Name]; !exists {
+			namedTypes[td.Name] = nt
+		}
+		pkg.InsertCTag(tn)
+		if !valueNames[td.Name] && pkg.Scope().Lookup(td.Name) == nil {
+			pkg.Scope().Insert(tn)
+		}
+	}
+
+	b := &typeBuilder{
+		pkg:          pkg,
+		tagTypes:     tagTypes,
+		namedTypes:   namedTypes,
+		typedefDecls: typedefDecls,
+		resolving:    make(map[string]bool),
+	}
+
+	// Pass 2a: populate typedef underlying types.
+	for _, td := range ip.Types {
+		if !td.IsTypedef || td.Name == "" || td.Underlying == nil {
+			continue
+		}
+		nt := namedTypes[td.Name]
+		if nt == nil {
+			continue
+		}
+		u := b.resolveTypeRef(*td.Underlying)
+		// Avoid *Named -> *Named cycles; set underlying to u.Underlying() if u is *Named.
+		if _, isNamed := u.(*types.Named); isNamed {
+			// Preserve alias semantics when typedef aliases an existing named C type.
+			u = u.Underlying()
+		}
+		nt.SetUnderlying(u)
+		if _, isSig := u.(*types.Signature); isSig {
+			if m := types.GetCObjectMeta(nt.Obj()); m != nil {
+				m.IsFuncPtr = true
+			}
+		}
+	}
+
+	// Pass 2b: populate struct, union, and enum underlying types.
+	for _, td := range recordDecls {
+		tagKey := tagPrefix(td.TagKind) + " " + td.Name
+		nt := tagTypes[tagKey]
+		if nt == nil {
+			continue
+		}
+		if td.TagKind == types.CTagEnum {
+			nt.SetUnderlying(types.Typ[types.Int32])
+			continue
+		}
+		if td.IsOpaque {
+			// Opaque forward-declared struct/union: empty struct with ByteSize == -1.
+			nt.SetUnderlying(types.NewStruct(nil, nil))
+			continue
+		}
+		fields := b.buildStructFields(td.Fields, td.Packed)
+		nt.SetUnderlying(types.NewStruct(fields, nil))
+	}
+
+	// Pass 3: insert functions.
+	anyType := types.Universe.Lookup("any").Type()
+	for i := range ip.Funcs {
+		fn := &ip.Funcs[i]
+		if fn.Name == "" {
+			continue
+		}
+		params := make([]*types.Var, 0, len(fn.Params)+1)
+		paramMeta := make([]types.CParamMeta, 0, len(fn.Params))
+		for j, p := range fn.Params {
+			pt := b.resolveTypeRef(p.Type)
+			pname := p.Name
+			if pname == "" {
+				pname = "_"
+			}
+			params = append(params, types.NewParam(token.NoPos, pkg, pname, pt))
+			pm := types.CParamMeta{
+				ConstPtr:   p.ConstPtr || p.Type.IsConst,
+				NoEscape:   p.NoEscape,
+				IsCCharPtr: p.Type.IsCharPtr,
+				IsVoidPtr:  p.Type.Kind == KindVoidPtr,
+				IsFuncPtr:  p.Type.Kind == KindFunc || isFuncUnderlying(pt),
+			}
+			paramMeta = append(paramMeta, pm)
+			_ = j
+		}
+		if fn.Variadic {
+			params = append(params, types.NewParam(token.NoPos, pkg, "args", types.NewSlice(anyType)))
+		}
+		var results *types.Tuple
+		if fn.Result != nil && fn.Result.Kind != KindVoid {
+			rt := b.resolveTypeRef(*fn.Result)
+			results = types.NewTuple(types.NewParam(token.NoPos, pkg, "", rt))
+		}
+		sig := types.NewSignatureType(nil, nil, nil, types.NewTuple(params...), results, fn.Variadic)
+		fnObj := types.NewFunc(token.NoPos, pkg, fn.Name, sig)
+		types.SetCObjectMeta(fnObj, &types.CObjectMeta{
+			Hidden:     fn.IsStatic && !fn.IsInline,
+			NoEscape:   fn.NoEscape,
+			IsVariadic: fn.Variadic,
+			IsInline:   fn.IsInline,
+			LinkName:   fn.LinkName,
+			HeaderFile: fn.HeaderFile,
+			HeaderLine: fn.HeaderLine,
+			ParamMeta:  paramMeta,
+		})
+		if pkg.Scope().Lookup(fn.Name) == nil {
+			pkg.Scope().Insert(fnObj)
+		}
+	}
+
+	// Pass 4: insert global variables.
+	for i := range ip.Vars {
+		vd := &ip.Vars[i]
+		if vd.Name == "" || pkg.Scope().Lookup(vd.Name) != nil {
+			continue
+		}
+		vt := b.resolveTypeRef(vd.Type)
+		vObj := types.NewVar(token.NoPos, pkg, vd.Name, vt)
+		types.SetCObjectMeta(vObj, &types.CObjectMeta{
+			Hidden:     vd.IsStatic,
+			Volatile:   vd.Volatile,
+			ConstPtr:   vd.Const,
+			IsCCharPtr: vd.Type.IsCharPtr,
+			IsVoidPtr:  vd.Type.Kind == KindVoidPtr,
+			IsFuncPtr:  vd.Type.Kind == KindFunc || isFuncUnderlying(vt),
+			LinkName:   vd.LinkName,
+			HeaderFile: vd.HeaderFile,
+			HeaderLine: vd.HeaderLine,
+		})
+		pkg.Scope().Insert(vObj)
+	}
+
+	// Pass 5: insert enum and #define constants.
+	for i := range ip.Consts {
+		cd := &ip.Consts[i]
+		if cd.Name == "" || pkg.Scope().Lookup(cd.Name) != nil {
+			continue
+		}
+		var typ types.Type
+		var val constant.Value
+		switch cd.Kind {
+		case ConstInt:
+			typ = types.Typ[types.UntypedInt]
+			val = constant.MakeInt64(cd.IntVal)
+		case ConstUint:
+			typ = types.Typ[types.UntypedInt]
+			val = constant.MakeUint64(cd.UintVal)
+		case ConstFloat:
+			typ = types.Typ[types.UntypedFloat]
+			val = constant.MakeFloat64(cd.FloatVal)
+		case ConstString:
+			typ = types.Typ[types.UntypedString]
+			val = constant.MakeString(cd.StrVal)
+		default:
+			continue
+		}
+		cObj := types.NewConst(token.NoPos, pkg, cd.Name, typ, val)
+		types.SetCObjectMeta(cObj, &types.CObjectMeta{
+			HeaderFile: cd.HeaderFile,
+			HeaderLine: cd.HeaderLine,
+		})
+		pkg.Scope().Insert(cObj)
+	}
+
+	pkg.MarkComplete()
+	return pkg
+}
+
+type typeBuilder struct {
+	pkg          *types.Package
+	tagTypes     map[string]*types.Named
+	namedTypes   map[string]*types.Named
+	typedefDecls map[string]*CTypeDecl
+	resolving    map[string]bool
+}
+
+func (b *typeBuilder) buildStructFields(fields []CFieldDecl, packed bool) []*types.Var {
+	var out []*types.Var
+	seen := make(map[string]bool)
+	var addFields func(list []CFieldDecl)
+	addFields = func(list []CFieldDecl) {
+		for _, f := range list {
+			// Flatten anonymous nested struct/union fields directly onto the
+			// enclosing struct, matching C's direct member access (`pkt.u32`).
+			if f.Anonymous && (f.Type.Kind == KindStruct || f.Type.Kind == KindUnion) {
+				addFields(f.Type.Fields)
+				continue
+			}
+			if f.Name == "" || seen[f.Name] {
+				continue
+			}
+			seen[f.Name] = true
+			ft := b.resolveTypeRef(f.Type)
+			fld := types.NewField(token.NoPos, b.pkg, f.Name, ft, false)
+			types.SetCObjectMeta(fld, &types.CObjectMeta{
+				Packed:     packed,
+				Volatile:   f.Volatile || f.Type.IsVolatile,
+				ConstPtr:   f.ConstPtr || f.Type.IsConst,
+				IsCCharPtr: f.Type.IsCharPtr,
+				IsVoidPtr:  f.Type.Kind == KindVoidPtr,
+				IsFuncPtr:  f.Type.Kind == KindFunc || isFuncUnderlying(ft),
+				BitOffset:  f.BitOffset,
+				BitWidth:   f.BitWidth,
+				ByteOffset: f.ByteOffset,
+				HeaderFile: f.HeaderFile,
+				HeaderLine: f.HeaderLine,
+			})
+			out = append(out, fld)
+		}
+	}
+	addFields(fields)
+	return out
+}
+
+func (b *typeBuilder) resolveTypeRef(ref CTypeRef) types.Type {
+	switch ref.Kind {
+	case KindVoid:
+		return types.NewStruct(nil, nil)
+	case KindBool:
+		return types.Typ[types.Bool]
+	case KindInt8:
+		return types.Typ[types.Int8]
+	case KindUint8:
+		return types.Typ[types.Uint8]
+	case KindInt16:
+		return types.Typ[types.Int16]
+	case KindUint16:
+		return types.Typ[types.Uint16]
+	case KindInt32:
+		return types.Typ[types.Int32]
+	case KindUint32:
+		return types.Typ[types.Uint32]
+	case KindInt64:
+		return types.Typ[types.Int64]
+	case KindUint64:
+		return types.Typ[types.Uint64]
+	case KindUintptr:
+		return types.Typ[types.Uintptr]
+	case KindFloat32:
+		return types.Typ[types.Float32]
+	case KindFloat64:
+		return types.Typ[types.Float64]
+	case KindVoidPtr:
+		return types.Typ[types.UnsafePointer]
+	case KindPointer:
+		if ref.Elem == nil || ref.Elem.Kind == KindVoid {
+			return types.Typ[types.UnsafePointer]
+		}
+		return types.NewPointer(b.resolveTypeRef(*ref.Elem))
+	case KindArray:
+		elem := types.Type(types.Typ[types.Uint8])
+		if ref.Elem != nil {
+			elem = b.resolveTypeRef(*ref.Elem)
+		}
+		return types.NewArray(elem, ref.ArrayLen)
+	case KindFunc:
+		params := make([]*types.Var, 0, len(ref.Params)+1)
+		for _, p := range ref.Params {
+			params = append(params, types.NewParam(token.NoPos, b.pkg, p.Name, b.resolveTypeRef(p.Type)))
+		}
+		if ref.Variadic {
+			anyType := types.Universe.Lookup("any").Type()
+			params = append(params, types.NewParam(token.NoPos, b.pkg, "args", types.NewSlice(anyType)))
+		}
+		var results *types.Tuple
+		if ref.Result != nil && ref.Result.Kind != KindVoid {
+			results = types.NewTuple(types.NewParam(token.NoPos, b.pkg, "", b.resolveTypeRef(*ref.Result)))
+		}
+		return types.NewSignatureType(nil, nil, nil, types.NewTuple(params...), results, ref.Variadic)
+	case KindStruct, KindUnion:
+		return types.NewStruct(b.buildStructFields(ref.Fields, false), nil)
+	case KindNamed:
+		if ref.TagKind != types.CTagNone {
+			if nt, ok := b.tagTypes[tagPrefix(ref.TagKind)+" "+ref.Name]; ok {
+				return nt
+			}
+		}
+		if nt, ok := b.namedTypes[ref.Name]; ok {
+			return nt
+		}
+		// Unknown forward-referenced C tag: synthesize an opaque struct on demand.
+		if ref.TagKind == types.CTagStruct || ref.TagKind == types.CTagUnion {
+			tn := types.NewTypeName(token.NoPos, b.pkg, ref.Name, nil)
+			nt := types.NewNamed(tn, types.NewStruct(nil, nil), nil)
+			types.SetCObjectMeta(tn, &types.CObjectMeta{
+				TagKind:   ref.TagKind,
+				IsUnion:   ref.TagKind == types.CTagUnion,
+				ByteSize:  -1,
+				ByteAlign: -1,
+			})
+			b.tagTypes[tagPrefix(ref.TagKind)+" "+ref.Name] = nt
+			b.pkg.InsertCTag(tn)
+			return nt
+		}
+		if ref.TagKind == types.CTagEnum {
+			return types.Typ[types.Int32]
+		}
+		return types.Typ[types.Uintptr]
+	default:
+		return types.Typ[types.UnsafePointer]
+	}
+}
+
+func tagPrefix(k types.CTagKind) string {
+	switch k {
+	case types.CTagUnion:
+		return "union"
+	case types.CTagEnum:
+		return "enum"
+	default:
+		return "struct"
+	}
+}
+
+func isFuncUnderlying(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	_, ok := t.Underlying().(*types.Signature)
+	return ok
+}

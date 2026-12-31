@@ -106,6 +106,16 @@ var Directives = []DirectiveInfo{
 		Doc:       "Passes -D<NAME>[=<VALUE>] when preprocessing linker scripts and assembling .s/.S files. VALUE is the rest of the line, verbatim. target.yaml regions and linkerDefines and the -D flag override it.",
 	},
 	{
+		Name: "clib", Prefixes: sigoOnly, Syntax: "<Lib...>", MinArgs: 1, MaxArgs: -1,
+		AppliesTo: []string{"file"},
+		Doc:       "Links the specified C library (passed as -l<Lib>, or verbatim if starting with '-') for packages importing C headers.",
+	},
+	{
+		Name: "cflag", Prefixes: sigoOnly, Syntax: "<Flags...>", MinArgs: 1, MaxArgs: -1,
+		AppliesTo: []string{"file"},
+		Doc:       "Passes arbitrary Clang compiler flags (-I, -D, -std=..., with ${SRCDIR} expansion) when importing C headers or compiling C sources in this package.",
+	},
+	{
 		Name: "asset", Prefixes: sigoOnly, Syntax: "<Path> [Args...]", MinArgs: 1, MaxArgs: -1,
 		AppliesTo: []string{"var"},
 		Doc:       "Runs SiGo's asset pipeline on <Path> and embeds the result in the variable.",

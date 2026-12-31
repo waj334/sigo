@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"pkg.si-go.dev/sigo/builder"
+	"pkg.si-go.dev/sigo/compiler/cimport"
 	"pkg.si-go.dev/sigo/internal/tui"
 	"pkg.si-go.dev/sigo/programmer"
 	"pkg.si-go.dev/sigo/programmer/elfimg"
@@ -421,6 +422,7 @@ func resolveBuildOptions(
 		PrintSize:         opts.printSize,
 		ExtraRegions:      extraRegionsFromConfig(cfg, nil),
 		LinkerDefines:     map[string]string{},
+		CModules:          cModulesFromConfig(cfg),
 	}
 
 	if cmd.Flags().Changed("text-offset") {
@@ -527,6 +529,28 @@ func resolveBuildOptions(
 	}
 
 	return builderOptions, nil
+}
+
+func cModulesFromConfig(cfg *programmer.TargetConfigFile) []cimport.CModuleConfig {
+	if cfg == nil || len(cfg.CModules) == 0 {
+		return nil
+	}
+	out := make([]cimport.CModuleConfig, 0, len(cfg.CModules))
+	for _, m := range cfg.CModules {
+		incDirs := make([]string, 0, len(m.IncludeDirs))
+		for _, dir := range m.IncludeDirs {
+			incDirs = append(incDirs, cfg.ResolvePath(dir))
+		}
+		out = append(out, cimport.CModuleConfig{
+			Name:        m.Name,
+			IncludeDirs: incDirs,
+			Defines:     append([]string(nil), m.Defines...),
+			CFlags:      append([]string(nil), m.CFlags...),
+			Libs:        append([]string(nil), m.Libs...),
+			LDFlags:     append([]string(nil), m.LDFlags...),
+		})
+	}
+	return out
 }
 
 func findModuleRoot(start string) (string, error) {

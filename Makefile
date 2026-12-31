@@ -294,6 +294,7 @@ GO_COMPILER_SSA_SRCS 		:= $(wildcard $(ROOT_DIR)/compiler/ssa/*.go) \
 							   $(wildcard $(ROOT_DIR)/compiler/ssa/langtest/*.go) \
 							   $(wildcard $(ROOT_DIR)/compiler/pipeline/*.go) \
 							   $(wildcard $(ROOT_DIR)/compiler/check/*.go) \
+							   $(wildcard $(ROOT_DIR)/compiler/cimport/*.go) \
 							   $(wildcard $(ROOT_DIR)/compiler/diag/*.go) \
 							   $(GO_INTERNAL_SRCS) \
 							   $(GO_GOIR_BINDING_SRCS)

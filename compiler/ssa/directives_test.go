@@ -49,7 +49,7 @@ func TestDirectiveTableMatchesParser(t *testing.T) {
 
 	// Directives matched by a regex of their own instead of the switch.
 	verb := regexp.MustCompile(`(?:go|sigo):(?:\[[^\]]*\]\*)?([a-z]+)`)
-	for _, re := range []*regexp.Regexp{embedRegex, defineRegex, assetRegex, lifetimeRegex} {
+	for _, re := range []*regexp.Regexp{embedRegex, defineRegex, clibRegex, cflagRegex, assetRegex, lifetimeRegex} {
 		m := verb.FindStringSubmatch(re.String())
 		if m == nil {
 			t.Fatalf("cannot find the directive verb in %q", re.String())

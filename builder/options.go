@@ -5,6 +5,7 @@ import (
 	"os"
 	"time"
 
+	"pkg.si-go.dev/sigo/compiler/cimport"
 	"pkg.si-go.dev/sigo/goir/binding/goir"
 	"pkg.si-go.dev/sigo/programmer/elfimg"
 )
@@ -52,6 +53,7 @@ type BuildOptions struct {
 	PrintSize         bool
 	ExtraRegions      []elfimg.MemoryRegion
 	LinkerDefines     map[string]string
+	CModules          []cimport.CModuleConfig
 
 	// Quiet suppresses direct stdout progress printing in Build so a TUI can
 	// render progress from OnEvent without interleaved output.

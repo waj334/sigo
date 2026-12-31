@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
+	"pkg.si-go.dev/sigo/compiler/cimport"
 	"pkg.si-go.dev/sigo/internal/go/ast"
 	"pkg.si-go.dev/sigo/internal/go/parser"
 	"pkg.si-go.dev/sigo/internal/go/scanner"
@@ -35,6 +36,9 @@ type Package struct {
 	Types           *types.Package
 	TypesInfo       *types.Info
 	TypesSizes      types.Sizes
+	CFlags          []string
+	CLDFlags        []string
+	CImports        map[string]*cimport.ImportedPackage
 }
 
 // LoadAndTypeCheckPackages converts packages.Load metadata packages (loaded
@@ -46,6 +50,19 @@ func LoadAndTypeCheckPackages(
 	fset *token.FileSet,
 	sizes types.Sizes,
 	overlay map[string][]byte,
+) ([]*Package, map[string]*Package) {
+	return LoadAndTypeCheckPackagesWithCImport(rawRoots, fset, sizes, overlay, nil)
+}
+
+// LoadAndTypeCheckPackagesWithCImport behaves like LoadAndTypeCheckPackages
+// and additionally resolves native `"c/..."` C header imports via cImporter,
+// honoring per-file `//sigo:cflag` and `//sigo:clib` directives.
+func LoadAndTypeCheckPackagesWithCImport(
+	rawRoots []*packages.Package,
+	fset *token.FileSet,
+	sizes types.Sizes,
+	overlay map[string][]byte,
+	cImporter *cimport.Importer,
 ) ([]*Package, map[string]*Package) {
 	if fset == nil {
 		fset = token.NewFileSet()
@@ -64,7 +81,7 @@ func LoadAndTypeCheckPackages(
 	byPath := make(map[string]*Package)
 	var mirror func(raw *packages.Package) *Package
 	mirror = func(raw *packages.Package) *Package {
-		if raw == nil || raw.PkgPath == "C" {
+		if raw == nil || raw.PkgPath == "C" || cimport.IsCImportPath(raw.PkgPath) {
 			return nil
 		}
 		key := raw.PkgPath
@@ -97,7 +114,7 @@ func LoadAndTypeCheckPackages(
 		}
 		slices.Sort(impKeys)
 		for _, k := range impKeys {
-			if k == "C" {
+			if k == "C" || cimport.IsCImportPath(k) {
 				continue
 			}
 			if dep := mirror(raw.Imports[k]); dep != nil {
@@ -214,6 +231,14 @@ func LoadAndTypeCheckPackages(
 			return false
 		}
 
+		// Collect per-package //sigo:cflag and //sigo:clib directives before
+		// type-checking so native `import "c/..."` headers see package flags.
+		for _, f := range pkg.Syntax {
+			dirs := cimport.ExtractFileDirectives(f, pkg.Dir)
+			pkg.CFlags = append(pkg.CFlags, dirs.CFlags...)
+			pkg.CLDFlags = append(pkg.CLDFlags, dirs.LDFlags...)
+		}
+
 		// Type-check using internal/go/types.
 		info := &types.Info{
 			Types:        make(map[ast.Expr]types.TypeAndValue),
@@ -230,6 +255,17 @@ func LoadAndTypeCheckPackages(
 			Importer: importerFunc(func(path string) (*types.Package, error) {
 				if path == "unsafe" {
 					return types.Unsafe, nil
+				}
+				if cimport.IsCImportPath(path) && cImporter != nil {
+					tp, ip, err := cImporter.ImportHeader(path, pkg.Dir, pkg.CFlags)
+					if err != nil {
+						return nil, err
+					}
+					if pkg.CImports == nil {
+						pkg.CImports = make(map[string]*cimport.ImportedPackage)
+					}
+					pkg.CImports[path] = ip
+					return tp, nil
 				}
 				if dep, ok := pkg.Imports[path]; ok && dep != nil && dep.Types != nil {
 					return dep.Types, nil
@@ -302,10 +338,20 @@ func (f importerFunc) Import(path string) (*types.Package, error) {
 func hasFatalMetadataErrors(errs []packages.Error) bool {
 	for _, e := range errs {
 		if strings.Contains(e.Msg, "could not import C") ||
-			strings.Contains(e.Msg, "no metadata for C") {
+			strings.Contains(e.Msg, "no metadata for C") ||
+			isIgnorableCImportListError(e.Msg) {
 			continue
 		}
 		return true
 	}
 	return false
+}
+
+func isIgnorableCImportListError(msg string) bool {
+	// `go list` does not know about virtual `"c/..."` C header packages and
+	// emits "package c/... is not in std" or "no required module provides package c/...".
+	return strings.Contains(msg, "package c/") &&
+		(strings.Contains(msg, "is not in std") ||
+			strings.Contains(msg, "no required module provides package") ||
+			strings.Contains(msg, "cannot find package"))
 }

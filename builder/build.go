@@ -547,6 +547,11 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	}
 
 	// Create a new program.
+	cTargetFlags := clangTargetFlags(triplet, cpuType, fpuType, options.Float, archCFlags)
+	var cimportCacheDir string
+	if !cacheDisabled(options) {
+		cimportCacheDir = filepath.Join(sigoCacheRoot(options.Environment), "cimport-v1")
+	}
 	program := ssa.NewProgram(&ssa.ProgramConfig{
 		Tags:               tags,
 		KnownTags:          knownTargetTags(allPkgs),
@@ -559,6 +564,9 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		DependencyDirs:     depDirs,
 		TargetTriplet:      triplet,
 		ClangPath:          clangPath,
+		TargetFlags:        cTargetFlags,
+		CModules:           options.CModules,
+		CImportCacheDir:    cimportCacheDir,
 		CpuName:            options.Cpu,
 		NoBootloader:       options.NoBootloader,
 		IncludePaths:       cIncludePaths,
@@ -693,6 +701,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		for _, inc := range preambleIncludePaths {
 			clangArgs = append(clangArgs, "-I"+inc)
 		}
+		clangArgs = append(clangArgs, program.CGOCFlags...)
 		if options.GenerateDebugInfo {
 			clangArgs = append(clangArgs, "-g")
 		}

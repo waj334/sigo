@@ -25,6 +25,7 @@ import (
 	"pkg.si-go.dev/sigo/compiler/ssa/internal/asset"
 
 	"pkg.si-go.dev/sigo/compiler/check"
+	"pkg.si-go.dev/sigo/compiler/cimport"
 	"pkg.si-go.dev/sigo/compiler/diag"
 )
 
@@ -34,6 +35,8 @@ var embedRegex = regexp.MustCompile(`^//[\t\f\v ]*go:embed[\t\f\v ]+(.+)$`)
 // defineRegex matches //sigo:define NAME [VALUE]. VALUE is free text, such as
 // a linker-script fragment, which pragmaRegex's character set would reject.
 var defineRegex = regexp.MustCompile(`^//[\t\f\v ]*sigo:define[\t\f\v ]+([A-Za-z_][A-Za-z0-9_]*)(?:[\t\f\v ]+(.*?))?[\t\f\v ]*$`)
+var clibRegex = regexp.MustCompile(`^//[\t\f\v ]*sigo:clib[\t\f\v ]+(.+?)[\t\f\v ]*$`)
+var cflagRegex = regexp.MustCompile(`^//[\t\f\v ]*sigo:cflag[\t\f\v ]+(.+?)[\t\f\v ]*$`)
 var assetRegex = regexp.MustCompile(`//[ \t\f\v]*sigo:asset[ \t\f\v]+([^ \t\f\v]+)(?:[ \t\f\v]+(.*))?$`)
 
 // lifetimeRegex matches //sigo:lifetime <Mapping> [disjoint], where <Mapping>
@@ -55,17 +58,15 @@ type ProgramConfig struct {
 	GoRoot             string
 	Sizes              types.Sizes
 	DependencyDirs     map[string]string // pkgPath -> absolute directory (from first packages.Load)
-	TargetTriplet      string            // target triple for C preprocessing
-	ClangPath          string            // resolved clang binary for CGo AST dumping (defaults to "clang")
+	TargetTriplet      string                  // target triple for C preprocessing
+	ClangPath          string                  // resolved clang binary for CGo AST dumping (defaults to "clang")
+	TargetFlags        []string                // target clang flags (--target=, -mthumb, -mcpu=, etc.)
+	CModules           []cimport.CModuleConfig // optional SDK C modules from target.yaml
+	CImportCacheDir    string                  // disk cache directory for Clang C header imports
 	CpuName            string
 	NoBootloader       bool
 	IncludePaths       []string // system include paths for C preprocessing
 }
-
-// cgoFlagRegex matches a #cgo pragma line in a C preamble comment.
-// Group 1: flag name (CFLAGS, CPPFLAGS, CXXFLAGS, FFLAGS, LDFLAGS)
-// Group 2: flag arguments
-var cgoFlagRegex = regexp.MustCompile(`(?m)^\s*#cgo\s+(CFLAGS|CPPFLAGS|CXXFLAGS|FFLAGS|LDFLAGS):\s*(.*)$`)
 
 // CGoPreamble holds a C preamble extracted from an import "C" doc comment
 // together with the Go source location where it was defined.
@@ -78,26 +79,23 @@ type CGoPreamble struct {
 }
 
 // parseCGoPragmas strips #cgo pragma lines from raw C preamble text,
-// returning the cleaned text and the collected flags.
-func parseCGoPragmas(text string) (cleaned string, cflags []string, ldflags []string) {
+// honoring optional build-tag constraints against activeTags and expanding
+// ${SRCDIR} to srcDir.
+func parseCGoPragmas(text, srcDir string, activeTags []string) (cleaned string, cflags []string, ldflags []string) {
+	// Keep line numbers aligned by replacing stripped #cgo lines with empty lines.
 	var sb strings.Builder
 	for _, line := range strings.Split(text, "\n") {
-		if m := cgoFlagRegex.FindStringSubmatch(line); m != nil {
-			args := strings.Fields(m[2])
-			switch m[1] {
-			case "CFLAGS", "CPPFLAGS", "CXXFLAGS", "FFLAGS":
-				cflags = append(cflags, args...)
-			case "LDFLAGS":
-				ldflags = append(ldflags, args...)
-			}
-			// Replace the line with blank space to preserve line numbers.
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#cgo ") || strings.HasPrefix(trimmed, "#cgo\t") {
+			_, dirs := cimport.ParseCGoPragmas(line, srcDir, activeTags)
+			cflags = append(cflags, dirs.CFlags...)
+			ldflags = append(ldflags, dirs.LDFlags...)
 			sb.WriteByte('\n')
 		} else {
 			sb.WriteString(line)
 			sb.WriteByte('\n')
 		}
 	}
-	// Trim the extra trailing newline added by the loop.
 	cleaned = strings.TrimSuffix(sb.String(), "\n")
 	return
 }
@@ -120,10 +118,12 @@ type Program struct {
 	EmbedContents   map[string][]byte      // keyed by qualified symbol name
 	CGoPreambles    []CGoPreamble          // C preambles extracted from import "C" doc comments
 	CGOFuncNames    map[string]bool        // C function names referenced via C.xxx (populated by scanCGoFiles)
-	CGOLDFlags      []string               // linker flags from #cgo LDFLAGS directives
+	CGOLDFlags      []string               // linker flags from #cgo LDFLAGS / //sigo:clib / cModules directives
+	CGOCFlags       []string               // arbitrary compiler flags from #cgo CFLAGS / //sigo:cflag (beyond -I/-D)
 	CGOIncludePaths []string               // extra include paths from #cgo CFLAGS: -I...
 	CGODefines      []string               // extra defines from #cgo CFLAGS: -D... (NAME or NAME=VALUE)
 	CGOStaticFuncs  map[string]ASTFuncDecl // static C functions needing __sigo_wrap_ wrappers
+	CImporter       *cimport.Importer      // Clang header importer for native `import "c/..."` packages
 
 	// NodeStackSize records per-AST-node stack-size overrides from
 	// //sigo:stacksize N pragmas attached to *ast.GoStmt or *ast.FuncLit
@@ -290,12 +290,38 @@ func (p *Program) Parse(ctx context.Context) error {
 	packagePaths := []string{"runtime", p.Config.PackagePath}
 	packagePaths = append(packagePaths, p.Config.AdditionalPackages...)
 
+	// Initialize Clang header importer for native `import "c/..."` packages.
+	var ptrSize int64 = 4
+	if p.Config.Sizes != nil {
+		ptrSize = p.Config.Sizes.Sizeof(types.Typ[types.Uintptr])
+	}
+	targetFlags := p.Config.TargetFlags
+	if len(targetFlags) == 0 && p.Config.TargetTriplet != "" {
+		targetFlags = []string{"-target", p.Config.TargetTriplet}
+	}
+	p.CImporter = cimport.NewImporter(cimport.Config{
+		ClangPath:    p.Config.ClangPath,
+		TargetFlags:  targetFlags,
+		IncludePaths: append(append([]string(nil), p.Config.IncludePaths...), p.CGOIncludePaths...),
+		CFlags:       p.CGOCFlags,
+		CModules:     p.Config.CModules,
+		CacheDir:     p.Config.CImportCacheDir,
+		Tags:         p.Config.Tags,
+		PointerSize:  ptrSize,
+	})
+
 	// Load package metadata and parse + type-check with internal/go.
 	rawPkgs, err := packages.Load(&parserConfig, packagePaths...)
 	if err != nil {
 		return err
 	}
-	pkgs, _ := LoadAndTypeCheckPackages(rawPkgs, p.FileSet, p.Config.Sizes, overlay)
+	pkgs, allByPath := LoadAndTypeCheckPackagesWithCImport(rawPkgs, p.FileSet, p.Config.Sizes, overlay, p.CImporter)
+
+	// Aggregate //sigo:clib and cModules linker flags across loaded packages.
+	for _, pkg := range allByPath {
+		p.CGOLDFlags = append(p.CGOLDFlags, pkg.CLDFlags...)
+	}
+	p.CGOLDFlags = append(p.CGOLDFlags, p.CImporter.LDFlags()...)
 
 	// Add all parse packages (including their imported packages).
 	for _, pkg := range pkgs {
@@ -1752,6 +1778,8 @@ func (p *Program) scanCGoFiles() (map[string][]byte, error) {
 					p.CGOIncludePaths = append(p.CGOIncludePaths, flag[2:])
 				} else if strings.HasPrefix(flag, "-D") {
 					p.CGODefines = append(p.CGODefines, flag[2:])
+				} else if flag != "" {
+					p.CGOCFlags = append(p.CGOCFlags, flag)
 				}
 			}
 			for _, flag := range pre.LDFlags {
@@ -2069,7 +2097,8 @@ func (p *Program) scanCGoDir(dir string, overlay map[string][]byte) (*cgoScanRes
 					if abs, err := filepath.Abs(goFile); err == nil {
 						goFile = abs
 					}
-					cleaned, cflags, ldflags := parseCGoPragmas(gd.Doc.Text())
+					srcDir := filepath.Dir(goFile)
+					cleaned, cflags, ldflags := parseCGoPragmas(gd.Doc.Text(), srcDir, p.Config.Tags)
 					result.preambles = append(result.preambles, CGoPreamble{
 						Text:    cleaned,
 						GoFile:  goFile,

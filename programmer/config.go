@@ -38,6 +38,10 @@ type TargetConfigFile struct {
 	// //sigo:define pragmas.
 	LinkerDefines map[string]string `yaml:"linkerDefines,omitempty" desc:"Defines passed as -DNAME=value to the linker-script preprocessor and the assembler, over the variant's defaults and //sigo:define."`
 
+	// CModules configures SDK-wide C header include paths, preprocessor defines,
+	// compiler flags, and linker libraries for native `import "c/..."` packages.
+	CModules []CModuleYAMLConfig `yaml:"cModules,omitempty" desc:"C header module include directories, defines, compiler flags, and libraries for native C interop."`
+
 	Flash FlashYAMLConfig `yaml:"flash,omitempty" desc:"Device programming settings for 'sigoc flash' and 'sigoc gdb'."`
 
 	// Cores defines an AMP / multi-image target project where each entry builds
@@ -70,8 +74,19 @@ type CoreTargetYAMLConfig struct {
 	Tags          []string          `yaml:"tags,omitempty" desc:"Extra build tags."`
 	Output        string            `yaml:"output,omitempty" desc:"Output file; its extension (.elf, .bin, .hex, .uf2, .flm) picks the format."`
 	Regions       RegionsYAMLConfig `yaml:"regions,omitempty" desc:"Memory regions, from the chip's memory map, for each kind of content; overrides the variant's defaults."`
-	LinkerDefines map[string]string `yaml:"linkerDefines,omitempty" desc:"Defines passed as -DNAME=value to the linker-script preprocessor and the assembler, over the variant's defaults and //sigo:define."`
-	Flash         FlashYAMLConfig   `yaml:"flash,omitempty" desc:"Device programming settings for 'sigoc flash' and 'sigoc gdb'."`
+	LinkerDefines map[string]string   `yaml:"linkerDefines,omitempty" desc:"Defines passed as -DNAME=value to the linker-script preprocessor and the assembler, over the variant's defaults and //sigo:define."`
+	CModules      []CModuleYAMLConfig `yaml:"cModules,omitempty" desc:"C header module include directories, defines, compiler flags, and libraries for native C interop."`
+	Flash         FlashYAMLConfig     `yaml:"flash,omitempty" desc:"Device programming settings for 'sigoc flash' and 'sigoc gdb'."`
+}
+
+// CModuleYAMLConfig describes SDK-wide C header settings in target.yaml.
+type CModuleYAMLConfig struct {
+	Name        string   `yaml:"name,omitempty" desc:"Optional C import prefix (e.g. 'lwip' or 'mbedtls'); omit to apply to all C imports."`
+	IncludeDirs []string `yaml:"includeDirs,omitempty" desc:"Header search directories, relative to this file or absolute."`
+	Defines     []string `yaml:"defines,omitempty" desc:"Preprocessor macros (NAME or NAME=VALUE)."`
+	CFlags      []string `yaml:"cflags,omitempty" desc:"Extra Clang compiler flags passed when importing headers."`
+	Libs        []string `yaml:"libs,omitempty" desc:"Libraries linked when a header in this module is imported (passed as -l<name>)."`
+	LDFlags     []string `yaml:"ldflags,omitempty" desc:"Extra linker flags passed when a header in this module is imported."`
 }
 
 // RegionsYAMLConfig names the memory regions, from the chip variant's memory
@@ -297,6 +312,7 @@ func (c *TargetConfigFile) ExpandCores(coreFilter string) ([]*TargetConfigFile, 
 			Output:        core.Output,
 			Regions:       c.Regions.merge(core.Regions),
 			LinkerDefines: maps.Clone(c.LinkerDefines),
+			CModules:      append(append([]CModuleYAMLConfig(nil), c.CModules...), core.CModules...),
 			Flash:         mergeFlashYAML(c.Flash, core.Flash),
 			BaseDir:       c.BaseDir,
 			FallbackDir:   c.FallbackDir,
