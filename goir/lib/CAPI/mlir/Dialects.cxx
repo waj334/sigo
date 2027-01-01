@@ -9,11 +9,13 @@
 #include <llvm/IR/DataLayout.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Linker/Linker.h>
+#include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/ToolOutputFile.h>
 #include <llvm/Support/raw_os_ostream.h>
+#include <llvm/Transforms/IPO/ThinLTOBitcodeWriter.h>
 
 #include <mlir/Bytecode/BytecodeWriter.h>
 #include <mlir/CAPI/Registration.h>
@@ -1169,7 +1171,20 @@ bool mlirGoWriteBitcodeFile(
       *outError = allocErrorStringRef("opening bitcode output " + path.str() + ": " + ec.message());
     return false;
   }
-  llvm::WriteBitcodeToFile(*mod, os);
+  llvm::LoopAnalysisManager lam;
+  llvm::FunctionAnalysisManager fam;
+  llvm::CGSCCAnalysisManager cgam;
+  llvm::ModuleAnalysisManager mam;
+  llvm::PassBuilder pb;
+  pb.registerModuleAnalyses(mam);
+  pb.registerCGSCCAnalyses(cgam);
+  pb.registerFunctionAnalyses(fam);
+  pb.registerLoopAnalyses(lam);
+  pb.crossRegisterProxies(lam, fam, cgam, mam);
+
+  llvm::ModulePassManager mpm;
+  mpm.addPass(llvm::ThinLTOBitcodeWriterPass(os, /*ThinLinkOS=*/nullptr));
+  mpm.run(*mod, mam);
   os.flush();
   if (os.has_error())
   {

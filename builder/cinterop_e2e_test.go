@@ -30,6 +30,10 @@ func TestResolveSysrootLibDirWithLTO(t *testing.T) {
 	if err != nil || !isBC || filepath.Base(dir) != "bc-size" {
 		t.Fatalf("ARM -Oz: got (%q, %v, %v), want (bc-size, true, nil)", dir, isBC, err)
 	}
+	dir, isBC, err = resolveSysrootLibDirWithLTO(sysroot, "0", "thumbv7em-none-eabi")
+	if err != nil || isBC || filepath.Base(dir) != "O0" {
+		t.Fatalf("ARM -O0: got (%q, %v, %v), want (O0, false, nil)", dir, isBC, err)
+	}
 	dir, isBC, err = resolveSysrootLibDirWithLTO(sysroot, "2", "xtensa-unknown-elf")
 	if err != nil || isBC || filepath.Base(dir) != "O2" {
 		t.Fatalf("Xtensa -O2: got (%q, %v, %v), want (O2, false, nil)", dir, isBC, err)
@@ -653,4 +657,115 @@ func TestVarArgsAndOpaqueCFunc(t *testing.T) {
 			t.Fatalf("Xtensa compile failed: %v\n%s", err, out)
 		}
 	})
+}
+
+// TestBitcodeSysrootPreservesHardwareFPU verifies that linking against the
+// armv7em-fp ThinLTO bitcode sysroot (--cpu=nrf52840 --float=hardfp -O2)
+// preserves target CPU and VFPv4-SP-D16 features through ld.lld LTO codegen
+// rather than falling back to software __aeabi_f* floating-point libcalls.
+func TestBitcodeSysrootPreservesHardwareFPU(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping hardware FPU codegen test in short mode")
+	}
+
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigoc := filepath.Join(root, "bin", "sigoc")
+	if _, err := os.Stat(sigoc); err != nil {
+		t.Skipf("bin/sigoc not built: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "sysroots", "armv7em-fp", "lib", "bc", "libc.a")); err != nil {
+		t.Skipf("armv7em-fp bitcode sysroot not built: %v", err)
+	}
+	chipDir := filepath.Join(filepath.Dir(root), "chip")
+	if _, err := os.Stat(filepath.Join(chipDir, "go.mod")); err != nil {
+		t.Skipf("sibling chip repo not present at %s: %v", chipDir, err)
+	}
+
+	objdump := filepath.Join(root, "build", "llvm", "install", "bin", "llvm-objdump")
+	if _, err := os.Stat(objdump); err != nil {
+		if p, lookErr := exec.LookPath("llvm-objdump"); lookErr == nil {
+			objdump = p
+		} else {
+			t.Skip("llvm-objdump not found")
+		}
+	}
+
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module example.com/fpubc\n\ngo 1.25\n\nrequire pkg.si-go.dev/chip v0.0.0\n\nreplace pkg.si-go.dev/chip => " + chipDir + "\n",
+		"main.go": `package main
+
+import (
+	"time"
+
+	_ "pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840"
+)
+
+var a [64]float32
+var b [64]float32
+
+//go:noinline
+func dot(x, y *[64]float32) float32 {
+	var acc float32
+	for i := 0; i < 64; i++ {
+		acc += x[i] * y[i]
+	}
+	return acc
+}
+
+func main() {
+	seed := float32(time.Now().UnixNano() & 0xff)
+	for i := range a {
+		a[i] = float32(i)*0.25 + seed
+		b[i] = float32(64-i) * 0.125
+	}
+	if dot(&a, &b) < -1e9 {
+		println("neg")
+	}
+}
+`,
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	elfOut := filepath.Join(dir, "fpu.elf")
+	cacheDir := t.TempDir()
+	cmd := exec.Command(sigoc, "build", "--no-tui", "--cpu=nrf52840", "--float=hardfp", "-O2", "-o", elfOut, ".")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "SIGOROOT="+root, "SIGOCACHE="+cacheDir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("sigoc build failed: %v\n%s", err, out)
+	}
+
+	// Verify firmware.bc entered ld.lld's ThinLTO backend (not RegularLTO) by
+	// checking that the ThinLTO cache directory received cached backend objects.
+	ltoCacheEntries, err := os.ReadDir(filepath.Join(cacheDir, "thinlto-v1"))
+	if err != nil || len(ltoCacheEntries) == 0 {
+		t.Fatalf("expected non-empty thinlto-v1 cache after ThinLTO link, got entries=%d err=%v", len(ltoCacheEntries), err)
+	}
+
+	disOut, err := exec.Command(objdump, "-d", elfOut).CombinedOutput()
+	if err != nil {
+		t.Fatalf("llvm-objdump failed: %v\n%s", err, disOut)
+	}
+	dis := string(disOut)
+
+	hasVFP := strings.Contains(dis, "vmul.f32") ||
+		strings.Contains(dis, "vmla.f32") ||
+		strings.Contains(dis, "vfma.f32") ||
+		strings.Contains(dis, "vadd.f32")
+	if !hasVFP {
+		t.Fatalf("expected hardware VFP float32 instructions in nrf52840 hardfp ELF, found none")
+	}
+	for _, softSym := range []string{"<__aeabi_fmul>:", "<__aeabi_fadd>:", "<__mulsf3>:"} {
+		if strings.Contains(dis, softSym) {
+			t.Fatalf("unexpected software float helper %s linked into nrf52840 hardfp ELF", softSym)
+		}
+	}
 }

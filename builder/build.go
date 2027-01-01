@@ -407,11 +407,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		options.Environment["GOARCH"] = goarch(archType)
 		options.Environment["GOOS"] = "linux"
 
-		formattedFeatures := make([]string, len(features))
-		for i, feature := range features {
-			formattedFeatures[i] = "+" + feature
-		}
-		featureStr := strings.Join(formattedFeatures, ",")
+		featureStr := formatTargetFeatures(features)
 
 		// Get the target from the triple
 		target, err := mlir.NewTargetFromTriple(triplet)
@@ -963,6 +959,11 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		addConstantGlobals(llvmModule, options, fpuEnabled, uint(stackAlignment), numCores, targetLayout)
 	}
 
+	// Stamp target CPU and feature attributes on Go-generated functions before
+	// merging C bitcode or running optimization passes so ThinLTO/ld.lld
+	// bitcode codegen and C-helper inlining use the exact target subtarget/FPU.
+	applyTargetFunctionAttributes(llvmModule, cpuType, formatTargetFeatures(features))
+
 	// Compile & merge per-package C inline helpers and co-located `.c` files
 	// into the LLVM module BEFORE running LLVM optimization passes so LLVM
 	// inlines `static inline` C functions directly into Go callers.
@@ -989,6 +990,25 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		applyNullPointerIsValid(llvmModule)
 	}
 
+	// Determine sysroot and whether this build will link via ThinLTO bitcode
+	// sysroots BEFORE running LLVM optimization so we can run LLVM's
+	// thinlto-pre-link<O*> pipeline once instead of running full default<O*>
+	// twice (once in sigoc and again inside ld.lld). Partitioned -O0 /
+	// --incremental builds and freestanding .flm loaders always use native
+	// multilibs.
+	sysroot := filepath.Join(sigoRoot, "sysroots", sysrootName(triplet, fpuEnabled, archSysroot))
+	var (
+		sysrootLibDir    string
+		isBitcodeSysroot bool
+	)
+	if _, statErr := os.Stat(sysroot); statErr == nil {
+		if usePartitionedLLVM || freestanding {
+			sysrootLibDir, _ = resolveSysrootLibDir(sysroot, options.Optimization)
+		} else {
+			sysrootLibDir, isBitcodeSysroot, _ = resolveSysrootLibDirWithLTO(sysroot, options.Optimization, triplet)
+		}
+	}
+
 	var prebuiltObjects []string
 	if usePartitionedLLVM {
 		prebuiltObjects, err = compilePartitionedLLVMObjects(partitionedLLVMConfig{
@@ -1011,7 +1031,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 			return err
 		}
 	} else {
-		if err = optimize(llvmModule, options.Optimization, machine); err != nil {
+		if err = optimizeForLink(llvmModule, options.Optimization, machine, isBitcodeSysroot); err != nil {
 			if !options.Quiet {
 				fmt.Println()
 			}
@@ -1043,24 +1063,27 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	options.emit(BuildEvent{Phase: "Linking firmware image", Status: PhaseStarted})
 	var sizeReport *elfimg.SizeReport
 	if err := link(linkOptions{
-		triplet:         triplet,
-		arch:            archType,
-		cpu:             cpuType,
-		fpu:             fpuType,
-		floatEnabled:    fpuEnabled,
-		features:        features,
-		cflags:          archCFlags,
-		sysroot:         archSysroot,
-		prog:            program,
-		targetMachine:   machine,
-		module:          llvmModule,
-		prebuiltObjects: prebuiltObjects,
-		preambleObj:     preambleObjFile,
-		targetMeta:      targetMeta,
-		linkerDefines:   withNilGuardDefine(options.LinkerDefines, tags),
-		tags:            tags,
-		outSizeReport:   &sizeReport,
-		freestanding:    freestanding,
+		triplet:          triplet,
+		arch:             archType,
+		cpu:              cpuType,
+		fpu:              fpuType,
+		floatEnabled:     fpuEnabled,
+		features:         features,
+		cflags:           archCFlags,
+		sysroot:          archSysroot,
+		resolvedSysroot:  sysroot,
+		sysrootLibDir:    sysrootLibDir,
+		isBitcodeSysroot: isBitcodeSysroot,
+		prog:             program,
+		targetMachine:    machine,
+		module:           llvmModule,
+		prebuiltObjects:  prebuiltObjects,
+		preambleObj:      preambleObjFile,
+		targetMeta:       targetMeta,
+		linkerDefines:    withNilGuardDefine(options.LinkerDefines, tags),
+		tags:             tags,
+		outSizeReport:    &sizeReport,
+		freestanding:     freestanding,
 	}, options,
 	); err != nil {
 		if !options.Quiet {
@@ -1084,39 +1107,54 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 }
 
 type linkOptions struct {
-	triplet         string
-	arch            string
-	cpu             string
-	fpu             string
-	floatEnabled    bool
-	features        []string
-	cflags          []string // Architecture.cflags: clang target flags
-	sysroot         string   // Architecture.sysroot: sysroot name override
-	prog            *ssa.Program
-	targetMachine   mlir.LLVMTargetMachineRef
-	module          mlir.LLVMModuleRef
-	prebuiltObjects []string // partitioned .o files (replaces monolithic firmware.o when non-empty)
-	preambleObj     string   // path to compiled C preamble object file (empty if none)
-	targetMeta      *elfimg.TargetMetadata
-	linkerDefines   map[string]string
-	tags            []string // build tags, defined as _GO_BUILD_TAG_<tag>
-	outSizeReport   **elfimg.SizeReport
-	freestanding    bool // a CMSIS flash loader (.flm output)
+	triplet          string
+	arch             string
+	cpu              string
+	fpu              string
+	floatEnabled     bool
+	features         []string
+	cflags           []string // Architecture.cflags: clang target flags
+	sysroot          string   // Architecture.sysroot: sysroot name override
+	resolvedSysroot  string   // pre-resolved sysroot root path
+	sysrootLibDir    string   // pre-resolved sysroot library directory
+	isBitcodeSysroot bool     // whether sysrootLibDir contains ThinLTO bitcode archives
+	prog             *ssa.Program
+	targetMachine    mlir.LLVMTargetMachineRef
+	module           mlir.LLVMModuleRef
+	prebuiltObjects  []string // partitioned .o files (replaces monolithic firmware.o when non-empty)
+	preambleObj      string   // path to compiled C preamble object file (empty if none)
+	targetMeta       *elfimg.TargetMetadata
+	linkerDefines    map[string]string
+	tags             []string // build tags, defined as _GO_BUILD_TAG_<tag>
+	outSizeReport    **elfimg.SizeReport
+	freestanding     bool // a CMSIS flash loader (.flm output)
 }
 
 func link(options linkOptions, buildOptions BuildOptions) error {
 	sigoRoot := buildOptions.Environment.Value("SIGOROOT")
 
-	// Determine sysroot and library directory (preferring ThinLTO bitcode
-	// sysroots when present for supported targets, falling back to per-opt
-	// native multilibs).
-	sysroot := filepath.Join(sigoRoot, "sysroots", sysrootName(options.triplet, options.floatEnabled, options.sysroot))
+	// Determine sysroot and library directory (reusing Build()'s pre-resolved
+	// ThinLTO decision so optimize() and link() always stay in sync).
+	sysroot := options.resolvedSysroot
+	if sysroot == "" {
+		sysroot = filepath.Join(sigoRoot, "sysroots", sysrootName(options.triplet, options.floatEnabled, options.sysroot))
+	}
 	if _, err := os.Stat(sysroot); errors.Is(err, os.ErrNotExist) {
 		return errors.Join(ErrCompilerFailed, fmt.Errorf("sysroot not found: %s", sysroot))
 	}
-	sysrootLibDir, isBitcodeSysroot, err := resolveSysrootLibDirWithLTO(sysroot, buildOptions.Optimization, options.triplet)
-	if err != nil {
-		return errors.Join(ErrCompilerFailed, err)
+	sysrootLibDir := options.sysrootLibDir
+	isBitcodeSysroot := options.isBitcodeSysroot
+	if sysrootLibDir == "" {
+		var err error
+		if len(options.prebuiltObjects) > 0 || options.freestanding {
+			sysrootLibDir, err = resolveSysrootLibDir(sysroot, buildOptions.Optimization)
+			isBitcodeSysroot = false
+		} else {
+			sysrootLibDir, isBitcodeSysroot, err = resolveSysrootLibDirWithLTO(sysroot, buildOptions.Optimization, options.triplet)
+		}
+		if err != nil {
+			return errors.Join(ErrCompilerFailed, err)
+		}
 	}
 
 	// Get the toolchain.
@@ -1329,7 +1367,23 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 	args = append(args, deadDebugRelocArgs...)
 
 	if isBitcodeSysroot {
-		args = append(args, "--lto-O"+lldLTOOptLevel(buildOptions.Optimization))
+		args = append(args,
+			"--lto-O"+lldLTOOptLevel(buildOptions.Optimization),
+			"--lto-CGO"+lldLTOCodeGenOptLevel(buildOptions.Optimization),
+		)
+		if options.cpu != "" {
+			args = append(args, "--plugin-opt=mcpu="+options.cpu)
+		}
+		if featureStr := formatTargetFeatures(options.features); featureStr != "" {
+			args = append(args, "--plugin-opt=-mattr="+featureStr)
+		}
+		if goarch(options.arch) == "arm" {
+			if options.floatEnabled {
+				args = append(args, "--plugin-opt=-float-abi=hard")
+			} else {
+				args = append(args, "--plugin-opt=-float-abi=soft")
+			}
+		}
 		if !cacheDisabled(buildOptions) {
 			ltoCache := filepath.Join(sigoCacheRoot(buildOptions.Environment), "thinlto-v1")
 			if err := os.MkdirAll(ltoCache, 0o755); err == nil {
@@ -1478,6 +1532,51 @@ func symbolName(pkg *types.Package, name string) string {
 	return path + "." + name
 }
 
+func formatTargetFeatures(features []string) string {
+	if len(features) == 0 {
+		return ""
+	}
+	formatted := make([]string, len(features))
+	for i, feature := range features {
+		if strings.HasPrefix(feature, "+") || strings.HasPrefix(feature, "-") {
+			formatted[i] = feature
+		} else {
+			formatted[i] = "+" + feature
+		}
+	}
+	return strings.Join(formatted, ",")
+}
+
+// applyTargetFunctionAttributes stamps "target-cpu" and "target-features"
+// function attributes onto defined LLVM functions that do not already carry
+// them so bitcode emission (ThinLTO/ld.lld) and cross-language C bitcode
+// inlining preserve the target subtarget and hardware FPU configuration.
+func applyTargetFunctionAttributes(module mlir.LLVMModuleRef, cpu, featureStr string) {
+	if module.IsNil() || (cpu == "" && featureStr == "") {
+		return
+	}
+	ctx := module.Context()
+	var cpuAttr, featAttr mlir.LLVMAttributeRef
+	if cpu != "" {
+		cpuAttr = ctx.CreateStringAttribute("target-cpu", cpu)
+	}
+	if featureStr != "" {
+		featAttr = ctx.CreateStringAttribute("target-features", featureStr)
+	}
+
+	for fn := module.FirstFunction(); !fn.IsNil(); fn = fn.NextFunction() {
+		if fn.IsDeclaration() {
+			continue
+		}
+		if cpu != "" && fn.StringAttributeAtIndex(mlir.LLVMAttributeFunctionIndex, "target-cpu").IsNil() {
+			fn.AddAttributeAtIndex(mlir.LLVMAttributeFunctionIndex, cpuAttr)
+		}
+		if featureStr != "" && fn.StringAttributeAtIndex(mlir.LLVMAttributeFunctionIndex, "target-features").IsNil() {
+			fn.AddAttributeAtIndex(mlir.LLVMAttributeFunctionIndex, featAttr)
+		}
+	}
+}
+
 func applySizeOptimizationAttributes(module mlir.LLVMModuleRef, minSize bool) {
 	if module.IsNil() {
 		return
@@ -1545,7 +1644,11 @@ func applyNullPointerIsValid(module mlir.LLVMModuleRef) {
 	}
 }
 
-func optimize(module mlir.LLVMModuleRef, level string, machine mlir.LLVMTargetMachineRef) (err error) {
+func optimize(module mlir.LLVMModuleRef, level string, machine mlir.LLVMTargetMachineRef) error {
+	return optimizeForLink(module, level, machine, false)
+}
+
+func optimizeForLink(module mlir.LLVMModuleRef, level string, machine mlir.LLVMTargetMachineRef, thinLTOPreLink bool) (err error) {
 	var passes string
 
 	// Create the pass builder options
@@ -1554,19 +1657,25 @@ func optimize(module mlir.LLVMModuleRef, level string, machine mlir.LLVMTargetMa
 
 	// Match Clang's optimization settings. LLVM 23+ drives size optimization
 	// via optsize/minsize function attributes paired with the O2 pipeline.
+	// When emitting ThinLTO bitcode for ld.lld, run thinlto-pre-link<O*> so
+	// loop unrolling, vectorization, and codegen run once after ThinLTO import.
+	pipelineName := "default"
+	if thinLTOPreLink {
+		pipelineName = "thinlto-pre-link"
+	}
 	switch level {
 	case "1":
-		passes = "default<O1>"
+		passes = pipelineName + "<O1>"
 	case "2":
-		passes = "default<O2>"
+		passes = pipelineName + "<O2>"
 	case "3":
-		passes = "default<O3>"
+		passes = pipelineName + "<O3>"
 	case "s":
 		applySizeOptimizationAttributes(module, false)
-		passes = "default<O2>"
+		passes = pipelineName + "<O2>"
 	case "z":
 		applySizeOptimizationAttributes(module, true)
-		passes = "default<O2>"
+		passes = pipelineName + "<O2>"
 	case "d":
 		return nil
 	default:
@@ -1759,11 +1868,12 @@ func sysrootOptDir(optLevel string) string {
 
 // resolveSysrootLibDirWithLTO checks for ThinLTO bitcode sysroots
 // (`sysroots/<abi>/lib/bc` or `bc-size` for -Os/-Oz) when present for
-// non-Xtensa targets, falling back to per-opt-level native multilibs.
+// optimized non-Xtensa builds, falling back to per-opt-level native multilibs
+// (including -O0 / -Od dev builds so partitioned .o links stay fast).
 func resolveSysrootLibDirWithLTO(sysroot, optLevel, triplet string) (libDir string, isBitcode bool, err error) {
-	if !strings.HasPrefix(triplet, "xtensa") && os.Getenv("SIGO_DISABLE_BITCODE_SYSROOT") != "1" {
+	norm := normalizeOptimizationLevel(optLevel)
+	if norm != "0" && norm != "d" && !strings.HasPrefix(triplet, "xtensa") && os.Getenv("SIGO_DISABLE_BITCODE_SYSROOT") != "1" {
 		bcName := "bc"
-		norm := normalizeOptimizationLevel(optLevel)
 		if norm == "s" || norm == "z" {
 			bcName = "bc-size"
 		}
@@ -1787,6 +1897,10 @@ func lldLTOOptLevel(optLevel string) string {
 	default: // "2", "s", "z"
 		return "2"
 	}
+}
+
+func lldLTOCodeGenOptLevel(optLevel string) string {
+	return lldLTOOptLevel(optLevel)
 }
 
 // resolveSysrootLibDir returns sysroots/<abi>/lib/<opt> matching optLevel,

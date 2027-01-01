@@ -132,9 +132,11 @@ CRT_COMMON_CFLAGS = \
 ALL_SYSROOT_TARGETS :=
 ALL_SYSROOT_BC_TARGETS :=
 
-# Bitcode ThinLTO sysroot compilation flags: emit unoptimized, optnone-free
-# ThinLTO bitcode so ld.lld optimizes at link time (--lto-O0..3).
-SYSROOT_BC_CFLAGS := -O0 -Xclang -disable-O0-optnone -flto=thin
+# Bitcode ThinLTO sysroot compilation flags: run Clang's thinlto-pre-link
+# pipeline at -O2 (lib/bc) or -Oz (lib/bc-size, attaching optsize+minsize
+# attributes) so ld.lld performs a single post-import ThinLTO pass.
+SYSROOT_BC_CFLAGS  := -O2 -flto=thin
+SYSROOT_BCS_CFLAGS := -Oz -flto=thin
 
 # ---------------------------------------------------------------------
 # Linker flag derivation
@@ -347,6 +349,7 @@ $(strip $(1))_RES_DIR   := $$($(strip $(1))_SYSROOT)/lib/clang-resource-dir
 $(strip $(1))_TC        := $$($(strip $(1))_BUILD)/tc-$(strip $(1)).cmake
 $(strip $(1))_TARGET    := $(strip $(2))
 $(strip $(1))_ARCHFLAGS := $(strip $(3))
+$(strip $(1))_CC_ARCHFLAGS := $$($(strip $(1))_ARCHFLAGS) -resource-dir=$$($(strip $(1))_RES_DIR)
 $(strip $(1))_CMAKEARCH := $(strip $(4))
 $(strip $(1))_CC        := $(if $(strip $(5)),$(strip $(5)),$$(SYSROOT_CC))
 $(strip $(1))_CXX       := $(if $(strip $(5)),$(strip $(5)),$$(SYSROOT_CXX))
@@ -403,9 +406,9 @@ $$($(strip $(1))_SYSROOT)/include/.mbedtls-headers: \
 	@touch $$@
 
 # -- Per-target ThinLTO bitcode sysroot (lib/bc & lib/bc-size) -------
-# Compiles picolibc (speed + size variants), lwIP, and Mbed TLS once as
-# ThinLTO bitcode .a archives (-O0 -Xclang -disable-O0-optnone -flto=thin),
-# keeping compiler-rt builtins and compiler-synthesized mem* libcalls native.
+# Compiles picolibc, lwIP, and Mbed TLS as ThinLTO bitcode .a archives
+# (-O2 -flto=thin for lib/bc, -Oz -flto=thin for lib/bc-size), keeping
+# compiler-rt builtins and compiler-synthesized mem* libcalls native.
 $(strip $(1))_BC_BD      := $$($(strip $(1))_BUILD)/bc
 $(strip $(1))_BC_LIBDIR  := $$($(strip $(1))_SYSROOT)/lib/bc
 $(strip $(1))_BCS_BD     := $$($(strip $(1))_BUILD)/bc-size
@@ -413,7 +416,7 @@ $(strip $(1))_BCS_LIBDIR := $$($(strip $(1))_SYSROOT)/lib/bc-size
 $(strip $(1))_BC_TC      := $$($(strip $(1))_BC_BD)/tc-$(strip $(1))-bc.cmake
 
 $$($(strip $(1))_BC_TC):
-	$$(call generate_toolchain,$$@,$$($(strip $(1))_TARGET),$$($(strip $(1))_CMAKEARCH),$$($(strip $(1))_CFLAGS),$$($(strip $(1))_SYSROOT),$$($(strip $(1))_CC),$$($(strip $(1))_CXX))
+	$$(call generate_toolchain,$$@,$$($(strip $(1))_TARGET),$$($(strip $(1))_CMAKEARCH),$$($(strip $(1))_ARCHFLAGS),$$($(strip $(1))_SYSROOT),$$($(strip $(1))_CC),$$($(strip $(1))_CXX))
 
 $$($(strip $(1))_BC_LIBDIR)/libc.a: \
 		$$($(strip $(1))_BC_TC) \
@@ -424,7 +427,7 @@ $$($(strip $(1))_BC_LIBDIR)/libc.a: \
 		-B $$($(strip $(1))_BC_BD)/picolibc \
 		-DCMAKE_TOOLCHAIN_FILE=$$($(strip $(1))_BC_TC) \
 		-DCMAKE_BUILD_TYPE=None \
-		-DCMAKE_C_FLAGS="$$(SYSROOT_BC_CFLAGS) $$(PICOLIBC_COMMON_CFLAGS)" \
+		-DCMAKE_C_FLAGS="$$($(strip $(1))_CC_ARCHFLAGS) $$(SYSROOT_BC_CFLAGS) $$(PICOLIBC_COMMON_CFLAGS)" \
 		-DCMAKE_INSTALL_PREFIX=$$($(strip $(1))_BC_BD)/picolibc/stage \
 		-DCMAKE_INSTALL_INCLUDEDIR=include \
 		-DCMAKE_INSTALL_LIBDIR=lib \
@@ -445,7 +448,7 @@ $$($(strip $(1))_BC_LIBDIR)/libc.a: \
 	for m in $$$$($$(SYSROOT_AR) t "$$@" | grep -E '(^|/)(__?aeabi_.*|aeabi_.*|memcpy|memset|memmove|memcmp|memchr|bzero|strlen|strcmp|strcpy|stpcpy)\..*\.obj$$$$'); do \
 		(cd "$$$$native_tmp" && $$(SYSROOT_AR) x "$$@" "$$$$m" && \
 		 if [ "$$$$(head -c 2 "$$$$m" 2>/dev/null)" = "BC" ]; then \
-		   "$$($(strip $(1))_CC)" --target=$$($(strip $(1))_TARGET) $$($(strip $(1))_CFLAGS) -O2 -ffunction-sections -fdata-sections -x ir -c "$$$$m" -o "$$$$m.native" && \
+		   "$$($(strip $(1))_CC)" --target=$$($(strip $(1))_TARGET) $$($(strip $(1))_ARCHFLAGS) -O2 -ffunction-sections -fdata-sections -x ir -c "$$$$m" -o "$$$$m.native" && \
 		   mv -f "$$$$m.native" "$$$$m" && $$(SYSROOT_AR) r "$$@" "$$$$m"; \
 		 fi); \
 	done
@@ -459,7 +462,7 @@ $$($(strip $(1))_BCS_LIBDIR)/libc.a: \
 		-B $$($(strip $(1))_BCS_BD)/picolibc \
 		-DCMAKE_TOOLCHAIN_FILE=$$($(strip $(1))_BC_TC) \
 		-DCMAKE_BUILD_TYPE=None \
-		-DCMAKE_C_FLAGS="$$(SYSROOT_BC_CFLAGS) $$(PICOLIBC_COMMON_CFLAGS)" \
+		-DCMAKE_C_FLAGS="$$($(strip $(1))_CC_ARCHFLAGS) $$(SYSROOT_BCS_CFLAGS) $$(PICOLIBC_COMMON_CFLAGS)" \
 		-DCMAKE_INSTALL_PREFIX=$$($(strip $(1))_BCS_BD)/picolibc/stage \
 		-DCMAKE_INSTALL_INCLUDEDIR=include \
 		-DCMAKE_INSTALL_LIBDIR=lib \
@@ -480,7 +483,7 @@ $$($(strip $(1))_BCS_LIBDIR)/libc.a: \
 	for m in $$$$($$(SYSROOT_AR) t "$$@" | grep -E '(^|/)(__?aeabi_.*|aeabi_.*|memcpy|memset|memmove|memcmp|memchr|bzero|strlen|strcmp|strcpy|stpcpy)\..*\.obj$$$$'); do \
 		(cd "$$$$native_tmp" && $$(SYSROOT_AR) x "$$@" "$$$$m" && \
 		 if [ "$$$$(head -c 2 "$$$$m" 2>/dev/null)" = "BC" ]; then \
-		   "$$($(strip $(1))_CC)" --target=$$($(strip $(1))_TARGET) $$($(strip $(1))_CFLAGS) -Oz -ffunction-sections -fdata-sections -x ir -c "$$$$m" -o "$$$$m.native" && \
+		   "$$($(strip $(1))_CC)" --target=$$($(strip $(1))_TARGET) $$($(strip $(1))_ARCHFLAGS) -Oz -ffunction-sections -fdata-sections -x ir -c "$$$$m" -o "$$$$m.native" && \
 		   mv -f "$$$$m.native" "$$$$m" && $$(SYSROOT_AR) r "$$@" "$$$$m"; \
 		 fi); \
 	done
@@ -506,11 +509,30 @@ $$($(strip $(1))_BC_LIBDIR)/liblwip.a: \
 		-DCMAKE_TOOLCHAIN_FILE=$$($(strip $(1))_BC_TC) \
 		-DCMAKE_BUILD_TYPE=None \
 		-DCMAKE_INSTALL_PREFIX=$$($(strip $(1))_BC_BD)/lwip/stage \
-		-DCMAKE_C_FLAGS="$$(SYSROOT_BC_CFLAGS) $$(COMMON_CFLAGS)"
+		-DCMAKE_C_FLAGS="$$($(strip $(1))_CC_ARCHFLAGS) $$(SYSROOT_BC_CFLAGS) $$(COMMON_CFLAGS)"
 	$$(CMAKE) --build $$($(strip $(1))_BC_BD)/lwip --target install
-	@mkdir -p $$($(strip $(1))_BC_LIBDIR) $$($(strip $(1))_BCS_LIBDIR)
+	@mkdir -p $$($(strip $(1))_BC_LIBDIR)
 	cp -f $$($(strip $(1))_BC_BD)/lwip/stage/lib/liblwip.a "$$@"
-	cp -f "$$@" "$$($(strip $(1))_BCS_LIBDIR)/liblwip.a"
+
+$$($(strip $(1))_BCS_LIBDIR)/liblwip.a: \
+		$$(LWIP_BUILD_SRC)/lwipopts.h \
+		$$($(strip $(1))_BC_TC) \
+		$$($(strip $(1))_SYSROOT)/include/.picolibc-headers \
+		$$($(strip $(1))_RES_DIR)/.builtins-ready
+	@echo "---- lwip bitcode [$(strip $(1)) / bc-size] ----"
+	@mkdir -p $$(BUILD_DIR)
+	@while ! mkdir "$$(BUILD_DIR)/.lwip-cfg.lock" 2>/dev/null; do sleep 0.1; done; \
+	trap 'rmdir "$$(BUILD_DIR)/.lwip-cfg.lock" 2>/dev/null || true' EXIT; \
+	$$(CMAKE) $$(LWIP_BUILD_SRC) \
+		-G Ninja \
+		-B $$($(strip $(1))_BCS_BD)/lwip \
+		-DCMAKE_TOOLCHAIN_FILE=$$($(strip $(1))_BC_TC) \
+		-DCMAKE_BUILD_TYPE=None \
+		-DCMAKE_INSTALL_PREFIX=$$($(strip $(1))_BCS_BD)/lwip/stage \
+		-DCMAKE_C_FLAGS="$$($(strip $(1))_CC_ARCHFLAGS) $$(SYSROOT_BCS_CFLAGS) $$(COMMON_CFLAGS)"
+	$$(CMAKE) --build $$($(strip $(1))_BCS_BD)/lwip --target install
+	@mkdir -p $$($(strip $(1))_BCS_LIBDIR)
+	cp -f $$($(strip $(1))_BCS_BD)/lwip/stage/lib/liblwip.a "$$@"
 
 $$($(strip $(1))_BC_LIBDIR)/libsigo_tls.a: \
 		$$($(strip $(1))_BC_TC) \
@@ -524,11 +546,30 @@ $$($(strip $(1))_BC_LIBDIR)/libsigo_tls.a: \
 		-DCMAKE_TOOLCHAIN_FILE=$$($(strip $(1))_BC_TC) \
 		-DCMAKE_BUILD_TYPE=None \
 		-DCMAKE_INSTALL_PREFIX=$$($(strip $(1))_BC_BD)/mbedtls/stage \
-		-DCMAKE_C_FLAGS="$$(SYSROOT_BC_CFLAGS) $$(COMMON_CFLAGS)"
+		-DCMAKE_C_FLAGS="$$($(strip $(1))_CC_ARCHFLAGS) $$(SYSROOT_BC_CFLAGS) $$(COMMON_CFLAGS)"
 	$$(CMAKE) --build $$($(strip $(1))_BC_BD)/mbedtls --target install
-	@mkdir -p $$($(strip $(1))_BC_LIBDIR) $$($(strip $(1))_BCS_LIBDIR)
+	@mkdir -p $$($(strip $(1))_BC_LIBDIR)
 	@for a in $$($(strip $(1))_BC_BD)/mbedtls/stage/lib/*.a; do \
-		[ -f "$$$$a" ] && cp -f "$$$$a" "$$($(strip $(1))_BC_LIBDIR)/" && cp -f "$$$$a" "$$($(strip $(1))_BCS_LIBDIR)/"; \
+		[ -f "$$$$a" ] && cp -f "$$$$a" "$$($(strip $(1))_BC_LIBDIR)/"; \
+	done
+
+$$($(strip $(1))_BCS_LIBDIR)/libsigo_tls.a: \
+		$$($(strip $(1))_BC_TC) \
+		$$($(strip $(1))_SYSROOT)/include/.picolibc-headers \
+		$$($(strip $(1))_RES_DIR)/.builtins-ready \
+		$$(wildcard $$(MBEDTLS_BUILD_SRC)/*)
+	@echo "---- mbedtls bitcode [$(strip $(1)) / bc-size] ----"
+	$$(CMAKE) $$(MBEDTLS_BUILD_SRC) \
+		-G Ninja \
+		-B $$($(strip $(1))_BCS_BD)/mbedtls \
+		-DCMAKE_TOOLCHAIN_FILE=$$($(strip $(1))_BC_TC) \
+		-DCMAKE_BUILD_TYPE=None \
+		-DCMAKE_INSTALL_PREFIX=$$($(strip $(1))_BCS_BD)/mbedtls/stage \
+		-DCMAKE_C_FLAGS="$$($(strip $(1))_CC_ARCHFLAGS) $$(SYSROOT_BCS_CFLAGS) $$(COMMON_CFLAGS)"
+	$$(CMAKE) --build $$($(strip $(1))_BCS_BD)/mbedtls --target install
+	@mkdir -p $$($(strip $(1))_BCS_LIBDIR)
+	@for a in $$($(strip $(1))_BCS_BD)/mbedtls/stage/lib/*.a; do \
+		[ -f "$$$$a" ] && cp -f "$$$$a" "$$($(strip $(1))_BCS_LIBDIR)/"; \
 	done
 
 .PHONY: sysroot-$(strip $(1))-bc
@@ -541,8 +582,10 @@ sysroot-$(strip $(1))-bc: \
 	$$($(strip $(1))_BCS_LIBDIR)/libc.a \
 	$$($(strip $(1))_BC_LIBDIR)/libclang_rt.builtins.a \
 	$$($(strip $(1))_BC_LIBDIR)/liblwip.a \
-	$$($(strip $(1))_BC_LIBDIR)/libsigo_tls.a
-	@echo "---- bitcode sysroot ready: $$($(strip $(1))_BC_LIBDIR) ----"
+	$$($(strip $(1))_BCS_LIBDIR)/liblwip.a \
+	$$($(strip $(1))_BC_LIBDIR)/libsigo_tls.a \
+	$$($(strip $(1))_BCS_LIBDIR)/libsigo_tls.a
+	@echo "---- bitcode sysroot ready: $$($(strip $(1))_BC_LIBDIR) & $$($(strip $(1))_BCS_LIBDIR) ----"
 
 ALL_SYSROOT_BC_TARGETS += sysroot-$(strip $(1))-bc
 
@@ -567,9 +610,9 @@ endef  # build_sysroot
 $(eval $(call build_sysroot,armv6m-nofp,      armv6m-none-eabi,         -mthumb -march=armv6m+nofp,           arm))
 $(eval $(call build_sysroot,armv7m-nofp,      armv7m-none-eabi,         -mthumb -march=armv7m+nofp,           arm))
 $(eval $(call build_sysroot,armv7em-nofp,     armv7em-none-eabi,        -mthumb -march=armv7em+nofp,          arm))
-$(eval $(call build_sysroot,armv7em-fp,       armv7em-none-eabi,        -mthumb -march=armv7em+fp,            arm))
-$(eval $(call build_sysroot,armv8m.base-nofp, armv8m.base-none-eabi,    -mthumb -march=armv8m.base+nofp,      arm))
-$(eval $(call build_sysroot,armv8m.main-fp,   armv8m.main-none-eabi,    -mthumb -march=armv8m.main+fp,        arm))
+$(eval $(call build_sysroot,armv7em-fp,       armv7em-none-eabi,        -mthumb -march=armv7em -mfpu=fpv4-sp-d16 -mfloat-abi=hard,     arm))
+$(eval $(call build_sysroot,armv8m.base-nofp, armv8m.base-none-eabi,    -mthumb -march=armv8m.base+nofp,                               arm))
+$(eval $(call build_sysroot,armv8m.main-fp,   armv8m.main-none-eabi,    -mthumb -march=armv8m.main -mfpu=fpv5-sp-d16 -mfloat-abi=hard, arm))
 #$(eval $(call build_sysroot,armv81m.main-fp, armv81m.main-none-eabi,   -mthumb -march=armv8.1m.main+fp,      arm))
 $(eval $(call build_sysroot,rv32imc-ilp32,    riscv32-unknown-elf,      -march=rv32imc_zicsr_zifencei -mabi=ilp32,  riscv))
 $(eval $(call build_sysroot,rv32imac-ilp32,   riscv32-unknown-elf,      -march=rv32imac_zicsr_zifencei -mabi=ilp32, riscv))
