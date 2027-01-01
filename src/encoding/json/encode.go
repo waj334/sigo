@@ -29,6 +29,15 @@ type encState struct {
 	escapeHTML bool
 	depth      int
 	ptrSeen    []unsafe.Pointer
+	directWord unsafe.Pointer
+}
+
+func (e *encState) directDataPtr(val unsafe.Pointer, concreteT *rtType) unsafe.Pointer {
+	if concreteT != nil && concreteT.kind != kindPointer && concreteT.kind != kindUnsafePointer && concreteT.flags&rtTypeFlagDirectIface != 0 {
+		e.directWord = val
+		return unsafe.Pointer(&e.directWord)
+	}
+	return val
 }
 
 var (
@@ -176,7 +185,7 @@ func (e *encState) marshalAny(v any) error {
 	if tc.kind == kindUnsafePointer {
 		return &UnsupportedTypeError{Type: abiToReflectType(tc.typ)}
 	}
-	return e.encodeValue(ef.value, tc, false, false)
+	return e.encodeValue(e.directDataPtr(ef.value, ef.typ), tc, false, false)
 }
 
 // encodeTopPointer encodes a pointer value p (where p IS the *Elem address
@@ -220,7 +229,7 @@ func (e *encState) encodeTopPointer(p unsafe.Pointer, ptrCodec *typeCodec, strin
 func (e *encState) encodeCustomPointer(p unsafe.Pointer, ptrCodec *typeCodec, stringWrap bool) error {
 	if (ptrCodec.flags & cFlagValMarshaler) != 0 {
 		var m Marshaler
-		*(*rtIface)(unsafe.Pointer(&m)) = rtIface{value: p, typ: ptrCodec.typ}
+		*(*rtIface)(unsafe.Pointer(&m)) = makeNonEmptyIface(p, ptrCodec.typ, marshalerIfaceT)
 		raw, err := m.MarshalJSON()
 		if err != nil {
 			return &MarshalerError{Type: abiToReflectType(ptrCodec.typ), Err: err, sourceFunc: "MarshalJSON"}
@@ -229,7 +238,7 @@ func (e *encState) encodeCustomPointer(p unsafe.Pointer, ptrCodec *typeCodec, st
 	}
 	if (ptrCodec.flags & cFlagValTextAppender) != 0 {
 		var ta encoding.TextAppender
-		*(*rtIface)(unsafe.Pointer(&ta)) = rtIface{value: p, typ: ptrCodec.typ}
+		*(*rtIface)(unsafe.Pointer(&ta)) = makeNonEmptyIface(p, ptrCodec.typ, textAppenderIfaceT)
 		txt, err := ta.AppendText(e.textBuf[:0])
 		if err != nil {
 			return &MarshalerError{Type: abiToReflectType(ptrCodec.typ), Err: err, sourceFunc: "AppendText"}
@@ -238,7 +247,7 @@ func (e *encState) encodeCustomPointer(p unsafe.Pointer, ptrCodec *typeCodec, st
 		return nil
 	}
 	var tm encoding.TextMarshaler
-	*(*rtIface)(unsafe.Pointer(&tm)) = rtIface{value: p, typ: ptrCodec.typ}
+	*(*rtIface)(unsafe.Pointer(&tm)) = makeNonEmptyIface(p, ptrCodec.typ, textMarshalIfaceT)
 	txt, err := tm.MarshalText()
 	if err != nil {
 		return &MarshalerError{Type: abiToReflectType(ptrCodec.typ), Err: err, sourceFunc: "MarshalText"}
@@ -288,7 +297,7 @@ func (e *encState) encodeValue(ptr unsafe.Pointer, tc *typeCodec, canAddr bool, 
 	if tc.kind != kindPointer {
 		if (tc.flags & cFlagValMarshaler) != 0 {
 			var m Marshaler
-			*(*rtIface)(unsafe.Pointer(&m)) = rtIface{value: ptr, typ: tc.typ}
+			*(*rtIface)(unsafe.Pointer(&m)) = makeNonEmptyIface(ptr, tc.typ, marshalerIfaceT)
 			raw, err := m.MarshalJSON()
 			if err != nil {
 				return &MarshalerError{Type: abiToReflectType(tc.typ), Err: err, sourceFunc: "MarshalJSON"}
@@ -297,7 +306,7 @@ func (e *encState) encodeValue(ptr unsafe.Pointer, tc *typeCodec, canAddr bool, 
 		}
 		if canAddr && (tc.flags&cFlagPtrMarshaler) != 0 {
 			var m Marshaler
-			*(*rtIface)(unsafe.Pointer(&m)) = rtIface{value: ptr, typ: tc.ptrType}
+			*(*rtIface)(unsafe.Pointer(&m)) = makeNonEmptyIface(ptr, tc.ptrType, marshalerIfaceT)
 			raw, err := m.MarshalJSON()
 			if err != nil {
 				return &MarshalerError{Type: abiToReflectType(tc.ptrType), Err: err, sourceFunc: "MarshalJSON"}
@@ -306,7 +315,7 @@ func (e *encState) encodeValue(ptr unsafe.Pointer, tc *typeCodec, canAddr bool, 
 		}
 		if (tc.flags & cFlagValTextAppender) != 0 {
 			var ta encoding.TextAppender
-			*(*rtIface)(unsafe.Pointer(&ta)) = rtIface{value: ptr, typ: tc.typ}
+			*(*rtIface)(unsafe.Pointer(&ta)) = makeNonEmptyIface(ptr, tc.typ, textAppenderIfaceT)
 			txt, err := ta.AppendText(e.textBuf[:0])
 			if err != nil {
 				return &MarshalerError{Type: abiToReflectType(tc.typ), Err: err, sourceFunc: "AppendText"}
@@ -316,7 +325,7 @@ func (e *encState) encodeValue(ptr unsafe.Pointer, tc *typeCodec, canAddr bool, 
 		}
 		if canAddr && (tc.flags&cFlagPtrTextAppender) != 0 {
 			var ta encoding.TextAppender
-			*(*rtIface)(unsafe.Pointer(&ta)) = rtIface{value: ptr, typ: tc.ptrType}
+			*(*rtIface)(unsafe.Pointer(&ta)) = makeNonEmptyIface(ptr, tc.ptrType, textAppenderIfaceT)
 			txt, err := ta.AppendText(e.textBuf[:0])
 			if err != nil {
 				return &MarshalerError{Type: abiToReflectType(tc.ptrType), Err: err, sourceFunc: "AppendText"}
@@ -326,7 +335,7 @@ func (e *encState) encodeValue(ptr unsafe.Pointer, tc *typeCodec, canAddr bool, 
 		}
 		if (tc.flags & cFlagValTextMarshaler) != 0 {
 			var tm encoding.TextMarshaler
-			*(*rtIface)(unsafe.Pointer(&tm)) = rtIface{value: ptr, typ: tc.typ}
+			*(*rtIface)(unsafe.Pointer(&tm)) = makeNonEmptyIface(ptr, tc.typ, textMarshalIfaceT)
 			txt, err := tm.MarshalText()
 			if err != nil {
 				return &MarshalerError{Type: abiToReflectType(tc.typ), Err: err, sourceFunc: "MarshalText"}
@@ -336,7 +345,7 @@ func (e *encState) encodeValue(ptr unsafe.Pointer, tc *typeCodec, canAddr bool, 
 		}
 		if canAddr && (tc.flags&cFlagPtrTextMarshaler) != 0 {
 			var tm encoding.TextMarshaler
-			*(*rtIface)(unsafe.Pointer(&tm)) = rtIface{value: ptr, typ: tc.ptrType}
+			*(*rtIface)(unsafe.Pointer(&tm)) = makeNonEmptyIface(ptr, tc.ptrType, textMarshalIfaceT)
 			txt, err := tm.MarshalText()
 			if err != nil {
 				return &MarshalerError{Type: abiToReflectType(tc.ptrType), Err: err, sourceFunc: "MarshalText"}
@@ -409,14 +418,18 @@ func (e *encState) encodeValue(ptr unsafe.Pointer, tc *typeCodec, canAddr bool, 
 			e.buf = appendStr(e.buf, "null")
 			return nil
 		}
-		dynCodec := getCodec(iv.typ)
+		concreteT := iv.typ
+		if tc.typ.flags&rtTypeFlagNonEmptyIface != 0 {
+			concreteT = (*rtItab)(unsafe.Pointer(iv.typ)).typ
+		}
+		dynCodec := getCodec(concreteT)
 		if dynCodec.kind == kindPointer {
 			return e.encodeTopPointer(iv.value, dynCodec, false)
 		}
 		if dynCodec.kind == kindUnsafePointer {
 			return &UnsupportedTypeError{Type: abiToReflectType(dynCodec.typ)}
 		}
-		return e.encodeValue(iv.value, dynCodec, false, false)
+		return e.encodeValue(e.directDataPtr(iv.value, concreteT), dynCodec, false, false)
 
 	case kindStruct:
 		return e.encodeStruct(ptr, tc.st, canAddr)
@@ -894,7 +907,7 @@ func (e *encState) appendMapKeyText(dst []byte, kp unsafe.Pointer, kc *typeCodec
 			}
 		}
 		var ta encoding.TextAppender
-		*(*rtIface)(unsafe.Pointer(&ta)) = rtIface{value: valPtr, typ: kc.typ}
+		*(*rtIface)(unsafe.Pointer(&ta)) = makeNonEmptyIface(valPtr, kc.typ, textAppenderIfaceT)
 		return ta.AppendText(dst)
 	}
 	if (kc.flags & cFlagValTextMarshaler) != 0 {
@@ -906,7 +919,7 @@ func (e *encState) appendMapKeyText(dst []byte, kp unsafe.Pointer, kc *typeCodec
 			}
 		}
 		var tm encoding.TextMarshaler
-		*(*rtIface)(unsafe.Pointer(&tm)) = rtIface{value: valPtr, typ: kc.typ}
+		*(*rtIface)(unsafe.Pointer(&tm)) = makeNonEmptyIface(valPtr, kc.typ, textMarshalIfaceT)
 		txt, err := tm.MarshalText()
 		if err != nil {
 			return dst, &MarshalerError{Type: abiToReflectType(kc.typ), Err: err, sourceFunc: "MarshalText"}
@@ -994,19 +1007,19 @@ func isZeroValue(ptr unsafe.Pointer, tc *typeCodec, canAddr bool) bool {
 		}
 		if (tc.flags & cFlagValIsZeroer) != 0 {
 			var z isZeroer
-			*(*rtIface)(unsafe.Pointer(&z)) = rtIface{value: dp, typ: tc.typ}
+			*(*rtIface)(unsafe.Pointer(&z)) = makeNonEmptyIface(dp, tc.typ, isZeroerIfaceT)
 			return z.IsZero()
 		}
 		return false
 	}
 	if (tc.flags & cFlagValIsZeroer) != 0 {
 		var z isZeroer
-		*(*rtIface)(unsafe.Pointer(&z)) = rtIface{value: ptr, typ: tc.typ}
+		*(*rtIface)(unsafe.Pointer(&z)) = makeNonEmptyIface(ptr, tc.typ, isZeroerIfaceT)
 		return z.IsZero()
 	}
 	if canAddr && (tc.flags&cFlagPtrIsZeroer) != 0 {
 		var z isZeroer
-		*(*rtIface)(unsafe.Pointer(&z)) = rtIface{value: ptr, typ: tc.ptrType}
+		*(*rtIface)(unsafe.Pointer(&z)) = makeNonEmptyIface(ptr, tc.ptrType, isZeroerIfaceT)
 		return z.IsZero()
 	}
 

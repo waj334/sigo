@@ -50,7 +50,13 @@ type rtType struct {
 	nameData *byte
 	nameLen  uint16
 	kind     rtKind
+	flags    uint8
 }
+
+const (
+	rtTypeFlagDirectIface  uint8 = 1 << 0
+	rtTypeFlagNonEmptyIface uint8 = 1 << 1
+)
 
 func (t *rtType) name() string { return unsafe.String(t.nameData, t.nameLen) }
 
@@ -79,6 +85,7 @@ func (t *rtType) elem() *rtType {
 	return nil
 }
 
+//go:noinline
 func (t *rtType) hasInterfaceMethods() bool {
 	u := t.underlying()
 	if u == nil || u.data == nil {
@@ -94,6 +101,11 @@ func rtTypeOf(v any) *rtType {
 // Runtime layout mirrors matching SiGo's compiler and runtime ABI.
 type rtIface struct {
 	value unsafe.Pointer
+	typ   *rtType
+}
+
+type rtItab struct {
+	inter *rtType
 	typ   *rtType
 }
 
@@ -186,6 +198,31 @@ func reflect_mapIterNext(it unsafe.Pointer) (unsafe.Pointer, unsafe.Pointer, boo
 
 //sigo:extern reflect_implements runtime.reflect_implements
 func reflect_implements(valT, ifaceT unsafe.Pointer) bool
+
+//sigo:extern reflect_itabLookup runtime.reflect_itabLookup
+func reflect_itabLookup(concreteT, interT unsafe.Pointer) unsafe.Pointer
+
+func makeNonEmptyIface(ptr unsafe.Pointer, concreteT, ifaceT *rtType) rtIface {
+	tab := reflect_itabLookup(unsafe.Pointer(concreteT), unsafe.Pointer(ifaceT))
+	val := ptr
+	if concreteT.kind != kindPointer && concreteT.kind != kindUnsafePointer && concreteT.flags&rtTypeFlagDirectIface != 0 {
+		var word uintptr
+		switch concreteT.size {
+		case 1:
+			word = uintptr(*(*uint8)(ptr))
+		case 2:
+			word = uintptr(*(*uint16)(ptr))
+		case 4:
+			word = uintptr(*(*uint32)(ptr))
+		case 8:
+			if unsafe.Sizeof(uintptr(0)) == 8 {
+				word = uintptr(*(*uint64)(ptr))
+			}
+		}
+		val = unsafe.Pointer(word)
+	}
+	return rtIface{value: val, typ: (*rtType)(tab)}
+}
 
 type isZeroer interface {
 	IsZero() bool

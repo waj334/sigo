@@ -236,6 +236,8 @@ type StructType struct {
 }
 
 // StructType returns the struct-specific type information.
+//
+//go:noinline
 func (t *Type) StructType() *StructType {
 	u := t.Underlying()
 	if u.Data == nil {
@@ -268,6 +270,18 @@ func (t *Type) StructType() *StructType {
 		}
 	}
 	return &StructType{Fields: fields}
+}
+
+// HasStructFields reports whether a struct type has at least one field without
+// dereferencing the field descriptor array or package path.
+//
+//go:noinline
+func (t *Type) HasStructFields() bool {
+	u := t.Underlying()
+	if u == nil || u.Kind_ != Struct || u.Data == nil {
+		return false
+	}
+	return (*_structTypeData)(u.Data).fieldList.len > 0
 }
 
 // ---------- Chan ----------
@@ -380,6 +394,8 @@ func splitMethodId(raw string) (name, pkgPath string, exported bool) {
 }
 
 // Methods returns the concrete methods attached to a named type (or pointer to named type).
+//
+//go:noinline
 func (t *Type) Methods() []Method {
 	base := t
 	if base.Kind_ == Pointer && base.Data != nil {
@@ -390,19 +406,26 @@ func (t *Type) Methods() []Method {
 	}
 	nd := (*_namedTypeDataFull)(base.Data)
 	disp := nd.dispatch()
-	meta := nd.meta()
+	var meta []_methodMeta
+	if nd.metaData != nil {
+		meta = nd.meta()
+	}
 	out := make([]Method, len(disp))
 	for i := range disp {
 		d := &disp[i]
-		m := &meta[i]
 		var sig FuncType
-		if m.sig != nil {
-			sig = FuncType{
-				In:  m.sig.parameterTypes(),
-				Out: m.sig.returnTypes(),
+		var name, pkgPath string
+		var exported bool
+		if i < len(meta) {
+			m := &meta[i]
+			if m.sig != nil {
+				sig = FuncType{
+					In:  m.sig.parameterTypes(),
+					Out: m.sig.returnTypes(),
+				}
 			}
+			name, pkgPath, exported = splitMethodId(m.name)
 		}
-		name, pkgPath, exported := splitMethodId(m.name)
 		out[i] = Method{
 			ID:          uint32(d.id),
 			Name:        name,
@@ -414,6 +437,35 @@ func (t *Type) Methods() []Method {
 		}
 	}
 	return out
+}
+
+// HasValueReceiverMethod reports whether the named type (or pointer to named
+// type) has a value-receiver method matching id, reading only the hot dispatch
+// table without touching cold _methodMeta reflection data.
+//
+//go:noinline
+func (t *Type) HasValueReceiverMethod(id uint32) bool {
+	base := t
+	if base.Kind_ == Pointer && base.Data != nil {
+		base = (*Type)(base.Data)
+	}
+	if len(base.Name()) == 0 || base.Kind_ == Interface || base.Data == nil {
+		return false
+	}
+	disp := (*_namedTypeDataFull)(base.Data).dispatch()
+	lo, hi := 0, len(disp)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if uint32(disp[mid].id) < id {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo >= len(disp) || uint32(disp[lo].id) != id {
+		return false
+	}
+	return disp[lo].flags&methodFlagPointerRecv == 0
 }
 
 type _interfaceMethodData struct {
@@ -440,6 +492,8 @@ type InterfaceMethod struct {
 }
 
 // InterfaceMethods returns the method set of an interface type.
+//
+//go:noinline
 func (t *Type) InterfaceMethods() []InterfaceMethod {
 	u := t.Underlying()
 	if u == nil || u.Data == nil {
@@ -468,6 +522,22 @@ func (t *Type) InterfaceMethods() []InterfaceMethod {
 		}
 	}
 	return out
+}
+
+// FirstInterfaceMethodID returns the dense method ID of the first method in an
+// interface type without reading method signatures or names.
+//
+//go:noinline
+func (t *Type) FirstInterfaceMethodID() (uint32, bool) {
+	u := t.Underlying()
+	if u == nil || u.Kind_ != Interface || u.Data == nil {
+		return 0, false
+	}
+	ms := (*_interfaceData)(u.Data).methods()
+	if len(ms) == 0 {
+		return 0, false
+	}
+	return uint32(ms[0].id), true
 }
 
 // ---------- Map ----------

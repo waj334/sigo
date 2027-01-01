@@ -1,7 +1,6 @@
 package fmt
 
 import (
-	"c/stdio"
 	"internal/abi"
 	"internal/strconv"
 	"io"
@@ -224,11 +223,11 @@ func (f *formatter) format(format string, a []any) {
 	}
 }
 
-// isNumericVerb reports whether verb is formatted by the C printf path, which
-// already applies width, precision and the padding flags itself.
+// isNumericVerb reports whether verb applies width, precision and padding
+// flags directly inside formatInt or formatFloat.
 func isNumericVerb(verb byte) bool {
 	switch verb {
-	case 'd', 'x', 'X', 'o', 'f', 'e', 'E', 'g', 'G':
+	case 'd', 'x', 'X', 'o', 'O', 'b', 'f', 'F', 'e', 'E', 'g', 'G':
 		return true
 	}
 	return false
@@ -336,13 +335,15 @@ func (f *formatter) formatArgUnpadded(verb byte, flags string, width, prec int, 
 		f.formatString(arg)
 	case 'q':
 		f.formatQuoted(arg)
-	case 'd':
-		f.formatInt(verb, flags, width, prec, hasWidth, hasPrec, arg)
-	case 'x', 'X', 'o':
+	case 'd', 'x', 'X', 'o', 'O':
 		f.formatInt(verb, flags, width, prec, hasWidth, hasPrec, arg)
 	case 'b':
-		f.formatBinary(arg)
-	case 'f', 'e', 'E', 'g', 'G':
+		if isFloatOrComplexArg(arg) {
+			f.formatFloat('b', flags, width, prec, hasWidth, hasPrec, arg)
+		} else {
+			f.formatInt('b', flags, width, prec, hasWidth, hasPrec, arg)
+		}
+	case 'f', 'F', 'e', 'E', 'g', 'G':
 		f.formatFloat(verb, flags, width, prec, hasWidth, hasPrec, arg)
 	case 'c':
 		f.formatChar(arg)
@@ -466,8 +467,7 @@ func (f *formatter) writeTypeName(t *abi.Type) {
 	case abi.Interface:
 		f.writeString("interface {}")
 	case abi.Struct:
-		st := t.StructType()
-		if len(st.Fields) == 0 {
+		if !t.HasStructFields() {
 			f.writeString("struct {}")
 		} else {
 			f.writeString("struct { ... }")
@@ -819,83 +819,20 @@ func (f *formatter) writeHexPtr(ptr unsafe.Pointer) {
 	f.write(buf[i:])
 }
 
-// formatBinary handles %b verb (pure Go, since C snprintf may not support %b).
-func (f *formatter) formatBinary(arg any) {
-	var val uint64
-	neg := false
-	switch v := arg.(type) {
-	case int:
-		if v < 0 {
-			neg = true
-			val = uint64(-v)
-		} else {
-			val = uint64(v)
-		}
-	case int8:
-		if v < 0 {
-			neg = true
-			val = uint64(-int64(v))
-		} else {
-			val = uint64(v)
-		}
-	case int16:
-		if v < 0 {
-			neg = true
-			val = uint64(-int64(v))
-		} else {
-			val = uint64(v)
-		}
-	case int32:
-		if v < 0 {
-			neg = true
-			val = uint64(-int64(v))
-		} else {
-			val = uint64(v)
-		}
-	case int64:
-		if v < 0 {
-			neg = true
-			val = uint64(-v)
-		} else {
-			val = uint64(v)
-		}
-	case uint:
-		val = uint64(v)
-	case uint8:
-		val = uint64(v)
-	case uint16:
-		val = uint64(v)
-	case uint32:
-		val = uint64(v)
-	case uint64:
-		val = v
-	case uintptr:
-		val = uint64(v)
-	default:
-		if v, ok := underlyingInteger(arg); ok {
-			f.formatBinary(v)
-			return
-		}
-		f.writeString("%!b(BADTYPE)")
-		return
+func isFloatOrComplexArg(arg any) bool {
+	switch arg.(type) {
+	case float32, float64, complex64, complex128:
+		return true
 	}
-
-	if neg {
-		f.writeByte('-')
+	iface := unpackIface(arg)
+	if iface.typ == nil {
+		return false
 	}
-	if val == 0 {
-		f.writeByte('0')
-		return
+	switch iface.typ.Kind() {
+	case abi.Float32, abi.Float64, abi.Complex64, abi.Complex128:
+		return true
 	}
-
-	var buf [64]byte
-	i := len(buf)
-	for val > 0 {
-		i--
-		buf[i] = '0' + byte(val&1)
-		val >>= 1
-	}
-	f.write(buf[i:])
+	return false
 }
 
 type rawIface struct {
@@ -957,17 +894,11 @@ func isNilValueReceiver(arg any, which int) bool {
 	if ifaceType == nil {
 		return false
 	}
-	imethods := ifaceType.InterfaceMethods()
-	if len(imethods) == 0 {
+	targetID, ok := ifaceType.FirstInterfaceMethodID()
+	if !ok {
 		return false
 	}
-	targetID := imethods[0].ID
-	for _, m := range iface.typ.Methods() {
-		if m.ID == targetID {
-			return !m.PointerRecv
-		}
-	}
-	return false
+	return iface.typ.HasValueReceiverMethod(targetID)
 }
 
 // formatDefault handles %v verb (including %+v and %#v).
@@ -1510,195 +1441,120 @@ func underlyingInteger(arg any) (any, bool) {
 	return nil, false
 }
 
-type cFormatKind uint8
-
 const (
-	cFormatInt32 cFormatKind = iota
-	cFormatUint32
-	cFormatInt64
-	cFormatUint64
-	cFormatDouble
-	cFormatPointer
+	ldigits = "0123456789abcdefx"
+	udigits = "0123456789ABCDEFX"
 )
 
-const initialCFormatBufferSize = 64
-
-func cFormatIsSigned(kind cFormatKind) bool {
-	return kind == cFormatInt32 || kind == cFormatInt64
-}
-
-func cFormatIsUnsigned(kind cFormatKind) bool {
-	return kind == cFormatUint32 || kind == cFormatUint64
-}
-
-func cFormatIs64Bit(kind cFormatKind) bool {
-	return kind == cFormatInt64 || kind == cFormatUint64
-}
-
-// callCFormat invokes picolibc's variadic snprintf directly via native C interop.
-func callCFormat(kind cFormatKind, buf unsafe.Pointer, size int, format, value unsafe.Pointer) int {
-	b := (*int8)(buf)
-	f := (*int8)(format)
-	switch kind {
-	case cFormatInt32:
-		return int(stdio.snprintf(b, uintptr(size), f, *(*int32)(value)))
-	case cFormatUint32:
-		return int(stdio.snprintf(b, uintptr(size), f, *(*uint32)(value)))
-	case cFormatInt64:
-		return int(stdio.snprintf(b, uintptr(size), f, *(*int64)(value)))
-	case cFormatUint64:
-		return int(stdio.snprintf(b, uintptr(size), f, *(*uint64)(value)))
-	case cFormatDouble:
-		return int(stdio.snprintf(b, uintptr(size), f, *(*float64)(value)))
-	case cFormatPointer:
-		return int(stdio.snprintf(b, uintptr(size), f, *(*unsafe.Pointer)(value)))
-	default:
-		return -1
-	}
-}
-
-func (f *formatter) writeCFormatError(verb byte) {
-	f.writeString("%!")
-	f.writeByte(verb)
-	f.writeString("(FORMATERR)")
-}
-
-// writeCFormatted performs snprintf with a stack buffer first, then retries
-// with exactly enough storage when snprintf reports a larger required size.
-// snprintf returns the number of bytes that would have been written, excluding
-// the trailing NUL, so that value must never be used directly as a slice bound
-// unless it is smaller than the supplied buffer.
-func (f *formatter) writeCFormatted(verb byte, kind cFormatKind, format, value unsafe.Pointer) {
-	var initial [initialCFormatBufferSize]byte
-	written := callCFormat(
-		kind,
-		unsafe.Pointer(&initial[0]),
-		len(initial),
-		format,
-		value,
-	)
-	if written < 0 {
-		f.writeCFormatError(verb)
+func (f *formatter) writePad(b byte, n int) {
+	if n <= 0 {
 		return
 	}
-	if written < len(initial) {
-		f.write(initial[:written])
-		return
+	var chunk [32]byte
+	limit := n
+	if limit > len(chunk) {
+		limit = len(chunk)
 	}
-
-	maxInt := int(^uint(0) >> 1)
-	for {
-		// written+1 is required for snprintf's trailing NUL.
-		if written >= maxInt {
-			f.writeCFormatError(verb)
-			return
+	for i := 0; i < limit; i++ {
+		chunk[i] = b
+	}
+	for n > 0 {
+		k := n
+		if k > len(chunk) {
+			k = len(chunk)
 		}
-
-		buf := make([]byte, written+1)
-		n := callCFormat(
-			kind,
-			unsafe.Pointer(&buf[0]),
-			len(buf),
-			format,
-			value,
-		)
-		if n < 0 {
-			f.writeCFormatError(verb)
-			return
-		}
-		if n < len(buf) {
-			f.write(buf[:n])
-			return
-		}
-
-		// The formatted size should normally be stable. Retry if the C library
-		// reports a larger size on the second call rather than slicing past buf.
-		written = n
+		f.write(chunk[:k])
+		n -= k
 	}
 }
 
-// formatInt handles integer formatting verbs (%d, %x, %X, %o) via snprintf.
+func (f *formatter) writePaddedBytes(out []byte, flags string, width int, hasWidth, allowZeroPad bool) {
+	if !hasWidth {
+		f.write(out)
+		return
+	}
+	left := containsByte(flags, '-')
+	w := width
+	if w < 0 {
+		left = true
+		w = -w
+	}
+	pad := w - len(out)
+	if pad <= 0 {
+		f.write(out)
+		return
+	}
+	padByte := byte(' ')
+	if allowZeroPad && containsByte(flags, '0') && !left {
+		padByte = '0'
+	}
+	if left {
+		f.write(out)
+		f.writePad(' ', pad)
+	} else {
+		f.writePad(padByte, pad)
+		f.write(out)
+	}
+}
+
+// formatInt handles integer formatting verbs (%d, %x, %X, %o, %O, %b) in pure Go.
 func (f *formatter) formatInt(verb byte, flags string, width, prec int, hasWidth, hasPrec bool, arg any) {
-	var kind cFormatKind
-	var value unsafe.Pointer
-
-	var i32 int32
-	var u32 uint32
-	var i64 int64
-	var u64 uint64
+	var u uint64
+	isSigned := false
 
 	switch v := arg.(type) {
 	case int:
-		if unsafe.Sizeof(v) == 8 {
-			i64 = int64(v)
-			kind = cFormatInt64
-			value = unsafe.Pointer(&i64)
-		} else {
-			i32 = int32(v)
-			kind = cFormatInt32
-			value = unsafe.Pointer(&i32)
-		}
+		u = uint64(int64(v))
+		isSigned = true
 	case int8:
-		i32 = int32(v)
-		kind = cFormatInt32
-		value = unsafe.Pointer(&i32)
+		u = uint64(int64(v))
+		isSigned = true
 	case int16:
-		i32 = int32(v)
-		kind = cFormatInt32
-		value = unsafe.Pointer(&i32)
+		u = uint64(int64(v))
+		isSigned = true
 	case int32:
-		i32 = v
-		kind = cFormatInt32
-		value = unsafe.Pointer(&i32)
+		u = uint64(int64(v))
+		isSigned = true
 	case int64:
-		i64 = v
-		kind = cFormatInt64
-		value = unsafe.Pointer(&i64)
+		u = uint64(v)
+		isSigned = true
 	case uint:
-		if unsafe.Sizeof(v) == 8 {
-			u64 = uint64(v)
-			kind = cFormatUint64
-			value = unsafe.Pointer(&u64)
-		} else {
-			u32 = uint32(v)
-			kind = cFormatUint32
-			value = unsafe.Pointer(&u32)
-		}
+		u = uint64(v)
 	case uint8:
-		u32 = uint32(v)
-		kind = cFormatUint32
-		value = unsafe.Pointer(&u32)
+		u = uint64(v)
 	case uint16:
-		u32 = uint32(v)
-		kind = cFormatUint32
-		value = unsafe.Pointer(&u32)
+		u = uint64(v)
 	case uint32:
-		u32 = v
-		kind = cFormatUint32
-		value = unsafe.Pointer(&u32)
+		u = uint64(v)
 	case uint64:
-		u64 = v
-		kind = cFormatUint64
-		value = unsafe.Pointer(&u64)
+		u = v
 	case uintptr:
-		if unsafe.Sizeof(v) == 8 {
-			u64 = uint64(v)
-			kind = cFormatUint64
-			value = unsafe.Pointer(&u64)
-		} else {
-			u32 = uint32(v)
-			kind = cFormatUint32
-			value = unsafe.Pointer(&u32)
-		}
+		u = uint64(v)
 	default:
 		if verb == 'x' || verb == 'X' {
+			if isFloatOrComplexArg(arg) {
+				f.formatFloat(verb, flags, width, prec, hasWidth, hasPrec, arg)
+				return
+			}
 			if s, ok := arg.(string); ok {
-				f.writeHexBytes([]byte(s), verb == 'X')
+				f.formatHexBytes([]byte(s), verb == 'X', flags, width, prec, hasWidth, hasPrec)
 				return
 			}
 			if b, ok := arg.([]byte); ok {
-				f.writeHexBytes(b, verb == 'X')
+				f.formatHexBytes(b, verb == 'X', flags, width, prec, hasWidth, hasPrec)
 				return
+			}
+			iface := unpackIface(arg)
+			if iface.typ != nil && iface.typ.Kind() == abi.String {
+				f.formatHexBytes([]byte(*(*string)(iface.value)), verb == 'X', flags, width, prec, hasWidth, hasPrec)
+				return
+			}
+			if iface.typ != nil && iface.typ.Kind() == abi.Slice {
+				if elem := iface.typ.Elem(); elem != nil && elem.Kind() == abi.Uint8 {
+					s := *(*rawSlice)(iface.value)
+					f.formatHexBytes(unsafe.Slice((*byte)(s.array), s.len), verb == 'X', flags, width, prec, hasWidth, hasPrec)
+					return
+				}
 			}
 		}
 		if v, ok := underlyingInteger(arg); ok {
@@ -1711,48 +1567,199 @@ func (f *formatter) formatInt(verb byte, flags string, width, prec int, hasWidth
 		return
 	}
 
-	cVerb := verb
-	if verb == 'd' && cFormatIsUnsigned(kind) {
-		// C's %d requires a signed argument. Go's %d supports unsigned values,
-		// so use the equivalent C unsigned-decimal verb instead.
-		cVerb = 'u'
-	} else if verb != 'd' && cFormatIsSigned(kind) {
-		// C's x/X/o conversions require an unsigned argument. Preserve the
-		// underlying bit pattern while avoiding undefined variadic type usage.
-		if kind == cFormatInt64 {
-			u64 = uint64(i64)
-			kind = cFormatUint64
-			value = unsafe.Pointer(&u64)
-		} else {
-			u32 = uint32(i32)
-			kind = cFormatUint32
-			value = unsafe.Pointer(&u32)
+	minus := containsByte(flags, '-')
+	plus := containsByte(flags, '+')
+	space := containsByte(flags, ' ')
+	zero := containsByte(flags, '0')
+	sharp := containsByte(flags, '#')
+
+	if hasWidth && width < 0 {
+		minus = true
+		width = -width
+	}
+	if hasPrec && prec < 0 {
+		hasPrec = false
+		prec = 0
+	}
+
+	negative := isSigned && int64(u) < 0
+	if negative {
+		u = -u
+	}
+
+	var intbuf [72]byte
+	buf := intbuf[:]
+	if hasWidth || hasPrec {
+		need := 4 + width + prec
+		if need > len(buf) {
+			buf = make([]byte, need)
 		}
 	}
 
-	var cfmt [64]byte
-	if buildCFormat(cfmt[:], cVerb, flags, width, prec, hasWidth, hasPrec, kind) < 0 {
-		f.writeCFormatError(verb)
+	effPrec := 0
+	if hasPrec {
+		effPrec = prec
+		if effPrec == 0 && u == 0 {
+			if hasWidth && width > 0 {
+				f.writePad(' ', width)
+			}
+			return
+		}
+	} else if zero && !minus && hasWidth {
+		effPrec = width
+		if negative || plus || space {
+			effPrec--
+		}
+	}
+
+	base := 10
+	digits := ldigits
+	switch verb {
+	case 'x':
+		base = 16
+	case 'X':
+		base = 16
+		digits = udigits
+	case 'o', 'O':
+		base = 8
+	case 'b':
+		base = 2
+	}
+
+	i := len(buf)
+	switch base {
+	case 10:
+		for u >= 10 {
+			i--
+			next := u / 10
+			buf[i] = byte('0' + u - next*10)
+			u = next
+		}
+	case 16:
+		for u >= 16 {
+			i--
+			buf[i] = digits[u&0xF]
+			u >>= 4
+		}
+	case 8:
+		for u >= 8 {
+			i--
+			buf[i] = byte('0' + u&7)
+			u >>= 3
+		}
+	case 2:
+		for u >= 2 {
+			i--
+			buf[i] = byte('0' + u&1)
+			u >>= 1
+		}
+	}
+	i--
+	buf[i] = digits[u]
+	for i > 0 && effPrec > len(buf)-i {
+		i--
+		buf[i] = '0'
+	}
+
+	if sharp {
+		switch base {
+		case 2:
+			i--
+			buf[i] = 'b'
+			i--
+			buf[i] = '0'
+		case 8:
+			if buf[i] != '0' {
+				i--
+				buf[i] = '0'
+			}
+		case 16:
+			i--
+			buf[i] = digits[16]
+			i--
+			buf[i] = '0'
+		}
+	}
+	if verb == 'O' {
+		i--
+		buf[i] = 'o'
+		i--
+		buf[i] = '0'
+	}
+
+	if negative {
+		i--
+		buf[i] = '-'
+	} else if plus {
+		i--
+		buf[i] = '+'
+	} else if space {
+		i--
+		buf[i] = ' '
+	}
+
+	out := buf[i:]
+	if !hasWidth || width <= len(out) {
+		f.write(out)
 		return
 	}
-
-	f.writeCFormatted(verb, kind, unsafe.Pointer(&cfmt[0]), value)
+	pad := width - len(out)
+	if minus {
+		f.write(out)
+		f.writePad(' ', pad)
+	} else {
+		f.writePad(' ', pad)
+		f.write(out)
+	}
 }
 
-func (f *formatter) writeHexBytes(b []byte, upper bool) {
-	digits := "0123456789abcdef"
+func (f *formatter) formatHexBytes(b []byte, upper bool, flags string, width, prec int, hasWidth, hasPrec bool) {
+	if hasPrec && prec >= 0 && prec < len(b) {
+		b = b[:prec]
+	}
+	digits := ldigits
 	if upper {
-		digits = "0123456789ABCDEF"
+		digits = udigits
 	}
-	var pair [2]byte
-	for _, c := range b {
-		pair[0] = digits[c>>4]
-		pair[1] = digits[c&0xf]
-		f.write(pair[:])
+	sharp := containsByte(flags, '#')
+	space := containsByte(flags, ' ')
+
+	length := 2 * len(b)
+	if length > 0 {
+		if space {
+			if sharp {
+				length *= 2
+			}
+			length += len(b) - 1
+		} else if sharp {
+			length += 2
+		}
 	}
+	var stack [64]byte
+	var out []byte
+	if length <= len(stack) {
+		out = stack[:0]
+	} else {
+		out = make([]byte, 0, length)
+	}
+	if length > 0 {
+		if sharp && !space {
+			out = append(out, '0', digits[16])
+		}
+		for i, c := range b {
+			if i > 0 && space {
+				out = append(out, ' ')
+			}
+			if sharp && space {
+				out = append(out, '0', digits[16])
+			}
+			out = append(out, digits[c>>4], digits[c&0xf])
+		}
+	}
+	f.writePaddedBytes(out, flags, width, hasWidth, true)
 }
 
-// formatFloat handles float formatting verbs (%f, %e, %E, %g, %G, %b).
+// formatFloat handles float formatting verbs (%f, %F, %e, %E, %g, %G, %b, %x, %X) in pure Go.
 func (f *formatter) formatFloat(verb byte, flags string, width, prec int, hasWidth, hasPrec bool, arg any) {
 	var value float64
 	bitSize := 64
@@ -1798,162 +1805,114 @@ func (f *formatter) formatFloat(verb byte, flags string, width, prec int, hasWid
 		}
 	}
 
-	bits := *(*uint64)(unsafe.Pointer(&value))
-	neg := (bits >> 63) != 0
-	exp := int((bits >> 52) & 0x7ff)
-	mant := bits & ((1 << 52) - 1)
-	if exp == 0x7ff {
-		var s string
-		if mant != 0 {
-			if containsByte(flags, '+') {
-				s = "+NaN"
-			} else if containsByte(flags, ' ') {
-				s = " NaN"
-			} else {
-				s = "NaN"
-			}
-		} else if neg {
-			s = "-Inf"
-		} else if containsByte(flags, ' ') && !containsByte(flags, '+') {
-			s = " Inf"
-		} else {
-			s = "+Inf"
+	minus := containsByte(flags, '-')
+	plus := containsByte(flags, '+')
+	space := containsByte(flags, ' ')
+	zero := containsByte(flags, '0')
+	sharp := containsByte(flags, '#')
+
+	if hasWidth && width < 0 {
+		minus = true
+		width = -width
+	}
+	if hasPrec && prec < 0 {
+		hasPrec = false
+	}
+
+	fmtVerb := verb
+	if fmtVerb == 'F' {
+		fmtVerb = 'f'
+	}
+
+	effPrec := -1
+	if hasPrec {
+		effPrec = prec
+	} else if fmtVerb == 'f' || fmtVerb == 'e' || fmtVerb == 'E' {
+		effPrec = 6
+	}
+
+	var intbuf [68]byte
+	num := strconv.AppendFloat(intbuf[:1], value, fmtVerb, effPrec, bitSize)
+	if num[1] == '-' || num[1] == '+' {
+		num = num[1:]
+	} else {
+		num[0] = '+'
+	}
+	if space && num[0] == '+' && !plus {
+		num[0] = ' '
+	}
+
+	// Special handling for infinities and NaN: never zero-pad.
+	if num[1] == 'I' || num[1] == 'N' {
+		if num[1] == 'N' && !space && !plus {
+			num = num[1:]
 		}
-		f.writePaddedFloatString(s, flags, width, hasWidth, false)
+		f.writePaddedBytes(num, flags, width, hasWidth, false)
 		return
 	}
 
-	if ((!hasPrec || prec < 0) && (verb == 'g' || verb == 'G' || verb == 'e' || verb == 'E')) || verb == 'b' {
-		s := strconv.FormatFloat(value, verb, -1, bitSize)
-		if verb != 'b' && containsByte(flags, '#') {
-			s = applySharpFloatFlag(s, verb)
-		}
-		if len(s) > 0 && s[0] != '-' && s[0] != '+' {
-			if containsByte(flags, '+') {
-				s = "+" + s
-			} else if containsByte(flags, ' ') {
-				s = " " + s
+	// The '#' flag forces a decimal point for non-binary formats and retains
+	// trailing zeros for %g/%G/%x/%X.
+	if sharp && fmtVerb != 'b' {
+		digits := 0
+		switch fmtVerb {
+		case 'g', 'G', 'x', 'X':
+			digits = effPrec
+			if digits == -1 {
+				digits = 6
 			}
 		}
-		f.writePaddedFloatString(s, flags, width, hasWidth, true)
-		return
-	}
-
-	var cfmt [64]byte
-	if buildCFormat(cfmt[:], verb, flags, width, prec, hasWidth, hasPrec, cFormatDouble) < 0 {
-		f.writeCFormatError(verb)
-		return
-	}
-
-	f.writeCFormatted(
-		verb,
-		cFormatDouble,
-		unsafe.Pointer(&cfmt[0]),
-		unsafe.Pointer(&value),
-	)
-}
-
-func applySharpFloatFlag(str string, verb byte) string {
-	num := []byte(str)
-	digits := 0
-	if verb == 'g' || verb == 'G' {
-		digits = 6
-	}
-	start := 0
-	if len(num) > 0 && (num[0] == '-' || num[0] == '+') {
-		start = 1
-	}
-	var tailBuf [8]byte
-	tail := tailBuf[:0]
-	hasDecimal := false
-	sawNonzero := false
-	for i := start; i < len(num); i++ {
-		c := num[i]
-		if c == '.' {
-			hasDecimal = true
-		} else if c == 'e' || c == 'E' {
-			tail = append(tail, num[i:]...)
-			num = num[:i]
-			break
-		} else {
-			if c != '0' {
-				sawNonzero = true
+		var tailBuf [8]byte
+		tail := tailBuf[:0]
+		hasDecimal := false
+		sawNonzero := false
+		for i := 1; i < len(num); i++ {
+			switch num[i] {
+			case '.':
+				hasDecimal = true
+			case 'p', 'P':
+				tail = append(tail, num[i:]...)
+				num = num[:i]
+			case 'e', 'E':
+				if fmtVerb != 'x' && fmtVerb != 'X' {
+					tail = append(tail, num[i:]...)
+					num = num[:i]
+					break
+				}
+				fallthrough
+			default:
+				if num[i] != '0' {
+					sawNonzero = true
+				}
+				if sawNonzero {
+					digits--
+				}
 			}
-			if sawNonzero {
+		}
+		if !hasDecimal {
+			if len(num) == 2 && num[1] == '0' {
 				digits--
 			}
+			num = append(num, '.')
 		}
-	}
-	if !hasDecimal {
-		if len(num)-start == 1 && num[start] == '0' {
+		for digits > 0 {
+			num = append(num, '0')
 			digits--
 		}
-		num = append(num, '.')
+		num = append(num, tail...)
 	}
-	for digits > 0 {
-		num = append(num, '0')
-		digits--
-	}
-	num = append(num, tail...)
-	return string(num)
-}
 
-func (f *formatter) writePaddedFloatString(s, flags string, width int, hasWidth, allowZeroPad bool) {
-	if !hasWidth {
-		f.writeString(s)
+	if plus || num[0] != '+' {
+		if zero && !minus && hasWidth && width > len(num) {
+			f.writeByte(num[0])
+			f.writePad('0', width-len(num))
+			f.write(num[1:])
+			return
+		}
+		f.writePaddedBytes(num, flags, width, hasWidth, false)
 		return
 	}
-	left := containsByte(flags, '-')
-	w := width
-	if w < 0 {
-		left = true
-		w = -w
-	}
-	pad := w - len(s)
-	if pad <= 0 {
-		f.writeString(s)
-		return
-	}
-	if allowZeroPad && containsByte(flags, '0') && !left {
-		prefix := ""
-		if len(s) > 0 && (s[0] == '+' || s[0] == '-' || s[0] == ' ') {
-			prefix = s[:1]
-			s = s[1:]
-		}
-		f.writeString(prefix)
-		for i := 0; i < pad; i++ {
-			f.writeByte('0')
-		}
-		f.writeString(s)
-		return
-	}
-	if left {
-		f.writeString(s)
-		for i := 0; i < pad; i++ {
-			f.writeByte(' ')
-		}
-	} else {
-		for i := 0; i < pad; i++ {
-			f.writeByte(' ')
-		}
-		f.writeString(s)
-	}
-}
-
-// snprintfPtr formats a pointer via snprintf.
-func (f *formatter) snprintfPtr(ptr unsafe.Pointer) {
-	var cfmt [4]byte
-	cfmt[0] = '%'
-	cfmt[1] = 'p'
-	cfmt[2] = 0
-
-	value := ptr
-	f.writeCFormatted(
-		'p',
-		cFormatPointer,
-		unsafe.Pointer(&cfmt[0]),
-		unsafe.Pointer(&value),
-	)
+	f.writePaddedBytes(num[1:], flags, width, hasWidth, true)
 }
 
 // defaultFormat formats arguments using default formatting for Print/Fprint/Sprint family.
@@ -1975,82 +1934,6 @@ func (f *formatter) defaultFormat(a []any, addNewline bool) {
 	}
 }
 
-// buildCFormat constructs a NUL-terminated C format string in dst.
-// It returns the number of bytes written excluding the NUL, or -1 if dst is
-// too small.
-func buildCFormat(dst []byte, verb byte, flags string, width, prec int, hasWidth, hasPrec bool, kind cFormatKind) int {
-	if len(dst) < 2 {
-		return -1
-	}
-
-	i := 0
-	dst[i] = '%'
-	i++
-
-	for j := 0; j < len(flags); j++ {
-		if i >= len(dst)-1 {
-			return -1
-		}
-		dst[i] = flags[j]
-		i++
-	}
-
-	// A negative width supplied through '*' is equivalent to the '-' flag and
-	// a positive width. intMagnitude handles the minimum int without overflow.
-	if hasWidth && width < 0 && !containsByte(flags, '-') {
-		if i >= len(dst)-1 {
-			return -1
-		}
-		dst[i] = '-'
-		i++
-	}
-
-	if hasWidth {
-		magnitude := intMagnitude(width)
-		digits := decimalDigits(magnitude)
-		if i+digits >= len(dst) {
-			return -1
-		}
-		i += writeUintToBytes(dst[i:], magnitude)
-	}
-
-	// A negative precision supplied through '*' means that precision was not
-	// specified.
-	if hasPrec && prec >= 0 {
-		if i >= len(dst)-1 {
-			return -1
-		}
-		dst[i] = '.'
-		i++
-
-		magnitude := uint(prec)
-		digits := decimalDigits(magnitude)
-		if i+digits >= len(dst) {
-			return -1
-		}
-		i += writeUintToBytes(dst[i:], magnitude)
-	}
-
-	if cFormatIs64Bit(kind) {
-		if i+2 >= len(dst) {
-			return -1
-		}
-		dst[i] = 'l'
-		i++
-		dst[i] = 'l'
-		i++
-	}
-
-	if i >= len(dst)-1 {
-		return -1
-	}
-	dst[i] = verb
-	i++
-	dst[i] = 0
-
-	return i
-}
-
 func containsByte(s string, want byte) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] == want {
@@ -2058,25 +1941,6 @@ func containsByte(s string, want byte) bool {
 		}
 	}
 	return false
-}
-
-func intMagnitude(value int) uint {
-	if value >= 0 {
-		return uint(value)
-	}
-
-	// -(minimum int) overflows. Negate value+1, then add the missing unit in
-	// the unsigned domain.
-	return uint(-(value + 1)) + 1
-}
-
-func decimalDigits(value uint) int {
-	digits := 1
-	for value >= 10 {
-		value /= 10
-		digits++
-	}
-	return digits
 }
 
 // writeUintToBytes writes a non-negative integer as decimal digits into dst.

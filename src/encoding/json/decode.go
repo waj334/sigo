@@ -381,9 +381,9 @@ func (d *decState) decodeValue(ptr unsafe.Pointer, tc *typeCodec, stringWrap boo
 		raw := d.data[valStart:valEnd]
 		var u Unmarshaler
 		if (tc.flags & cFlagPtrUnmarshaler) != 0 {
-			*(*rtIface)(unsafe.Pointer(&u)) = rtIface{value: ptr, typ: tc.ptrType}
+			*(*rtIface)(unsafe.Pointer(&u)) = makeNonEmptyIface(ptr, tc.ptrType, unmarshalerIfaceT)
 		} else {
-			*(*rtIface)(unsafe.Pointer(&u)) = rtIface{value: ptr, typ: tc.typ}
+			*(*rtIface)(unsafe.Pointer(&u)) = makeNonEmptyIface(ptr, tc.typ, unmarshalerIfaceT)
 		}
 		return u.UnmarshalJSON(raw)
 	}
@@ -411,9 +411,9 @@ func (d *decState) decodeValue(ptr unsafe.Pointer, tc *typeCodec, stringWrap boo
 		}
 		var tu encoding.TextUnmarshaler
 		if (tc.flags & cFlagPtrTextUnmarshaler) != 0 {
-			*(*rtIface)(unsafe.Pointer(&tu)) = rtIface{value: ptr, typ: tc.ptrType}
+			*(*rtIface)(unsafe.Pointer(&tu)) = makeNonEmptyIface(ptr, tc.ptrType, textUnmarshIfaceT)
 		} else {
-			*(*rtIface)(unsafe.Pointer(&tu)) = rtIface{value: ptr, typ: tc.typ}
+			*(*rtIface)(unsafe.Pointer(&tu)) = makeNonEmptyIface(ptr, tc.typ, textUnmarshIfaceT)
 		}
 		return tu.UnmarshalText(txt)
 	}
@@ -997,7 +997,11 @@ func (d *decState) decodeMapKey(keyBytes []byte, ks, ke int, kEsc bool, kc *type
 	if kc.kind == kindPointer && kc.elemCodec != nil && (kc.elemCodec.flags&(cFlagPtrTextUnmarshaler|cFlagValTextUnmarshaler)) != 0 {
 		elemP := reflect_alloc(kc.elemCodec.size)
 		var tu encoding.TextUnmarshaler
-		*(*rtIface)(unsafe.Pointer(&tu)) = rtIface{value: elemP, typ: kc.typ}
+		concreteT := kc.elemCodec.typ
+		if (kc.elemCodec.flags & cFlagPtrTextUnmarshaler) != 0 {
+			concreteT = kc.typ
+		}
+		*(*rtIface)(unsafe.Pointer(&tu)) = makeNonEmptyIface(elemP, concreteT, textUnmarshIfaceT)
 		if err := tu.UnmarshalText(keyBytes); err != nil {
 			return nil, err
 		}
@@ -1007,9 +1011,9 @@ func (d *decState) decodeMapKey(keyBytes []byte, ks, ke int, kEsc bool, kc *type
 	if (kc.flags & (cFlagPtrTextUnmarshaler | cFlagValTextUnmarshaler)) != 0 {
 		var tu encoding.TextUnmarshaler
 		if (kc.flags & cFlagPtrTextUnmarshaler) != 0 {
-			*(*rtIface)(unsafe.Pointer(&tu)) = rtIface{value: kp, typ: kc.ptrType}
+			*(*rtIface)(unsafe.Pointer(&tu)) = makeNonEmptyIface(kp, kc.ptrType, textUnmarshIfaceT)
 		} else {
-			*(*rtIface)(unsafe.Pointer(&tu)) = rtIface{value: kp, typ: kc.typ}
+			*(*rtIface)(unsafe.Pointer(&tu)) = makeNonEmptyIface(kp, kc.typ, textUnmarshIfaceT)
 		}
 		if err := tu.UnmarshalText(keyBytes); err != nil {
 			return nil, err
@@ -1056,9 +1060,15 @@ func (d *decState) decodeInterface(ptr unsafe.Pointer, tc *typeCodec, structName
 	// or is a non-empty interface:
 	cur := *(*rtIface)(ptr)
 	if (tc.flags & cFlagEmptyInterface) == 0 {
-		if cur.typ != nil && cur.typ.kind == kindPointer && cur.value != nil {
-			dyn := getCodec(cur.typ)
-			return d.decodeIntoPtrTarget(cur.value, dyn)
+		if cur.typ != nil {
+			concreteT := cur.typ
+			if tc.typ.flags&rtTypeFlagNonEmptyIface != 0 {
+				concreteT = (*rtItab)(unsafe.Pointer(cur.typ)).typ
+			}
+			if concreteT != nil && concreteT.kind == kindPointer && cur.value != nil {
+				dyn := getCodec(concreteT)
+				return d.decodeIntoPtrTarget(cur.value, dyn)
+			}
 		}
 		return d.typeError(tokenKindLabel(d.data[d.pos]), tc, structName, fieldName)
 	}

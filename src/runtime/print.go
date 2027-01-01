@@ -30,22 +30,16 @@ func _println(args ...any) {
 	printBytes([]byte{'\n'})
 }
 
-// printWriter returns where print, println and panic messages go: os.Stderr,
-// or os.Stdout on platforms that set only one console stream. It is nil when
-// neither is set.
-func printWriter() interface{ Write([]byte) (int, error) } {
-	if os.Stderr != nil {
-		return os.Stderr
-	}
-	if os.Stdout != nil {
-		return os.Stdout
-	}
-	return nil
+// hasPrintWriter reports whether either os.Stderr or os.Stdout is set.
+func hasPrintWriter() bool {
+	return os.Stderr != nil || os.Stdout != nil
 }
 
 func printBytes(b []byte) {
-	if w := printWriter(); w != nil {
-		_, _ = w.Write(b)
+	if os.Stderr != nil {
+		_, _ = os.Stderr.Write(b)
+	} else if os.Stdout != nil {
+		_, _ = os.Stdout.Write(b)
 	}
 }
 
@@ -90,37 +84,37 @@ func printBool(v bool) {
 }
 
 func printInt64(v int64) {
-	if printWriter() != nil {
+	if hasPrintWriter() {
 		writeInt64(v)
 	}
 }
 
 func printUint64(v uint64) {
-	if printWriter() != nil {
+	if hasPrintWriter() {
 		writeUint64(v)
 	}
 }
 
 func printFloat32(v float32) {
-	if printWriter() != nil {
+	if hasPrintWriter() {
 		writeFloat(float64(v), 7)
 	}
 }
 
 func printFloat64(v float64) {
-	if printWriter() != nil {
+	if hasPrintWriter() {
 		writeFloat(v, 15)
 	}
 }
 
 func printComplex64(v complex64) {
-	if printWriter() != nil {
+	if hasPrintWriter() {
 		writeComplex(complex128(v), 7)
 	}
 }
 
 func printComplex128(v complex128) {
-	if printWriter() != nil {
+	if hasPrintWriter() {
 		writeComplex(v, 15)
 	}
 }
@@ -130,13 +124,13 @@ func printString(s string) {
 }
 
 func printHexPtr(p uintptr) {
-	if printWriter() != nil {
+	if hasPrintWriter() {
 		writeHex64(uint64(p))
 	}
 }
 
 func printSliceHeader(s _slice) {
-	if printWriter() == nil {
+	if !hasPrintWriter() {
 		return
 	}
 	printBytes([]byte{'['})
@@ -152,7 +146,7 @@ func printAny(a any) {
 }
 
 func printIfaceTuple(t, v uintptr) {
-	if printWriter() == nil {
+	if !hasPrintWriter() {
 		return
 	}
 	printBytes([]byte{'('})
@@ -163,7 +157,7 @@ func printIfaceTuple(t, v uintptr) {
 }
 
 func printOne(a any) {
-	if printWriter() == nil {
+	if !hasPrintWriter() {
 		return
 	}
 	iface := *(*_interface)(unsafe.Pointer(&a))

@@ -209,14 +209,23 @@ void internalizeWholeProgramSymbols(ModuleOp module)
       if (!wholeProgram)
         continue;
 
-      if (funcOp.isExternal() || exported)
+      const StringRef name = funcOp.getSymName();
+      const bool isInternalRuntimeBridge =
+        name.starts_with("runtime.reflect_") || name.starts_with("runtime.mem_") ||
+        name.starts_with("runtime.mapLookup") || name.starts_with("runtime.mapAddr") ||
+        name.starts_with("runtime.cond") || name == "runtime.newcoro" ||
+        name == "runtime.coroswitch" || name == "runtime.panicdivide" ||
+        name == "runtime.panicshift" || name == "runtime.panicslice" ||
+        name == "runtime.panicindex" || name == "runtime.panicSliceConvert" ||
+        name == "runtime.intToString" || name == "runtime.complex128div" ||
+        name == "runtime.rand32" || name == "runtime.rand" || name == "runtime.randn";
+      if (funcOp.isExternal() || (exported && !isInternalRuntimeBridge))
         continue;
       if (funcOp.getLinkage() != mlir::LLVM::Linkage::External)
         continue;
       if (funcOp.getSection().has_value() || funcOp->hasAttr("go.section"))
         continue;
 
-      const StringRef name = funcOp.getSymName();
       if (
         name == "main" || name == "main.main" || name == "__go_pkg_init" ||
         name == "runtime.panicmem" || name.starts_with("sigo_") || name.starts_with("_") ||
@@ -1524,7 +1533,30 @@ static void inferNoReturn(ModuleOp module)
 /// Functions other than methods and their wrappers and closures are taken to
 /// run; methods run when code that runs references them or when their record
 /// keeps them.
-static void pruneUncalledMethods(ModuleOp module)
+static void setConstantI16Global(ModuleOp module, StringRef symName, uint16_t value)
+{
+  auto global = dyn_cast_or_null<mlir::LLVM::GlobalOp>(module.lookupSymbol(symName));
+  if (!global)
+    return;
+  const auto i16Type = mlir::IntegerType::get(module.getContext(), 16);
+  if (global.getGlobalType() != i16Type)
+    return;
+  global.setConstant(true);
+  global.removeValueAttr();
+  global.getInitializerRegion().getBlocks().clear();
+  OpBuilder initBuilder(module.getContext());
+  auto* initBlock = initBuilder.createBlock(&global.getInitializerRegion());
+  initBuilder.setInsertionPointToStart(initBlock);
+  Value c = mlir::LLVM::ConstantOp::create(
+    initBuilder, global.getLoc(), i16Type, initBuilder.getI16IntegerAttr(value));
+  mlir::LLVM::ReturnOp::create(initBuilder, global.getLoc(), c);
+}
+
+static void pruneUncalledMethods(
+  ModuleOp module,
+  const LLVMTypeConverter& typeConverter,
+  llvm::StringSet<>& outReached,
+  bool& outUnderstood)
 {
   struct Record
   {
@@ -1532,6 +1564,12 @@ static void pruneUncalledMethods(ModuleOp module)
     uint32_t id;
     StringRef name;
   };
+
+  const bool closedWorld = module->hasAttr("go.whole_program") || isFreestanding(module);
+  const auto goStrType = mlir::go::StringType::get(module.getContext());
+  const auto errorID = typeConverter.lookupMethodID("Error", {}, { goStrType });
+  const auto stringID = typeConverter.lookupMethodID("String", {}, { goStrType });
+  outUnderstood = false;
 
   auto constantID = [](Value value) -> std::optional<uint32_t>
   {
@@ -1678,29 +1716,54 @@ static void pruneUncalledMethods(ModuleOp module)
       records.push_back(Record{ funcPtr, *id, nameAttr.getValue() });
     }
   }
-  // Always strip temporary itab-call method ID markers from loads even if we
-  // bail out early, so no unknown attributes reach LLVM IR export.
+  // Always strip temporary itab-call method ID and panic-method mask markers
+  // even if we bail out early, so no unknown attributes reach LLVM IR export.
   llvm::StringMap<SmallVector<uint32_t>> itabCallLookups;
+  llvm::StringMap<uint32_t> panicMethodMasks;
   for (Operation& topOp : module.getBody()->getOperations())
   {
     auto symAttr = topOp.getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName());
     topOp.walk(
-      [&](mlir::LLVM::LoadOp loadOp)
+      [&](Operation* nested)
       {
-        if (auto idAttr = loadOp->getAttrOfType<IntegerAttr>(kItabCallMethodIDAttrName))
+        if (auto loadOp = dyn_cast<mlir::LLVM::LoadOp>(nested))
         {
-          loadOp->removeAttr(kItabCallMethodIDAttrName);
-          if (symAttr)
+          if (auto idAttr = loadOp->getAttrOfType<IntegerAttr>(kItabCallMethodIDAttrName))
           {
-            itabCallLookups[symAttr.getValue()].push_back(
-              static_cast<uint32_t>(idAttr.getValue().getZExtValue()));
+            loadOp->removeAttr(kItabCallMethodIDAttrName);
+            if (symAttr)
+            {
+              itabCallLookups[symAttr.getValue()].push_back(
+                static_cast<uint32_t>(idAttr.getValue().getZExtValue()));
+            }
+          }
+        }
+        else if (auto callOp = dyn_cast<mlir::LLVM::CallOp>(nested))
+        {
+          if (auto maskAttr = callOp->getAttrOfType<IntegerAttr>(kPanicMethodMaskAttrName))
+          {
+            callOp->removeAttr(kPanicMethodMaskAttrName);
+            if (symAttr)
+            {
+              panicMethodMasks[symAttr.getValue()] |=
+                static_cast<uint32_t>(maskAttr.getValue().getZExtValue());
+            }
+          }
+          else if (auto callee = callOp.getCallee(); callee && *callee == "runtime._panic")
+          {
+            if (symAttr)
+              panicMethodMasks[symAttr.getValue()] |= 3u;
           }
         }
       });
   }
 
-  if (!understood || records.empty())
+  if (!understood)
+  {
+    setConstantI16Global(module, "runtime.panicErrorMethodID", errorID.value_or(0));
+    setConstantI16Global(module, "runtime.panicStringMethodID", stringID.value_or(0));
     return;
+  }
 
   // Methods, their interface thunks, promoted-method wrappers, and anything
   // named after one of them (closures, generic instances) are not roots.
@@ -1788,10 +1851,17 @@ static void pruneUncalledMethods(ModuleOp module)
           dynamic = true;
       });
     if (dynamic)
+    {
+      setConstantI16Global(module, "runtime.panicErrorMethodID", errorID.value_or(0));
+      setConstantI16Global(module, "runtime.panicStringMethodID", stringID.value_or(0));
       return;
+    }
 
     if (symbolAttr && !methodLike.contains(symbol))
-      reach(symbol);
+    {
+      if (!closedWorld || SymbolTable::getSymbolVisibility(&op) != SymbolTable::Visibility::Private)
+        reach(symbol);
+    }
   }
   for (StringRef symbol : rootReferences)
     reach(symbol);
@@ -1799,6 +1869,13 @@ static void pruneUncalledMethods(ModuleOp module)
   // Reach everything that can run, keeping each record's method once its ID
   // is called or reflect can call it, until nothing more is reached.
   llvm::DenseSet<uint32_t> calledIDs;
+  bool needPanicError = !closedWorld;
+  bool needPanicString = !closedWorld;
+  if (needPanicError && errorID)
+    calledIDs.insert(*errorID);
+  if (needPanicString && stringID)
+    calledIDs.insert(*stringID);
+
   auto exported = [](StringRef name)
   { return !name.empty() && (llvm::isUpper(name[0]) || static_cast<unsigned char>(name[0]) >= 0x80); };
   for (;;)
@@ -1806,6 +1883,21 @@ static void pruneUncalledMethods(ModuleOp module)
     while (!worklist.empty())
     {
       const StringRef symbol = worklist.pop_back_val();
+      if (const uint32_t pmask = panicMethodMasks.lookup(symbol))
+      {
+        if ((pmask & 1u) && !needPanicError)
+        {
+          needPanicError = true;
+          if (errorID)
+            calledIDs.insert(*errorID);
+        }
+        if ((pmask & 2u) && !needPanicString)
+        {
+          needPanicString = true;
+          if (stringID)
+            calledIDs.insert(*stringID);
+        }
+      }
       for (uint32_t id : lookups.lookup(symbol))
         calledIDs.insert(id);
       for (StringRef ref : references.lookup(symbol))
@@ -1831,6 +1923,326 @@ static void pruneUncalledMethods(ModuleOp module)
     record.funcPtr.replaceAllUsesWith(null);
     record.funcPtr.erase();
   }
+
+  setConstantI16Global(
+    module, "runtime.panicErrorMethodID", (needPanicError && errorID) ? *errorID : 0);
+  setConstantI16Global(
+    module, "runtime.panicStringMethodID", (needPanicString && stringID) ? *stringID : 0);
+  outReached = std::move(reached);
+  outUnderstood = true;
+}
+
+static void eraseDeadInitializerOps(Block* block)
+{
+  if (!block)
+    return;
+  bool changed = true;
+  while (changed)
+  {
+    changed = false;
+    for (auto it = block->rbegin(); it != block->rend();)
+    {
+      Operation* op = &*it++;
+      if (
+        isa<mlir::LLVM::InsertValueOp, mlir::LLVM::AddressOfOp, mlir::LLVM::ConstantOp, mlir::LLVM::ZeroOp>(
+          op) &&
+        op->use_empty())
+      {
+        op->erase();
+        changed = true;
+      }
+    }
+  }
+}
+
+static void zeroGlobalInitializer(mlir::LLVM::GlobalOp global)
+{
+  global.removeValueAttr();
+  global.getInitializerRegion().getBlocks().clear();
+  OpBuilder initBuilder(global.getContext());
+  auto* initBlock = initBuilder.createBlock(&global.getInitializerRegion());
+  initBuilder.setInsertionPointToStart(initBlock);
+  Value zero = mlir::LLVM::ZeroOp::create(initBuilder, global.getLoc(), global.getGlobalType());
+  mlir::LLVM::ReturnOp::create(initBuilder, global.getLoc(), zero);
+}
+
+static void bypassInsertAtPosition(Block* block, mlir::Type containerType, int64_t pos)
+{
+  if (!block)
+    return;
+  SmallVector<mlir::LLVM::InsertValueOp> toErase;
+  for (auto ins : block->getOps<mlir::LLVM::InsertValueOp>())
+  {
+    if (ins.getType() == containerType && ins.getPosition().size() == 1 && ins.getPosition()[0] == pos)
+      toErase.push_back(ins);
+  }
+  for (auto ins : toErase)
+  {
+    ins.replaceAllUsesWith(ins.getContainer());
+    ins.erase();
+  }
+}
+
+static void bypassInsertInChain(Value val, int64_t pos)
+{
+  Value cur = val;
+  while (auto ins = cur.getDefiningOp<mlir::LLVM::InsertValueOp>())
+  {
+    Value prev = ins.getContainer();
+    if (ins.getPosition().size() == 1 && ins.getPosition()[0] == pos)
+    {
+      ins.replaceAllUsesWith(prev);
+      ins.erase();
+      return;
+    }
+    cur = prev;
+  }
+}
+
+static bool hasReachedPkgSymbol(const llvm::StringSet<>& reached, StringRef target)
+{
+  if (reached.contains(target))
+    return true;
+  for (const auto& entry : reached)
+  {
+    const StringRef key = entry.getKey();
+    if (key.size() > target.size() && key.ends_with(target) &&
+        key[key.size() - target.size() - 1] == '/')
+      return true;
+  }
+  return false;
+}
+
+static bool hasReachedPkgPrefix(const llvm::StringSet<>& reached, StringRef prefix)
+{
+  for (const auto& entry : reached)
+  {
+    const StringRef key = entry.getKey();
+    if (key.starts_with(prefix))
+      return true;
+    const size_t pos = key.find(prefix);
+    if (pos != StringRef::npos && pos > 0 && key[pos - 1] == '/')
+      return true;
+  }
+  return false;
+}
+
+static void pruneColdTypeMetadata(
+  ModuleOp module,
+  const llvm::StringSet<>& reached,
+  bool allowPrune)
+{
+  SmallVector<mlir::LLVM::GlobalOp> namedTypeGlobals;
+  SmallVector<mlir::LLVM::GlobalOp> structTypeGlobals;
+  SmallVector<std::pair<mlir::LLVM::GlobalOp, DenseBoolArrayAttr>> structFieldArrGlobals;
+  SmallVector<mlir::LLVM::GlobalOp> ifaceDataGlobals;
+  SmallVector<mlir::LLVM::GlobalOp> ifaceMethodArrGlobals;
+
+  for (auto global : module.getOps<mlir::LLVM::GlobalOp>())
+  {
+    if (global->hasAttr(kNamedTypeDataAttrName))
+    {
+      global->removeAttr(kNamedTypeDataAttrName);
+      namedTypeGlobals.push_back(global);
+    }
+    if (global->hasAttr(kStructTypeDataAttrName))
+    {
+      global->removeAttr(kStructTypeDataAttrName);
+      structTypeGlobals.push_back(global);
+    }
+    if (auto blankAttr = global->getAttrOfType<DenseBoolArrayAttr>(kStructFieldsBlankAttrName))
+    {
+      global->removeAttr(kStructFieldsBlankAttrName);
+      structFieldArrGlobals.emplace_back(global, blankAttr);
+    }
+    if (global->hasAttr(kInterfaceDataAttrName))
+    {
+      global->removeAttr(kInterfaceDataAttrName);
+      ifaceDataGlobals.push_back(global);
+    }
+    if (global->hasAttr(kInterfaceMethodsRecordAttrName))
+    {
+      global->removeAttr(kInterfaceMethodsRecordAttrName);
+      ifaceMethodArrGlobals.push_back(global);
+    }
+  }
+
+  if (!allowPrune)
+    return;
+
+  // 1. Cold concrete method reflection metadata (_namedTypeData.metaData, field 2).
+  if (!hasReachedPkgSymbol(reached, "internal/abi.Type.Methods"))
+  {
+    for (auto global : namedTypeGlobals)
+    {
+      Block* init = global.getInitializerBlock();
+      bypassInsertAtPosition(init, global.getGlobalType(), 2);
+      eraseDeadInitializerOps(init);
+    }
+  }
+
+  // 2. Interface method tables (_interfaceData / _interfaceMethodData).
+  const bool fullIface = hasReachedPkgSymbol(reached, "internal/abi.Type.InterfaceMethods");
+  const bool nameIface = fullIface || reached.contains("runtime.interfaceIsAssignable");
+  const bool idIface = nameIface || reached.contains("runtime.interfaceMethods") ||
+    hasReachedPkgSymbol(reached, "internal/reflectlite.interfaceTypeData") ||
+    hasReachedPkgSymbol(reached, "internal/abi.Type.FirstInterfaceMethodID");
+  const bool lenOnlyIface =
+    !idIface && hasReachedPkgSymbol(reached, "encoding/json.rtType.hasInterfaceMethods");
+
+  if (!idIface && !lenOnlyIface)
+  {
+    for (auto global : ifaceDataGlobals)
+      zeroGlobalInitializer(global);
+  }
+  else if (lenOnlyIface)
+  {
+    for (auto global : ifaceDataGlobals)
+    {
+      Block* init = global.getInitializerBlock();
+      if (!init)
+        continue;
+      // Clear methodList.data (field 0 of _list inserted at field 0 of _interfaceData).
+      for (auto ins : init->getOps<mlir::LLVM::InsertValueOp>())
+      {
+        if (ins.getType() == global.getGlobalType() && ins.getPosition().size() == 1 &&
+            ins.getPosition()[0] == 0)
+        {
+          bypassInsertInChain(ins.getValue(), 0);
+          break;
+        }
+      }
+      eraseDeadInitializerOps(init);
+    }
+  }
+  else if (!fullIface)
+  {
+    for (auto global : ifaceMethodArrGlobals)
+    {
+      Block* init = global.getInitializerBlock();
+      if (!init)
+        continue;
+      for (auto ins : init->getOps<mlir::LLVM::InsertValueOp>())
+      {
+        if (ins.getType() != global.getGlobalType() || ins.getPosition().size() != 1)
+          continue;
+        Value elem = ins.getValue();
+        bypassInsertInChain(elem, 1); // signature *_signatureTypeData
+        if (!nameIface)
+          bypassInsertInChain(ins.getValue(), 2); // name string
+      }
+      eraseDeadInitializerOps(init);
+    }
+  }
+
+  // 3. Struct field tables (_structTypeData / _structFieldData).
+  const bool hasJson = hasReachedPkgPrefix(reached, "encoding/json.");
+  const bool fullStruct = hasJson || hasReachedPkgSymbol(reached, "internal/abi.Type.StructType") ||
+    reached.contains("runtime.runtimeTypesEqual") ||
+    hasReachedPkgSymbol(reached, "internal/reflectlite.typesEqual");
+  const bool layoutStruct = !fullStruct &&
+    (reached.contains("runtime.structTypeData") ||
+     hasReachedPkgSymbol(reached, "internal/reflectlite._type.Comparable"));
+  const bool countOnlyStruct =
+    !fullStruct && !layoutStruct && hasReachedPkgSymbol(reached, "internal/abi.Type.HasStructFields");
+
+  if (!fullStruct && !layoutStruct && !countOnlyStruct)
+  {
+    for (auto global : structTypeGlobals)
+      zeroGlobalInitializer(global);
+  }
+  else if (countOnlyStruct)
+  {
+    for (auto global : structTypeGlobals)
+    {
+      Block* init = global.getInitializerBlock();
+      if (!init)
+        continue;
+      bypassInsertAtPosition(init, global.getGlobalType(), 1); // pkgPath
+      for (auto ins : init->getOps<mlir::LLVM::InsertValueOp>())
+      {
+        if (ins.getType() == global.getGlobalType() && ins.getPosition().size() == 1 &&
+            ins.getPosition()[0] == 0)
+        {
+          bypassInsertInChain(ins.getValue(), 0); // fieldList.data
+          break;
+        }
+      }
+      eraseDeadInitializerOps(init);
+    }
+  }
+  else if (layoutStruct)
+  {
+    for (auto global : structTypeGlobals)
+    {
+      Block* init = global.getInitializerBlock();
+      bypassInsertAtPosition(init, global.getGlobalType(), 1); // pkgPath
+      eraseDeadInitializerOps(init);
+    }
+    for (auto& [global, blankAttr] : structFieldArrGlobals)
+    {
+      Block* init = global.getInitializerBlock();
+      if (!init)
+        continue;
+      const auto blanks = blankAttr.asArrayRef();
+      for (auto ins : init->getOps<mlir::LLVM::InsertValueOp>())
+      {
+        if (ins.getType() != global.getGlobalType() || ins.getPosition().size() != 1)
+          continue;
+        const int64_t idx = ins.getPosition()[0];
+        if (idx >= 0 && static_cast<size_t>(idx) < blanks.size() && !blanks[idx])
+          bypassInsertInChain(ins.getValue(), 2); // name string (keep "_" blank fields)
+      }
+      eraseDeadInitializerOps(init);
+    }
+  }
+}
+
+static llvm::StringSet<> computeLiveSymbols(ModuleOp module)
+{
+  llvm::StringMap<SmallVector<StringRef>> references;
+  llvm::StringSet<> live;
+  SmallVector<StringRef> worklist;
+  auto mark = [&](StringRef sym)
+  {
+    if (live.insert(sym).second)
+      worklist.push_back(sym);
+  };
+  SmallVector<StringRef> rootRefs;
+  for (Operation& op : module.getBody()->getOperations())
+  {
+    auto symAttr = op.getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName());
+    if (symAttr)
+    {
+      SmallVector<StringRef>& refs = references[symAttr.getValue()];
+      op.walk(
+        [&](Operation* nested)
+        {
+          if (auto addressOf = dyn_cast<mlir::LLVM::AddressOfOp>(nested))
+            refs.push_back(addressOf.getGlobalName());
+          else if (auto call = dyn_cast<mlir::LLVM::CallOp>(nested); call && call.getCallee())
+            refs.push_back(*call.getCallee());
+          else if (auto invoke = dyn_cast<mlir::LLVM::InvokeOp>(nested); invoke && invoke.getCallee())
+            refs.push_back(*invoke.getCallee());
+        });
+      if (SymbolTable::getSymbolVisibility(&op) != SymbolTable::Visibility::Private)
+        mark(symAttr.getValue());
+    }
+    else if (const auto uses = SymbolTable::getSymbolUses(&op))
+    {
+      for (const SymbolTable::SymbolUse& use : *uses)
+        rootRefs.push_back(use.getSymbolRef().getRootReference().getValue());
+    }
+  }
+  for (StringRef sym : rootRefs)
+    mark(sym);
+  while (!worklist.empty())
+  {
+    StringRef sym = worklist.pop_back_val();
+    for (StringRef ref : references.lookup(sym))
+      mark(ref);
+  }
+  return live;
 }
 
 /// alignConstantGlobals gives each constant global without an explicit
@@ -1856,12 +2268,17 @@ static void alignConstantGlobals(ModuleOp module, const DataLayout& dataLayout)
 /// need no terminating NUL, so any substring will do. Strings placed in a
 /// section or given an alignment, large ones (embedded files) and ones
 /// referenced other than by address are left alone.
-static void shareStringData(ModuleOp module)
+static void shareStringData(ModuleOp module, const llvm::StringSet<>* liveSymbols)
 {
   constexpr size_t kMaxSharedStringSize = 4096;
 
   // Find each candidate's address-of uses in one walk of the module.
+  // Keep every AddressOfOp use so erasing a merged global never leaves a
+  // dangling symbol reference inside an unreachable function before SymbolDCE,
+  // while tracking live uses separately so dead long strings cannot be chosen
+  // as substring containers for live short strings.
   llvm::StringMap<SmallVector<mlir::LLVM::AddressOfOp>> addressUses;
+  llvm::StringSet<> hasLiveUse;
   llvm::StringSet<> otherUses;
   if (const auto uses = SymbolTable::getSymbolUses(&module.getBodyRegion()))
   {
@@ -1870,11 +2287,30 @@ static void shareStringData(ModuleOp module)
       const StringRef symbol = use.getSymbolRef().getRootReference().getValue();
       if (!symbol.starts_with("cstr_"))
         continue;
-      if (auto addressOf = dyn_cast<mlir::LLVM::AddressOfOp>(use.getUser());
+      Operation* user = use.getUser();
+      bool isLive = true;
+      if (liveSymbols)
+      {
+        Operation* top = user;
+        while (top && top->getParentOp() != module.getOperation())
+          top = top->getParentOp();
+        if (top)
+        {
+          if (auto topSym = top->getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName()))
+            isLive = liveSymbols->contains(topSym.getValue());
+        }
+      }
+      if (auto addressOf = dyn_cast<mlir::LLVM::AddressOfOp>(user);
           addressOf && use.getSymbolRef().getNestedReferences().empty())
+      {
         addressUses[symbol].push_back(addressOf);
+        if (isLive)
+          hasLiveUse.insert(symbol);
+      }
       else
+      {
         otherUses.insert(symbol);
+      }
     }
   }
 
@@ -1889,7 +2325,7 @@ static void shareStringData(ModuleOp module)
     const auto value = dyn_cast_or_null<StringAttr>(global.getValueOrNull());
     if (!global.getSymName().starts_with("cstr_") || !global.getConstant() || !value ||
         global.getSection() || global.getAlignment() || value.size() > kMaxSharedStringSize ||
-        otherUses.contains(global.getSymName()))
+        otherUses.contains(global.getSymName()) || !hasLiveUse.contains(global.getSymName()))
       continue;
     strings.push_back({ global, value.getValue() });
   }
@@ -1961,6 +2397,66 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
     assignNilCheckOffsets(module, dataLayout);
 
     LLVMTypeConverter typeConverter(module, options);
+
+    // Pre-annotate each PanicOp with a 2-bit method mask (bit 0 = Error,
+    // bit 1 = String) while its MakeInterfaceOp operand is still unlowered GoIR.
+    {
+      const auto i32Type = mlir::IntegerType::get(&getContext(), 32);
+      module.walk(
+        [&](PanicOp panicOp)
+        {
+          uint32_t mask = 3u;
+          if (auto mk = panicOp.getValue().getDefiningOp<MakeInterfaceOp>())
+          {
+            Type dt = mk.getDynamicType();
+            if (auto ptrT = ::mlir::dyn_cast<PointerType>(dt))
+            {
+              if (auto elem = ptrT.getElementType())
+                dt = *elem;
+            }
+            if (auto nt = ::mlir::dyn_cast<NamedType>(dt))
+            {
+              if (mlir::go::isa<InterfaceType>(nt))
+              {
+                mask = 3u;
+              }
+              else
+              {
+                mask = 0u;
+                for (Attribute attr : nt.getMethods())
+                {
+                  auto symAttr = ::mlir::dyn_cast<FlatSymbolRefAttr>(attr);
+                  if (!symAttr)
+                    continue;
+                  StringRef rawSym = symAttr.getValue();
+                  StringRef mname;
+                  if (const auto* meta = typeConverter.lookupFuncMetadata(rawSym))
+                  {
+                    if (meta->promotedFrom)
+                      mname = meta->promotedFrom.getValue();
+                    else if (meta->methodId)
+                      mname = meta->methodId.getValue();
+                  }
+                  if (mname.empty())
+                  {
+                    const size_t dotPos = rawSym.find_last_of('.');
+                    mname = (dotPos != StringRef::npos) ? rawSym.substr(dotPos + 1) : rawSym;
+                  }
+                  if (mname == "Error")
+                    mask |= 1u;
+                  else if (mname == "String")
+                    mask |= 2u;
+                }
+              }
+            }
+            else if (!mlir::go::isa<InterfaceType>(dt))
+            {
+              mask = 0u;
+            }
+          }
+          panicOp->setAttr(kPanicMethodMaskAttrName, mlir::IntegerAttr::get(i32Type, mask));
+        });
+    }
     LLVMConversionTarget target(getContext());
     RewritePatternSet patterns(&getContext());
 
@@ -2012,10 +2508,45 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
       }
     }
 
-    // Populate @runtime.staticItabTable in .rodata with pointers to all
-    // compiler-emitted static @__itab.* globals whenever itabLookup is in the module.
-    const auto staticItabs = typeConverter.getStaticItabs();
-    if (!staticItabs.empty())
+    // Only the roots of a freestanding build stay public, so the closing
+    // SymbolDCE and the linker drop everything else that is unreachable.
+    // Functions are marked nounwind, so no unwind tables are emitted.
+    if (const ArrayAttr roots = getFreestandingRoots(module))
+      prepareFreestandingSymbols(module, roots);
+    else
+      internalizeWholeProgramSymbols(module);
+
+    // Conversion leaves unrealized casts behind; the ones nothing uses would
+    // count as extra uses of the values the aggregate rewrites inspect.
+    eraseDeadUnrealizedCasts(module);
+    keepNilGuardedLoads(module);
+    lowerIndirectAggregates(module, dataLayout);
+    splitLargeAggregateStores(module, dataLayout);
+    splitAggregateArgumentStores(module, dataLayout);
+    eraseDeadAggregateValues(module);
+    lowerLargeAggregateCopies(module, dataLayout);
+    inlineGCWriteBarriers(module);
+
+    const bool closedWorld = module->hasAttr("go.whole_program") || isFreestanding(module);
+    llvm::StringSet<> reached;
+    bool understood = false;
+    pruneUncalledMethods(module, typeConverter, reached, understood);
+
+    // Populate @runtime.staticItabTable in .rodata with pointers to live
+    // compiler-emitted static @__itab.* globals only when runtime.itabLookupSlow
+    // is reachable (or in non-closed-world builds).
+    const auto allStaticItabs = typeConverter.getStaticItabs();
+    SmallVector<mlir::LLVM::GlobalOp> liveStaticItabs;
+    if (!allStaticItabs.empty() &&
+        (!closedWorld || !understood || reached.contains("runtime.itabLookupSlow")))
+    {
+      for (auto itabGlobal : allStaticItabs)
+      {
+        if (!closedWorld || !understood || reached.contains(itabGlobal.getSymName()))
+          liveStaticItabs.push_back(itabGlobal);
+      }
+    }
+    if (!liveStaticItabs.empty())
     {
       if (auto tableGlobal =
             dyn_cast_or_null<mlir::LLVM::GlobalOp>(module.lookupSymbol("runtime.staticItabTable")))
@@ -2023,7 +2554,7 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
         const auto loc = module.getLoc();
         OpBuilder modBuilder(module.getBody(), module.getBody()->begin());
         const auto ptrType = mlir::LLVM::LLVMPointerType::get(&getContext());
-        const auto arrType = mlir::LLVM::LLVMArrayType::get(ptrType, staticItabs.size());
+        const auto arrType = mlir::LLVM::LLVMArrayType::get(ptrType, liveStaticItabs.size());
         auto arrGlobal = mlir::LLVM::GlobalOp::create(
           modBuilder,
           loc,
@@ -2037,9 +2568,9 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
           auto* initBlock = initBuilder.createBlock(&arrGlobal.getInitializerRegion());
           initBuilder.setInsertionPointToStart(initBlock);
           Value arrVal = mlir::LLVM::ZeroOp::create(initBuilder, loc, arrType);
-          for (size_t i = 0; i < staticItabs.size(); ++i)
+          for (size_t i = 0; i < liveStaticItabs.size(); ++i)
           {
-            Value itabAddr = mlir::LLVM::AddressOfOp::create(initBuilder, loc, staticItabs[i]);
+            Value itabAddr = mlir::LLVM::AddressOfOp::create(initBuilder, loc, liveStaticItabs[i]);
             arrVal = mlir::LLVM::InsertValueOp::create(
               initBuilder, loc, arrVal, itabAddr, ArrayRef<int64_t>{ static_cast<int64_t>(i) });
           }
@@ -2063,7 +2594,7 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
             loc,
             listType.getBody()[1],
             initBuilder.getIntegerAttr(
-              listType.getBody()[1], static_cast<int64_t>(staticItabs.size())));
+              listType.getBody()[1], static_cast<int64_t>(liveStaticItabs.size())));
           listVal = mlir::LLVM::InsertValueOp::create(
             initBuilder, loc, listVal, lenVal, ArrayRef<int64_t>{ 1 });
           mlir::LLVM::ReturnOp::create(initBuilder, loc, listVal);
@@ -2071,26 +2602,16 @@ struct LowerToLLVMPass : impl::LowerToLLVMPassBase<LowerToLLVMPass>
       }
     }
 
-    // Only the roots of a freestanding build stay public, so the closing
-    // SymbolDCE and the linker drop everything else that is unreachable.
-    // Functions are marked nounwind, so no unwind tables are emitted.
-    if (const ArrayAttr roots = getFreestandingRoots(module))
-      prepareFreestandingSymbols(module, roots);
+    pruneColdTypeMetadata(module, reached, closedWorld && understood);
+    if (closedWorld && understood)
+    {
+      const auto liveAfterPrune = computeLiveSymbols(module);
+      shareStringData(module, &liveAfterPrune);
+    }
     else
-      internalizeWholeProgramSymbols(module);
-
-    // Conversion leaves unrealized casts behind; the ones nothing uses would
-    // count as extra uses of the values the aggregate rewrites inspect.
-    eraseDeadUnrealizedCasts(module);
-    keepNilGuardedLoads(module);
-    lowerIndirectAggregates(module, dataLayout);
-    splitLargeAggregateStores(module, dataLayout);
-    splitAggregateArgumentStores(module, dataLayout);
-    eraseDeadAggregateValues(module);
-    lowerLargeAggregateCopies(module, dataLayout);
-    inlineGCWriteBarriers(module);
-    pruneUncalledMethods(module);
-    shareStringData(module);
+    {
+      shareStringData(module, nullptr);
+    }
     alignConstantGlobals(module, dataLayout);
 
     // Lower //go:noinline and //go:inline function attributes to LLVM.

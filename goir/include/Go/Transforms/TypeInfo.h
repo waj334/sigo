@@ -20,6 +20,17 @@ namespace mlir::go {
     /// Attribute marking an itab slot load emitted by InterfaceCallOpLowering with
     /// the called dense 16-bit method ID until pruneUncalledMethods consumes it.
     constexpr llvm::StringLiteral kItabCallMethodIDAttrName = "goItabCallMethodID";
+    /// Attribute marking a PanicOp / runtime._panic call with a 2-bit method mask
+    /// (bit 0 = may invoke Error() string, bit 1 = may invoke String() string).
+    constexpr llvm::StringLiteral kPanicMethodMaskAttrName = "goPanicMethods";
+
+    /// Temporary discardable attributes marking RTTI globals until
+    /// pruneColdTypeMetadata consumes and removes them before LLVM export.
+    constexpr llvm::StringLiteral kNamedTypeDataAttrName = "goNamedTypeData";
+    constexpr llvm::StringLiteral kStructTypeDataAttrName = "goStructTypeData";
+    constexpr llvm::StringLiteral kStructFieldsBlankAttrName = "goStructFieldsBlank";
+    constexpr llvm::StringLiteral kInterfaceDataAttrName = "goInterfaceData";
+    constexpr llvm::StringLiteral kInterfaceMethodsRecordAttrName = "goInterfaceMethodsRecord";
 
     struct SortedInterfaceMethod {
         uint16_t id;

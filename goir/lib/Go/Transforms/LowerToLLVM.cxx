@@ -4779,7 +4779,13 @@ struct PanicOpLowering : ConvertOpToLLVMPattern<PanicOp>
     const auto loc = op.getLoc();
 
     // Create the runtime call to schedule this function call
-    createRuntimeCall(rewriter, loc, "_panic", this->getTypeConverter(), { adaptor.getValue() });
+    mlir::NamedAttrList callAttrs;
+    if (auto maskAttr = op->getAttrOfType<mlir::IntegerAttr>(kPanicMethodMaskAttrName))
+    {
+      callAttrs.append(kPanicMethodMaskAttrName, maskAttr);
+    }
+    createRuntimeCall(
+      rewriter, loc, "_panic", this->getTypeConverter(), { adaptor.getValue() }, callAttrs);
 
     // The end of the function should be unreachable
     rewriter.replaceOpWithNewOp<mlir::LLVM::UnreachableOp>(op);

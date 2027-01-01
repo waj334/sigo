@@ -125,6 +125,19 @@ namespace mlir::go {
             return it->second;
         }
 
+        /// Looks up an already-assigned 16-bit method ID without mutating the table.
+        std::optional<uint16_t> lookupMethodID(
+            llvm::StringRef name,
+            mlir::TypeRange inputs,
+            mlir::TypeRange outputs) const {
+            const std::string key = formatMethodKey(name, inputs, outputs);
+            auto it = m_methodIDs.find(key);
+            if (it != m_methodIDs.end()) {
+                return it->second;
+            }
+            return std::nullopt;
+        }
+
         void recordCalledInterfaceMethod(uint16_t id) const {
             m_calledMethodIDs.insert(id);
         }

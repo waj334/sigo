@@ -413,6 +413,8 @@ struct ReachabilityDCEPass : impl::ReachabilityDCEPassBase<ReachabilityDCEPass>
       {
         FuncOp fn = kv.second;
         StringRef sym = fn.getSymName();
+        if (sym.starts_with("runtime.reflect_") || sym.starts_with("runtime.mem_"))
+          continue;
         if (
           isRuntimeSymbol(sym) || fn->hasAttr("go.exported") || fn->hasAttr("go.section") ||
           (!sym.contains('.') && !isUnscopedClosureSymbol(sym)))
@@ -441,6 +443,8 @@ struct ReachabilityDCEPass : impl::ReachabilityDCEPassBase<ReachabilityDCEPass>
       {
         FuncOp fn = kv.second;
         StringRef sym = fn.getSymName();
+        if (sym.starts_with("runtime.reflect_") || sym.starts_with("runtime.mem_"))
+          continue;
         if (
           isRuntimeSymbol(sym) || fn->hasAttr("package_initializer") ||
           fn->hasAttr("go.exported") || fn->hasAttr("go.section") ||
@@ -532,6 +536,61 @@ struct ReachabilityDCEPass : impl::ReachabilityDCEPassBase<ReachabilityDCEPass>
           else if (auto tdAddr = dyn_cast<TypeDescriptorAddrOp>(op))
           {
             markBoxedTypeTree(tdAddr.getDynamicType());
+          }
+          else if (auto panicOp = dyn_cast<PanicOp>(op))
+          {
+            auto activateMethodName = [&](StringRef name)
+            {
+              if (liveInterfaceMethodNames.insert(name).second && !allMethodsLiveOnBoxedTypes)
+              {
+                for (NamedType namedT : boxedNamedTypes)
+                  considerNamedTypeMethods(namedT);
+              }
+            };
+            bool mayBeError = true;
+            bool mayBeString = true;
+            if (auto mk = panicOp.getValue().getDefiningOp<MakeInterfaceOp>())
+            {
+              Type dt = mk.getDynamicType();
+              if (auto ptrT = dyn_cast<PointerType>(dt))
+              {
+                if (auto elem = ptrT.getElementType())
+                  dt = *elem;
+              }
+              if (auto nt = dyn_cast<NamedType>(dt))
+              {
+                mayBeError = false;
+                mayBeString = false;
+                for (Attribute attr : nt.getMethods())
+                {
+                  auto symAttr = dyn_cast<FlatSymbolRefAttr>(attr);
+                  if (!symAttr)
+                    continue;
+                  StringRef rawSym = symAttr.getValue();
+                  StringRef mname;
+                  if (auto it = funcsByName.find(rawSym); it != funcsByName.end())
+                    mname = getMethodInterfaceName(it->second, rawSym);
+                  else
+                  {
+                    const size_t dotPos = rawSym.find_last_of('.');
+                    mname = (dotPos != StringRef::npos) ? rawSym.substr(dotPos + 1) : rawSym;
+                  }
+                  if (mname == "Error")
+                    mayBeError = true;
+                  else if (mname == "String")
+                    mayBeString = true;
+                }
+              }
+              else if (!isa<InterfaceType>(dt))
+              {
+                mayBeError = false;
+                mayBeString = false;
+              }
+            }
+            if (mayBeError)
+              activateMethodName("Error");
+            if (mayBeString)
+              activateMethodName("String");
           }
         });
     }

@@ -235,6 +235,7 @@ func arrayTypeData(T *_type) *_arrayTypeData {
 	return (*_arrayTypeData)(T.data)
 }
 
+//go:noinline
 func structTypeData(T *_type) *_structTypeData {
 	if len(T.name()) > 0 {
 		return (*_structTypeData)(((*_namedTypeData)(T.data)).underlyingType.data)
@@ -527,6 +528,7 @@ func itabLookupSlow(concreteT *_type, interT *_type, h uintptr) *_itab {
 // _namedTypeData when the underlying type is an InterfaceType. It would be
 // cleaner to set _type.data to the underlying interface's _interfaceData
 // directly so this dereference isn't needed.
+//go:noinline
 func interfaceMethods(T *_type) []_interfaceMethodData {
 	if T.kind != Interface {
 		return nil
@@ -552,6 +554,7 @@ func shortMethodName(s string) string {
 	return s
 }
 
+//go:noinline
 func interfaceIsAssignable(src *_type, dest *_type) error {
 	// A nil interface value never satisfies any type assertion, not even `any`.
 	if src == nil {
@@ -633,6 +636,7 @@ func interfaceIsAssignable(src *_type, dest *_type) error {
 	return nil
 }
 
+//go:noinline
 func runtimeTypesEqual(a, b *_type) bool {
 	if a == b {
 		return true

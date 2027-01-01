@@ -168,7 +168,8 @@ Value createSliceValue(
   Type elementType,
   size_t length,
   const std::function<SmallVector<Value>(OpBuilder&)>& valueGeneratorFn,
-  const mlir::Location& loc)
+  const mlir::Location& loc,
+  mlir::LLVM::GlobalOp* outArrGlobal = nullptr)
 {
   // Type data never grows its lists, so they are runtime._list values: a
   // pointer and a length, without a slice's capacity.
@@ -196,6 +197,8 @@ Value createSliceValue(
       }
       mlir::LLVM::ReturnOp::create(builder, loc, arrValue);
     });
+  if (outArrGlobal)
+    *outArrGlobal = arrGlobalOp;
 
   // Create the Go slice value.
   Value goSliceValue = mlir::LLVM::ZeroOp::create(builder, loc, goSliceType);
@@ -443,7 +446,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
               createSignatureDataGlobal(builder, module, loc, m.signature, converter));
           }
 
-          return createGlobal(
+          auto ifaceGlobal = createGlobal(
             builder,
             module,
             converter,
@@ -457,6 +460,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
 
               if (!sortedMethods.empty())
               {
+                mlir::LLVM::GlobalOp methodsArrGlobal;
                 Value interfaceMethodsDataSliceValue = createSliceValue(
                   builder,
                   module,
@@ -495,7 +499,13 @@ mlir::LLVM::GlobalOp createTypeInfo(
                     }
                     return values;
                   },
-                  loc);
+                  loc,
+                  &methodsArrGlobal);
+                if (methodsArrGlobal)
+                {
+                  methodsArrGlobal->setAttr(
+                    kInterfaceMethodsRecordAttrName, builder.getUnitAttr());
+                }
                 dataValue = mlir::LLVM::InsertValueOp::create(
                   builder, loc, dataValue, interfaceMethodsDataSliceValue, ArrayRef<int64_t>{ 0 });
               }
@@ -503,6 +513,8 @@ mlir::LLVM::GlobalOp createTypeInfo(
               // Yield the interface data value.
               mlir::LLVM::ReturnOp::create(builder, loc, dataValue);
             });
+          ifaceGlobal->setAttr(kInterfaceDataAttrName, builder.getUnitAttr());
+          return ifaceGlobal;
         })
       .Case<NamedType>(
         [&](NamedType type)
@@ -897,7 +909,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
 
           const auto namedTypeDataType =
             converter.convertType(converter.lookupRuntimeType("namedTypeData"));
-          return createGlobal(
+          auto namedGlobal = createGlobal(
             builder,
             module,
             converter,
@@ -1101,6 +1113,8 @@ mlir::LLVM::GlobalOp createTypeInfo(
 
               mlir::LLVM::ReturnOp::create(builder, loc, dataValue);
             });
+          namedGlobal->setAttr(kNamedTypeDataAttrName, builder.getUnitAttr());
+          return namedGlobal;
         })
       .Case<MapType>(
         [&](MapType type)
@@ -1216,7 +1230,15 @@ mlir::LLVM::GlobalOp createTypeInfo(
             fieldNames.push_back(std::move(fieldName));
           }
 
-          return createGlobal(
+          SmallVector<bool> blankFields;
+          blankFields.reserve(fields.size());
+          for (const auto& field : fields)
+          {
+            const StringAttr nameAttr = std::get<0>(field);
+            blankFields.push_back(nameAttr && nameAttr.getValue() == "_");
+          }
+
+          auto structGlobal = createGlobal(
             builder,
             module,
             converter,
@@ -1231,6 +1253,7 @@ mlir::LLVM::GlobalOp createTypeInfo(
               if (!fields.empty())
               {
                 // Create slice of _structFieldData values.
+                mlir::LLVM::GlobalOp fieldsArrGlobal;
                 Value fieldsSlice = createSliceValue(
                   builder,
                   module,
@@ -1274,7 +1297,13 @@ mlir::LLVM::GlobalOp createTypeInfo(
                     }
                     return values;
                   },
-                  loc);
+                  loc,
+                  &fieldsArrGlobal);
+                if (fieldsArrGlobal)
+                {
+                  fieldsArrGlobal->setAttr(
+                    kStructFieldsBlankAttrName, builder.getDenseBoolArrayAttr(blankFields));
+                }
                 dataValue = mlir::LLVM::InsertValueOp::create(
                   builder, loc, dataValue, fieldsSlice, ArrayRef<int64_t>{ 0 });
               }
@@ -1291,6 +1320,8 @@ mlir::LLVM::GlobalOp createTypeInfo(
               // Yield the struct type data value.
               mlir::LLVM::ReturnOp::create(builder, loc, dataValue);
             });
+          structGlobal->setAttr(kStructTypeDataAttrName, builder.getUnitAttr());
+          return structGlobal;
         })
       .Case<SliceType>(
         [&](SliceType type)

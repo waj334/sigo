@@ -14,14 +14,67 @@ type PanicNilError struct{}
 func (*PanicNilError) Error() string { return "panic called with nil argument" }
 func (*PanicNilError) RuntimeError() {}
 
+// Populated in .rodata by LowerToLLVMPass with the module's dense 16-bit
+// method IDs for `Error() string` and `String() string` when reachable
+// (0 when no matching method can reach printPanicAndAbort).
+var (
+	panicErrorMethodID  uint16
+	panicStringMethodID uint16
+)
+
+func tryCallPanicMethod(arg any, wantID uint16) (string, bool) {
+	if wantID == 0 {
+		return "", false
+	}
+	X := *(*_interface)(unsafe.Pointer(&arg))
+	if X.valueT == nil {
+		return "", false
+	}
+	src := X.valueT
+	isPtr := false
+	if src.kind == Pointer {
+		isPtr = true
+		src = (*_type)(src.data)
+	}
+	if src == nil || src.kind == Interface || len(src.name()) == 0 || src.data == nil {
+		return "", false
+	}
+	nd := (*_namedTypeData)(src.data)
+	disp := nd.dispatch()
+	lo, hi := 0, len(disp)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if disp[mid].id < wantID {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo >= len(disp) || disp[lo].id != wantID {
+		return "", false
+	}
+	if !isPtr && disp[lo].pointerReceiver() {
+		return "", false
+	}
+	fnPtr := disp[lo].funcPtr
+	if !isPtr && src.isDirectScalar() && nd.directDispatchData != nil {
+		fnPtr = nd.directDispatch()[lo].funcPtr
+	}
+	if fnPtr == nil {
+		return "", false
+	}
+	raw := _func{f: fnPtr, args: X.value}
+	fn := *(*func() string)(unsafe.Pointer(&raw))
+	return fn(), true
+}
+
 func printPanicAndAbort(arg any) {
 	printBytes([]byte("panic: "))
-	switch v := arg.(type) {
-	case error:
-		printBytes([]byte(v.Error()))
-	case interface{ String() string }:
-		printBytes([]byte(v.String()))
-	default:
+	if s, ok := tryCallPanicMethod(arg, panicErrorMethodID); ok {
+		printBytes([]byte(s))
+	} else if s, ok := tryCallPanicMethod(arg, panicStringMethodID); ok {
+		printBytes([]byte(s))
+	} else {
 		printOne(arg)
 	}
 	printBytes([]byte{'\n'})
@@ -117,11 +170,15 @@ func (e errorString) Error() string {
 	return "runtime error: " + string(e)
 }
 
-var memoryError = error(errorString("invalid memory address or nil pointer dereference"))
+const (
+	memoryError = errorString("invalid memory address or nil pointer dereference")
+	shiftError  = errorString("negative shift amount")
+	indexError  = errorString("index out of range")
+	sliceError  = errorString("slice bounds out of range")
+)
+
+// Kept as a var because math/bits linknames runtime.divideError.
 var divideError = error(errorString("integer divide by zero"))
-var shiftError = error(errorString("negative shift amount"))
-var indexError = error(errorString("index out of range"))
-var sliceError = error(errorString("slice bounds out of range"))
 
 //sigo:export panicmem runtime.panicmem
 func panicmem() {
@@ -130,7 +187,7 @@ func panicmem() {
 
 //sigo:export panicdivide runtime.panicdivide
 func panicdivide() {
-	panic(divideError)
+	panic(errorString("integer divide by zero"))
 }
 
 //sigo:export panicshift runtime.panicshift
