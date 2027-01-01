@@ -617,6 +617,9 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 
 	// Initialize MLIR.
 	mlirCtx := mlir.NewContext()
+	if options.Environment.Value("SIGO_DISABLE_MLIR_THREADS") == "1" || os.Getenv("SIGO_DISABLE_MLIR_THREADS") == "1" {
+		mlirCtx.EnableMultithreading(false)
+	}
 	// The Go IR is freed once it's translated to LLVM IR (mlirReleased);
 	// these free it on the paths that return before.
 	mlirReleased := false

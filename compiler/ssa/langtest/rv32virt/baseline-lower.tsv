@@ -1,5 +1,5 @@
 # Go language parity baseline (stage=lower)
-# go: go1.27.4
+# go: go1.27.5
 # path	action	status	step	signature
 235.go	run	pass	done	
 64bit.go	runoutput	skip	skip	skip: meta_output
@@ -356,7 +356,7 @@ fixedbugs/bug225.go	run	pass	done
 fixedbugs/bug227.go	run	pass	done	
 fixedbugs/bug228.go	errorcheck	xfail	errorcheck	errorcheck: unexpected error
 fixedbugs/bug228a.go	errorcheck	pass	done	
-fixedbugs/bug229.go	errorcheck	skip	skip	skip: missing_stdlib:testing
+fixedbugs/bug229.go	errorcheck	pass	done	
 fixedbugs/bug230.go	run	pass	done	
 fixedbugs/bug231.go	errorcheck	pass	done	
 fixedbugs/bug232.go	compile	pass	done	
@@ -420,7 +420,7 @@ fixedbugs/bug291.go	run	pass	done
 fixedbugs/bug292.go	run	pass	done	
 fixedbugs/bug293.go	run	pass	done	
 fixedbugs/bug294.go	run	pass	done	
-fixedbugs/bug295.go	run	skip	skip	skip: missing_stdlib:testing
+fixedbugs/bug295.go	run	pass	done	
 fixedbugs/bug296.go	run	pass	done	
 fixedbugs/bug297.go	errorcheck	pass	done	
 fixedbugs/bug298.go	errorcheck	pass	done	
@@ -621,7 +621,7 @@ fixedbugs/bug498.go	run	pass	done
 fixedbugs/bug499.go	run	pass	done	
 fixedbugs/bug500.go	run	pass	done	
 fixedbugs/bug501.go	run	pass	done	
-fixedbugs/bug502.go	build	skip	skip	skip: missing_stdlib:testing
+fixedbugs/bug502.go	build	pass	done	
 fixedbugs/bug503.go	compile	pass	done	
 fixedbugs/bug504.go	compiledir	pass	done	
 fixedbugs/bug505.go	compile	pass	done	
@@ -1425,7 +1425,7 @@ fixedbugs/issue45947.go	compile	pass	done
 fixedbugs/issue45948.go	compile	pass	done	
 fixedbugs/issue4610.go	errorcheck	pass	done	
 fixedbugs/issue4614.go	compile	pass	done	
-fixedbugs/issue4618.go	run	skip	skip	skip: missing_stdlib:testing
+fixedbugs/issue4618.go	run	xfail	typecheck	typecheck: issue4618.go:31: undefined: testing.AllocsPerRun
 fixedbugs/issue4620.go	run	pass	done	
 fixedbugs/issue46234.go	buildrun	skip	skip	skip: unsupported_action:buildrun
 fixedbugs/issue46304.go	run	pass	done	
@@ -1435,7 +1435,7 @@ fixedbugs/issue4654.go	errorcheck	pass	done
 fixedbugs/issue46556.go	compile	pass	done	
 fixedbugs/issue4663.go	errorcheck	pass	done	
 fixedbugs/issue46653.go	runindir	skip	skip	skip: unsupported_action:runindir
-fixedbugs/issue4667.go	run	skip	skip	skip: missing_stdlib:testing
+fixedbugs/issue4667.go	run	xfail	typecheck	typecheck: issue4667.go:27: undefined: testing.AllocsPerRun
 fixedbugs/issue46720.go	compile	pass	done	
 fixedbugs/issue46725.go	run	pass	done	
 fixedbugs/issue46749.go	errorcheck	pass	done	
@@ -1702,7 +1702,7 @@ fixedbugs/issue6402.go	errorcheck	pass	done
 fixedbugs/issue6403.go	errorcheck	skip	skip	skip: missing_stdlib:syscall
 fixedbugs/issue6405.go	errorcheck	pass	done	
 fixedbugs/issue6406.go	errorcheck	pass	done	
-fixedbugs/issue6428.go	errorcheck	skip	skip	skip: missing_stdlib:testing
+fixedbugs/issue6428.go	errorcheck	pass	done	
 fixedbugs/issue64565.go	run	pass	done	
 fixedbugs/issue64606.go	build	skip	skip	skip: buildtag
 fixedbugs/issue64715.go	run	pass	done	
@@ -1962,7 +1962,11 @@ fixedbugs/issue81612.go	run	pass	done
 fixedbugs/issue81687.go	compile	pass	done	
 fixedbugs/issue8183.go	errorcheck	pass	done	
 fixedbugs/issue81863.go	run	pass	done	
+fixedbugs/issue81990.go	run	xfail	typecheck	typecheck: issue81990.go:21: undefined: reflect.TypeFor
 fixedbugs/issue8280.go	compiledir	pass	done	
+fixedbugs/issue82825.go	run	pass	done	
+fixedbugs/issue82865.go	run	pass	done	
+fixedbugs/issue83036.go	run	pass	done	
 fixedbugs/issue8311.go	errorcheck	pass	done	
 fixedbugs/issue8325.go	run	pass	done	
 fixedbugs/issue8336.go	run	pass	done	
@@ -2350,7 +2354,7 @@ typeparam/issue47684b.go	run	pass	done
 typeparam/issue47684c.go	run	pass	done	
 typeparam/issue47708.go	run	pass	done	
 typeparam/issue47710.go	compile	pass	done	
-typeparam/issue47713.go	run	skip	skip	skip: missing_stdlib:encoding
+typeparam/issue47713.go	run	pass	done	
 typeparam/issue47716.go	run	pass	done	
 typeparam/issue47723.go	run	pass	done	
 typeparam/issue47740.go	run	pass	done	
@@ -2392,7 +2396,7 @@ typeparam/issue48276a.go	run	pass	done
 typeparam/issue48276b.go	run	pass	done	
 typeparam/issue48280.go	rundir	pass	done	
 typeparam/issue48306.go	rundir	pass	done	
-typeparam/issue48317.go	run	skip	skip	skip: missing_stdlib:encoding/json
+typeparam/issue48317.go	run	pass	done	
 typeparam/issue48318.go	run	skip	skip	skip: missing_stdlib:encoding/xml
 typeparam/issue48337a.go	rundir	pass	done	
 typeparam/issue48337b.go	rundir	pass	done	

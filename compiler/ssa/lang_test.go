@@ -321,6 +321,7 @@ func runLangCases(t *testing.T, cases []langtest.TestCase, stage langtest.Stage,
 		}
 	}
 
+	var frontendMu sync.Mutex
 	var wg sync.WaitGroup
 	for range jobs {
 		wg.Add(1)
@@ -338,17 +339,34 @@ func runLangCases(t *testing.T, cases []langtest.TestCase, stage langtest.Stage,
 					report(i, skipResult(tc, tc.Directive.SkipReason))
 					continue
 				}
-				if w == nil {
-					var startErr error
-					if w, startErr = startLangWorker(exe, stage, testDir); startErr != nil {
-						report(i, xfailResult(tc, langtest.StepParse, "worker_start", startErr.Error()))
+				frontendOnly := stage == langtest.StageTypecheck ||
+					tc.Directive.Action == langtest.ActionRunInDir ||
+					tc.Directive.Action.IsErrorCheck() ||
+					(stage == langtest.StageRun && tc.Directive.Action.IsRunnable())
+				var r langtest.Result
+				if frontendOnly {
+					env, envErr := getStdlibEnv()
+					if envErr != nil {
+						report(i, xfailResult(tc, langtest.StepTypecheck, "stdlib", envErr.Error()))
 						continue
 					}
-				}
-				r, alive := w.run(tc, *langTimeout)
-				if !alive {
-					w.close()
-					w = nil
+					frontendMu.Lock()
+					r, _ = runLangCase(env, tc, stage, func(langtest.FailStage) {})
+					frontendMu.Unlock()
+				} else {
+					if w == nil {
+						var startErr error
+						if w, startErr = startLangWorker(exe, stage, testDir); startErr != nil {
+							report(i, xfailResult(tc, langtest.StepParse, "worker_start", startErr.Error()))
+							continue
+						}
+					}
+					var alive bool
+					r, alive = w.run(tc, *langTimeout)
+					if !alive {
+						w.close()
+						w = nil
+					}
 				}
 				if stage == langtest.StageRun && r.Status == langtest.StatusPass && tc.Directive.Action.IsRunnable() {
 					r = qemu.Run(tc, r)
@@ -680,6 +698,7 @@ func TestGoLanguageWorker(t *testing.T) {
 	testDir := os.Getenv(langWorkerDirEnv)
 
 	env, envErr := getStdlibEnv()
+	defer cleanupStdlibEnv()
 
 	in := bufio.NewScanner(os.Stdin)
 	for in.Scan() {

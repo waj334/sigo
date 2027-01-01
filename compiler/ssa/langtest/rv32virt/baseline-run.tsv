@@ -1,5 +1,5 @@
 # Go language parity baseline (stage=run)
-# go: go1.27.4
+# go: go1.27.5
 # path	action	status	step	signature
 235.go	run	pass	done	
 64bit.go	runoutput	skip	skip	skip: meta_output
@@ -28,7 +28,7 @@ bounds.go	errorcheck	skip	skip	skip: gc_flag
 cannotassign.go	errorcheck	pass	done	
 chan/doubleselect.go	run	skip	skip	skip: missing_stdlib:flag
 chan/fifo.go	run	pass	done	
-chan/goroutines.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+chan/goroutines.go	run	xfail	qemu_run	qemu_run: exit status 1:
 chan/nonblock.go	run	pass	done	
 chan/perm.go	errorcheck	pass	done	
 chan/powser1.go	run	pass	done	
@@ -544,7 +544,7 @@ fixedbugs/bug420.go	compile	pass	done
 fixedbugs/bug421.go	errorcheck	pass	done	
 fixedbugs/bug422.go	compile	pass	done	
 fixedbugs/bug423.go	run	pass	done	
-fixedbugs/bug424.go	rundir	xfail	qemu_run	qemu_run: timeout after 45s
+fixedbugs/bug424.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
 fixedbugs/bug425.go	compile	pass	done	
 fixedbugs/bug426.go	compile	pass	done	
 fixedbugs/bug427.go	compile	pass	done	
@@ -664,7 +664,7 @@ fixedbugs/issue10253.go	run	pass	done
 fixedbugs/issue10284.go	compile	pass	done	
 fixedbugs/issue10320.go	run	pass	done	
 fixedbugs/issue10332.go	run	pass	done	
-fixedbugs/issue10353.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+fixedbugs/issue10353.go	run	xfail	qemu_run	qemu_run: exit status 1:
 fixedbugs/issue10407.go	runoutput	skip	skip	skip: meta_output
 fixedbugs/issue10441.go	compile	pass	done	
 fixedbugs/issue10486.go	run	skip	skip	skip: unsupported:runtime_introspection
@@ -719,7 +719,7 @@ fixedbugs/issue12944.go	errorcheck	pass	done
 fixedbugs/issue1304.go	run	pass	done	
 fixedbugs/issue13160.go	run	pass	done	
 fixedbugs/issue13162.go	run	pass	done	
-fixedbugs/issue13169.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+fixedbugs/issue13169.go	run	xfail	qemu_run	qemu_run: exit status 1:
 fixedbugs/issue13171.go	run	pass	done	
 fixedbugs/issue13248.go	errorcheck	pass	done	
 fixedbugs/issue13261.go	compile	pass	done	
@@ -821,7 +821,7 @@ fixedbugs/issue16241_64.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/issue16249.go	run	pass	done	
 fixedbugs/issue16306.go	compile	pass	done	
 fixedbugs/issue16317.go	compiledir	pass	done	
-fixedbugs/issue16331.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+fixedbugs/issue16331.go	run	xfail	qemu_run	qemu_run: exit status 1:
 fixedbugs/issue16369.go	errorcheck	pass	done	
 fixedbugs/issue16428.go	errorcheck	pass	done	
 fixedbugs/issue16439.go	errorcheck	pass	done	
@@ -1040,14 +1040,14 @@ fixedbugs/issue24159.go	errorcheck	pass	done
 fixedbugs/issue24173.go	compile	pass	done	
 fixedbugs/issue24187.go	run	skip	skip	skip: buildtag
 fixedbugs/issue24339.go	errorcheck	pass	done	
-fixedbugs/issue24419.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+fixedbugs/issue24419.go	run	xfail	qemu_run	qemu_run: exit status 1:
 fixedbugs/issue24449.go	run	pass	done	
 fixedbugs/issue24470.go	errorcheck	pass	done	
 fixedbugs/issue24488.go	run	skip	skip	skip: unsupported:runtime_introspection
 fixedbugs/issue24491a.go	run	pass	done	
-fixedbugs/issue24491b.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+fixedbugs/issue24491b.go	run	xfail	qemu_run	qemu_run: timeout after 2m15s
 fixedbugs/issue24503.go	run	pass	done	
-fixedbugs/issue24547.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+fixedbugs/issue24547.go	run	xfail	qemu_run	qemu_run: exit status 1:
 fixedbugs/issue24651a.go	errorcheck	skip	skip	skip: buildtag
 fixedbugs/issue24651b.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue24693.go	rundir	pass	done	
@@ -1394,7 +1394,7 @@ fixedbugs/issue44739.go	compile	pass	done
 fixedbugs/issue44823.go	run	pass	done	
 fixedbugs/issue44830.go	run	pass	done	
 fixedbugs/issue4495.go	run	pass	done	
-fixedbugs/issue45045.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+fixedbugs/issue45045.go	run	xfail	qemu_run	qemu_run: timeout after 2m15s
 fixedbugs/issue4510.go	errorcheckdir	pass	done	
 fixedbugs/issue45175.go	run	pass	done	
 fixedbugs/issue4517a.go	errorcheck	pass	done	
@@ -1883,7 +1883,7 @@ fixedbugs/issue77919.go	compile	pass	done
 fixedbugs/issue7794.go	compile	pass	done	
 fixedbugs/issue78016.go	compile	pass	done	
 fixedbugs/issue78028.go	compile	pass	done	
-fixedbugs/issue78081.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+fixedbugs/issue78081.go	run	xfail	qemu_run	qemu_run: exit status 1:
 fixedbugs/issue78262.go	run	pass	done	
 fixedbugs/issue78295.go	run	pass	done	
 fixedbugs/issue78297.go	compile	pass	done	
@@ -1902,7 +1902,7 @@ fixedbugs/issue7867.go	runoutput	skip	skip	skip: meta_output
 fixedbugs/issue7884.go	compile	pass	done	
 fixedbugs/issue78892.go	run	pass	done	
 fixedbugs/issue79182.go	run	pass	done	
-fixedbugs/issue79186.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+fixedbugs/issue79186.go	run	xfail	qemu_run	qemu_run: timeout after 2m15s
 fixedbugs/issue79197.go	run	pass	done	
 fixedbugs/issue7921.go	errorcheck	skip	skip	skip: gc_flag
 fixedbugs/issue79236.go	run	pass	done	
@@ -1962,7 +1962,11 @@ fixedbugs/issue81612.go	run	pass	done
 fixedbugs/issue81687.go	compile	pass	done	
 fixedbugs/issue8183.go	errorcheck	pass	done	
 fixedbugs/issue81863.go	run	pass	done	
+fixedbugs/issue81990.go	run	xfail	typecheck	typecheck: issue81990.go:21: undefined: reflect.TypeFor
 fixedbugs/issue8280.go	compiledir	pass	done	
+fixedbugs/issue82825.go	run	pass	done	
+fixedbugs/issue82865.go	run	pass	done	
+fixedbugs/issue83036.go	run	pass	done	
 fixedbugs/issue8311.go	errorcheck	pass	done	
 fixedbugs/issue8325.go	run	pass	done	
 fixedbugs/issue8336.go	run	pass	done	
@@ -2054,7 +2058,7 @@ index2.go	errorcheckoutput	skip	skip	skip: meta_output
 indirect.go	run	pass	done	
 indirect1.go	errorcheck	pass	done	
 init.go	errorcheck	pass	done	
-init1.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: sync: condition wait outside a goroutine
+init1.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: runtime error: invalid memory address or nil pointer dereference
 initcomma.go	run	pass	done	
 initexp.go	errorcheck	pass	done	
 initialize.go	run	pass	done	
@@ -2163,10 +2167,10 @@ mallocfin.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: fail
 map.go	run	pass	done	
 map1.go	errorcheck	pass	done	
 mapclear.go	run	pass	done	
-maplinear.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+maplinear.go	run	xfail	qemu_run	qemu_run: timeout after 2m15s
 maymorestack.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: mayMoreStack not called
 mergemul.go	runoutput	skip	skip	skip: meta_output
-method.go	run	xfail	qemu_run	qemu_run: timeout after 45s
+method.go	run	xfail	qemu_run	qemu_run: exit status 1:
 method1.go	errorcheck	pass	done	
 method2.go	errorcheck	pass	done	
 method3.go	run	pass	done	
@@ -2180,7 +2184,7 @@ newexpr.go	run	pass	done
 newinline.go	errorcheckwithauto	skip	skip	skip: buildtag
 nil.go	run	pass	done	
 nilcheck.go	errorcheck	skip	skip	skip: gc_flag
-nilptr.go	run	xfail	qemu_build	qemu_build: Linking firmware image...ld.lld-22: error: <file>ache/go-build/sigo-build-7102339150218669861/linker.ld:92: unable to move location counter ...
+nilptr.go	run	xfail	qemu_build	qemu_build: Linking firmware image...ld.lld: error: heap region overflowed by explicit sections
 nilptr2.go	run	pass	done	
 nilptr3.go	errorcheck	skip	skip	skip: gc_flag
 nilptr4.go	build	pass	done	
@@ -2300,8 +2304,8 @@ typeparam/aliasimp.go	rundir	pass	done
 typeparam/append.go	run	pass	done	
 typeparam/boundmethod.go	run	pass	done	
 typeparam/builtins.go	compile	pass	done	
-typeparam/chans.go	run	xfail	qemu_run	qemu_run: timeout after 45s
-typeparam/chansimp.go	rundir	xfail	qemu_run	qemu_run: timeout after 45s
+typeparam/chans.go	run	xfail	qemu_run	qemu_run: exit status 1: panic: _Ranger Send should have failed, but timed out
+typeparam/chansimp.go	rundir	xfail	qemu_run	qemu_run: exit status 1: panic: Ranger Send should have failed, but timed out
 typeparam/combine.go	run	pass	done	
 typeparam/cons.go	run	pass	done	
 typeparam/dedup.go	rundir	pass	done	
@@ -2561,7 +2565,7 @@ typeswitch1.go	run	pass	done
 typeswitch2.go	errorcheck	pass	done	
 typeswitch2b.go	errorcheck	pass	done	
 typeswitch3.go	errorcheck	pass	done	
-uintptrescapes.go	rundir	xfail	qemu_run	qemu_run: exit status 194:
+uintptrescapes.go	rundir	xfail	qemu_run	qemu_run: exit status 1:
 uintptrescapes2.go	errorcheck	skip	skip	skip: gc_flag
 uintptrescapes3.go	run	pass	done	
 uintptrkeepalive.go	errorcheck	skip	skip	skip: gc_flag

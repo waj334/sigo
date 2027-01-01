@@ -1,5 +1,5 @@
 # Go language parity baseline (stage=run)
-# go: go1.27.4
+# go: go1.27.5
 # path	action	status	step	signature
 235.go	run	pass	done	
 64bit.go	runoutput	skip	skip	skip: meta_output
@@ -1962,7 +1962,11 @@ fixedbugs/issue81612.go	run	pass	done
 fixedbugs/issue81687.go	compile	pass	done	
 fixedbugs/issue8183.go	errorcheck	pass	done	
 fixedbugs/issue81863.go	run	pass	done	
+fixedbugs/issue81990.go	run	xfail	typecheck	typecheck: issue81990.go:21: undefined: reflect.TypeFor
 fixedbugs/issue8280.go	compiledir	pass	done	
+fixedbugs/issue82825.go	run	pass	done	
+fixedbugs/issue82865.go	run	pass	done	
+fixedbugs/issue83036.go	run	pass	done	
 fixedbugs/issue8311.go	errorcheck	pass	done	
 fixedbugs/issue8325.go	run	pass	done	
 fixedbugs/issue8336.go	run	pass	done	

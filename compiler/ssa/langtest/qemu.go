@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"pkg.si-go.dev/sigo/internal/goroot"
@@ -161,6 +163,12 @@ const (
 // Tool locations can be overridden with SIGOC, QEMU_SYSTEM_<ARCH> and
 // SIGO_CHIP_DIR (the pkg.si-go.dev/chip checkout; defaults to ../chip next to
 // SIGOROOT).
+type qemuScratch struct {
+	dir          string
+	hasMainGo    bool
+	cleanupPaths []string
+}
+
 type QEMURunner struct {
 	target      qemuTarget
 	sigoc       string
@@ -170,6 +178,10 @@ type QEMURunner struct {
 	workDir     string
 	timeout     time.Duration
 	env         []string
+
+	scratchMu   sync.Mutex
+	scratchPool []*qemuScratch
+	scratchSeq  atomic.Int64
 }
 
 // NewQEMURunner locates sigoc, the QEMU system emulator and the chip module.
@@ -258,6 +270,20 @@ func NewQEMURunner(timeout time.Duration) (*QEMURunner, error) {
 			env = append(env, "LD=ld.lld")
 		}
 	}
+	// Pre-populate Go toolchain env vars once so each sigoc build subprocess
+	// skips spawning `go env` (see builder.queryGoEnv).
+	if out, gErr := exec.Command("go", "env", "GOROOT", "GOPROXY", "GOSUMDB", "GOMODCACHE").Output(); gErr == nil {
+		keys := []string{"GOROOT", "GOPROXY", "GOSUMDB", "GOMODCACHE"}
+		lines := strings.Split(strings.ReplaceAll(strings.TrimRight(string(out), "\r\n"), "\r\n", "\n"), "\n")
+		for i, key := range keys {
+			if i < len(lines) && os.Getenv(key) == "" {
+				if val := strings.TrimSpace(lines[i]); val != "" {
+					env = append(env, key+"="+val)
+				}
+			}
+		}
+	}
+	env = append(env, "SIGO_ASSUME_GOROOT_FRESH=1")
 
 	return &QEMURunner{
 		target:      target,
@@ -298,20 +324,21 @@ func (q *QEMURunner) Run(tc TestCase, compiled Result) Result {
 		return res
 	}
 
-	dir, err := os.MkdirTemp(q.workDir, strings.NewReplacer("/", "_", ".go", "").Replace(tc.RelPath)+"-*")
+	scratch, err := q.acquireScratch()
 	if err != nil {
 		return fail(StepQEMUBuild, err.Error())
 	}
-	defer os.RemoveAll(dir)
+	defer q.releaseScratch(scratch)
 
-	if err := q.writeModule(tc, dir); err != nil {
+	if err := q.prepareScratch(tc, scratch); err != nil {
 		return fail(StepQEMUBuild, err.Error())
 	}
+	dir := scratch.dir
 
 	elf := filepath.Join(dir, "test.elf")
 	buildCtx, cancel := context.WithTimeout(context.Background(), qemuBuildLimit)
 	defer cancel()
-	buildArgs := append([]string{"build", "--cpu", q.target.cpu}, withExtraTags(q.target.buildFlags, os.Getenv("SIGO_LANGTEST_TAGS"))...)
+	buildArgs := append([]string{"build", "--no-tui", "--cpu", q.target.cpu}, withExtraTags(q.target.buildFlags, os.Getenv("SIGO_LANGTEST_TAGS"))...)
 	buildArgs = append(buildArgs, "-O0", "--stack-size="+strconv.Itoa(q.stackSize()), "-j", "2", "-o", elf, ".")
 	build := exec.CommandContext(buildCtx, q.sigoc, buildArgs...)
 	build.Dir = dir
@@ -398,15 +425,58 @@ func withExtraTags(flags []string, extra string) []string {
 
 var relImportRe = regexp.MustCompile(`"(?:\.|test)/([\w.-]+)"`)
 
-// writeModule lays tc out as a Go module in dir: the main package at the root,
-// every other package of a <name>.dir test in its own subdirectory (with
-// "./pkg" imports rewritten to module paths), plus a file importing the QEMU
-// platform package.
-func (q *QEMURunner) writeModule(tc TestCase, dir string) error {
+// acquireScratch returns a reusable per-worker scratch module directory with
+// go.mod and zz_sigo_qemu_platform.go already written.
+func (q *QEMURunner) acquireScratch() (*qemuScratch, error) {
+	q.scratchMu.Lock()
+	if n := len(q.scratchPool); n > 0 {
+		s := q.scratchPool[n-1]
+		q.scratchPool = q.scratchPool[:n-1]
+		q.scratchMu.Unlock()
+		return s, nil
+	}
+	q.scratchMu.Unlock()
+
+	dir := filepath.Join(q.workDir, fmt.Sprintf("worker-%d", q.scratchSeq.Add(1)))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	if err := q.writeStaticModuleFiles(dir); err != nil {
+		return nil, err
+	}
+	return &qemuScratch{dir: dir}, nil
+}
+
+func (q *QEMURunner) releaseScratch(s *qemuScratch) {
+	if s == nil {
+		return
+	}
+	q.scratchMu.Lock()
+	q.scratchPool = append(q.scratchPool, s)
+	q.scratchMu.Unlock()
+}
+
+func (q *QEMURunner) writeStaticModuleFiles(dir string) error {
 	goMod := fmt.Sprintf("module zlangtest\n\ngo 1.27\n\nrequire pkg.si-go.dev/chip v0.0.0\n\nreplace pkg.si-go.dev/chip => %s\n", q.chipDir)
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644); err != nil {
 		return err
 	}
+	platform := fmt.Sprintf("package main\n\nimport (\n\t__sigo_rt \"runtime\"\n\t_ %q\n)\n\nfunc init() {\n\t__sigo_rt.MainStackSize = %d\n}\n", q.target.platformPkg, q.mainStackSize())
+	return os.WriteFile(filepath.Join(dir, "zz_sigo_qemu_platform.go"), []byte(platform), 0o644)
+}
+
+// prepareScratch updates the persistent scratch module directory s for tc,
+// overwriting main.go in place for single-file package main tests and cleaning
+// any extra files or subpackages written by multi-file or .dir tests.
+func (q *QEMURunner) prepareScratch(tc TestCase, s *qemuScratch) error {
+	_ = os.Remove(filepath.Join(s.dir, "test.elf"))
+	if q.target.espFlash != "" {
+		_ = os.Remove(filepath.Join(s.dir, "flash.bin"))
+	}
+	for _, p := range s.cleanupPaths {
+		_ = os.RemoveAll(p)
+	}
+	s.cleanupPaths = s.cleanupPaths[:0]
 
 	var files []string
 	if tc.Directive.Action.IsDirAction() {
@@ -465,12 +535,11 @@ func (q *QEMURunner) writeModule(tc TestCase, dir string) error {
 		activeFiles = append(activeFiles, fileEntry{path: f, pkg: name, stem: stem})
 	}
 
-	for _, fe := range activeFiles {
-		src, err := os.ReadFile(fe.path)
-		if err != nil {
-			return err
+	rewriteImports := func(src []byte) []byte {
+		if !bytes.Contains(src, []byte("./")) && !bytes.Contains(src, []byte(`"test/`)) {
+			return src
 		}
-		src = relImportRe.ReplaceAllFunc(src, func(match []byte) []byte {
+		return relImportRe.ReplaceAllFunc(src, func(match []byte) []byte {
 			sub := relImportRe.FindSubmatch(match)
 			if len(sub) == 2 {
 				if mapped, ok := importMap[string(sub[1])]; ok {
@@ -480,9 +549,47 @@ func (q *QEMURunner) writeModule(tc TestCase, dir string) error {
 			}
 			return match
 		})
-		dst := dir
+	}
+
+	// Fast path: single-file package main test — overwrite main.go in place.
+	if !tc.Directive.Action.IsDirAction() && len(activeFiles) == 1 && activeFiles[0].pkg == "main" {
+		src, err := os.ReadFile(activeFiles[0].path)
+		if err != nil {
+			return err
+		}
+		src = rewriteImports(src)
+		if err := os.WriteFile(filepath.Join(s.dir, "main.go"), src, 0o644); err != nil {
+			return err
+		}
+		s.hasMainGo = true
+		return nil
+	}
+
+	if s.hasMainGo {
+		_ = os.Remove(filepath.Join(s.dir, "main.go"))
+		s.hasMainGo = false
+	}
+
+	seenCleanup := map[string]bool{}
+	trackCleanup := func(p string) {
+		if !seenCleanup[p] {
+			seenCleanup[p] = true
+			s.cleanupPaths = append(s.cleanupPaths, p)
+		}
+	}
+
+	for _, fe := range activeFiles {
+		src, err := os.ReadFile(fe.path)
+		if err != nil {
+			return err
+		}
+		src = rewriteImports(src)
+		dst := s.dir
 		if fe.pkg != "main" {
-			dst = filepath.Join(dir, filepath.FromSlash(pkgDirs[fe.pkg]))
+			relDir := pkgDirs[fe.pkg]
+			topSeg, _, _ := strings.Cut(relDir, "/")
+			trackCleanup(filepath.Join(s.dir, topSeg))
+			dst = filepath.Join(s.dir, filepath.FromSlash(relDir))
 			if err := os.MkdirAll(dst, 0o755); err != nil {
 				return err
 			}
@@ -491,13 +598,16 @@ func (q *QEMURunner) writeModule(tc TestCase, dir string) error {
 		if strings.HasSuffix(baseName, "_test.go") {
 			baseName = strings.TrimSuffix(baseName, "_test.go") + "_nontest.go"
 		}
-		if err := os.WriteFile(filepath.Join(dst, baseName), src, 0o644); err != nil {
+		filePath := filepath.Join(dst, baseName)
+		if fe.pkg == "main" && baseName != "go.mod" && baseName != "zz_sigo_qemu_platform.go" {
+			trackCleanup(filePath)
+		}
+		if err := os.WriteFile(filePath, src, 0o644); err != nil {
 			return err
 		}
 	}
 
-	platform := fmt.Sprintf("package main\n\nimport (\n\t__sigo_rt \"runtime\"\n\t_ %q\n)\n\nfunc init() {\n\t__sigo_rt.MainStackSize = %d\n}\n", q.target.platformPkg, q.mainStackSize())
-	return os.WriteFile(filepath.Join(dir, "zz_sigo_qemu_platform.go"), []byte(platform), 0o644)
+	return nil
 }
 
 var buildErrRe = regexp.MustCompile(`(?i)(error|undefined|panic)`)

@@ -84,6 +84,22 @@ func EnsurePersistentGoRoot(env Env) (string, error) {
 		}
 	}
 
+	// Fast path for batch runners (e.g. QEMURunner) where SIGOROOT/src and
+	// GOROOT/src do not change during a run: validate the stamp header
+	// lock-free instead of serializing concurrent workers on the global flock
+	// and walking the source trees on every subprocess.
+	if env.Value("SIGO_ASSUME_GOROOT_FRESH") == "1" || os.Getenv("SIGO_ASSUME_GOROOT_FRESH") == "1" {
+		if st, rErr := goroot.ReadStamp(stageDir); rErr == nil &&
+			st.Sigoc == ver &&
+			st.SigoRoot == sigoRoot &&
+			st.GoRoot == origGoRoot {
+			persistentGoRootMu.Lock()
+			persistentGoRootVerified[stageDir] = true
+			persistentGoRootMu.Unlock()
+			return stageDir, nil
+		}
+	}
+
 	if err := os.MkdirAll(parentDir, 0o755); err != nil {
 		return "", err
 	}

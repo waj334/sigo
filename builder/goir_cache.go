@@ -29,22 +29,30 @@ var (
 	compilerFingerprintVal  string
 )
 
+func executableFingerprintForPath(exe string) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(version.Full() + "\n"))
+	if exe != "" {
+		if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil {
+			exe = resolved
+		}
+		if info, sErr := os.Stat(exe); sErr == nil {
+			// Hash size and mtime without the executable path so hardlinks
+			// (such as QEMURunner's build/.sigoc-langtest-<pid>) share the same
+			// cache fingerprint as bin/sigoc while rebuilds still invalidate.
+			fmt.Fprintf(h, "%d\x00%d\n", info.Size(), info.ModTime().UnixNano())
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:24]
+}
+
 // compilerExecutableFingerprint returns a stable digest identifying the
 // currently running sigoc binary so rebuilding the compiler automatically
 // invalidates GoIR bytecode and LLVM object caches.
 func compilerExecutableFingerprint() string {
 	compilerFingerprintOnce.Do(func() {
-		h := sha256.New()
-		_, _ = h.Write([]byte(version.Full() + "\n"))
-		if exe, err := os.Executable(); err == nil {
-			if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil {
-				exe = resolved
-			}
-			if info, sErr := os.Stat(exe); sErr == nil {
-				fmt.Fprintf(h, "%s\x00%d\x00%d\n", exe, info.Size(), info.ModTime().UnixNano())
-			}
-		}
-		compilerFingerprintVal = hex.EncodeToString(h.Sum(nil))[:24]
+		exe, _ := os.Executable()
+		compilerFingerprintVal = executableFingerprintForPath(exe)
 	})
 	return compilerFingerprintVal
 }

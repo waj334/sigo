@@ -1,7 +1,9 @@
 package langtest
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -216,5 +218,110 @@ func TestParseShardAndShardCases(t *testing.T) {
 		if count != 1 {
 			t.Fatalf("case %s appeared %d times across shards, want 1", path, count)
 		}
+	}
+}
+
+func TestQEMUScratchReuse(t *testing.T) {
+	srcDir := t.TempDir()
+	writeFile := func(rel, content string) string {
+		p := filepath.Join(srcDir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	case1 := TestCase{
+		RelPath:   "ken/one.go",
+		AbsPath:   writeFile("one.go", "// run\npackage main\nfunc main() { println(1) }\n"),
+		Directive: Directive{Action: ActionRun},
+	}
+	case2 := TestCase{
+		RelPath:   "ken/two.go",
+		AbsPath:   writeFile("two.go", "// run\npackage main\nfunc main() { println(2) }\n"),
+		Directive: Directive{Action: ActionRun},
+	}
+	writeFile("multi.dir/a.go", "package a\nconst V = 42\n")
+	writeFile("multi.dir/main_test.go", "package main\nimport \"./a\"\nfunc main() { println(a.V) }\n")
+	caseDir := TestCase{
+		RelPath:   "fixedbugs/multi.go",
+		DirPath:   filepath.Join(srcDir, "multi.dir"),
+		Directive: Directive{Action: ActionRunDir},
+	}
+	case3 := TestCase{
+		RelPath:   "ken/three.go",
+		AbsPath:   writeFile("three.go", "// run\npackage main\nfunc main() { println(3) }\n"),
+		Directive: Directive{Action: ActionRun},
+	}
+
+	runner := &QEMURunner{
+		chipDir: "/tmp/fake-chip",
+		workDir: t.TempDir(),
+		target:  qemuTargets["mps2an500"],
+	}
+
+	scratch, err := runner.acquireScratch()
+	if err != nil {
+		t.Fatalf("acquireScratch: %v", err)
+	}
+	defer runner.releaseScratch(scratch)
+
+	// 1. Single-file case 1 writes main.go alongside go.mod and zz_sigo_qemu_platform.go.
+	if err := runner.prepareScratch(case1, scratch); err != nil {
+		t.Fatalf("prepareScratch(case1): %v", err)
+	}
+	for _, name := range []string{"go.mod", "zz_sigo_qemu_platform.go", "main.go"} {
+		if _, err := os.Stat(filepath.Join(scratch.dir, name)); err != nil {
+			t.Fatalf("case1 missing %s: %v", name, err)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(scratch.dir, "main.go")); err != nil || !strings.Contains(string(b), "println(1)") {
+		t.Fatalf("case1 main.go unexpected: %q (err=%v)", string(b), err)
+	}
+
+	// 2. Single-file case 2 overwrites main.go in place without leaving extra files.
+	if err := runner.prepareScratch(case2, scratch); err != nil {
+		t.Fatalf("prepareScratch(case2): %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(scratch.dir, "main.go")); err != nil || !strings.Contains(string(b), "println(2)") {
+		t.Fatalf("case2 main.go unexpected: %q (err=%v)", string(b), err)
+	}
+	entries, err := os.ReadDir(scratch.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("case2 dir entries = %d, want 3 (go.mod, zz_sigo_qemu_platform.go, main.go)", len(entries))
+	}
+
+	// 3. Multi-package .dir case removes main.go, writes a/a.go and main_nontest.go with rewritten import.
+	if err := runner.prepareScratch(caseDir, scratch); err != nil {
+		t.Fatalf("prepareScratch(caseDir): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(scratch.dir, "main.go")); !os.IsNotExist(err) {
+		t.Fatalf("caseDir left stale main.go (err=%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(scratch.dir, "a", "a.go")); err != nil {
+		t.Fatalf("caseDir missing a/a.go: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(scratch.dir, "main_nontest.go")); err != nil || !strings.Contains(string(b), `"zlangtest/a"`) {
+		t.Fatalf("caseDir main_nontest.go unexpected: %q (err=%v)", string(b), err)
+	}
+
+	// 4. Subsequent single-file case 3 removes a/ and main_nontest.go and restores main.go.
+	if err := runner.prepareScratch(case3, scratch); err != nil {
+		t.Fatalf("prepareScratch(case3): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(scratch.dir, "a")); !os.IsNotExist(err) {
+		t.Fatalf("case3 left stale subpackage dir a/ (err=%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(scratch.dir, "main_nontest.go")); !os.IsNotExist(err) {
+		t.Fatalf("case3 left stale main_nontest.go (err=%v)", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(scratch.dir, "main.go")); err != nil || !strings.Contains(string(b), "println(3)") {
+		t.Fatalf("case3 main.go unexpected: %q (err=%v)", string(b), err)
 	}
 }
