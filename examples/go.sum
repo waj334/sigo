@@ -4,5 +4,9 @@ pkg.si-go.dev/chip v0.0.0-20261228013944-a8ee84ade5ae h1:eyShnVrEkNwWgcA6eZ9Z5CJ
 pkg.si-go.dev/chip v0.0.0-20261228013944-a8ee84ade5ae/go.mod h1:n7XNU0mvYv+UHFsYoNMRinFfUmcNR+HSDdXVMBQ9B18=
 pkg.si-go.dev/chip v0.0.0-20261229023619-5590df2da487 h1:FSPfIcXPeLsgJOEvr7nHu8kXP0Evllw5/+vQ7hRjCuo=
 pkg.si-go.dev/chip v0.0.0-20261229023619-5590df2da487/go.mod h1:n7XNU0mvYv+UHFsYoNMRinFfUmcNR+HSDdXVMBQ9B18=
+pkg.si-go.dev/chip v0.0.0-20261229192225-5194370370ef h1:jAwYVT1dcyfy6WA7boohKnjVNHJIuAejcskRyKRIr1Q=
+pkg.si-go.dev/chip v0.0.0-20261229192225-5194370370ef/go.mod h1:n7XNU0mvYv+UHFsYoNMRinFfUmcNR+HSDdXVMBQ9B18=
 pkg.si-go.dev/drivers v0.0.0-20261228014026-8dc245d21f8e h1:V2KV3E6BgUtmgBgiN8z/NBb9EGsgFtDTgob0BZxUuyM=
 pkg.si-go.dev/drivers v0.0.0-20261228014026-8dc245d21f8e/go.mod h1:URTxBfOyLb8+rKzG7V/xNkrqmeoOkhcVLW6ClSkQ+v4=
+pkg.si-go.dev/drivers v0.0.0-20261231234014-90787cf13479 h1:dOEsDfmD6xbIWe6BETNzv/c8SzPZL+4lqRZ3pGaLyiU=
+pkg.si-go.dev/drivers v0.0.0-20261231234014-90787cf13479/go.mod h1:URTxBfOyLb8+rKzG7V/xNkrqmeoOkhcVLW6ClSkQ+v4=
