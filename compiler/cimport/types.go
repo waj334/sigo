@@ -178,11 +178,12 @@ func BuildTypesPackage(ip *ImportedPackage) *types.Package {
 		}
 		sig := types.NewSignatureType(nil, nil, nil, types.NewTuple(params...), results, fn.Variadic)
 		fnObj := types.NewFunc(token.NoPos, pkg, fn.Name, sig)
+		isPreambleStatic := ip.IsCGoPreamble && fn.IsStatic && fn.FromPreamble
 		types.SetCObjectMeta(fnObj, &types.CObjectMeta{
-			Hidden:     fn.IsStatic && !fn.IsInline,
+			Hidden:     fn.IsStatic && !fn.IsInline && !isPreambleStatic,
 			NoEscape:   fn.NoEscape,
 			IsVariadic: fn.Variadic,
-			IsInline:   fn.IsInline,
+			IsInline:   fn.IsInline || isPreambleStatic,
 			LinkName:   fn.LinkName,
 			HeaderFile: fn.HeaderFile,
 			HeaderLine: fn.HeaderLine,
@@ -299,6 +300,127 @@ func BuildTypesPackage(ip *ImportedPackage) *types.Package {
 		{"int64_t", 8}, {"uint64_t", 8},
 	} {
 		insertConst("sizeof_"+prim.name, prim.size)
+	}
+
+	// Pass 5c: for `import "C"` preambles, expose upstream CGo primitive type
+	// aliases (C.int, C.char, C.uchar, C.ulonglong, C.void, ...) and the five
+	// built-in CGo conversion helpers (C.CString, C.CBytes, C.GoString,
+	// C.GoStringN, C.GoBytes) when not already shadowed by user declarations.
+	if ip.IsCGoPreamble {
+		longType := types.Typ[types.Int32]
+		ulongType := types.Typ[types.Uint32]
+		if ptrSz == 8 {
+			longType = types.Typ[types.Int64]
+			ulongType = types.Typ[types.Uint64]
+		}
+		insertPrimAlias := func(name string, target types.Type, sz int64) types.Type {
+			if existing := pkg.Scope().Lookup(name); existing != nil {
+				if tn, ok := existing.(*types.TypeName); ok {
+					return tn.Type()
+				}
+				return target
+			}
+			tn := types.NewTypeName(token.NoPos, pkg, name, nil)
+			alias := types.NewAlias(tn, target)
+			align := sz
+			if align > ptrSz {
+				align = ptrSz
+			}
+			if align < 1 {
+				align = 1
+			}
+			types.SetCObjectMeta(tn, &types.CObjectMeta{
+				ByteSize:  sz,
+				ByteAlign: align,
+			})
+			pkg.Scope().Insert(tn)
+			return alias
+		}
+
+		charType := insertPrimAlias("char", types.Typ[types.Int8], 1)
+		insertPrimAlias("schar", types.Typ[types.Int8], 1)
+		insertPrimAlias("uchar", types.Typ[types.Uint8], 1)
+		insertPrimAlias("short", types.Typ[types.Int16], 2)
+		insertPrimAlias("ushort", types.Typ[types.Uint16], 2)
+		cIntType := insertPrimAlias("int", types.Typ[types.Int32], 4)
+		insertPrimAlias("uint", types.Typ[types.Uint32], 4)
+		insertPrimAlias("long", longType, ptrSz)
+		insertPrimAlias("ulong", ulongType, ptrSz)
+		insertPrimAlias("longlong", types.Typ[types.Int64], 8)
+		insertPrimAlias("ulonglong", types.Typ[types.Uint64], 8)
+		insertPrimAlias("float", types.Typ[types.Float32], 4)
+		insertPrimAlias("double", types.Typ[types.Float64], 8)
+		insertPrimAlias("complexfloat", types.Typ[types.Complex64], 8)
+		insertPrimAlias("complexdouble", types.Typ[types.Complex128], 16)
+		insertPrimAlias("bool", types.Typ[types.Bool], 1)
+		insertPrimAlias("_Bool", types.Typ[types.Bool], 1)
+		insertPrimAlias("size_t", types.Typ[types.Uintptr], ptrSz)
+		insertPrimAlias("ssize_t", longType, ptrSz)
+		insertPrimAlias("uintptr_t", types.Typ[types.Uintptr], ptrSz)
+		insertPrimAlias("intptr_t", longType, ptrSz)
+		insertPrimAlias("ptrdiff_t", types.Typ[types.Int], ptrSz)
+		insertPrimAlias("int8_t", types.Typ[types.Int8], 1)
+		insertPrimAlias("uint8_t", types.Typ[types.Uint8], 1)
+		insertPrimAlias("int16_t", types.Typ[types.Int16], 2)
+		insertPrimAlias("uint16_t", types.Typ[types.Uint16], 2)
+		insertPrimAlias("int32_t", types.Typ[types.Int32], 4)
+		insertPrimAlias("uint32_t", types.Typ[types.Uint32], 4)
+		insertPrimAlias("int64_t", types.Typ[types.Int64], 8)
+		insertPrimAlias("uint64_t", types.Typ[types.Uint64], 8)
+		insertPrimAlias("void", types.NewArray(types.Typ[types.Byte], 0), 0)
+
+		charPtrType := types.NewPointer(charType)
+		byteSliceType := types.NewSlice(types.Typ[types.Byte])
+		insertHelper := func(name string, params []*types.Var, res types.Type, pmeta []types.CParamMeta, noEscape bool) {
+			if pkg.Scope().Lookup(name) != nil {
+				return
+			}
+			sig := types.NewSignatureType(
+				nil, nil, nil,
+				types.NewTuple(params...),
+				types.NewTuple(types.NewParam(token.NoPos, pkg, "", res)),
+				false,
+			)
+			fnObj := types.NewFunc(token.NoPos, pkg, name, sig)
+			types.SetCObjectMeta(fnObj, &types.CObjectMeta{
+				CGoHelper: name,
+				NoEscape:  noEscape,
+				ParamMeta: pmeta,
+			})
+			pkg.Scope().Insert(fnObj)
+		}
+
+		insertHelper("CString",
+			[]*types.Var{types.NewParam(token.NoPos, pkg, "s", types.Typ[types.String])},
+			charPtrType,
+			nil, false,
+		)
+		insertHelper("CBytes",
+			[]*types.Var{types.NewParam(token.NoPos, pkg, "b", byteSliceType)},
+			types.Typ[types.UnsafePointer],
+			nil, false,
+		)
+		insertHelper("GoString",
+			[]*types.Var{types.NewParam(token.NoPos, pkg, "p", charPtrType)},
+			types.Typ[types.String],
+			[]types.CParamMeta{{IsCCharPtr: true, NoEscape: true}}, true,
+		)
+		insertHelper("GoStringN",
+			[]*types.Var{
+				types.NewParam(token.NoPos, pkg, "p", charPtrType),
+				types.NewParam(token.NoPos, pkg, "n", cIntType),
+			},
+			types.Typ[types.String],
+			[]types.CParamMeta{{IsCCharPtr: true, NoEscape: true}, {}}, true,
+		)
+		insertHelper("GoBytes",
+			[]*types.Var{
+				types.NewParam(token.NoPos, pkg, "p", types.Typ[types.UnsafePointer]),
+				types.NewParam(token.NoPos, pkg, "n", cIntType),
+			},
+			byteSliceType,
+			[]types.CParamMeta{{IsVoidPtr: true, NoEscape: true}, {}}, true,
+		)
 	}
 
 	pkg.MarkComplete()

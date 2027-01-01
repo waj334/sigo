@@ -745,7 +745,9 @@ func (check *Checker) selector(x *operand, e *ast.SelectorExpr, wantType bool) {
 				}
 				if pkg.isCPackage {
 					exp = pkg.lookupCSymbol(sel, wantType)
-					funcMode = cgofunc
+					if m := GetCObjectMeta(exp); m == nil || m.CGoHelper == "" {
+						funcMode = cgofunc
+					}
 				} else {
 					exp = pkg.scope.Lookup(sel)
 				}

@@ -17,21 +17,30 @@ var goListAliases = map[string]string{
 // GoListConfig adjusts an environment and build tags for go list. A target
 // whose GOARCH go list rejects (see goListAliases) is listed as GOARCH=arm
 // with its architecture tag added; SiGo's own file filtering keeps using the
-// real GOARCH. Other targets pass through unchanged.
+// real GOARCH. CGO_ENABLED=1 is always set so go list includes CgoFiles and
+// honors //go:build cgo constraints without invoking cmd/cgo (callers omit
+// packages.NeedCompiledGoFiles).
 func GoListConfig(env []string, tags []string) ([]string, []string) {
-	out := make([]string, len(env))
+	out := make([]string, 0, len(env)+1)
 	tag := ""
-	for i, kv := range env {
+	hasCGO := false
+	for _, kv := range env {
 		if arch, ok := strings.CutPrefix(kv, "GOARCH="); ok {
 			if t, aliased := goListAliases[arch]; aliased {
 				tag = t
 				kv = "GOARCH=arm"
 			}
+		} else if strings.HasPrefix(kv, "CGO_ENABLED=") {
+			kv = "CGO_ENABLED=1"
+			hasCGO = true
 		}
-		out[i] = kv
+		out = append(out, kv)
+	}
+	if !hasCGO {
+		out = append(out, "CGO_ENABLED=1")
 	}
 	if tag == "" {
-		return env, tags
+		return out, tags
 	}
 	for _, t := range tags {
 		if t == tag {

@@ -93,29 +93,33 @@ type CParamDecl struct {
 
 // CFuncDecl describes a C function declaration (extern, static inline, etc.).
 type CFuncDecl struct {
-	Name       string       `json:"name"`
-	LinkName   string       `json:"linkName,omitempty"`
-	Params     []CParamDecl `json:"params,omitempty"`
-	Result     *CTypeRef    `json:"result,omitempty"` // nil == void
-	Variadic   bool         `json:"variadic,omitempty"`
-	IsStatic   bool         `json:"isStatic,omitempty"`
-	IsInline   bool         `json:"isInline,omitempty"`
-	NoEscape   bool         `json:"noEscape,omitempty"`
-	HeaderFile string       `json:"headerFile,omitempty"`
-	HeaderLine int          `json:"headerLine,omitempty"`
-	CRetType   string       `json:"cRetType,omitempty"`
+	Name         string       `json:"name"`
+	LinkName     string       `json:"linkName,omitempty"`
+	Params       []CParamDecl `json:"params,omitempty"`
+	Result       *CTypeRef    `json:"result,omitempty"` // nil == void
+	Variadic     bool         `json:"variadic,omitempty"`
+	IsStatic     bool         `json:"isStatic,omitempty"`
+	IsInline     bool         `json:"isInline,omitempty"`
+	HasBody      bool         `json:"hasBody,omitempty"`
+	FromPreamble bool         `json:"fromPreamble,omitempty"`
+	NoEscape     bool         `json:"noEscape,omitempty"`
+	HeaderFile   string       `json:"headerFile,omitempty"`
+	HeaderLine   int          `json:"headerLine,omitempty"`
+	CRetType     string       `json:"cRetType,omitempty"`
 }
 
 // CVarDecl describes an extern C global variable.
 type CVarDecl struct {
-	Name       string   `json:"name"`
-	LinkName   string   `json:"linkName,omitempty"`
-	Type       CTypeRef `json:"type"`
-	Volatile   bool     `json:"volatile,omitempty"`
-	Const      bool     `json:"const,omitempty"`
-	IsStatic   bool     `json:"isStatic,omitempty"`
-	HeaderFile string   `json:"headerFile,omitempty"`
-	HeaderLine int      `json:"headerLine,omitempty"`
+	Name          string   `json:"name"`
+	LinkName      string   `json:"linkName,omitempty"`
+	Type          CTypeRef `json:"type"`
+	Volatile      bool     `json:"volatile,omitempty"`
+	Const         bool     `json:"const,omitempty"`
+	IsStatic      bool     `json:"isStatic,omitempty"`
+	HasDefinition bool     `json:"hasDefinition,omitempty"`
+	FromPreamble  bool     `json:"fromPreamble,omitempty"`
+	HeaderFile    string   `json:"headerFile,omitempty"`
+	HeaderLine    int      `json:"headerLine,omitempty"`
 }
 
 // CConstKind classifies a C enum or #define constant value.
@@ -144,14 +148,17 @@ type CConstDecl struct {
 // ImportedPackage is the serializable, cached representation of a Clang-imported
 // C header or CGo preamble, ready to materialize into a *types.Package.
 type ImportedPackage struct {
-	PkgPath      string       `json:"pkgPath"`
-	PkgName      string       `json:"pkgName"`
-	IncludeExpr  string       `json:"includeExpr,omitempty"`
-	PointerSize  int64        `json:"pointerSize,omitempty"`
-	Deps         []DepStamp   `json:"deps,omitempty"`
-	Types        []CTypeDecl  `json:"types,omitempty"`
-	Funcs        []CFuncDecl  `json:"funcs,omitempty"`
-	Vars         []CVarDecl   `json:"vars,omitempty"`
-	Consts       []CConstDecl `json:"consts,omitempty"`
-	ExtraLDFlags []string     `json:"extraLDFlags,omitempty"`
+	PkgPath        string       `json:"pkgPath"`
+	PkgName        string       `json:"pkgName"`
+	IncludeExpr    string       `json:"includeExpr,omitempty"`
+	IsCGoPreamble  bool         `json:"isCGoPreamble,omitempty"`
+	PreambleSource string       `json:"preambleSource,omitempty"`
+	PkgHash        string       `json:"pkgHash,omitempty"`
+	PointerSize    int64        `json:"pointerSize,omitempty"`
+	Deps           []DepStamp   `json:"deps,omitempty"`
+	Types          []CTypeDecl  `json:"types,omitempty"`
+	Funcs          []CFuncDecl  `json:"funcs,omitempty"`
+	Vars           []CVarDecl   `json:"vars,omitempty"`
+	Consts         []CConstDecl `json:"consts,omitempty"`
+	ExtraLDFlags   []string     `json:"extraLDFlags,omitempty"`
 }

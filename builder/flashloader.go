@@ -80,9 +80,6 @@ func linkFlashLoader(
 	}
 
 	args = append(args, objectOut)
-	if options.preambleObj != "" {
-		args = append(args, options.preambleObj)
-	}
 
 	// Assemble ISA-specific __sigo_memiszero / __sigo_memequal helpers so
 	// freestanding flash loaders resolve them without importing runtime;

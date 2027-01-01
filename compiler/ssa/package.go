@@ -231,12 +231,22 @@ func LoadAndTypeCheckPackagesWithCImport(
 			return false
 		}
 
-		// Collect per-package //sigo:cflag and //sigo:clib directives before
-		// type-checking so native `import "c/..."` headers see package flags.
+		// Collect per-package //sigo:cflag and //sigo:clib directives, plus any
+		// `import "C"` preambles and `#cgo` flags, before type-checking so both
+		// `import "c/..."` and `import "C"` see the package's compiler flags.
 		for _, f := range pkg.Syntax {
 			dirs := cimport.ExtractFileDirectives(f, pkg.Dir)
 			pkg.CFlags = append(pkg.CFlags, dirs.CFlags...)
 			pkg.CLDFlags = append(pkg.CLDFlags, dirs.LDFlags...)
+		}
+		var activeTags []string
+		if cImporter != nil {
+			activeTags = cImporter.Tags()
+		}
+		preamble := cimport.ExtractPackagePreamble(pkg.Syntax, fset, pkg.Dir, activeTags)
+		if preamble.HasImportC {
+			pkg.CFlags = append(pkg.CFlags, preamble.CFlags...)
+			pkg.CLDFlags = append(pkg.CLDFlags, preamble.LDFlags...)
 		}
 
 		// Type-check using internal/go/types.
@@ -255,6 +265,18 @@ func LoadAndTypeCheckPackagesWithCImport(
 			Importer: importerFunc(func(path string) (*types.Package, error) {
 				if path == "unsafe" {
 					return types.Unsafe, nil
+				}
+				if path == "C" && cImporter != nil {
+					cKey := pkg.PkgPath + "$C"
+					tp, ip, err := cImporter.ImportPreamble(cKey, "C", preamble.CSource, pkg.Dir, pkg.CFlags)
+					if err != nil {
+						return nil, err
+					}
+					if pkg.CImports == nil {
+						pkg.CImports = make(map[string]*cimport.ImportedPackage)
+					}
+					pkg.CImports[cKey] = ip
+					return tp, nil
 				}
 				if cimport.IsCImportPath(path) && cImporter != nil {
 					tp, ip, err := cImporter.ImportHeader(path, pkg.Dir, pkg.CFlags)
@@ -276,8 +298,8 @@ func LoadAndTypeCheckPackagesWithCImport(
 			Error: func(e error) {
 				var te types.Error
 				if errors.As(e, &te) {
-					if strings.Contains(te.Msg, "could not import C") ||
-						strings.Contains(te.Msg, "no metadata for C") {
+					if cImporter == nil && (strings.Contains(te.Msg, "could not import C") ||
+						strings.Contains(te.Msg, "no metadata for C")) {
 						return
 					}
 					pos := ""
@@ -350,6 +372,11 @@ func hasFatalMetadataErrors(errs []packages.Error) bool {
 func isIgnorableCImportListError(msg string) bool {
 	// `go list` does not know about virtual `"c/..."` C header packages and
 	// emits "package c/... is not in std" or "no required module provides package c/...".
+	// With CGO_ENABLED=1 it also complains about co-located `.c` files in
+	// packages using `import "c/..."` without `import "C"`.
+	if strings.Contains(msg, "C source files not allowed when not using cgo") {
+		return true
+	}
 	return strings.Contains(msg, "package c/") &&
 		(strings.Contains(msg, "is not in std") ||
 			strings.Contains(msg, "no required module provides package") ||

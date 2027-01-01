@@ -4,19 +4,37 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
+
+	"golang.org/x/tools/go/packages"
+
+	"pkg.si-go.dev/sigo/compiler/cimport"
+	"pkg.si-go.dev/sigo/internal/go/token"
+	"pkg.si-go.dev/sigo/internal/go/types"
 )
 
-func TestScanCGoDirBuildConstraints(t *testing.T) {
+func TestImportCBuildConstraintsAndPragmas(t *testing.T) {
+	clangBin := filepath.Join("..", "..", "bin", "clang")
+	if _, err := os.Stat(clangBin); err != nil {
+		var lookErr error
+		clangBin, lookErr = exec.LookPath("clang")
+		if lookErr != nil {
+			t.Skip("clang not found on PATH")
+		}
+	}
+
 	dir := t.TempDir()
+	writeFile := func(name, content string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
 
-	tlsCgoSrc := `/*
- * License header
- */
+	writeFile("go.mod", "module example.com/cgobuildtags\n\ngo 1.24\n")
+	writeFile("cgo.go", `//go:build enable_tls
 
-//go:build enable_tls
-
-package tls
+package cgobuildtags
 
 /*
 #cgo LDFLAGS: -lsigo_tls -lmbedtls
@@ -27,10 +45,10 @@ import "C"
 func initTLS() {
 	C.sigo_tls_init()
 }
-`
-	fallbackSrc := `//go:build !enable_tls
+`)
+	writeFile("fallback.go", `//go:build !enable_tls
 
-package tls
+package cgobuildtags
 
 /*
 #cgo LDFLAGS: -lfallback_only
@@ -41,10 +59,10 @@ import "C"
 func initFallback() {
 	C.fallback_init()
 }
-`
-	archSrc := `//go:build arm && linux
+`)
+	writeFile("arch.go", `//go:build arm && linux && cgo
 
-package tls
+package cgobuildtags
 
 /*
 #cgo LDFLAGS: -larm_only
@@ -55,164 +73,58 @@ import "C"
 func callArm() {
 	C.arm_helper()
 }
-`
-	testCgoSrc := `package tls
+`)
 
-/*
-#cgo LDFLAGS: -lshould_never_link
-void test_helper(void);
-*/
-import "C"
-
-func callTest() {
-	C.test_helper()
-}
-`
-
-	writeFile := func(name, content string) string {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(content), 0644); err != nil {
-			t.Fatalf("write %s: %v", name, err)
+	loadWithTags := func(tags []string) *Package {
+		env := append(os.Environ(), "GOOS=linux", "GOARCH=arm")
+		listEnv, listTags := GoListConfig(env, tags)
+		rawPkgs, err := packages.Load(&packages.Config{
+			Mode:       packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
+			Dir:        dir,
+			Env:        listEnv,
+			BuildFlags: []string{GoListTagsFlag(listTags)},
+		}, ".")
+		if err != nil {
+			t.Fatalf("packages.Load(%v): %v", tags, err)
 		}
-		return p
+		imp := cimport.NewImporter(cimport.Config{
+			ClangPath:   clangBin,
+			TargetFlags: []string{"--target=thumbv7em-none-eabihf", "-mthumb", "-mcpu=cortex-m7"},
+			Tags:        tags,
+			PointerSize: 4,
+		})
+		fset := token.NewFileSet()
+		sizes := &types.StdSizes{WordSize: 4, MaxAlign: 4}
+		pkgs, _ := LoadAndTypeCheckPackagesWithCImport(rawPkgs, fset, sizes, nil, imp)
+		if len(pkgs) != 1 {
+			t.Fatalf("got %d packages, want 1", len(pkgs))
+		}
+		if len(pkgs[0].Errors) > 0 {
+			t.Fatalf("unexpected package errors for tags %v: %v", tags, pkgs[0].Errors)
+		}
+		return pkgs[0]
 	}
 
-	tlsPath := writeFile("cgo.go", tlsCgoSrc)
-	fallbackPath := writeFile("fallback.go", fallbackSrc)
-	archPath := writeFile("arch.go", archSrc)
-	testPath := writeFile("helper_test.go", testCgoSrc)
-
-	t.Run("disabled tag skips enable_tls file", func(t *testing.T) {
-		p := &Program{
-			Config: &ProgramConfig{
-				Tags: []string{"baremetal"},
-			},
+	t.Run("disabled tag uses fallback and cgo arch file", func(t *testing.T) {
+		pkg := loadWithTags([]string{"baremetal"})
+		if !slices.Contains(pkg.CLDFlags, "-lfallback_only") {
+			t.Errorf("expected -lfallback_only in CLDFlags, got %v", pkg.CLDFlags)
 		}
-		overlay := map[string][]byte{}
-		res, err := p.scanCGoDir(dir, overlay)
-		if err != nil {
-			t.Fatalf("scanCGoDir failed: %v", err)
+		if !slices.Contains(pkg.CLDFlags, "-larm_only") {
+			t.Errorf("expected -larm_only (from //go:build cgo file) in CLDFlags, got %v", pkg.CLDFlags)
 		}
-		if res == nil {
-			t.Fatalf("expected scan result for !enable_tls file")
-		}
-		if _, ok := overlay[tlsPath]; ok {
-			t.Errorf("enable_tls file should not be in overlay when tag is absent")
-		}
-		if _, ok := overlay[fallbackPath]; !ok {
-			t.Errorf("!enable_tls file should be in overlay when tag is absent")
-		}
-		if _, ok := overlay[archPath]; ok {
-			t.Errorf("arm&&linux file should not be in overlay without GOOS/GOARCH")
-		}
-		if _, ok := overlay[testPath]; ok {
-			t.Errorf("_test.go file should never be scanned")
-		}
-		if res.nameSet["sigo_tls_init"] {
-			t.Errorf("sigo_tls_init should not be collected when enable_tls is disabled")
-		}
-		if !res.nameSet["fallback_init"] {
-			t.Errorf("fallback_init should be collected when enable_tls is disabled")
+		if slices.Contains(pkg.CLDFlags, "-lsigo_tls") {
+			t.Errorf("did not expect -lsigo_tls when enable_tls is disabled: %v", pkg.CLDFlags)
 		}
 	})
 
-	t.Run("enabled tag scans enable_tls file and GOOS/GOARCH from env", func(t *testing.T) {
-		p := &Program{
-			Config: &ProgramConfig{
-				Tags:        []string{"baremetal", "enable_tls"},
-				Environment: []string{"GOOS=linux", "GOARCH=arm"},
-			},
+	t.Run("enabled tag selects enable_tls file", func(t *testing.T) {
+		pkg := loadWithTags([]string{"baremetal", "enable_tls"})
+		if !slices.Contains(pkg.CLDFlags, "-lsigo_tls") || !slices.Contains(pkg.CLDFlags, "-lmbedtls") {
+			t.Errorf("expected -lsigo_tls -lmbedtls in CLDFlags, got %v", pkg.CLDFlags)
 		}
-		overlay := map[string][]byte{}
-		res, err := p.scanCGoDir(dir, overlay)
-		if err != nil {
-			t.Fatalf("scanCGoDir failed: %v", err)
-		}
-		if res == nil {
-			t.Fatalf("expected non-nil scan result")
-		}
-		if _, ok := overlay[tlsPath]; !ok {
-			t.Errorf("enable_tls file should be in overlay when tag is set")
-		}
-		if _, ok := overlay[fallbackPath]; ok {
-			t.Errorf("!enable_tls file should not be in overlay when tag is set")
-		}
-		if _, ok := overlay[archPath]; !ok {
-			t.Errorf("arm&&linux file should be in overlay when GOOS=linux and GOARCH=arm")
-		}
-		if _, ok := overlay[testPath]; ok {
-			t.Errorf("_test.go file should never be scanned")
-		}
-		if !res.nameSet["sigo_tls_init"] {
-			t.Errorf("expected sigo_tls_init in cgoNames")
-		}
-		if !res.nameSet["arm_helper"] {
-			t.Errorf("expected arm_helper in cgoNames")
-		}
-		if res.nameSet["fallback_init"] {
-			t.Errorf("fallback_init should not be collected when enable_tls is enabled")
+		if slices.Contains(pkg.CLDFlags, "-lfallback_only") {
+			t.Errorf("did not expect -lfallback_only when enable_tls is enabled: %v", pkg.CLDFlags)
 		}
 	})
-
-	t.Run("no matching cgo files returns nil", func(t *testing.T) {
-		onlyTaggedDir := t.TempDir()
-		pPath := filepath.Join(onlyTaggedDir, "cgo.go")
-		if err := os.WriteFile(pPath, []byte(tlsCgoSrc), 0644); err != nil {
-			t.Fatalf("write: %v", err)
-		}
-
-		p := &Program{
-			Config: &ProgramConfig{
-				Tags: []string{"baremetal"},
-			},
-		}
-		overlay := map[string][]byte{}
-		res, err := p.scanCGoDir(onlyTaggedDir, overlay)
-		if err != nil {
-			t.Fatalf("scanCGoDir failed: %v", err)
-		}
-		if res != nil {
-			t.Errorf("expected nil result when all CGo files are excluded, got %+v", res)
-		}
-		if len(overlay) != 0 {
-			t.Errorf("expected empty overlay, got %d entries", len(overlay))
-		}
-	})
-}
-
-func TestMatchBuildConstraintsLegacyPlusBuild(t *testing.T) {
-	src := []byte("// +build enable_tls,arm\n\npackage tls\n")
-	if matchBuildConstraints(src, map[string]bool{"enable_tls": true}) {
-		t.Errorf("expected false when arm is missing")
-	}
-	if !matchBuildConstraints(src, map[string]bool{"enable_tls": true, "arm": true}) {
-		t.Errorf("expected true when both enable_tls and arm are present")
-	}
-}
-
-func TestFormatCLineDirectiveWindowsBackslashes(t *testing.T) {
-	winPath := `C:\Users\15126\Downloads\sigo-dev-42c5b5938a1c-windows-amd64\src\fmt\format.go`
-	got := FormatCLineDirective(4, winPath)
-	want := "#line 4 \"C:\\\\Users\\\\15126\\\\Downloads\\\\sigo-dev-42c5b5938a1c-windows-amd64\\\\src\\\\fmt\\\\format.go\"\n"
-	if got != want {
-		t.Fatalf("FormatCLineDirective = %q, want %q", got, want)
-	}
-
-	preamble := got + "int sigo_win_line_test(int x);\n"
-	clangBin := filepath.Join("..", "..", "bin", "clang")
-	if _, err := os.Stat(clangBin); err != nil {
-		var lookErr error
-		clangBin, lookErr = exec.LookPath("clang")
-		if lookErr != nil {
-			t.Skip("clang not found on PATH")
-		}
-	}
-	jsonData, err := clangJSONAST(clangBin, preamble, "thumbv7em-unknown-none-eabihf", nil, nil)
-	if err != nil {
-		t.Fatalf("clangJSONAST rejected escaped Windows #line directive: %v", err)
-	}
-	decls, err := parseClangAST(jsonData, nil)
-	if err != nil || len(decls) != 1 || decls[0].Name != "sigo_win_line_test" {
-		t.Fatalf("parseClangAST = %+v, %v; want sigo_win_line_test", decls, err)
-	}
 }

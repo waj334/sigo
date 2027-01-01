@@ -204,8 +204,22 @@ func parseClangAST(jsonData []byte, ptrSize int64) (*ImportedPackage, error) {
 				if fn.IsInline {
 					out.Funcs[prev].IsInline = true
 				}
+				if fn.IsStatic {
+					out.Funcs[prev].IsStatic = true
+				}
+				if fn.HasBody {
+					out.Funcs[prev].HasBody = true
+					out.Funcs[prev].HeaderFile = fn.HeaderFile
+					out.Funcs[prev].HeaderLine = fn.HeaderLine
+				}
 				if len(fn.Params) > 0 && len(out.Funcs[prev].Params) == 0 {
+					mergedInline := out.Funcs[prev].IsInline
+					mergedStatic := out.Funcs[prev].IsStatic
+					mergedBody := out.Funcs[prev].HasBody
 					out.Funcs[prev] = fn
+					out.Funcs[prev].IsInline = out.Funcs[prev].IsInline || mergedInline
+					out.Funcs[prev].IsStatic = out.Funcs[prev].IsStatic || mergedStatic
+					out.Funcs[prev].HasBody = out.Funcs[prev].HasBody || mergedBody
 				}
 			} else {
 				funcIdx[fn.Name] = len(out.Funcs)
@@ -219,7 +233,9 @@ func parseClangAST(jsonData []byte, ptrSize int64) (*ImportedPackage, error) {
 			// Only expose extern or file-scope non-static variables (mark static as Hidden).
 			vd := extractVarDecl(n, file, line, ptrSize)
 			if prev, exists := varIdx[vd.Name]; exists {
-				out.Vars[prev] = vd
+				if vd.HasDefinition || !out.Vars[prev].HasDefinition {
+					out.Vars[prev] = vd
+				}
 			} else {
 				varIdx[vd.Name] = len(out.Vars)
 				out.Vars = append(out.Vars, vd)
@@ -467,10 +483,13 @@ func extractFuncDecl(n *clangNode, file string, line int, ptrSize int64) CFuncDe
 
 	var params []CParamDecl
 	var fnNoEscape bool
+	var hasBody bool
 	var asmLabel string
 	for i := range n.Inner {
 		child := &n.Inner[i]
 		switch child.Kind {
+		case "CompoundStmt":
+			hasBody = true
 		case "ParmVarDecl":
 			var pt CTypeRef
 			var pConstPtr, pNoEscape bool
@@ -517,6 +536,7 @@ func extractFuncDecl(n *clangNode, file string, line int, ptrSize int64) CFuncDe
 		Variadic:   n.Variadic,
 		IsStatic:   n.StorageClass == "static",
 		IsInline:   n.Inline,
+		HasBody:    hasBody,
 		NoEscape:   fnNoEscape,
 		HeaderFile: file,
 		HeaderLine: line,
@@ -537,14 +557,15 @@ func isKnownNoEscapeLibcFunc(name string) bool {
 func extractVarDecl(n *clangNode, file string, line int, ptrSize int64) CVarDecl {
 	tref := parseQualType(n.Type.QualType, n.Type.DesugaredQualType, ptrSize)
 	return CVarDecl{
-		Name:       n.Name,
-		LinkName:   n.Name,
-		Type:       tref,
-		Volatile:   tref.IsVolatile || hasQualifier(n.Type.QualType, "volatile"),
-		Const:      tref.IsConst || hasQualifier(n.Type.QualType, "const"),
-		IsStatic:   n.StorageClass == "static",
-		HeaderFile: file,
-		HeaderLine: line,
+		Name:          n.Name,
+		LinkName:      n.Name,
+		Type:          tref,
+		Volatile:      tref.IsVolatile || hasQualifier(n.Type.QualType, "volatile"),
+		Const:         tref.IsConst || hasQualifier(n.Type.QualType, "const"),
+		IsStatic:      n.StorageClass == "static",
+		HasDefinition: n.StorageClass != "extern",
+		HeaderFile:    file,
+		HeaderLine:    line,
 	}
 }
 

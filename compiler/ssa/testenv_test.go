@@ -54,7 +54,6 @@ type stdlibEnv struct {
 	tags         []string
 	envList      []string
 	pkgs         map[string]*Package
-	cgoFuncNames map[string]bool
 	targetTriple string
 	targetLayout mlir.LLVMTargetDataRef
 	machine      mlir.LLVMTargetMachineRef
@@ -116,14 +115,11 @@ func newStdlibEnv() (*stdlibEnv, error) {
 		return nil, fmt.Errorf("list staged packages: %w", err)
 	}
 
-	// Build DependencyDirs for CGo scanning across the staged stdlib (e.g. fmt, net).
-	depDirs := make(map[string]string, len(stagedPkgs))
 	loadPatterns := make([]string, 0, len(stagedPkgs))
 	for _, p := range stagedPkgs {
 		// IDE-only internal packages from index.yaml or architecture-specific
 		// register packages that don't apply to ARM are skipped if they fail,
 		// so we load all staged packages and cache every valid one.
-		depDirs[p] = filepath.Join(stageDir, "src", filepath.FromSlash(p))
 		loadPatterns = append(loadPatterns, p)
 	}
 
@@ -144,31 +140,11 @@ func newStdlibEnv() (*stdlibEnv, error) {
 		MaxAlign: 4,
 	}
 
-	// Run SiGo's own CGo pre-scanner over the staged stdlib so packages like
-	// fmt (which uses import "C" for snprintf) load cleanly via Overlay without
-	// invoking the host cgo tool.
-	scanProg := NewProgram(&ProgramConfig{
-		Tags:           defaultTestTags,
-		PackagePath:    filepath.Join(stageDir, "src", "runtime"),
-		ModuleRoot:     filepath.Join(stageDir, "src"),
-		GoRoot:         stageDir,
-		Sizes:          sizes,
-		DependencyDirs: depDirs,
-		TargetTriplet:  testTargetTriple,
-		IncludePaths:   cIncludePaths,
-	})
-	overlay, err := scanProg.scanCGoFiles()
-	if err != nil {
-		_ = os.RemoveAll(stageDir)
-		return nil, fmt.Errorf("scan staged stdlib cgo: %w", err)
-	}
-
 	envList := buildStagedGoEnv(stageDir)
 	fset := token.NewFileSet()
 	cfg := &packages.Config{
 		Mode: packages.NeedName |
 			packages.NeedFiles |
-			packages.NeedCompiledGoFiles |
 			packages.NeedImports |
 			packages.NeedDeps |
 			packages.NeedModule |
@@ -180,8 +156,7 @@ func newStdlibEnv() (*stdlibEnv, error) {
 		BuildFlags: []string{
 			"-tags=" + strings.Join(defaultTestTags, ","),
 		},
-		Tests:   false,
-		Overlay: overlay,
+		Tests: false,
 	}
 
 	rawLoaded, err := packages.Load(cfg, loadPatterns...)
@@ -202,9 +177,10 @@ func newStdlibEnv() (*stdlibEnv, error) {
 			"-mcpu=" + testTargetCPU,
 		},
 		IncludePaths: cIncludePaths,
+		Tags:         defaultTestTags,
 		PointerSize:  sizes.WordSize,
 	})
-	loaded, _ := LoadAndTypeCheckPackagesWithCImport(rawLoaded, fset, sizes, overlay, cImp)
+	loaded, _ := LoadAndTypeCheckPackagesWithCImport(rawLoaded, fset, sizes, nil, cImp)
 
 	pkgMap := make(map[string]*Package, len(loaded)*2)
 	var collect func(p *Package)
@@ -269,7 +245,6 @@ func newStdlibEnv() (*stdlibEnv, error) {
 		tags:         defaultTestTags,
 		envList:      envList,
 		pkgs:         pkgMap,
-		cgoFuncNames: scanProg.CGOFuncNames,
 		targetTriple: testTargetTriple,
 		targetLayout: layout,
 		machine:      machine,
@@ -281,7 +256,7 @@ func buildStagedGoEnv(stageDir string) []string {
 		"GOROOT":      stageDir,
 		"GOOS":        "linux",
 		"GOARCH":      "arm",
-		"CGO_ENABLED": "0",
+		"CGO_ENABLED": "1",
 		"GO111MODULE": "off",
 	}
 	base := os.Environ()
@@ -460,11 +435,6 @@ func (e *stdlibEnv) buildProgram(testPkgs ...*Package) (*Program, error) {
 		TargetTriplet: e.targetTriple,
 	})
 	prog.FileSet = e.fset
-
-	// Copy CGo symbol names discovered in the real stdlib (e.g. fmt C helpers).
-	for k, v := range e.cgoFuncNames {
-		prog.CGOFuncNames[k] = v
-	}
 
 	// Always include the real SiGo runtime package.
 	if err := prog.AddPackage(e.pkgs["runtime"]); err != nil {

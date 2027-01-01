@@ -709,6 +709,9 @@ func (check *Checker) unusedImports() {
 
 	for _, obj := range check.imports {
 		if obj.name != "_" && !check.usedPkgNames[obj] {
+			if obj.imported != nil && (obj.imported.path == "C" || strings.HasSuffix(obj.imported.path, "$C")) {
+				continue
+			}
 			check.errorUnusedPkg(obj)
 		}
 	}

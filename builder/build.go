@@ -239,8 +239,8 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	// Pre-populate bootstrap architecture/series tags from --cpu when known so
 	// multi-architecture packages (e.g. rp2350 vs rp2350-riscv) select the
 	// right GOARCH and arch-gated init files on the very first load.
-	initLoadEnv := options.Environment.List()
-	initBuildFlag := "-tags=" + strings.Join(initTags, ",")
+	initLoadEnv, initListTags := ssa.GoListConfig(options.Environment.List(), initTags)
+	initBuildFlag := ssa.GoListTagsFlag(initListTags)
 	if options.Cpu != "" {
 		if extraTags, inferredArch := inferBootstrapTagsForCPU(moduleDir, options.Environment, options.Cpu); len(extraTags) > 0 {
 			initTags = append(initTags, extraTags...)
@@ -484,37 +484,7 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		MaxAlign: pointerAlignment,
 	}
 
-	// The go command rejects the cgo overlays for packages in the module
-	// cache, so build those modules from writable copies.
-	cgoWork, stagedMods, err := stageCgoModules(allPkgs, options.Environment, moduleDir,
-		options.BuildDir, options.Environment.Value("SIGOCACHE"))
-	if err != nil {
-		return err
-	}
-	if cgoWork != "" {
-		options.Environment["GOWORK"] = cgoWork
-		for _, m := range stagedMods {
-			pathMappings[m.staged] = m.dir
-		}
-	}
-
-	// Collect dependency directories from the first packages.Load so that
-	// scanCGoFiles can process import "C" in dependency packages too.
-	depDirs := make(map[string]string, len(allPkgs))
-	for _, pkg := range allPkgs {
-		if pkg.PkgPath != "" && pkg.Dir != "" {
-			dir := pkg.Dir
-			for _, m := range stagedMods {
-				if rel, rErr := filepath.Rel(m.dir, dir); rErr == nil && !strings.HasPrefix(rel, "..") {
-					dir = filepath.Join(m.staged, rel)
-					break
-				}
-			}
-			depDirs[pkg.PkgPath] = dir
-		}
-	}
-
-	// Compute sysroot include path for CGo preprocessing.
+	// Compute sysroot include path for C header/preamble imports.
 	sigoRoot := options.Environment.Value("SIGOROOT")
 	var cIncludePaths []string
 	sysrootInclude := filepath.Join(sigoRoot, "sysroots", sysrootName(triplet, fpuEnabled, archSysroot), "include")
@@ -557,7 +527,6 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		ModuleRoot:         moduleDir,
 		GoRoot:             options.Environment.Value("GOROOT"),
 		Sizes:              &sizes,
-		DependencyDirs:     depDirs,
 		TargetTriplet:      triplet,
 		ClangPath:          clangPath,
 		TargetFlags:        cTargetFlags,
@@ -645,86 +614,9 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 	goir.SetTargetTriple(mlirModule, triplet)
 
 	// Generate `_cgo_export.h` headers for any packages using `//export FuncName`.
-	cgoExportDirs, cgoExportIncList, err := writeCGoExportHeaders(options.BuildDir, program, sizes.WordSize)
+	cgoExportDirs, _, err := writeCGoExportHeaders(options.BuildDir, program, sizes.WordSize)
 	if err != nil {
 		return errors.Join(ErrCodeGeneratorError, fmt.Errorf("generating _cgo_export.h: %w", err))
-	}
-
-	// Compile C preamble to an object file using clang -c.
-	// Preambles were extracted during Parse via the CGo overlay pre-scan.
-	var preambleObjFile string
-	var preambleBuf strings.Builder
-	// Prepend #define directives from #cgo CFLAGS: -D... pragmas.
-	for _, def := range program.CGODefines {
-		eqIdx := strings.IndexByte(def, '=')
-		if eqIdx >= 0 {
-			fmt.Fprintf(&preambleBuf, "#define %s %s\n", def[:eqIdx], def[eqIdx+1:])
-		} else {
-			fmt.Fprintf(&preambleBuf, "#define %s\n", def)
-		}
-	}
-
-	for _, p := range program.CGoPreambles {
-		if p.GoFile != "" {
-			preambleBuf.WriteString(ssa.FormatCLineDirective(p.GoLine, p.GoFile))
-		}
-		preambleBuf.WriteString(p.Text)
-		preambleBuf.WriteByte('\n')
-	}
-
-	if preamble := preambleBuf.String(); strings.TrimSpace(preamble) != "" {
-		if !options.Quiet {
-			fmt.Print("Compiling C preamble...")
-		}
-		cgoStart := time.Now()
-		options.emit(BuildEvent{Phase: "Compiling C preamble", Status: PhaseStarted})
-
-		// Append non-static wrappers for any static inline functions
-		// referenced from Go code.
-		if len(program.CGOStaticFuncs) > 0 {
-			preamble += ssa.GenerateStaticWrappers(program.CGOStaticFuncs, program.CGOFuncNames)
-		}
-
-		// Write preamble to a temp .c file and compile (or reuse cached preamble.o).
-		preambleC := filepath.Join(options.BuildDir, "preamble.c")
-		preambleObjFile = filepath.Join(options.BuildDir, "preamble.o")
-		preambleIncludePaths := append(append([]string(nil), cIncludePaths...), program.CGOIncludePaths...)
-		preambleIncludePaths = append(preambleIncludePaths, cgoExportIncList...)
-
-		clangArgs := clangTargetFlags(
-			triplet,
-			cpuType,
-			fpuType,
-			options.Float,
-			archCFlags,
-		)
-		clangArgs = append(
-			clangArgs,
-			"-fno-builtin",
-			"-ffunction-sections",
-			"-fdata-sections",
-		)
-		for _, inc := range preambleIncludePaths {
-			clangArgs = append(clangArgs, "-I"+inc)
-		}
-		clangArgs = append(clangArgs, program.CGOCFlags...)
-		if options.GenerateDebugInfo {
-			clangArgs = append(clangArgs, "-g")
-		}
-
-		tc, err := findToolchain(options.Environment)
-		if err != nil {
-			options.emit(BuildEvent{Phase: "Compiling C preamble", Status: PhaseFailed, Duration: time.Since(cgoStart)})
-			return errors.Join(ErrCodeGeneratorError, fmt.Errorf("finding toolchain for preamble: %w", err))
-		}
-		if err := compileOrCacheCPreamble(options, tc.CC, clangArgs, preamble, preambleC, preambleObjFile); err != nil {
-			options.emit(BuildEvent{Phase: "Compiling C preamble", Status: PhaseFailed, Duration: time.Since(cgoStart)})
-			return errors.Join(ErrCodeGeneratorError, err)
-		}
-		if !options.Quiet {
-			fmt.Println("done")
-		}
-		options.emit(BuildEvent{Phase: "Compiling C preamble", Status: PhaseDone, Duration: time.Since(cgoStart)})
 	}
 
 	// Generate the SSA (per-package cached .goir.bc merged into mlirModule by
@@ -1081,7 +973,6 @@ func Build(ctx context.Context, moduleDir, packageDir string) (retErr error) {
 		targetMachine:    machine,
 		module:           llvmModule,
 		prebuiltObjects:  prebuiltObjects,
-		preambleObj:      preambleObjFile,
 		targetMeta:       targetMeta,
 		linkerDefines:    withNilGuardDefine(options.LinkerDefines, tags),
 		tags:             tags,
@@ -1125,7 +1016,6 @@ type linkOptions struct {
 	targetMachine    mlir.LLVMTargetMachineRef
 	module           mlir.LLVMModuleRef
 	prebuiltObjects  []string // partitioned .o files (replaces monolithic firmware.o when non-empty)
-	preambleObj      string   // path to compiled C preamble object file (empty if none)
 	targetMeta       *elfimg.TargetMetadata
 	linkerDefines    map[string]string
 	tags             []string // build tags, defined as _GO_BUILD_TAG_<tag>
@@ -1413,10 +1303,6 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 		args = append(args, options.prebuiltObjects...)
 	} else {
 		args = append(args, objectOut)
-	}
-
-	if options.preambleObj != "" {
-		args = append(args, options.preambleObj)
 	}
 
 	// Append assembled object files in deterministic input order before libraries.

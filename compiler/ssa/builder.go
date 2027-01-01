@@ -543,6 +543,7 @@ func (b *Builder) GeneratePackages(ctx context.Context, pkgs []*Package) error {
 	// Perform a first pass on functions to create an initial state for top-level and any of their anonymous functions.
 	for _, pkg := range targetPkgs {
 		ctx = newContextWithInfo(ctx, pkg.TypesInfo)
+		b.emitCGoExportABIShims(ctx, pkg)
 		if emitOnly != "" {
 			// Emit promoted-method trampolines for all non-generic named types
 			// declared in this package so the cached .goir.bc is self-contained.

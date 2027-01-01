@@ -182,11 +182,7 @@ func mergeCBitcodeModules(
 
 	// Collect all include paths and flags from the program and C modules.
 	allIncludes := append([]string(nil), includePaths...)
-	allIncludes = append(allIncludes, program.CGOIncludePaths...)
-	allCFlags := append([]string(nil), program.CGOCFlags...)
-	for _, def := range program.CGODefines {
-		allCFlags = append(allCFlags, "-D"+def)
-	}
+	var allCFlags []string
 	for _, m := range options.CModules {
 		allIncludes = append(allIncludes, m.IncludeDirs...)
 		for _, def := range m.Defines {
@@ -248,27 +244,60 @@ func mergeCBitcodeModules(
 			}
 		}
 	}
-	if len(inlineByPkg) > 0 {
-		cPaths := make([]string, 0, len(inlineByPkg))
-		for cp := range inlineByPkg {
+	if len(program.CImportedPkgs) > 0 {
+		cPaths := make([]string, 0, len(program.CImportedPkgs))
+		for cp := range program.CImportedPkgs {
 			cPaths = append(cPaths, cp)
 		}
 		sort.Strings(cPaths)
 
 		for _, cpath := range cPaths {
 			cip := program.CImportedPkgs[cpath]
-			if cip == nil || cip.IncludeExpr == "" {
+			if cip == nil {
 				continue
 			}
 			inlineNames := inlineByPkg[cpath]
-			if len(inlineNames) == 0 {
-				continue
+			var unitSrc string
+			var labelPrefix string
+			if cip.IsCGoPreamble {
+				hasNonStaticDef := false
+				for i := range cip.Funcs {
+					fn := &cip.Funcs[i]
+					if fn.FromPreamble && !fn.IsStatic && fn.HasBody {
+						hasNonStaticDef = true
+						break
+					}
+				}
+				if !hasNonStaticDef {
+					for i := range cip.Vars {
+						vd := &cip.Vars[i]
+						if vd.FromPreamble && !vd.IsStatic && vd.HasDefinition {
+							hasNonStaticDef = true
+							break
+						}
+					}
+				}
+				if !hasNonStaticDef && len(inlineNames) == 0 {
+					continue
+				}
+				unitSrc = generateCPreambleBitcodeUnit(cip, inlineNames)
+				labelPrefix = "cpreamble_"
+			} else {
+				if cip.IncludeExpr == "" || len(inlineNames) == 0 {
+					continue
+				}
+				unitSrc = generateCInlineBitcodeUnit(cip, inlineNames)
+				labelPrefix = "cinline_"
 			}
-			wrapperSrc := generateCInlineBitcodeUnit(cip, inlineNames)
-			if wrapperSrc == "" {
+			if unitSrc == "" {
 				continue
 			}
 			inc := append([]string(nil), cImportDirs[cpath]...)
+			for _, d := range cImportDirs[cpath] {
+				if genDir := cgoExportDirs[d]; genDir != "" {
+					inc = append(inc, genDir)
+				}
+			}
 			inc = append(inc, allIncludes...)
 			cf := append([]string(nil), cImportFlags[cpath]...)
 			cf = append(cf, allCFlags...)
@@ -278,14 +307,14 @@ func mergeCBitcodeModules(
 				targetFlags,
 				inc,
 				cf,
-				"cinline_"+sanitizeFileComponent(cpath),
-				wrapperSrc,
+				labelPrefix+sanitizeFileComponent(cpath),
+				unitSrc,
 			)
 			if err != nil {
-				return fmt.Errorf("compiling C inline bitcode for %s: %w", cpath, err)
+				return fmt.Errorf("compiling C bitcode for %s: %w", cpath, err)
 			}
 			if err := goir.LinkBitcodeFile(llvmModule, bcPath, true); err != nil {
-				return fmt.Errorf("linking C inline bitcode for %s: %w", cpath, err)
+				return fmt.Errorf("linking C bitcode for %s: %w", cpath, err)
 			}
 		}
 	}
@@ -323,7 +352,159 @@ func mergeCBitcodeModules(
 		}
 	}
 
+	// 3. Compile & merge C-ABI shims for multi-return / aggregate `//export`
+	// Go functions so Clang generates the exact target C struct-return / arg ABI.
+	if len(program.CGoExports) > 0 {
+		exportDirs := make([]string, 0, len(program.CGoExports))
+		for d := range program.CGoExports {
+			exportDirs = append(exportDirs, d)
+		}
+		sort.Strings(exportDirs)
+		for _, pkgDir := range exportDirs {
+			shimSrc := generateCGoExportABIShimUnit(program.CGoExports[pkgDir])
+			if shimSrc == "" {
+				continue
+			}
+			var inc []string
+			if genDir := cgoExportDirs[pkgDir]; genDir != "" {
+				inc = append(inc, genDir)
+			}
+			if pkgDir != "" {
+				inc = append(inc, pkgDir)
+			}
+			inc = append(inc, allIncludes...)
+			cf := append([]string(nil), pkgCFlagsByDir[pkgDir]...)
+			cf = append(cf, allCFlags...)
+			bcPath, err := compileCachedCBitcode(
+				options,
+				ccPath,
+				targetFlags,
+				inc,
+				cf,
+				"cexport_"+sanitizeFileComponent(pkgDir),
+				shimSrc,
+			)
+			if err != nil {
+				return fmt.Errorf("compiling //export ABI shim for %s: %w", pkgDir, err)
+			}
+			if err := goir.LinkBitcodeFile(llvmModule, bcPath, true); err != nil {
+				return fmt.Errorf("linking //export ABI shim for %s: %w", pkgDir, err)
+			}
+		}
+	}
+
 	return nil
+}
+
+// generateCGoExportABIShimUnit builds a C translation unit that defines the
+// public C entrypoints matching `_cgo_export.h` for `//export` functions that
+// require a C-ABI shim (multi-return `struct <Name>_return` or aggregate
+// parameters/results) and forwards them to `__sigo_cgo_export_<Name>`.
+func generateCGoExportABIShimUnit(exports []ssa.CGoExportDecl) string {
+	var shims []ssa.CGoExportDecl
+	seen := make(map[string]bool)
+	for _, exp := range exports {
+		if exp.ShimSymbol == "" || exp.Signature == nil || seen[exp.ExportName] {
+			continue
+		}
+		seen[exp.ExportName] = true
+		shims = append(shims, exp)
+	}
+	if len(shims) == 0 {
+		return ""
+	}
+	sort.Slice(shims, func(i, j int) bool {
+		return shims[i].ExportName < shims[j].ExportName
+	})
+
+	var b strings.Builder
+	b.WriteString("#include \"_cgo_export.h\"\n\n")
+	for _, exp := range shims {
+		sig := exp.Signature
+		params := sig.Params()
+		results := sig.Results()
+		numParams := 0
+		if params != nil {
+			numParams = params.Len()
+		}
+		numResults := 0
+		if results != nil {
+			numResults = results.Len()
+		}
+
+		var cParams []string
+		var shimParams []string
+		var callArgs []string
+		for i := 0; i < numParams; i++ {
+			pT := params.At(i).Type()
+			ct := goTypeToCExportType(pT)
+			pname := fmt.Sprintf("__p%d", i)
+			cParams = append(cParams, ct+" "+pname)
+			if ssa.IsCExportAggregateType(pT) {
+				shimParams = append(shimParams, "const "+ct+" *"+pname)
+				callArgs = append(callArgs, "&"+pname)
+			} else {
+				shimParams = append(shimParams, ct+" "+pname)
+				callArgs = append(callArgs, pname)
+			}
+		}
+		for j := 0; j < numResults; j++ {
+			rt := goTypeToCExportType(results.At(j).Type())
+			shimParams = append(shimParams, rt+fmt.Sprintf(" *__r%d", j))
+		}
+
+		cParamList := "void"
+		if len(cParams) > 0 {
+			cParamList = strings.Join(cParams, ", ")
+		}
+		shimParamList := "void"
+		if len(shimParams) > 0 {
+			shimParamList = strings.Join(shimParams, ", ")
+		}
+
+		retType := "void"
+		if numResults == 1 {
+			retType = goTypeToCExportType(results.At(0).Type())
+		} else if numResults > 1 {
+			retType = fmt.Sprintf("struct %s_return", exp.ExportName)
+		}
+
+		fmt.Fprintf(&b, "extern void %s(%s);\n", exp.ShimSymbol, shimParamList)
+		fmt.Fprintf(&b, "%s %s(%s) {\n", retType, exp.ExportName, cParamList)
+		switch {
+		case numResults == 0:
+			fmt.Fprintf(&b, "    %s(%s);\n", exp.ShimSymbol, strings.Join(callArgs, ", "))
+		case numResults == 1:
+			fmt.Fprintf(&b, "    %s __r0;\n", retType)
+			args := append(append([]string(nil), callArgs...), "&__r0")
+			fmt.Fprintf(&b, "    %s(%s);\n", exp.ShimSymbol, strings.Join(args, ", "))
+			b.WriteString("    return __r0;\n")
+		default:
+			fmt.Fprintf(&b, "    %s __r;\n", retType)
+			args := append([]string(nil), callArgs...)
+			for j := 0; j < numResults; j++ {
+				args = append(args, fmt.Sprintf("&__r.r%d", j))
+			}
+			fmt.Fprintf(&b, "    %s(%s);\n", exp.ShimSymbol, strings.Join(args, ", "))
+			b.WriteString("    return __r;\n")
+		}
+		b.WriteString("}\n\n")
+	}
+	return b.String()
+}
+
+// generateCPreambleBitcodeUnit builds a per-package C translation unit from
+// cip.PreambleSource plus thin `__attribute__((always_inline))` wrappers for
+// any referenced `static` or `static inline` functions.
+func generateCPreambleBitcodeUnit(cip *cimport.ImportedPackage, wanted map[string]bool) string {
+	var b strings.Builder
+	b.WriteString(cip.PreambleSource)
+	if !strings.HasSuffix(cip.PreambleSource, "\n") {
+		b.WriteByte('\n')
+	}
+	b.WriteByte('\n')
+	appendCInlineWrappers(&b, cip, wanted)
+	return b.String()
 }
 
 // generateCInlineBitcodeUnit builds a small C translation unit containing
@@ -334,7 +515,16 @@ func mergeCBitcodeModules(
 func generateCInlineBitcodeUnit(cip *cimport.ImportedPackage, wanted map[string]bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "#include %s\n\n", cip.IncludeExpr)
+	if appendCInlineWrappers(&b, cip, wanted) == 0 {
+		return ""
+	}
+	return b.String()
+}
 
+func appendCInlineWrappers(b *strings.Builder, cip *cimport.ImportedPackage, wanted map[string]bool) int {
+	if len(wanted) == 0 {
+		return 0
+	}
 	byName := make(map[string]*cimport.CFuncDecl, len(cip.Funcs))
 	for i := range cip.Funcs {
 		byName[cip.Funcs[i].Name] = &cip.Funcs[i]
@@ -356,6 +546,10 @@ func generateCInlineBitcodeUnit(cip *cimport.ImportedPackage, wanted map[string]
 		if strings.TrimSpace(retType) == "" {
 			retType = "void"
 		}
+		wrapperSym := "__sigo_cinline_" + name
+		if fn.LinkName != "" && strings.HasPrefix(fn.LinkName, "__sigo_cinline_") {
+			wrapperSym = fn.LinkName
+		}
 		var paramDecls []string
 		var argNames []string
 		for i, p := range fn.Params {
@@ -371,19 +565,16 @@ func generateCInlineBitcodeUnit(cip *cimport.ImportedPackage, wanted map[string]
 		if len(paramDecls) > 0 {
 			paramList = strings.Join(paramDecls, ", ")
 		}
-		fmt.Fprintf(&b, "__attribute__((always_inline)) %s __sigo_cinline_%s(%s) {\n", retType, name, paramList)
+		fmt.Fprintf(b, "__attribute__((always_inline)) %s %s(%s) {\n", retType, wrapperSym, paramList)
 		if retType == "void" {
-			fmt.Fprintf(&b, "    %s(%s);\n", name, strings.Join(argNames, ", "))
+			fmt.Fprintf(b, "    %s(%s);\n", name, strings.Join(argNames, ", "))
 		} else {
-			fmt.Fprintf(&b, "    return %s(%s);\n", name, strings.Join(argNames, ", "))
+			fmt.Fprintf(b, "    return %s(%s);\n", name, strings.Join(argNames, ", "))
 		}
 		b.WriteString("}\n")
 		emitted++
 	}
-	if emitted == 0 {
-		return ""
-	}
-	return b.String()
+	return emitted
 }
 
 func formatCParamDecl(qualType, paramName string) string {

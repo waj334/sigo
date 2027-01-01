@@ -364,6 +364,9 @@ func (b *Builder) emitIsNil(ctx context.Context, T types.Type, X mlir.ValueLike,
 			appendOperation(ctx, funcToPtrOp)
 			return b.emitPointerCompare(ctx, token.EQL, resultOf(funcToPtrOp), resultOf(zeroOp), location)
 		}
+		if _, isPtr := goir.AsPointerType(X.Type()); isPtr {
+			return b.emitPointerCompare(ctx, token.EQL, b.bitcastTo(ctx, X, b.ptr, location), resultOf(zeroOp), location)
+		}
 		extractOp := goir.NewExtractOperation(b.ctx, 0, b.ptr, X, location)
 		appendOperation(ctx, extractOp)
 		return b.emitPointerCompare(ctx, token.EQL, resultOf(extractOp), resultOf(zeroOp), location)

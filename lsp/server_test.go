@@ -299,3 +299,78 @@ func TestLSPAnalyzeRealLwipPackage(t *testing.T) {
 		}
 	}
 }
+
+func TestLSPImportCParity(t *testing.T) {
+	sigoRoot, clangBin, sysrootInc := findTestClangAndSysroot(t)
+	tmpDir := t.TempDir()
+
+	hdr := `#ifndef CGOLSP_H
+#define CGOLSP_H
+#include <stdint.h>
+#define SENSOR_MAGIC 77
+struct __attribute__((packed)) cgo_pkt {
+	uint8_t type;
+	uint8_t flags : 3;
+	uint8_t prio  : 5;
+	uint32_t value;
+};
+int cgo_read(struct cgo_pkt *p);
+#endif
+`
+	if err := os.WriteFile(filepath.Join(tmpDir, "cgolsp.h"), []byte(hdr), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goSrc := `package main
+
+/*
+#include "cgolsp.h"
+static int local_add(int a, int b) { return a + b; }
+*/
+import "C"
+
+func useCGo() int32 {
+	var pkt C.struct_cgo_pkt
+	pkt.type = 1
+	pkt.flags = 3
+	v, err := C.cgo_read(&pkt)
+	_ = err
+	return v + C.SENSOR_MAGIC + C.local_add(2, 3)
+}
+`
+	goFile := filepath.Join(tmpDir, "main.go")
+	if err := os.WriteFile(goFile, []byte(goSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module example.com/cgolsp\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := Config{
+		RootDir:      tmpDir,
+		GoRoot:       sigoRoot,
+		StdlibRoots:  []string{filepath.Join(sigoRoot, "src"), filepath.Join(runtime.GOROOT(), "src")},
+		GOOS:         "linux",
+		GOARCH:       "arm",
+		ClangPath:    clangBin,
+		TargetFlags:  []string{"--target=thumbv7em-unknown-none-eabi", "-mthumb", "-mcpu=cortex-m7"},
+		IncludePaths: []string{sysrootInc},
+		CacheDir:     t.TempDir(),
+		PointerSize:  4,
+		Tags:         []string{"baremetal", "arm"},
+		Version:      "test",
+	}
+	srv := NewServer(cfg, nil, nil)
+
+	analysis := srv.ws.AnalyzeFile(goFile)
+	if analysis == nil || analysis.Pkg == nil {
+		t.Fatal("AnalyzeFile returned nil package")
+	}
+	if diags := analysis.Diagnostics[goFile]; len(diags) != 0 {
+		t.Fatalf("expected 0 diagnostics for import \"C\" file, got %d: %+v", len(diags), diags)
+	}
+	// Verify hover on `pkt.type` (line 10, col 6) returns packed layout metadata.
+	hover := srv.hover(goFile, Position{Line: 10, Character: 6})
+	if hover == nil || !strings.Contains(hover.Contents.Value, "offset=0 B") {
+		t.Fatalf("expected layout hover on C.struct_cgo_pkt.type, got: %+v", hover)
+	}
+}

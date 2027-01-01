@@ -769,3 +769,378 @@ func main() {
 		}
 	}
 }
+
+// TestUnifiedImportCParityQEMU verifies that standard Go `import "C"` uses the
+// unified Clang cimport backend end-to-end on both Cortex-M7 and RISC-V 32:
+//   - #include'd header structs (packed, bitfields, anonymous unions), #define
+//     macros, enum constants, and external volatile C globals
+//   - two-value errno calls, direct C variadic calls (snprintf), Go-keyword
+//     fields (pkt.type, pkt.func), non-capturing Go function callbacks
+//   - package-scoped static preamble helpers with identical names in two
+//     packages (zero symbol collision + LLVM inlining at -O2)
+//   - C.CString / C.CBytes / C.GoString / C.GoStringN / C.GoBytes, //go:build cgo,
+//     //export + _cgo_export.h, and //sigo:safe --safety=strict noescape borrows.
+func TestUnifiedImportCParityQEMU(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping unified import \"C\" QEMU E2E test in -short mode")
+	}
+	sigoRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigoc := filepath.Join(sigoRoot, "bin", "sigoc")
+	if _, err := os.Stat(sigoc); err != nil {
+		t.Skipf("bin/sigoc not built (%v)", err)
+	}
+	if _, err := exec.LookPath("qemu-system-arm"); err != nil {
+		t.Skip("qemu-system-arm not installed")
+	}
+
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module example.com/unifiedcgo\n\ngo 1.24\n",
+		"pkg1/pkg1.go": `package pkg1
+
+/*
+static int local_helper(int x) { return x * 10 + 1; }
+*/
+import "C"
+
+func Compute(x int32) int32 { return int32(C.local_helper(C.int(x))) }
+`,
+		"pkg2/pkg2.go": `package pkg2
+
+/*
+static int local_helper(int x) { return x * 100 + 2; }
+*/
+import "C"
+
+func Compute(x int32) int32 { return int32(C.local_helper(C.int(x))) }
+`,
+		"cgo_sensor.h": `#ifndef CGO_SENSOR_H
+#define CGO_SENSOR_H
+#include <stdint.h>
+
+#define CGO_MAGIC 42
+
+enum cgo_status {
+    CGO_OK = 0,
+    CGO_ERR = 7,
+};
+
+typedef int (*cgo_cb_t)(void *user, int code);
+
+struct __attribute__((packed)) cgo_pkt {
+    uint8_t type;
+    uint8_t flags : 3;
+    uint8_t prio  : 5;
+    volatile uint32_t reg;
+    union {
+        uint32_t raw_u32;
+        uint8_t  raw_bytes[4];
+    };
+    cgo_cb_t func;
+};
+
+struct vec2 {
+    int32_t x;
+    int32_t y;
+};
+
+extern volatile uint32_t cgo_ticks;
+extern int (*cgo_global_hook)(int);
+extern int (*cgo_null_hook)(int);
+int cgo_dispatch(struct cgo_pkt *pkt, void *user, int code);
+int cgo_maybe_fail(int fail);
+int32_t cgo_vec2_sum(const struct vec2 *v __attribute__((noescape)));
+void cgo_vec2_scale(struct vec2 *v __attribute__((noescape)), int32_t k);
+int32_t cgo_call_go_triple(int32_t n);
+int32_t cgo_call_go_divmod(int32_t a, int32_t b);
+int cgo_sideeffect_val(void);
+#endif
+`,
+		"cgo_sensor.c": `#include "cgo_sensor.h"
+#include "_cgo_export.h"
+#include <errno.h>
+
+volatile uint32_t cgo_ticks = 50;
+int (*cgo_global_hook)(int) = 0;
+int (*cgo_null_hook)(int) = 0;
+
+int cgo_dispatch(struct cgo_pkt *pkt, void *user, int code) {
+    cgo_ticks++;
+    if (!pkt || !pkt->func) return -1;
+    int r = pkt->func(user, code + pkt->type + pkt->flags + (int)pkt->prio);
+    return r + (int)(pkt->reg & 0xffu) + (int)(pkt->raw_u32 & 0xffu);
+}
+
+int cgo_maybe_fail(int fail) {
+    if (fail) {
+        errno = EINVAL;
+        return -1;
+    }
+    errno = 0;
+    return 99;
+}
+
+int32_t cgo_vec2_sum(const struct vec2 *v) {
+    return v->x + v->y;
+}
+
+void cgo_vec2_scale(struct vec2 *v, int32_t k) {
+    v->x *= k;
+    v->y *= k;
+}
+
+int32_t cgo_call_go_triple(int32_t n) {
+    return GoTriple(n);
+}
+
+int32_t cgo_call_go_divmod(int32_t a, int32_t b) {
+    struct GoDivMod_return r = GoDivMod(a, b);
+    return r.r0 * 100 + r.r1;
+}
+`,
+		"sideeffect_only.go": `package unifiedcgo
+
+/*
+int cgo_sideeffect_val(void) { return 77; }
+*/
+import "C"
+`,
+		"cgo_only.go": `//go:build cgo
+
+package unifiedcgo
+
+/*
+#include "cgo_sensor.h"
+static int preamble_bonus(int v) { return v + 5; }
+*/
+import "C"
+import "mem"
+
+//export GoTriple
+func GoTriple(n int32) int32 {
+	return n * 3
+}
+
+//export GoDivMod
+func GoDivMod(a, b C.int) (C.int, C.int) {
+	return a / b, a % b
+}
+
+func cgoTagActiveValue() int32 {
+	return int32(C.preamble_bonus(C.CGO_MAGIC))
+}
+
+//sigo:safe
+func safeCGoScaleAndSum(x, y, k int32) int32 {
+	v := C.struct_vec2{x: x, y: y}
+	m := mem.BorrowMut(&v)
+	C.cgo_vec2_scale(m, k)
+	r := mem.Borrow(&v)
+	return C.cgo_vec2_sum(r)
+}
+`,
+		"unified_cgo_test.go": `package unifiedcgo
+
+/*
+#include <stdio.h>
+#include <stdlib.h>
+#include "cgo_sensor.h"
+*/
+import "C"
+import (
+	"testing"
+	"unsafe"
+
+	"example.com/unifiedcgo/pkg1"
+	"example.com/unifiedcgo/pkg2"
+)
+
+func myCGoCB(user unsafe.Pointer, code int32) int32 {
+	scale := *(*int32)(user)
+	return code * scale
+}
+
+func myGlobalHook(x C.int) C.int {
+	return x * 2
+}
+
+//sigo:trusted
+func TestUnifiedImportC(t *testing.T) {
+	// 1. Header macros, enums, globals, packed struct, bitfields, anon union, keyword fields.
+	if C.CGO_MAGIC != 42 || C.CGO_OK != 0 || C.CGO_ERR != 7 {
+		t.Fatalf("macro/enum mismatch: %d %d %d", C.CGO_MAGIC, C.CGO_OK, C.CGO_ERR)
+	}
+	if C.sizeof_int != 4 || C.sizeof_struct_cgo_pkt != 14 {
+		t.Fatalf("sizeof mismatch: int=%d pkt=%d", C.sizeof_int, C.sizeof_struct_cgo_pkt)
+	}
+
+	var scale int32 = 3
+	pkt := C.struct_cgo_pkt{
+		type:    2,
+		flags:   5,
+		prio:    11,
+		reg:     0x12340010,
+		raw_u32: 0x00000005,
+		func:    myCGoCB,
+	}
+	if pkt.type != 2 || pkt.flags != 5 || pkt.prio != 11 || pkt.raw_bytes[0] != 5 {
+		t.Fatalf("packed/bitfield/union mismatch")
+	}
+	if got := C.cgo_dispatch(&pkt, &scale, 10); got != 105 {
+		t.Fatalf("cgo_dispatch = %d, want 105", got)
+	}
+	if C.cgo_ticks != 51 {
+		t.Fatalf("cgo_ticks = %d, want 51", C.cgo_ticks)
+	}
+
+	// 2. Two-value errno calls via import "C".
+	v, err := C.cgo_maybe_fail(0)
+	if err != nil || v != 99 {
+		t.Fatalf("cgo_maybe_fail(0) = (%d, %v), want (99, nil)", v, err)
+	}
+	v2, err2 := C.cgo_maybe_fail(1)
+	if err2 == nil || v2 != -1 {
+		t.Fatalf("cgo_maybe_fail(1) = (%d, %v), want (-1, non-nil)", v2, err2)
+	}
+
+	// 3. Direct C variadic call (snprintf) via import "C".
+	var buf [64]C.char
+	written := C.snprintf(&buf[0], 64, "v=%d %s", C.int(42), "ok")
+	if written != 7 || C.GoString(&buf[0]) != "v=42 ok" {
+		t.Fatalf("snprintf/GoString mismatch: written=%d got=%q", written, C.GoString(&buf[0]))
+	}
+
+	// 4. Same-named static preamble functions in two packages (zero collision).
+	if g1, g2 := pkg1.Compute(4), pkg2.Compute(4); g1 != 41 || g2 != 402 {
+		t.Fatalf("package-scoped static helpers mismatch: pkg1=%d pkg2=%d", g1, g2)
+	}
+
+	// 5. //go:build cgo file, //export + _cgo_export.h, and //sigo:safe noescape borrows.
+	if got := cgoTagActiveValue(); got != 47 {
+		t.Fatalf("cgoTagActiveValue = %d, want 47", got)
+	}
+	if got := C.cgo_call_go_triple(14); got != 42 {
+		t.Fatalf("cgo_call_go_triple(14) = %d, want 42", got)
+	}
+	if got := C.cgo_call_go_divmod(29, 6); got != 405 {
+		t.Fatalf("cgo_call_go_divmod(29, 6) = %d, want 405", got)
+	}
+	if q, rem := GoDivMod(29, 6); q != 4 || rem != 5 {
+		t.Fatalf("GoDivMod(29, 6) = (%d, %d), want (4, 5)", q, rem)
+	}
+	if got := C.cgo_sideeffect_val(); got != 77 {
+		t.Fatalf("cgo_sideeffect_val() = %d, want 77", got)
+	}
+	if got := safeCGoScaleAndSum(3, 4, 5); got != 35 {
+		t.Fatalf("safeCGoScaleAndSum = %d, want 35", got)
+	}
+
+	// 5b. Untypedef'd global C function-pointer variable nil checks, calls, and Go func wrapping.
+	if C.cgo_global_hook != nil {
+		t.Fatalf("expected initial C.cgo_global_hook == nil")
+	}
+	var nilFn func(C.int) C.int = C.cgo_null_hook
+	if nilFn != nil {
+		t.Fatalf("expected nilFn == nil for NULL C function pointer")
+	}
+	C.cgo_global_hook = myGlobalHook
+	if C.cgo_global_hook == nil {
+		t.Fatalf("expected assigned C.cgo_global_hook != nil")
+	}
+	if got := C.cgo_global_hook(21); got != 42 {
+		t.Fatalf("C.cgo_global_hook(21) = %d, want 42", got)
+	}
+	var fn func(C.int) C.int = C.cgo_global_hook
+	if fn == nil || fn(21) != 42 {
+		t.Fatalf("wrapped C.cgo_global_hook(21) failed")
+	}
+
+	// 6. Upstream CGo helpers including empty/nil edge cases.
+	cs := C.CString("unified-cgo")
+	defer C.free(unsafe.Pointer(cs))
+	if C.GoString(cs) != "unified-cgo" || C.GoStringN(cs, 7) != "unified" {
+		t.Fatalf("GoString/GoStringN mismatch")
+	}
+	emptyCS := C.CString("")
+	defer C.free(unsafe.Pointer(emptyCS))
+	if C.GoString(emptyCS) != "" || C.GoString(nil) != "" {
+		t.Fatalf("empty/nil GoString mismatch")
+	}
+	cb := C.CBytes([]byte{1, 2, 3, 4})
+	defer C.free(cb)
+	back := C.GoBytes(cb, 4)
+	if len(back) != 4 || back[0] != 1 || back[3] != 4 {
+		t.Fatalf("CBytes/GoBytes mismatch: %v", back)
+	}
+	emptyCB := C.CBytes(nil)
+	defer C.free(emptyCB)
+	if emptyCB == nil {
+		t.Fatalf("CBytes(nil) returned nil")
+	}
+	if bnil := C.GoBytes(nil, 4); bnil != nil {
+		t.Fatalf("GoBytes(nil, 4) = %v, want nil", bnil)
+	}
+}
+`,
+	}
+
+	for name, body := range files {
+		full := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "CC=") || strings.HasPrefix(kv, "LD=") ||
+			strings.HasPrefix(kv, "GOWORK=") || strings.HasPrefix(kv, "GOROOT=")
+	})
+	env = append(env, "GOWORK=off", "SIGOROOT="+sigoRoot)
+
+	// Run on Cortex-M7 (mps2an500) with --safety=strict -O2.
+	cmd := exec.Command(sigoc, "test", "--no-tui", "-v", "--cpu=mps2an500", "--safety=strict", "-O", "2", ".")
+	cmd.Dir = dir
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("mps2an500 sigoc test failed: %v\n%s", err, out)
+	}
+
+	// Verify static preamble helpers were inlined and eliminated at -O2.
+	elfOut := filepath.Join(dir, "unified_cgo.elf")
+	compileCmd := exec.Command(sigoc, "test", "--no-tui", "--compile-only", "--cpu=mps2an500", "--safety=strict", "-O", "2", "-o", elfOut, ".")
+	compileCmd.Dir = dir
+	compileCmd.Env = env
+	if out, err := compileCmd.CombinedOutput(); err != nil {
+		t.Fatalf("mps2an500 compile-only failed: %v\n%s", err, out)
+	}
+	f, err := elf.Open(elfOut)
+	if err != nil {
+		t.Fatalf("open ELF: %v", err)
+	}
+	defer f.Close()
+	syms, err := f.Symbols()
+	if err != nil {
+		t.Fatalf("read ELF symbols: %v", err)
+	}
+	for _, s := range syms {
+		if strings.Contains(s.Name, "__sigo_cinline_") && strings.HasSuffix(s.Name, "_local_helper") {
+			t.Fatalf("expected static preamble helper %s to be inlined and eliminated at -O2", s.Name)
+		}
+	}
+
+	// Also verify on RISC-V 32 (rv32virt) when qemu-system-riscv32 is installed.
+	if _, err := exec.LookPath("qemu-system-riscv32"); err == nil {
+		rvCmd := exec.Command(sigoc, "test", "--no-tui", "-v", "--cpu=rv32virt", "--safety=strict", "-O", "2", ".")
+		rvCmd.Dir = dir
+		rvCmd.Env = env
+		if out, err := rvCmd.CombinedOutput(); err != nil {
+			t.Fatalf("rv32virt sigoc test failed: %v\n%s", err, out)
+		}
+	}
+}

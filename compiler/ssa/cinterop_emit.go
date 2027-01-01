@@ -3,11 +3,14 @@ package ssa
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 
 	"pkg.si-go.dev/go-mlir/mlir"
 	"pkg.si-go.dev/sigo/goir/binding/goir"
 	"pkg.si-go.dev/sigo/internal/go/ast"
 	"pkg.si-go.dev/sigo/internal/go/constant"
+	"pkg.si-go.dev/sigo/internal/go/token"
 	"pkg.si-go.dev/sigo/internal/go/types"
 )
 
@@ -32,6 +35,37 @@ func isCFuncPtrType(T types.Type) bool {
 			return true
 		}
 		if m := types.GetCObjectMeta(named.Obj()); m != nil && m.IsFuncPtr {
+			return true
+		}
+	}
+	return false
+}
+
+// isCFuncPtrExpr reports whether expr denotes a C function-pointer value,
+// including both typedef'd C function-pointer types (`cPkg.cb_t`) and
+// untypedef'd C global variables or struct fields (`extern void (*v)(void)`).
+func (b *Builder) isCFuncPtrExpr(ctx context.Context, expr ast.Expr) bool {
+	if expr == nil {
+		return false
+	}
+	if isCFuncPtrType(b.typeOf(ctx, expr)) {
+		return true
+	}
+	var obj types.Object
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		obj = b.objectOf(ctx, e)
+	case *ast.SelectorExpr:
+		obj = b.objectOf(ctx, e.Sel)
+	}
+	if v, ok := obj.(*types.Var); ok && types.IsCObject(v) {
+		if isCFuncPtrType(v.Type()) {
+			return true
+		}
+		if m := types.GetCObjectMeta(v); m != nil && m.IsFuncPtr {
+			return true
+		}
+		if _, isSig := baseType(v.Type()).(*types.Signature); isSig {
 			return true
 		}
 	}
@@ -329,12 +363,15 @@ func (b *Builder) emitCStructLiteral(ctx context.Context, expr *ast.CompositeLit
 }
 
 // emitCCallExpr lowers a direct call to a Clang-imported C function into
-// `go.c.call`, recording any referenced `static inline` header function for
-// LLVM bitcode merging.
+// `go.c.call`, recording any referenced `static inline` header or preamble
+// `static` function for LLVM bitcode merging.
 func (b *Builder) emitCCallExpr(ctx context.Context, expr *ast.CallExpr, funcObj *types.Func) []mlir.ValueLike {
 	location := b.location(ctx, expr.Lparen)
 	info := currentInfo(ctx)
 	meta := types.GetCObjectMeta(funcObj)
+	if meta != nil && meta.CGoHelper != "" {
+		return b.emitCGoHelperCall(ctx, expr, funcObj, meta.CGoHelper, location)
+	}
 	sig := funcObj.Signature()
 
 	callee := funcObj.Name()
@@ -346,9 +383,14 @@ func (b *Builder) emitCCallExpr(ctx context.Context, expr *ast.CallExpr, funcObj
 		}
 		isVariadic = meta.IsVariadic
 		if meta.IsInline {
-			// Route static inline C header calls to a thin bitcode helper that
-			// llvm::Linker merges and inlines directly into the Go caller.
-			callee = "__sigo_cinline_" + funcObj.Name()
+			// Route static inline C header calls and preamble static calls to
+			// a thin bitcode helper that llvm::Linker merges and inlines
+			// directly into the Go caller.
+			if meta.LinkName != "" && strings.HasPrefix(meta.LinkName, "__sigo_cinline_") {
+				callee = meta.LinkName
+			} else {
+				callee = "__sigo_cinline_" + funcObj.Name()
+			}
 			b.recordCInlineCall(funcObj)
 		}
 		for i, pm := range meta.ParamMeta {
@@ -626,8 +668,16 @@ func (b *Builder) tryEmitCTrampoline(ctx context.Context, argExpr ast.Expr, loca
 		if fnObj, ok := b.objectOf(ctx, e.Sel).(*types.Func); ok && fnObj.Signature().Recv() == nil {
 			if types.IsCObject(fnObj) {
 				sym := fnObj.Name()
-				if m := types.GetCObjectMeta(fnObj); m != nil && m.LinkName != "" {
-					sym = m.LinkName
+				if m := types.GetCObjectMeta(fnObj); m != nil {
+					if m.LinkName != "" {
+						sym = m.LinkName
+					}
+					if m.IsInline {
+						if !strings.HasPrefix(sym, "__sigo_cinline_") {
+							sym = "__sigo_cinline_" + fnObj.Name()
+						}
+						b.recordCInlineCall(fnObj)
+					}
 				}
 				sigT := b.GetType(ctx, fnObj.Signature())
 				op := goir.NewCTrampolineOperation(b.ctx, b.ptr, sym, sigT, location)
@@ -880,6 +930,138 @@ func (b *Builder) emitCgoFuncValue(ctx context.Context, rawPtr mlir.ValueLike, s
 	return b.createFunctionValue(ctx, resultOf(addrOp), rawPtr, 0, location)
 }
 
+// emitNullableCgoFuncValue wraps a possibly-NULL raw C function pointer into a
+// Go function value (`_func`), preserving `nil` when rawPtr is NULL so `fn == nil`
+// evaluates to true.
+func (b *Builder) emitNullableCgoFuncValue(ctx context.Context, rawPtr mlir.ValueLike, sig *types.Signature, location mlir.LocationLike) mlir.Value {
+	if !rawPtr.Type().Equal(b.ptr) {
+		rawPtr = b.bitcastTo(ctx, rawPtr, b.ptr, location)
+	}
+	isNil := b.emitIsNil(ctx, types.Typ[types.UnsafePointer], rawPtr, location)
+	zeroFn := b.emitZeroValue(ctx, sig, location)
+
+	wrapBlock := mlir.NewBlock(nil, nil)
+	doneBlock := mlir.NewBlock([]mlir.TypeLike{b._func}, []mlir.LocationLike{location})
+	appendOperation(ctx, goir.NewCondBranchOperation(b.ctx, isNil, doneBlock, []mlir.ValueLike{zeroFn}, wrapBlock, nil, location))
+
+	buildBlock(ctx, wrapBlock, func() {
+		wrapped := b.emitCgoFuncValue(ctx, rawPtr, sig, location)
+		appendOperation(ctx, goir.NewBranchOperation(b.ctx, doneBlock, []mlir.ValueLike{wrapped}, location))
+	})
+	appendBlock(ctx, wrapBlock)
+	appendBlock(ctx, doneBlock)
+	setCurrentBlock(ctx, doneBlock)
+	return doneBlock.Argument(0).AsValue()
+}
+
+// emitCGoExportABIShims emits void-returning GoIR helper functions
+// (`__sigo_cgo_export_<ExportName>`) for `//export` functions in pkg whose
+// signatures require a Clang-compiled C-ABI wrapper (multi-return or aggregate
+// parameters/results). Aggregate params are received via pointer and all
+// results are stored through individual typed out-pointers.
+func (b *Builder) emitCGoExportABIShims(ctx context.Context, pkg *Package) {
+	if b.config.Program == nil || len(b.config.Program.CGoExports) == 0 || pkg == nil {
+		return
+	}
+	var shims []CGoExportDecl
+	seen := make(map[string]bool)
+	for _, list := range b.config.Program.CGoExports {
+		for _, exp := range list {
+			if exp.ShimSymbol == "" || exp.Signature == nil || exp.PkgPath != pkg.PkgPath || seen[exp.ShimSymbol] {
+				continue
+			}
+			seen[exp.ShimSymbol] = true
+			shims = append(shims, exp)
+		}
+	}
+	if len(shims) == 0 {
+		return
+	}
+	sort.Slice(shims, func(i, j int) bool {
+		return shims[i].ShimSymbol < shims[j].ShimSymbol
+	})
+
+	for _, exp := range shims {
+		sig := exp.Signature
+		params := sig.Params()
+		results := sig.Results()
+		numParams := 0
+		if params != nil {
+			numParams = params.Len()
+		}
+		numResults := 0
+		if results != nil {
+			numResults = results.Len()
+		}
+
+		shimParamTypes := make([]mlir.TypeLike, 0, numParams+numResults)
+		paramLocs := make([]mlir.LocationLike, 0, numParams+numResults)
+		for i := 0; i < numParams; i++ {
+			pT := params.At(i).Type()
+			storedT := b.GetStoredType(ctx, pT)
+			if IsCExportAggregateType(pT) {
+				shimParamTypes = append(shimParamTypes, goir.NewPointerType(storedT))
+			} else {
+				shimParamTypes = append(shimParamTypes, storedT)
+			}
+			paramLocs = append(paramLocs, b._noLoc)
+		}
+		goResTypes := make([]mlir.TypeLike, 0, numResults)
+		for j := 0; j < numResults; j++ {
+			rT := results.At(j).Type()
+			storedT := b.GetStoredType(ctx, rT)
+			goResTypes = append(goResTypes, storedT)
+			shimParamTypes = append(shimParamTypes, goir.NewPointerType(storedT))
+			paramLocs = append(paramLocs, b._noLoc)
+		}
+
+		region := mlir.NewRegion()
+		bodyCtx := newContextWithRegion(ctx, region)
+		bodyCtx = newContextWithCurrentBlock(bodyCtx)
+		entryBlock := mlir.NewBlock(shimParamTypes, paramLocs)
+		region.AppendOwnedBlock(entryBlock)
+
+		buildBlock(bodyCtx, entryBlock, func() {
+			callArgs := make([]mlir.ValueLike, numParams)
+			for i := 0; i < numParams; i++ {
+				pT := params.At(i).Type()
+				argVal := entryBlock.Argument(i)
+				if IsCExportAggregateType(pT) {
+					callArgs[i] = b.emitLoad(bodyCtx, argVal, b.GetStoredType(bodyCtx, pT), b._noLoc)
+				} else {
+					callArgs[i] = argVal
+				}
+			}
+			targetSym := b.resolveSymbol(exp.GoSymbol)
+			b.queueJob(bodyCtx, targetSym)
+			callOp := goir.NewCallOperation(b.ctx, targetSym, goResTypes, callArgs, b._noLoc)
+			appendOperation(bodyCtx, callOp)
+			resVals := resultsOf(callOp)
+			for j := 0; j < numResults; j++ {
+				b.emitStore(bodyCtx, resVals[j], entryBlock.Argument(numParams+j), b._noLoc)
+			}
+			appendOperation(bodyCtx, goir.NewReturnOperation(b.ctx, nil, b._noLoc))
+		})
+
+		shimFuncT := goir.NewFunctionType(b.ctx, nil, shimParamTypes, nil)
+		funcOp := mlir.NewOperationState("go.func", b._noLoc).
+			AddOwnedRegions(region).
+			AddAttributes(
+				b.namedOf("function_type", mlir.NewTypeAttr(shimFuncT)),
+				b.namedOf("sym_name", mlir.NewStringAttr(b.config.Ctx, exp.ShimSymbol)),
+				b.namedOf("sym_visibility", mlir.NewStringAttr(b.config.Ctx, "public")),
+				b.namedOf("llvm.linkage", mlir.NewLLVMLinkageAttr(b.ctx, mlir.LLVMLinkageExternal)),
+				b.namedOf("go.exported", mlir.NewUnitAttr(b.ctx)),
+				b.namedOf("go.trusted", mlir.NewUnitAttr(b.ctx)),
+			).
+			Create()
+
+		b.addToModuleMutex.Lock()
+		b.addToModule[exp.ShimSymbol] = funcOp
+		b.addToModuleMutex.Unlock()
+	}
+}
+
 func (b *Builder) getOrCreateCFuncThunk(ctx context.Context, sig *types.Signature) (string, goir.FunctionType) {
 	key := b.canonicalTypeKey(ctx, sig)
 	thunkSym := fmt.Sprintf("__sigo_cfunc_thunk_%x", hashString64(key))
@@ -950,4 +1132,230 @@ func hashString64(s string) uint64 {
 		h *= 1099511628211
 	}
 	return h
+}
+
+// emitCGoHelperCall lowers the five upstream CGo conversion helpers
+// (C.CString, C.CBytes, C.GoString, C.GoStringN, C.GoBytes) using GoIR dialect
+// built-in operations and libc `go.c.call` (malloc/strlen), with zero direct
+// runtime.* calls.
+func (b *Builder) emitCGoHelperCall(
+	ctx context.Context,
+	expr *ast.CallExpr,
+	funcObj *types.Func,
+	helper string,
+	location mlir.LocationLike,
+) []mlir.ValueLike {
+	bytePtrT := goir.NewPointerType(b.ui8)
+	byteSliceT := goir.NewSliceType(b.ui8)
+	stringT := goir.NewStringType(b.ctx)
+	uptrT := b.GetStoredType(ctx, types.Typ[types.Uintptr])
+
+	switch helper {
+	case "CString":
+		sVal := b.emitExpr(ctx, expr.Args[0])[0]
+		sVal = b.emitAssignableValue(ctx, types.Typ[types.String], b.typeOf(ctx, expr.Args[0]), sVal, location)
+		lenOp := goir.NewBuiltInCallOperation(b.ctx, "len", []mlir.TypeLike{b.si}, []mlir.ValueLike{sVal}, location)
+		appendOperation(ctx, lenOp)
+		nVal := resultOf(lenOp)
+
+		nUptr := b.emitTypeConversion(ctx, nVal, types.Typ[types.Int], types.Typ[types.Uintptr], location)
+		oneUptr := b.emitConstInt(ctx, 1, uptrT, location)
+		allocSzOp := goir.NewAddIOperation(b.ctx, uptrT, nUptr, oneUptr, location)
+		appendOperation(ctx, allocSzOp)
+		mallocOp := goir.NewCCallOperation(b.ctx, "malloc", []mlir.TypeLike{b.ptr}, []mlir.ValueLike{resultOf(allocSzOp)}, false, -1, 0, 0, false, location)
+		appendOperation(ctx, mallocOp)
+		rawP := resultOf(mallocOp)
+
+		isNil := b.emitIsNil(ctx, types.Typ[types.UnsafePointer], rawP, location)
+
+		copyBlock := mlir.NewBlock(nil, nil)
+		doneBlock := mlir.NewBlock(nil, nil)
+
+		appendOperation(ctx, goir.NewCondBranchOperation(b.ctx, isNil, doneBlock, nil, copyBlock, nil, location))
+
+		buildBlock(ctx, copyBlock, func() {
+			zeroInt := b.emitConstInt(ctx, 0, b.si, location)
+			hasBytesOp := goir.NewCmpIOperation(b.ctx, b.i1, b.cmpIPredicate(token.GTR, false), nVal, zeroInt, location)
+			appendOperation(ctx, hasBytesOp)
+
+			doCopyBlock := mlir.NewBlock(nil, nil)
+			nulBlock := mlir.NewBlock(nil, nil)
+			appendOperation(ctx, goir.NewCondBranchOperation(b.ctx, resultOf(hasBytesOp), doCopyBlock, nil, nulBlock, nil, location))
+
+			buildBlock(ctx, doCopyBlock, func() {
+				bp := b.bitcastTo(ctx, rawP, bytePtrT, location)
+				dstSliceOp := goir.NewBuiltInCallOperation(b.ctx, "unsafe.Slice", []mlir.TypeLike{byteSliceT}, []mlir.ValueLike{bp, nVal}, location)
+				appendOperation(ctx, dstSliceOp)
+				copyOp := goir.NewBuiltInCallOperation(b.ctx, "copy", []mlir.TypeLike{b.si}, []mlir.ValueLike{resultOf(dstSliceOp), sVal}, location)
+				appendOperation(ctx, copyOp)
+				appendOperation(ctx, goir.NewBranchOperation(b.ctx, nulBlock, nil, location))
+			})
+			appendBlock(ctx, doCopyBlock)
+
+			buildBlock(ctx, nulBlock, func() {
+				endPOp := goir.NewBuiltInCallOperation(b.ctx, "unsafe.Add", []mlir.TypeLike{b.ptr}, []mlir.ValueLike{rawP, nVal}, location)
+				appendOperation(ctx, endPOp)
+				endBP := b.bitcastTo(ctx, resultOf(endPOp), bytePtrT, location)
+				zeroByte := b.emitConstInt(ctx, 0, b.ui8, location)
+				appendOperation(ctx, goir.NewAlignedStoreOperation(b.ctx, zeroByte, endBP, false, 0, location))
+				appendOperation(ctx, goir.NewBranchOperation(b.ctx, doneBlock, nil, location))
+			})
+			appendBlock(ctx, nulBlock)
+		})
+		appendBlock(ctx, copyBlock)
+		appendBlock(ctx, doneBlock)
+		setCurrentBlock(ctx, doneBlock)
+
+		resT := b.cFieldStoredType(ctx, funcObj.Signature().Results().At(0).Type())
+		res := b.bitcastTo(ctx, rawP, resT, location)
+		return []mlir.ValueLike{res}
+
+	case "CBytes":
+		bVal := b.emitExpr(ctx, expr.Args[0])[0]
+		bVal = b.emitAssignableValue(ctx, types.NewSlice(types.Typ[types.Byte]), b.typeOf(ctx, expr.Args[0]), bVal, location)
+		lenOp := goir.NewBuiltInCallOperation(b.ctx, "len", []mlir.TypeLike{b.si}, []mlir.ValueLike{bVal}, location)
+		appendOperation(ctx, lenOp)
+		nVal := resultOf(lenOp)
+
+		zeroInt := b.emitConstInt(ctx, 0, b.si, location)
+		hasBytesOp := goir.NewCmpIOperation(b.ctx, b.i1, b.cmpIPredicate(token.GTR, false), nVal, zeroInt, location)
+		appendOperation(ctx, hasBytesOp)
+
+		nUptr := b.emitTypeConversion(ctx, nVal, types.Typ[types.Int], types.Typ[types.Uintptr], location)
+		oneUptr := b.emitConstInt(ctx, 1, uptrT, location)
+
+		allocBlock := mlir.NewBlock([]mlir.TypeLike{uptrT}, []mlir.LocationLike{location})
+		appendOperation(ctx, goir.NewCondBranchOperation(b.ctx, resultOf(hasBytesOp), allocBlock, []mlir.ValueLike{nUptr}, allocBlock, []mlir.ValueLike{oneUptr}, location))
+		appendBlock(ctx, allocBlock)
+		setCurrentBlock(ctx, allocBlock)
+
+		allocSz := allocBlock.Argument(0).AsValue()
+		mallocOp := goir.NewCCallOperation(b.ctx, "malloc", []mlir.TypeLike{b.ptr}, []mlir.ValueLike{allocSz}, false, -1, 0, 0, false, location)
+		appendOperation(ctx, mallocOp)
+		rawP := resultOf(mallocOp)
+
+		isNil := b.emitIsNil(ctx, types.Typ[types.UnsafePointer], rawP, location)
+
+		nonNilBlock := mlir.NewBlock(nil, nil)
+		doneBlock := mlir.NewBlock(nil, nil)
+		appendOperation(ctx, goir.NewCondBranchOperation(b.ctx, isNil, doneBlock, nil, nonNilBlock, nil, location))
+
+		buildBlock(ctx, nonNilBlock, func() {
+			hasDataOp := goir.NewCmpIOperation(b.ctx, b.i1, b.cmpIPredicate(token.GTR, false), nVal, zeroInt, location)
+			appendOperation(ctx, hasDataOp)
+			doCopyBlock := mlir.NewBlock(nil, nil)
+			appendOperation(ctx, goir.NewCondBranchOperation(b.ctx, resultOf(hasDataOp), doCopyBlock, nil, doneBlock, nil, location))
+			buildBlock(ctx, doCopyBlock, func() {
+				bp := b.bitcastTo(ctx, rawP, bytePtrT, location)
+				dstSliceOp := goir.NewBuiltInCallOperation(b.ctx, "unsafe.Slice", []mlir.TypeLike{byteSliceT}, []mlir.ValueLike{bp, nVal}, location)
+				appendOperation(ctx, dstSliceOp)
+				copyOp := goir.NewBuiltInCallOperation(b.ctx, "copy", []mlir.TypeLike{b.si}, []mlir.ValueLike{resultOf(dstSliceOp), bVal}, location)
+				appendOperation(ctx, copyOp)
+				appendOperation(ctx, goir.NewBranchOperation(b.ctx, doneBlock, nil, location))
+			})
+			appendBlock(ctx, doCopyBlock)
+		})
+		appendBlock(ctx, nonNilBlock)
+		appendBlock(ctx, doneBlock)
+		setCurrentBlock(ctx, doneBlock)
+		return []mlir.ValueLike{rawP}
+
+	case "GoString":
+		pVal := b.coerceCValue(ctx, expr.Args[0], nil, b.typeOf(ctx, expr.Args[0]), funcObj.Signature().Params().At(0).Type(), types.CParamMeta{IsCCharPtr: true}, location)
+		pPtr := b.bitcastTo(ctx, pVal, b.ptr, location)
+
+		isNil := b.emitIsNil(ctx, types.Typ[types.UnsafePointer], pPtr, location)
+
+		emptyStrOp := goir.NewZeroOperation(b.ctx, stringT, location)
+		appendOperation(ctx, emptyStrOp)
+		emptyStr := resultOf(emptyStrOp)
+		nonNilBlock := mlir.NewBlock(nil, nil)
+		doneBlock := mlir.NewBlock([]mlir.TypeLike{stringT}, []mlir.LocationLike{location})
+		appendOperation(ctx, goir.NewCondBranchOperation(b.ctx, isNil, doneBlock, []mlir.ValueLike{emptyStr}, nonNilBlock, nil, location))
+
+		buildBlock(ctx, nonNilBlock, func() {
+			strlenOp := goir.NewCCallOperation(b.ctx, "strlen", []mlir.TypeLike{uptrT}, []mlir.ValueLike{pPtr}, false, -1, 0, 0, false, location)
+			appendOperation(ctx, strlenOp)
+			nVal := b.emitTypeConversion(ctx, resultOf(strlenOp), types.Typ[types.Uintptr], types.Typ[types.Int], location)
+			zeroInt := b.emitConstInt(ctx, 0, b.si, location)
+			hasBytesOp := goir.NewCmpIOperation(b.ctx, b.i1, b.cmpIPredicate(token.GTR, false), nVal, zeroInt, location)
+			appendOperation(ctx, hasBytesOp)
+
+			copyBlock := mlir.NewBlock(nil, nil)
+			appendOperation(ctx, goir.NewCondBranchOperation(b.ctx, resultOf(hasBytesOp), copyBlock, nil, doneBlock, []mlir.ValueLike{emptyStr}, location))
+
+			buildBlock(ctx, copyBlock, func() {
+				makeOp := goir.NewBuiltInCallOperation(b.ctx, "make", []mlir.TypeLike{byteSliceT}, []mlir.ValueLike{nVal}, location)
+				appendOperation(ctx, makeOp)
+				dstBuf := resultOf(makeOp)
+				bp := b.bitcastTo(ctx, pPtr, bytePtrT, location)
+				srcSliceOp := goir.NewBuiltInCallOperation(b.ctx, "unsafe.Slice", []mlir.TypeLike{byteSliceT}, []mlir.ValueLike{bp, nVal}, location)
+				appendOperation(ctx, srcSliceOp)
+				copyOp := goir.NewBuiltInCallOperation(b.ctx, "copy", []mlir.TypeLike{b.si}, []mlir.ValueLike{dstBuf, resultOf(srcSliceOp)}, location)
+				appendOperation(ctx, copyOp)
+				strOp := goir.NewSliceToStringOperation(b.ctx, dstBuf, stringT, location)
+				appendOperation(ctx, strOp)
+				appendOperation(ctx, goir.NewBranchOperation(b.ctx, doneBlock, []mlir.ValueLike{resultOf(strOp)}, location))
+			})
+			appendBlock(ctx, copyBlock)
+		})
+		appendBlock(ctx, nonNilBlock)
+		appendBlock(ctx, doneBlock)
+		setCurrentBlock(ctx, doneBlock)
+		return []mlir.ValueLike{doneBlock.Argument(0).AsValue()}
+
+	case "GoStringN", "GoBytes":
+		pVal := b.coerceCValue(ctx, expr.Args[0], nil, b.typeOf(ctx, expr.Args[0]), funcObj.Signature().Params().At(0).Type(), types.CParamMeta{IsVoidPtr: helper == "GoBytes", IsCCharPtr: helper == "GoStringN"}, location)
+		pPtr := b.bitcastTo(ctx, pVal, b.ptr, location)
+		nArg := b.coerceCValue(ctx, expr.Args[1], nil, b.typeOf(ctx, expr.Args[1]), funcObj.Signature().Params().At(1).Type(), types.CParamMeta{}, location)
+		nVal := b.emitTypeConversion(ctx, nArg, funcObj.Signature().Params().At(1).Type(), types.Typ[types.Int], location)
+
+		resT := mlir.TypeLike(stringT)
+		if helper == "GoBytes" {
+			resT = byteSliceT
+		}
+		zeroResOp := goir.NewZeroOperation(b.ctx, resT, location)
+		appendOperation(ctx, zeroResOp)
+		zeroRes := resultOf(zeroResOp)
+
+		isNil := b.emitIsNil(ctx, types.Typ[types.UnsafePointer], pPtr, location)
+
+		checkLenBlock := mlir.NewBlock(nil, nil)
+		doneBlock := mlir.NewBlock([]mlir.TypeLike{resT}, []mlir.LocationLike{location})
+		appendOperation(ctx, goir.NewCondBranchOperation(b.ctx, isNil, doneBlock, []mlir.ValueLike{zeroRes}, checkLenBlock, nil, location))
+
+		buildBlock(ctx, checkLenBlock, func() {
+			zeroInt := b.emitConstInt(ctx, 0, b.si, location)
+			hasBytesOp := goir.NewCmpIOperation(b.ctx, b.i1, b.cmpIPredicate(token.GTR, false), nVal, zeroInt, location)
+			appendOperation(ctx, hasBytesOp)
+
+			copyBlock := mlir.NewBlock(nil, nil)
+			appendOperation(ctx, goir.NewCondBranchOperation(b.ctx, resultOf(hasBytesOp), copyBlock, nil, doneBlock, []mlir.ValueLike{zeroRes}, location))
+
+			buildBlock(ctx, copyBlock, func() {
+				makeOp := goir.NewBuiltInCallOperation(b.ctx, "make", []mlir.TypeLike{byteSliceT}, []mlir.ValueLike{nVal}, location)
+				appendOperation(ctx, makeOp)
+				dstBuf := resultOf(makeOp)
+				bp := b.bitcastTo(ctx, pPtr, bytePtrT, location)
+				srcSliceOp := goir.NewBuiltInCallOperation(b.ctx, "unsafe.Slice", []mlir.TypeLike{byteSliceT}, []mlir.ValueLike{bp, nVal}, location)
+				appendOperation(ctx, srcSliceOp)
+				copyOp := goir.NewBuiltInCallOperation(b.ctx, "copy", []mlir.TypeLike{b.si}, []mlir.ValueLike{dstBuf, resultOf(srcSliceOp)}, location)
+				appendOperation(ctx, copyOp)
+				outVal := dstBuf
+				if helper == "GoStringN" {
+					strOp := goir.NewSliceToStringOperation(b.ctx, dstBuf, stringT, location)
+					appendOperation(ctx, strOp)
+					outVal = resultOf(strOp)
+				}
+				appendOperation(ctx, goir.NewBranchOperation(b.ctx, doneBlock, []mlir.ValueLike{outVal}, location))
+			})
+			appendBlock(ctx, copyBlock)
+		})
+		appendBlock(ctx, checkLenBlock)
+		appendBlock(ctx, doneBlock)
+		setCurrentBlock(ctx, doneBlock)
+		return []mlir.ValueLike{doneBlock.Argument(0).AsValue()}
+	}
+
+	panic(fmt.Sprintf("unsupported CGo helper %q", helper))
 }

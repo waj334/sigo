@@ -474,7 +474,7 @@ func (b *Builder) emitCallExpr(ctx context.Context, expr *ast.CallExpr) []mlir.V
 		if funcObj, ok := b.objectOf(ctx, expr.Fun).(*types.Func); ok && types.IsCObject(funcObj) {
 			return b.emitCCallExpr(ctx, expr, funcObj)
 		}
-		if isCFuncPtrType(tv.Type) {
+		if b.isCFuncPtrExpr(ctx, expr.Fun) {
 			if sig, ok := baseType(tv.Type).(*types.Signature); ok {
 				return b.emitCFuncPtrCall(ctx, expr, sig)
 			}
@@ -579,12 +579,30 @@ func (b *Builder) emitCallArgs(ctx context.Context, signature *types.Signature, 
 
 func (b *Builder) emitGoStatement(ctx context.Context, stmt *ast.GoStmt) {
 	location := b.location(ctx, stmt.Pos())
+	stmtSize := int64(b.config.Program.NodeStackSize[stmt])
 	if currentInfo(ctx).Types[stmt.Call.Fun].IsBuiltin() {
 		if ident, ok := ast.Unparen(stmt.Call.Fun).(*ast.Ident); ok && ident.Name == "recover" {
 			return
 		}
 		// go println(x), go panic(v), ...
 		fn, sigAttr := b.emitBuiltinClosure(ctx, stmt.Call, location)
+		if stmtSize > 0 {
+			stackSizeValue := b.emitConstInt(ctx, stmtSize, b.uiptr, location)
+			insertOp := goir.NewInsertOperation(b.ctx, 2, stackSizeValue, fn, b._func, location)
+			appendOperation(ctx, insertOp)
+			fn = resultOf(insertOp).AsValue()
+		}
+		appendOperation(ctx, goir.NewGoOperation3(b.ctx, sigAttr, fn, nil, location))
+		return
+	}
+	if b.isCCallExpr(ctx, stmt.Call) {
+		fn, sigAttr := b.emitCCallClosure(ctx, stmt.Call, location)
+		if stmtSize > 0 {
+			stackSizeValue := b.emitConstInt(ctx, stmtSize, b.uiptr, location)
+			insertOp := goir.NewInsertOperation(b.ctx, 2, stackSizeValue, fn, b._func, location)
+			appendOperation(ctx, insertOp)
+			fn = resultOf(insertOp).AsValue()
+		}
 		appendOperation(ctx, goir.NewGoOperation3(b.ctx, sigAttr, fn, nil, location))
 		return
 	}
@@ -595,7 +613,6 @@ func (b *Builder) emitGoStatement(ctx context.Context, stmt *ast.GoStmt) {
 	// the called function's own pragma. For the closure path we patch the
 	// _func value's stackSize field by inserting at index 2 before passing
 	// to GoOperation3.
-	stmtSize := int64(b.config.Program.NodeStackSize[stmt])
 
 	switch opArgs.calleeType {
 	case calleeIsClosure:
@@ -662,6 +679,11 @@ func (b *Builder) emitDeferStatement(ctx context.Context, stmt *ast.DeferStmt) {
 		}
 		// defer close(ch), defer println(x), ...
 		fn, sigAttr := b.emitBuiltinClosure(ctx, stmt.Call, location)
+		appendOperation(ctx, goir.NewDeferOperation3(b.ctx, sigAttr, fn, nil, location))
+		return
+	}
+	if b.isCCallExpr(ctx, stmt.Call) {
+		fn, sigAttr := b.emitCCallClosure(ctx, stmt.Call, location)
 		appendOperation(ctx, goir.NewDeferOperation3(b.ctx, sigAttr, fn, nil, location))
 		return
 	}
@@ -1545,6 +1567,150 @@ func (b *Builder) emitBuiltinClosure(ctx context.Context, call *ast.CallExpr, lo
 			mlir.NewNamedAttribute("function_type", mlir.NewTypeAttr(goir.NewFunctionType(b.ctx, nil, b.types(b.ptr), nil))),
 			mlir.NewNamedAttribute("sym_name", mlir.NewStringAttr(b.config.Ctx, symbol)),
 			mlir.NewNamedAttribute("sym_visibility", mlir.NewStringAttr(b.config.Ctx, "private")))
+	if enclosing := currentFuncData(ctx); enclosing != nil {
+		if enclosing.isTrusted {
+			state.AddAttributes(b.namedOf("go.trusted", mlir.NewUnitAttr(b.ctx)))
+		}
+		if enclosing.isSafe {
+			state.AddAttributes(b.namedOf("go.safe", mlir.NewUnitAttr(b.ctx)))
+		}
+	}
+	if isGenericEnclosing {
+		state.AddAttributes(mlir.NewNamedAttribute("llvm.linkage", mlir.NewLLVMLinkageAttr(b.ctx, mlir.LLVMLinkageLinkonceODR)))
+	}
+	funcOp := state.Create()
+	b.addToModuleMutex.Lock()
+	b.addToModule[symbol] = funcOp
+	b.addToModuleMutex.Unlock()
+
+	fnAddr := b.addressOfSymbol(ctx, symbol, b.funcPointerOf(ctx, closureSig), location)
+	var args mlir.ValueLike
+	if hasPack {
+		args = packPtr
+	}
+	fn := b.createFunctionValue(ctx, fnAddr, args, 0, location)
+	sigAttr := mlir.NewTypeAttr(b.GetType(ctx, types.NewSignatureType(nil, nil, nil, nil, nil, false)))
+	return fn, sigAttr
+}
+
+// isCCallExpr reports whether call invokes a Clang-imported C function, a
+// CGo helper (C.CString, etc.), or a C function pointer.
+func (b *Builder) isCCallExpr(ctx context.Context, call *ast.CallExpr) bool {
+	if _, _, ok := b.matchDirectCFuncCastCall(ctx, call); ok {
+		return true
+	}
+	if funcObj, ok := b.objectOf(ctx, call.Fun).(*types.Func); ok && types.IsCObject(funcObj) {
+		return true
+	}
+	return b.isCFuncPtrExpr(ctx, call.Fun)
+}
+
+// emitCCallClosure returns a func() value that performs a deferred or spawned
+// C call with its runtime arguments (and function-pointer callee, if any)
+// evaluated at the defer/go site.
+func (b *Builder) emitCCallClosure(ctx context.Context, call *ast.CallExpr, location mlir.LocationLike) (mlir.Value, mlir.AttributeLike) {
+	info := currentInfo(ctx)
+
+	var argExprs []ast.Expr
+	var argValues []mlir.ValueLike
+	var argTypes []types.Type
+
+	captureExpr := func(expr ast.Expr) {
+		if expr == nil {
+			return
+		}
+		tv := info.Types[expr]
+		if tv.IsType() || tv.Value != nil || tv.IsNil() {
+			return
+		}
+		argExprs = append(argExprs, expr)
+		argValues = append(argValues, b.emitExpr(ctx, expr)[0])
+		argTypes = append(argTypes, resolveType(ctx, b.typeOf(ctx, expr)))
+	}
+
+	if rawPtrExpr, _, ok := b.matchDirectCFuncCastCall(ctx, call); ok {
+		captureExpr(rawPtrExpr)
+	} else if _, isCFunc := b.objectOf(ctx, call.Fun).(*types.Func); !isCFunc && b.isCFuncPtrExpr(ctx, call.Fun) {
+		captureExpr(call.Fun)
+	}
+
+	for _, arg := range call.Args {
+		if rawPtrExpr, ok := b.matchRawCFuncCastExpr(ctx, arg); ok {
+			captureExpr(rawPtrExpr)
+			continue
+		}
+		// Non-capturing function identifiers / literals passed to C function-pointer
+		// params are lowered to static go.c.trampoline symbols inside the body.
+		switch e := ast.Unparen(arg).(type) {
+		case *ast.FuncLit:
+			continue
+		case *ast.Ident:
+			if fnObj, ok := b.objectOf(ctx, e).(*types.Func); ok && fnObj.Signature().Recv() == nil {
+				continue
+			}
+		case *ast.SelectorExpr:
+			if fnObj, ok := b.objectOf(ctx, e.Sel).(*types.Func); ok && fnObj.Signature().Recv() == nil {
+				continue
+			}
+		}
+		captureExpr(arg)
+	}
+
+	var packPtr mlir.Value
+	var packPtrType mlir.TypeLike
+	hasPack := len(argValues) > 0
+	if hasPack {
+		packValue, packType, ptrType := b.createArgumentPack(ctx, argValues, argTypes, location)
+		allocOp := goir.NewAllocaOperation(b.ctx, ptrType, packType, 1, true, location)
+		appendOperation(ctx, allocOp)
+		b.emitStore(ctx, packValue, resultOf(allocOp), location)
+		packPtr = resultOf(allocOp).AsValue()
+		packPtrType = ptrType
+	}
+
+	symbol := fmt.Sprintf("c_call_closure_%s_%d", b.locationHashString(call.Pos()), b.builtinClosureCount.Add(1))
+	isGenericEnclosing := false
+	if enclosing := currentFuncData(ctx); enclosing != nil && len(enclosing.typeMap) > 0 {
+		symbol = fmt.Sprintf("%s$c_call_closure_%s", enclosing.linkname, b.locationHashString(call.Pos()))
+		isGenericEnclosing = true
+	}
+	closureSig := types.NewSignatureType(nil, nil, nil,
+		types.NewTuple(types.NewVar(token.NoPos, nil, "ctx", types.Typ[types.UnsafePointer])), nil, false)
+
+	region := mlir.NewRegion()
+	bodyCtx := newContextWithRegion(ctx, region)
+	bodyCtx = newContextWithCurrentBlock(bodyCtx)
+	entryBlock := mlir.NewBlock(b.types(b.ptr), b.locations(b._noLoc))
+	region.AppendOwnedBlock(entryBlock)
+	buildBlock(bodyCtx, entryBlock, func() {
+		values := map[ast.Expr]mlir.ValueLike{}
+		if hasPack {
+			pack := b.bitcastTo(bodyCtx, entryBlock.Argument(0), packPtrType, location)
+			for i, v := range b.unpackArgPack(bodyCtx, argTypes, pack, location) {
+				values[argExprs[i]] = v
+			}
+		}
+		callCtx := newContextWithExprValues(bodyCtx, values)
+		b.emitCallExpr(callCtx, call)
+		if !blockHasTerminator(currentBlock(callCtx)) {
+			appendOperation(callCtx, goir.NewReturnOperation(b.ctx, nil, location))
+		}
+	})
+
+	state := mlir.NewOperationState("go.func", location).
+		AddOwnedRegions(region).
+		AddAttributes(
+			mlir.NewNamedAttribute("function_type", mlir.NewTypeAttr(goir.NewFunctionType(b.ctx, nil, b.types(b.ptr), nil))),
+			mlir.NewNamedAttribute("sym_name", mlir.NewStringAttr(b.config.Ctx, symbol)),
+			mlir.NewNamedAttribute("sym_visibility", mlir.NewStringAttr(b.config.Ctx, "private")))
+	if enclosing := currentFuncData(ctx); enclosing != nil {
+		if enclosing.isTrusted {
+			state.AddAttributes(b.namedOf("go.trusted", mlir.NewUnitAttr(b.ctx)))
+		}
+		if enclosing.isSafe {
+			state.AddAttributes(b.namedOf("go.safe", mlir.NewUnitAttr(b.ctx)))
+		}
+	}
 	if isGenericEnclosing {
 		state.AddAttributes(mlir.NewNamedAttribute("llvm.linkage", mlir.NewLLVMLinkageAttr(b.ctx, mlir.LLVMLinkageLinkonceODR)))
 	}

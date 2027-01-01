@@ -507,11 +507,31 @@ func (w *Workspace) analyzePackageDir(pkgDir, focusFile string, docs map[string]
 
 	modInfo := w.findModuleForDir(pkgDir)
 
+	pkgPath := pkgName
+	if stdPath, isStd := w.stdlibPkgPathForDir(pkgDir); isStd {
+		pkgPath = stdPath
+	} else if modInfo.root != "" && modInfo.path != "" {
+		if rel, err := filepath.Rel(modInfo.root, pkgDir); err == nil && !strings.HasPrefix(rel, "..") {
+			if rel == "." {
+				pkgPath = modInfo.path
+			} else {
+				pkgPath = modInfo.path + "/" + filepath.ToSlash(rel)
+			}
+		}
+	}
+
+	preamble := cimport.ExtractPackagePreamble(astFiles, res.Fset, pkgDir, activeTags)
+	if preamble.HasImportC && len(preamble.CFlags) > 0 {
+		extraCFlags = append(extraCFlags, preamble.CFlags...)
+	}
+
 	imp := &lspImporter{
 		w:           w,
 		pkgDir:      pkgDir,
+		pkgPath:     pkgPath,
 		modInfo:     modInfo,
 		extraCFlags: extraCFlags,
+		preamble:    preamble,
 		docs:        docs,
 		activeTags:  activeTags,
 		cImported:   res.CImported,
@@ -525,18 +545,6 @@ func (w *Workspace) analyzePackageDir(pkgDir, focusFile string, docs map[string]
 		},
 	}
 
-	pkgPath := pkgName
-	if stdPath, isStd := w.stdlibPkgPathForDir(pkgDir); isStd {
-		pkgPath = stdPath
-	} else if modInfo.root != "" && modInfo.path != "" {
-		if rel, err := filepath.Rel(modInfo.root, pkgDir); err == nil && !strings.HasPrefix(rel, "..") {
-			if rel == "." {
-				pkgPath = modInfo.path
-			} else {
-				pkgPath = modInfo.path + "/" + filepath.ToSlash(rel)
-			}
-		}
-	}
 	pkg, _ := conf.Check(pkgPath, res.Fset, astFiles, res.Info)
 	res.Pkg = pkg
 
@@ -619,8 +627,10 @@ func (w *Workspace) appendTypeError(res *PackageAnalysis, err error) {
 type lspImporter struct {
 	w           *Workspace
 	pkgDir      string
+	pkgPath     string
 	modInfo     moduleInfo
 	extraCFlags []string
+	preamble    cimport.PreambleUnit
 	docs        map[string]string
 	activeTags  []string
 	cImported   map[string]*cimport.ImportedPackage
@@ -629,6 +639,20 @@ type lspImporter struct {
 func (li *lspImporter) Import(path string) (*types.Package, error) {
 	if path == "unsafe" {
 		return types.Unsafe, nil
+	}
+	if path == "C" {
+		if li.w.cImporter == nil {
+			return nil, fmt.Errorf("C importer not configured for import \"C\"")
+		}
+		cKey := li.pkgPath + "$C"
+		tp, ip, err := li.w.cImporter.ImportPreamble(cKey, "C", li.preamble.CSource, li.pkgDir, li.extraCFlags)
+		if err != nil {
+			return nil, err
+		}
+		if ip != nil && li.cImported != nil {
+			li.cImported[cKey] = ip
+		}
+		return tp, nil
 	}
 	if cimport.IsCImportPath(path) {
 		if li.w.cImporter == nil {

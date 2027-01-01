@@ -7,12 +7,10 @@ import (
 	"fmt"
 	"go/build/constraint"
 	"io/fs"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"pkg.si-go.dev/sigo/internal/go/ast"
-	"pkg.si-go.dev/sigo/internal/go/parser"
 	"pkg.si-go.dev/sigo/internal/go/token"
 	"pkg.si-go.dev/sigo/internal/go/types"
 	"regexp"
@@ -59,56 +57,67 @@ type ProgramConfig struct {
 	ModuleRoot         string
 	GoRoot             string
 	Sizes              types.Sizes
-	DependencyDirs     map[string]string       // pkgPath -> absolute directory (from first packages.Load)
 	TargetTriplet      string                  // target triple for C preprocessing
-	ClangPath          string                  // resolved clang binary for CGo AST dumping (defaults to "clang")
+	ClangPath          string                  // resolved clang binary for C header/preamble imports (defaults to "clang")
 	TargetFlags        []string                // target clang flags (--target=, -mthumb, -mcpu=, etc.)
 	CModules           []cimport.CModuleConfig // optional SDK C modules from target.yaml
-	CImportCacheDir    string                  // disk cache directory for Clang C header imports
+	CImportCacheDir    string                  // disk cache directory for Clang C header/preamble imports
 	CpuName            string
 	NoBootloader       bool
 	IncludePaths       []string // system include paths for C preprocessing
 }
 
 // CGoExportDecl records a Go function annotated with `//export FuncName`
-// for automatic `_cgo_export.h` header generation.
+// for automatic `_cgo_export.h` header generation and C-ABI shim emission.
 type CGoExportDecl struct {
 	ExportName string
 	GoFuncName string
+	GoSymbol   string
+	ShimSymbol string
+	PkgPath    string
 	PkgDir     string
 	Signature  *types.Signature
 }
 
-// CGoPreamble holds a C preamble extracted from an import "C" doc comment
-// together with the Go source location where it was defined.
-type CGoPreamble struct {
-	Text    string   // C source text with #cgo lines stripped
-	GoFile  string   // Go source file that contained the preamble
-	GoLine  int      // Line number in the Go file where the preamble text starts
-	CFlags  []string // flags from #cgo CFLAGS / CPPFLAGS / CXXFLAGS / FFLAGS
-	LDFlags []string // flags from #cgo LDFLAGS
+// IsCExportAggregateType reports whether t is an aggregate Go type whose C
+// calling convention (sret / struct-by-value) may differ from GoIR's LLVM
+// aggregate signature.
+func IsCExportAggregateType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	switch u := types.Unalias(t).Underlying().(type) {
+	case *types.Basic:
+		return u.Kind() == types.String
+	case *types.Slice, *types.Struct, *types.Array:
+		return true
+	}
+	return false
 }
 
-// parseCGoPragmas strips #cgo pragma lines from raw C preamble text,
-// honoring optional build-tag constraints against activeTags and expanding
-// ${SRCDIR} to srcDir.
-func parseCGoPragmas(text, srcDir string, activeTags []string) (cleaned string, cflags []string, ldflags []string) {
-	// Keep line numbers aligned by replacing stripped #cgo lines with empty lines.
-	var sb strings.Builder
-	for _, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "#cgo ") || strings.HasPrefix(trimmed, "#cgo\t") {
-			_, dirs := cimport.ParseCGoPragmas(line, srcDir, activeTags)
-			cflags = append(cflags, dirs.CFlags...)
-			ldflags = append(ldflags, dirs.LDFlags...)
-			sb.WriteByte('\n')
-		} else {
-			sb.WriteString(line)
-			sb.WriteByte('\n')
+// NeedsCExportABIShim reports whether an `//export` Go function requires a
+// Clang-compiled C-ABI wrapper to bridge target struct-return/argument ABI
+// conventions (such as ARM AAPCS sret for multi-return `struct Foo_return`).
+func NeedsCExportABIShim(sig *types.Signature) bool {
+	if sig == nil {
+		return false
+	}
+	if res := sig.Results(); res != nil {
+		if res.Len() > 1 {
+			return true
+		}
+		if res.Len() == 1 && IsCExportAggregateType(res.At(0).Type()) {
+			return true
 		}
 	}
-	cleaned = strings.TrimSuffix(sb.String(), "\n")
-	return
+	if params := sig.Params(); params != nil {
+		for i := 0; i < params.Len(); i++ {
+			if IsCExportAggregateType(params.At(i).Type()) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type Program struct {
@@ -126,18 +135,12 @@ type Program struct {
 	MainFunc        string
 	RootPackage     *Package // the package being built
 	PackageInits    []*ast.Ident
-	EmbedContents   map[string][]byte      // keyed by qualified symbol name
-	CGoPreambles    []CGoPreamble          // C preambles extracted from import "C" doc comments
-	CGOFuncNames    map[string]bool        // C function names referenced via C.xxx (populated by scanCGoFiles)
-	CGOLDFlags      []string               // linker flags from #cgo LDFLAGS / //sigo:clib / cModules directives
-	CGOCFlags       []string               // arbitrary compiler flags from #cgo CFLAGS / //sigo:cflag (beyond -I/-D)
-	CGOIncludePaths []string               // extra include paths from #cgo CFLAGS: -I...
-	CGODefines      []string               // extra defines from #cgo CFLAGS: -D... (NAME or NAME=VALUE)
-	CGOStaticFuncs  map[string]ASTFuncDecl // static C functions needing __sigo_wrap_ wrappers
-	CImporter       *cimport.Importer      // Clang header importer for native `import "c/..."` packages
+	EmbedContents   map[string][]byte // keyed by qualified symbol name
+	CGOLDFlags      []string          // linker flags from #cgo LDFLAGS / //sigo:clib / cModules directives
+	CImporter       *cimport.Importer // Clang importer for `import "c/..."` and `import "C"` packages
 	CImportedPkgs   map[string]*cimport.ImportedPackage
 	cInlineMu       sync.Mutex
-	CInlineFuncs    map[string]map[string]bool // cPkgPath -> set of referenced static inline C func names
+	CInlineFuncs    map[string]map[string]bool // cPkgPath -> set of referenced static/inline C func names
 	CGoExports      map[string][]CGoExportDecl // pkgDir -> //export declarations for _cgo_export.h
 
 	// NodeStackSize records per-AST-node stack-size overrides from
@@ -156,14 +159,7 @@ type Program struct {
 
 	mainTextOffset *uint64
 	depTextOffsets map[string]uint64
-	cgoOverlay     map[string][]byte
 	failedPackages map[string]bool
-}
-
-// CGoOverlay returns the map of in-memory CGo overlay files created during
-// Parse (including synthetic _cgo_sigo_generated.go files).
-func (p *Program) CGoOverlay() map[string][]byte {
-	return p.cgoOverlay
 }
 
 // PackageInitPrioritySpan returns the exact number of initialization priority
@@ -209,7 +205,6 @@ func NewProgram(config *ProgramConfig) *Program {
 		Defines:         map[string]string{},
 		Files:           map[string][]string{},
 		EmbedContents:   map[string][]byte{},
-		CGOFuncNames:    map[string]bool{},
 		FileSet:         token.NewFileSet(),
 		Symbols:         NewSymbolInfoStore(),
 		Config:          config,
@@ -277,19 +272,13 @@ func (p *Program) TextOffset() (uint64, bool) {
 }
 
 func (p *Program) Parse(ctx context.Context) error {
-	// Pre-scan for import "C" files: extract preambles and build overlays
-	// that strip the CGo import so the Go type-checker never invokes cgo.
-	overlay, err := p.scanCGoFiles()
-	if err != nil {
-		return err
-	}
-	p.cgoOverlay = overlay
-
 	// Create the package-graph discovery configuration (syntax parsing and
 	// type-checking are performed by SiGo's internal/go frontend below).
+	// packages.NeedCompiledGoFiles is intentionally omitted so go list never
+	// invokes cmd/cgo while still returning GoFiles + CgoFiles together.
 	listEnv, listTags := GoListConfig(p.Config.Environment, p.Config.Tags)
 	parserConfig := packages.Config{
-		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule | packages.NeedEmbedFiles | packages.NeedEmbedPatterns,
+		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule | packages.NeedEmbedFiles | packages.NeedEmbedPatterns,
 		Context: ctx,
 		Logf:    nil,
 		Dir:     p.Config.ModuleRoot,
@@ -297,15 +286,14 @@ func (p *Program) Parse(ctx context.Context) error {
 		BuildFlags: []string{
 			GoListTagsFlag(listTags),
 		},
-		Tests:   false,
-		Overlay: overlay,
+		Tests: false,
 	}
 
 	// Collect the packages to be parsed.
 	packagePaths := []string{"runtime", p.Config.PackagePath}
 	packagePaths = append(packagePaths, p.Config.AdditionalPackages...)
 
-	// Initialize Clang header importer for native `import "c/..."` packages.
+	// Initialize Clang importer for native `import "c/..."` and `import "C"` packages.
 	var ptrSize int64 = 4
 	if p.Config.Sizes != nil {
 		ptrSize = p.Config.Sizes.Sizeof(types.Typ[types.Uintptr])
@@ -317,8 +305,7 @@ func (p *Program) Parse(ctx context.Context) error {
 	p.CImporter = cimport.NewImporter(cimport.Config{
 		ClangPath:    p.Config.ClangPath,
 		TargetFlags:  targetFlags,
-		IncludePaths: append(append([]string(nil), p.Config.IncludePaths...), p.CGOIncludePaths...),
-		CFlags:       p.CGOCFlags,
+		IncludePaths: append([]string(nil), p.Config.IncludePaths...),
 		CModules:     p.Config.CModules,
 		CacheDir:     p.Config.CImportCacheDir,
 		Tags:         p.Config.Tags,
@@ -330,7 +317,7 @@ func (p *Program) Parse(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	pkgs, allByPath := LoadAndTypeCheckPackagesWithCImport(rawPkgs, p.FileSet, p.Config.Sizes, overlay, p.CImporter)
+	pkgs, allByPath := LoadAndTypeCheckPackagesWithCImport(rawPkgs, p.FileSet, p.Config.Sizes, nil, p.CImporter)
 
 	// Aggregate //sigo:clib, cModules linker flags, and imported C packages.
 	if p.CImportedPkgs == nil {
@@ -959,10 +946,11 @@ func (p *Program) addPackage(pkg *Package) (err error, failed bool) {
 	// Fail early by returning errors (if any).
 	if len(pkg.Errors) > 0 {
 		for _, pkgErr := range pkg.Errors {
-			// Skip CGo errors — sigo resolves import "C" via its own CIR pipeline,
-			// so the Go type-checker not finding the "C" package is expected.
-			if strings.Contains(pkgErr.Msg, "could not import C") ||
-				strings.Contains(pkgErr.Msg, "no metadata for C") {
+			// Skip harmless go list metadata errors for virtual "c/..." headers
+			// and co-located .c files in native C-import packages.
+			if isIgnorableCImportListError(pkgErr.Msg) ||
+				(p.CImporter == nil && (strings.Contains(pkgErr.Msg, "could not import C") ||
+					strings.Contains(pkgErr.Msg, "no metadata for C"))) {
 				continue
 			}
 			pos := strings.Split(pkgErr.Pos, ":")
@@ -1427,12 +1415,22 @@ func (p *Program) parsePragmas(file *ast.File, pkg *types.Package) error {
 					info := p.Symbols.GetSymbolInfo(symbolName)
 					info.Exported = true
 					info.IsRequired = true
-					info.LinkName = exportName
 					var sig *types.Signature
+					pkgPath := ""
 					if pkg != nil {
+						pkgPath = pkg.Path()
 						if fnObj, ok := pkg.Scope().Lookup(fd.Name.Name).(*types.Func); ok {
 							sig, _ = fnObj.Type().(*types.Signature)
 						}
+					}
+					shimSym := ""
+					if NeedsCExportABIShim(sig) {
+						shimSym = "__sigo_cgo_export_" + exportName
+						shimInfo := p.Symbols.GetSymbolInfo(shimSym)
+						shimInfo.Exported = true
+						shimInfo.IsRequired = true
+					} else {
+						info.LinkName = exportName
 					}
 					pkgDir := ""
 					if fileName != "" {
@@ -1444,6 +1442,9 @@ func (p *Program) parsePragmas(file *ast.File, pkg *types.Package) error {
 					p.CGoExports[pkgDir] = append(p.CGoExports[pkgDir], CGoExportDecl{
 						ExportName: exportName,
 						GoFuncName: fd.Name.Name,
+						GoSymbol:   symbolName,
+						ShimSymbol: shimSym,
+						PkgPath:    pkgPath,
 						PkgDir:     pkgDir,
 						Signature:  sig,
 					})
@@ -1553,17 +1554,11 @@ func (p *Program) parsePragmas(file *ast.File, pkg *types.Package) error {
 					info := p.Symbols.GetSymbolInfo(targetSymbol)
 					info.LinkName = parts[2]
 					info.ExternalLinkage = true
-					if p.CGOFuncNames[parts[2]] {
-						info.IsCGoFunc = true
-					}
 				} else if count == 2 && targetSymbol != "" {
 					// New style: //go:extern linkname
 					info := p.Symbols.GetSymbolInfo(targetSymbol)
 					info.LinkName = parts[1]
 					info.ExternalLinkage = true
-					if p.CGOFuncNames[parts[1]] {
-						info.IsCGoFunc = true
-					}
 				}
 			case "interrupt":
 				if count == 3 {
@@ -1761,178 +1756,6 @@ func (p *Program) parsePragmas(file *ast.File, pkg *types.Package) error {
 	return nil
 }
 
-// scanCGoFiles walks the package directory looking for Go files that contain
-// import "C". For each such file it:
-//   - extracts the C preamble from the doc comment and appends it to CGoPreambles
-//   - blanks out the import "C" declaration (and its preceding doc comment)
-//   - rewrites every C.Name selector expression to _cgo_Name
-//
-// After processing all files, it injects a synthetic _cgo_sigo_generated.go
-// overlay file containing type aliases and function stubs for the referenced C
-// symbols, so the Go type-checker can resolve them without invoking cgo.
-func (p *Program) scanCGoFiles() (map[string][]byte, error) {
-	overlay := map[string][]byte{}
-
-	// Collect directories to scan: the main package and all dependencies.
-	// Deduplicate so the main package isn't scanned twice (it also appears
-	// in DependencyDirs under its real package path).
-	dirsToScan := make(map[string]string) // label -> directory
-	dirsToScan["main"] = p.Config.PackagePath
-	mainAbs, _ := filepath.Abs(p.Config.PackagePath)
-	for pkgPath, dir := range p.Config.DependencyDirs {
-		abs, _ := filepath.Abs(dir)
-		if abs == mainAbs {
-			continue
-		}
-		dirsToScan[pkgPath] = dir
-	}
-
-	// Phase 1: scan all directories, collect preambles and CGo names.
-	// In a fixed order: the preambles are concatenated into one C file.
-	var scanResults []*cgoScanResult
-	for _, label := range slices.Sorted(maps.Keys(dirsToScan)) {
-		dir := dirsToScan[label]
-		result, err := p.scanCGoDir(dir, overlay)
-		if err != nil {
-			return nil, err
-		}
-		if result == nil {
-			continue
-		}
-
-		scanResults = append(scanResults, result)
-
-		// Aggregate preambles and function names globally.
-		p.CGoPreambles = append(p.CGoPreambles, result.preambles...)
-		for name := range result.nameSet {
-			p.CGOFuncNames[name] = true
-		}
-	}
-
-	if len(scanResults) == 0 {
-		return overlay, nil
-	}
-
-	// Aggregate #cgo compiler and linker flags from all preambles.
-	for _, result := range scanResults {
-		for _, pre := range result.preambles {
-			srcDir := ""
-			if pre.GoFile != "" {
-				srcDir = filepath.Dir(pre.GoFile)
-			}
-			expand := func(flag string) string {
-				if srcDir != "" {
-					flag = strings.ReplaceAll(flag, "${SRCDIR}", srcDir)
-				}
-				return flag
-			}
-			for _, flag := range pre.CFlags {
-				flag = expand(flag)
-				if strings.HasPrefix(flag, "-I") {
-					p.CGOIncludePaths = append(p.CGOIncludePaths, flag[2:])
-				} else if strings.HasPrefix(flag, "-D") {
-					p.CGODefines = append(p.CGODefines, flag[2:])
-				} else if flag != "" {
-					p.CGOCFlags = append(p.CGOCFlags, flag)
-				}
-			}
-			for _, flag := range pre.LDFlags {
-				p.CGOLDFlags = append(p.CGOLDFlags, expand(flag))
-			}
-		}
-	}
-	extraIncludePaths := p.CGOIncludePaths
-	extraDefines := p.CGODefines
-
-	// Phase 2: combine all preambles and extract typed function signatures
-	// via Clang JSON AST.
-	var combinedPreamble strings.Builder
-	// Prepend -D defines as #define directives.
-	for _, def := range extraDefines {
-		eqIdx := strings.IndexByte(def, '=')
-		if eqIdx >= 0 {
-			fmt.Fprintf(&combinedPreamble, "#define %s %s\n", def[:eqIdx], def[eqIdx+1:])
-		} else {
-			fmt.Fprintf(&combinedPreamble, "#define %s\n", def)
-		}
-	}
-	for _, pre := range p.CGoPreambles {
-		if pre.GoFile != "" {
-			combinedPreamble.WriteString(FormatCLineDirective(pre.GoLine, pre.GoFile))
-		}
-		combinedPreamble.WriteString(pre.Text)
-		combinedPreamble.WriteByte('\n')
-	}
-
-	// Build a known-types map from preamble-local typedef structs for type
-	// conversion of parameters/returns that reference them.
-	knownTypes := make(map[string]string)
-	for _, result := range scanResults {
-		for _, pre := range result.preambles {
-			for _, s := range parseCStructs(pre.Text) {
-				knownTypes[s.name] = "_cgo_" + s.name
-			}
-		}
-		// Add referenced type names as opaque types so that pointer parameters
-		// like "struct pbuf *" resolve to "*_cgo_pbuf" instead of unsafe.Pointer.
-		for name := range result.typeNames {
-			if _, exists := knownTypes[name]; !exists {
-				knownTypes[name] = "_cgo_" + name
-			}
-		}
-	}
-
-	var astFuncs []ASTFuncDecl
-	if p.Config.TargetTriplet != "" {
-		includePaths := append(p.Config.IncludePaths, extraIncludePaths...)
-		jsonData, err := clangJSONAST(p.Config.ClangPath, combinedPreamble.String(), p.Config.TargetTriplet, includePaths, nil)
-		if err != nil {
-			return nil, fmt.Errorf("clang AST dump failed: %w", err)
-		}
-		astFuncs, err = parseClangAST(jsonData, knownTypes)
-		if err != nil {
-			return nil, fmt.Errorf("parsing clang AST: %w", err)
-		}
-	}
-
-	// Track static functions that need __sigo_wrap_ wrappers.
-	p.CGOStaticFuncs = make(map[string]ASTFuncDecl)
-	staticNames := make(map[string]bool)
-	for _, fn := range astFuncs {
-		if fn.IsStatic && p.CGOFuncNames[fn.Name] {
-			p.CGOStaticFuncs[fn.Name] = fn
-			staticNames[fn.Name] = true
-		}
-	}
-
-	// Phase 3: generate per-package stub files from AST function signatures
-	// and regex-parsed struct definitions from raw preamble text.
-	for _, result := range scanResults {
-		if len(result.cgoNames) > 0 && result.pkgName != "" {
-			// Parse structs from raw preamble text (no preprocessing needed).
-			var structs []cStructDecl
-			for _, pre := range result.preambles {
-				structs = append(structs, parseCStructs(pre.Text)...)
-			}
-			generated := generateCGoFileFromAST(result.pkgName, astFuncs, structs, result.cgoNames, result.typeNames, staticNames, knownTypes)
-			genPath := filepath.Join(result.absDir, "cgo_sigo_generated.go")
-			overlay[genPath] = []byte(generated)
-		}
-	}
-
-	return overlay, nil
-}
-
-// cgoScanResult holds the results of scanning a single directory for CGo files.
-type cgoScanResult struct {
-	absDir    string
-	pkgName   string
-	cgoNames  []string
-	nameSet   map[string]bool
-	typeNames map[string]bool // C names used in type positions (type aliases, field types)
-	preambles []CGoPreamble
-}
-
 // variantFileKey groups the isr_, linker_ and target_ files of a directory
 // by kind and extension.
 func variantFileKey(fname, ext string) string {
@@ -2061,211 +1884,4 @@ func matchBuildConstraints(src []byte, activeTags map[string]bool) bool {
 		}
 	}
 	return true
-}
-
-// scanCGoDir scans a single directory for Go files that import "C". For each
-// such file it strips the import, rewrites C.xxx to _cgo_xxx, and adds the
-// modified source to overlay. Returns nil if no CGo files were found.
-func (p *Program) scanCGoDir(dir string, overlay map[string][]byte) (*cgoScanResult, error) {
-	absDir, err := filepath.Abs(dir)
-	if err != nil {
-		return nil, err
-	}
-
-	// Quick check: does this directory exist?
-	if _, err := os.Stat(absDir); err != nil {
-		return nil, nil
-	}
-
-	activeTags := p.buildTagSet()
-
-	result := &cgoScanResult{
-		absDir:    absDir,
-		nameSet:   map[string]bool{},
-		typeNames: map[string]bool{},
-	}
-	found := false
-
-	err = filepath.WalkDir(absDir, func(fpath string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		// Do not recurse into subdirectories — each package directory is
-		// scanned independently via DependencyDirs.
-		if d.IsDir() {
-			if fpath != absDir {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(fpath, ".go") || strings.HasSuffix(fpath, "_test.go") {
-			return nil
-		}
-		src, readErr := os.ReadFile(fpath)
-		if readErr != nil {
-			return readErr
-		}
-		if !bytes.Contains(src, []byte(`"C"`)) {
-			return nil
-		}
-		if !matchBuildConstraints(src, activeTags) {
-			return nil
-		}
-
-		fset := token.NewFileSet()
-		f, parseErr := parser.ParseFile(fset, fpath, src, parser.ParseComments)
-		if parseErr != nil {
-			return nil // let packages.Load surface the real parse error
-		}
-
-		buf := make([]byte, len(src))
-		copy(buf, src)
-		modified := false
-
-		// Record the package name for the generated file.
-		if result.pkgName == "" && f.Name != nil {
-			result.pkgName = f.Name.Name
-		}
-
-		// Step 1: blank out import "C" (and its C preamble doc comment).
-		for _, decl := range f.Decls {
-			gd, ok := decl.(*ast.GenDecl)
-			if !ok || gd.Tok != token.IMPORT {
-				continue
-			}
-			for _, spec := range gd.Specs {
-				is, ok := spec.(*ast.ImportSpec)
-				if !ok || is.Path.Value != `"C"` {
-					continue
-				}
-				modified = true
-
-				// Extract the preamble from the preceding doc comment.
-				if gd.Doc != nil {
-					docPos := fset.Position(gd.Doc.Pos())
-					goLine := docPos.Line
-					if strings.HasPrefix(gd.Doc.List[0].Text, "/*") {
-						goLine++
-					}
-					goFile := docPos.Filename
-					if abs, err := filepath.Abs(goFile); err == nil {
-						goFile = abs
-					}
-					srcDir := filepath.Dir(goFile)
-					cleaned, cflags, ldflags := parseCGoPragmas(gd.Doc.Text(), srcDir, p.Config.Tags)
-					result.preambles = append(result.preambles, CGoPreamble{
-						Text:    cleaned,
-						GoFile:  goFile,
-						GoLine:  goLine,
-						CFlags:  cflags,
-						LDFlags: ldflags,
-					})
-				}
-
-				// Determine the byte range to blank out.
-				var start, end int
-				if len(gd.Specs) == 1 {
-					if gd.Doc != nil {
-						start = fset.Position(gd.Doc.Pos()).Offset
-					} else {
-						start = fset.Position(gd.Pos()).Offset
-					}
-					end = fset.Position(gd.End()).Offset
-				} else {
-					start = fset.Position(is.Pos()).Offset
-					end = fset.Position(is.End()).Offset
-				}
-
-				for i := start; i < end && i < len(buf); i++ {
-					if buf[i] != '\n' {
-						buf[i] = ' '
-					}
-				}
-			}
-		}
-
-		if !modified {
-			return nil
-		}
-
-		found = true
-
-		// Step 2: collect all C.Name selector expressions and rewrite them to
-		// _cgo_Name.
-		type rewrite struct {
-			start, end int
-			name       string
-		}
-		var rewrites []rewrite
-		ast.Inspect(f, func(n ast.Node) bool {
-			sel, ok := n.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			id, ok := sel.X.(*ast.Ident)
-			if !ok || id.Name != "C" {
-				return true
-			}
-			rewrites = append(rewrites, rewrite{
-				start: fset.Position(sel.Pos()).Offset,
-				end:   fset.Position(sel.End()).Offset,
-				name:  sel.Sel.Name,
-			})
-			return true
-		})
-
-		// Detect C names used in type positions so they can be excluded from
-		// the __sigo_cgo_refs function-address array (taking &type is invalid C).
-		isCSelector := func(expr ast.Expr) (string, bool) {
-			if star, ok := expr.(*ast.StarExpr); ok {
-				expr = star.X // unwrap pointer: *C.foo → C.foo
-			}
-			sel, ok := expr.(*ast.SelectorExpr)
-			if !ok {
-				return "", false
-			}
-			id, ok := sel.X.(*ast.Ident)
-			if !ok || id.Name != "C" {
-				return "", false
-			}
-			return sel.Sel.Name, true
-		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			switch node := n.(type) {
-			case *ast.TypeSpec:
-				if name, ok := isCSelector(node.Type); ok {
-					result.typeNames[name] = true
-				}
-			case *ast.Field:
-				if name, ok := isCSelector(node.Type); ok {
-					result.typeNames[name] = true
-				}
-			}
-			return true
-		})
-
-		sort.Slice(rewrites, func(i, j int) bool {
-			return rewrites[i].start > rewrites[j].start
-		})
-
-		for _, rw := range rewrites {
-			replacement := []byte("_cgo_" + rw.name)
-			buf = append(buf[:rw.start], append(replacement, buf[rw.end:]...)...)
-			if !result.nameSet[rw.name] {
-				result.nameSet[rw.name] = true
-				result.cgoNames = append(result.cgoNames, rw.name)
-			}
-		}
-
-		overlay[fpath] = buf
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	if !found {
-		return nil, nil
-	}
-	return result, nil
 }

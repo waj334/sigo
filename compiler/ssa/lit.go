@@ -132,6 +132,10 @@ func (b *Builder) emitAssignableValue(ctx context.Context, dstT, srcT types.Type
 			elementT := ptrT.ElementType()
 			if !elementT.IsNull() && goir.TypeIsAFunctionType(elementT) {
 				value = b.createFunctionValue(ctx, value, nil, 0, location)
+			} else if !isCFuncPtrType(dstT) {
+				if sig, ok := baseType(dstT).(*types.Signature); ok && !sig.Variadic() {
+					value = b.emitNullableCgoFuncValue(ctx, value, sig, location)
+				}
 			}
 		} else if goir.TypeIsAFunctionType(value.Type()) {
 			value = b.createFunctionValue(ctx, value, nil, 0, location)

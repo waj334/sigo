@@ -14,7 +14,7 @@ import (
 	"pkg.si-go.dev/sigo/internal/go/types"
 )
 
-const cacheSchemaVersion = "cimport-v4"
+const cacheSchemaVersion = "cimport-v5"
 
 // Importer resolves `"c/..."` header imports and CGo preambles into cached
 // *types.Package instances backed by the bundled Clang compiler.
@@ -43,6 +43,11 @@ func NewImporter(cfg Config) *Importer {
 		typesCache:  make(map[string]*types.Package),
 		seenLDFlags: make(map[string]bool),
 	}
+}
+
+// Tags returns the active Go build tags configured on this importer.
+func (imp *Importer) Tags() []string {
+	return imp.cfg.Tags
 }
 
 // LDFlags returns all deduplicated linker flags accumulated from `cModules`
@@ -76,18 +81,23 @@ func (imp *Importer) ImportHeader(importPath, importerDir string, extraCFlags []
 		return nil, nil, err
 	}
 	src := "#include " + resolved.IncludeExpr + "\n"
-	return imp.importCUnit(resolved.ImportPath, resolved.PkgName, resolved.IncludeExpr, src, importerDir, extraCFlags)
+	return imp.importCUnit(resolved.ImportPath, resolved.PkgName, resolved.IncludeExpr, src, importerDir, extraCFlags, false)
 }
 
 // ImportPreamble imports an inline C preamble (such as a per-package
 // `import "C"` comment block) as a synthetic C *types.Package.
 func (imp *Importer) ImportPreamble(pkgPath, pkgName, preamble, srcDir string, extraCFlags []string) (*types.Package, *ImportedPackage, error) {
-	return imp.importCUnit(pkgPath, pkgName, "", preamble, srcDir, extraCFlags)
+	cSource := preamble
+	if strings.TrimSpace(cSource) == "" {
+		cSource = "\n"
+	}
+	return imp.importCUnit(pkgPath, pkgName, "", cSource, srcDir, extraCFlags, true)
 }
 
 func (imp *Importer) importCUnit(
 	pkgPath, pkgName, includeExpr, cSource, srcDir string,
 	extraCFlags []string,
+	isPreamble bool,
 ) (*types.Package, *ImportedPackage, error) {
 	includes, cflags, modLDFlags := imp.cfg.collectModuleFlags(pkgPath)
 	if srcDir != "" {
@@ -125,7 +135,7 @@ func (imp *Importer) importCUnit(
 	}
 
 	// Cache miss: invoke Clang to extract AST, exact layouts, macros, and header deps.
-	ip, err := imp.extractWithClang(pkgPath, pkgName, includeExpr, cSource, includes, allCFlags, modLDFlags)
+	ip, err := imp.extractWithClang(pkgPath, pkgName, includeExpr, cSource, includes, allCFlags, modLDFlags, isPreamble)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -143,6 +153,7 @@ func (imp *Importer) importCUnit(
 func (imp *Importer) extractWithClang(
 	pkgPath, pkgName, includeExpr, cSource string,
 	includes, cflags, ldflags []string,
+	isPreamble bool,
 ) (*ImportedPackage, error) {
 	tmpDir, err := os.MkdirTemp("", "sigo-cimport-*")
 	if err != nil {
@@ -175,6 +186,33 @@ func (imp *Importer) extractWithClang(
 	ip.PkgName = pkgName
 	ip.IncludeExpr = includeExpr
 	ip.ExtraLDFlags = ldflags
+	if isPreamble {
+		ph := sha256.Sum256([]byte(pkgPath + "\x00" + cSource))
+		pkgHash := hex.EncodeToString(ph[:])[:8]
+		ip.IsCGoPreamble = true
+		ip.PreambleSource = cSource
+		ip.PkgHash = pkgHash
+		isFromPreambleFile := func(hf string) bool {
+			if hf == "" {
+				return true
+			}
+			base := filepath.Base(hf)
+			return base == "unit.c" || strings.HasSuffix(hf, ".go")
+		}
+		for i := range ip.Funcs {
+			if isFromPreambleFile(ip.Funcs[i].HeaderFile) {
+				ip.Funcs[i].FromPreamble = true
+			}
+			if ip.Funcs[i].IsInline || (ip.Funcs[i].IsStatic && ip.Funcs[i].FromPreamble) {
+				ip.Funcs[i].LinkName = "__sigo_cinline_" + pkgHash + "_" + ip.Funcs[i].Name
+			}
+		}
+		for i := range ip.Vars {
+			if isFromPreambleFile(ip.Vars[i].HeaderFile) {
+				ip.Vars[i].FromPreamble = true
+			}
+		}
+	}
 
 	if depBytes, err := os.ReadFile(depFile); err == nil {
 		ip.Deps = parseDepFile(string(depBytes), tmpDir)

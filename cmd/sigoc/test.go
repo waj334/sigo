@@ -813,6 +813,7 @@ func runTestCommand(cmd *cobra.Command, args []string, ev *eventStream) error {
 
 	activeTags := map[string]bool{
 		"baremetal":                       true,
+		"cgo":                             true,
 		cpu:                               true,
 		strings.ReplaceAll(cpu, "-", "_"): true,
 		"linux":                           true,

@@ -53,6 +53,7 @@ type CObjectMeta struct {
 	LinkName   string       // exact C/assembly link symbol name
 	HeaderFile string       // originating C header file path
 	HeaderLine int          // originating C header 1-based line number
+	CGoHelper  string       // built-in upstream CGo helper ("CString", "CBytes", "GoString", "GoStringN", "GoBytes")
 	ParamMeta  []CParamMeta // optional per-parameter metadata for C functions
 }
 
