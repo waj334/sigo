@@ -1,7 +1,7 @@
 package lwip
 
 import (
-	lwipc "c/./lwip_headers.h"
+	lwipc "C/./lwip_headers.h"
 	"net/device"
 	"runtime"
 	"unsafe"

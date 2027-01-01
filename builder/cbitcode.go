@@ -164,7 +164,7 @@ func goTypeToCExportType(t types.Type) string {
 }
 
 // mergeCBitcodeModules compiles any referenced `static inline` C header
-// helpers (from native `import "c/..."` packages) and co-located `.c` source
+// helpers (from native `import "C/..."` packages) and co-located `.c` source
 // files to LLVM bitcode (.bc) and links them into llvmModule via
 // llvm::Linker::linkModules BEFORE SiGo's LLVM optimization pipeline runs.
 func mergeCBitcodeModules(

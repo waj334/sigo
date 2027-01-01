@@ -622,7 +622,7 @@ func (w *Workspace) appendTypeError(res *PackageAnalysis, err error) {
 	}
 }
 
-// lspImporter resolves "unsafe", native "c/..." headers via Clang, SiGo/host
+// lspImporter resolves "unsafe", native "C/..." headers via Clang, SiGo/host
 // stdlib packages across StdlibRoots, and local or external module packages.
 type lspImporter struct {
 	w           *Workspace

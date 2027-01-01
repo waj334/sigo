@@ -73,7 +73,7 @@ func isValidGoIdent(name string) bool {
 }
 
 // EmitGoStub renders a standard-Go-parseable, type-checkable stub file for ip
-// so IDEs such as GoLand/IntelliJ can resolve `"c/..."` imports natively
+// so IDEs such as GoLand/IntelliJ can resolve `"C/..."` imports natively
 // (structs, unions, typedef aliases, fields, functions, globals, constants,
 // layout doc comments, and `//sigo:cheader` / `//sigo:ckeyword` metadata).
 func EmitGoStub(ip *ImportedPackage) ([]byte, error) {

@@ -29,7 +29,10 @@ Directives are placed immediately above a function or variable declaration (with
 | `//sigo:interrupt <VectorSymbol>` | `func()` | Marks the function as a hardware interrupt handler (`nowritebarrier`, exported under `<VectorSymbol>`). |
 | `//sigo:section <SectionName>` | `func` or `var` | Places the function or global variable into a custom ELF linker section (e.g. `//sigo:section .qspi_flash` or `//sigo:section .ramfunc`). |
 | `//sigo:export [LinkName]` | `func` or `var` | Exports the symbol with external linkage under `LinkName` (or its Go name if omitted). |
+| `//export <CName>` | top-level `func` | Standard CGo export: exposes the Go function to C under `<CName>` and generates `_cgo_export.h` (including target C-ABI shims for multi-return/aggregate signatures). See [Native C Interoperability & CGo](c-interop.md). |
 | `//sigo:extern <LinkName>` | body-less `func` or `var` | Binds a body-less Go declaration to an external C/assembly symbol `<LinkName>`. |
+| `//sigo:cflag <Flags>` | file / package | Passes extra Clang flags (`-I`, `-D`, `-std=...`, expanding `${SRCDIR}`) when parsing `import "C/..."` headers and compiling package C sources/preambles. See [Native C Interoperability & CGo](c-interop.md). |
+| `//sigo:clib <LibsOrFlags>` | file / package | Adds C libraries (`foo` -> `-lfoo`) or linker flags (`-L${SRCDIR}/lib`) for packages using C interop. |
 | `//sigo:linkage weak` | `func` or `var` | Emits the symbol with weak linkage so application or board packages can override default handlers/hooks. |
 | `//sigo:align <Bytes>` | `var` | Enforces minimum byte alignment (power of two) on a global variable (e.g. DMA descriptors or vector tables). On a `//go:embed` variable it aligns the embedded bytes, which constant data otherwise only aligns to 1: use it for a file handed to a DMA engine. |
 | `//sigo:required` | `func` or `var` | Prevents dead-code / linker garbage collection from stripping an unreferenced symbol. |
@@ -134,7 +137,7 @@ A package without `main` built to a `.flm` output is compiled freestanding, as a
 ## Supported Standard Library Packages
 
 ### Native SiGo Implementations (`src/`)
-`arena`, `asm`, `asset`, `bufio`, `cache`, `cmp`, `container/list`, `container/ring`, `crypto` (including hardware-friendly `crypto/tls` via mbedTLS), `embed`, `encoding/binary`, `event`, `encoding/hex`, `fmt`, `io`, `iter`, `log`, `math`, `math/rand`, `mem`, `net` (lwIP TCP/UDP/DNS/SNTP), `nonstandard`, `os` (bare-metal env, stdio hooks, `os.Exit`), `pool`, `reflect`, `runtime`, `safe/binary`, `safe/bytes`, `safe/collections`, `safe/errors`, `safe/fmt`, `safe/hash`, `safe/io`, `safe/json`, `safe/strconv`, `safe/sync`, `sort`, `sync`, `sync/atomic`, `testing`, `time`, `unsafe`, `volatile`.
+`arena`, `asm`, `asset`, `bufio`, `cache`, `cmp`, `container/list`, `container/ring`, `crypto` (including hardware-friendly `crypto/tls` via mbedTLS), `embed`, `encoding/binary`, `event`, `encoding/hex`, `fmt`, `io`, `iter`, `log`, `math`, `math/rand`, `mem`, `net` (lwIP TCP/UDP/DNS/SNTP), `nonstandard`, `os` (bare-metal env, stdio hooks, `os.Exit`), `pool`, `reflect`, `runtime`, `runtime/cgo`, `safe/binary`, `safe/bytes`, `safe/collections`, `safe/errors`, `safe/fmt`, `safe/hash`, `safe/io`, `safe/json`, `safe/strconv`, `safe/sync`, `sort`, `sync`, `sync/atomic`, `testing`, `time`, `unsafe`, `volatile`.
 
 ### Host Go Standard Library Packages Staged Automatically (`src/index.yaml`)
 `bytes`, `cmp`, `context`, `errors`, `io`, `math`, `math/bits`, `net/netip`, `net/url`, `path`, `slices`, `strconv`, `strings`, `unicode`, `unicode/utf8`, `unique`, `weak`.

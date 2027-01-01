@@ -41,7 +41,10 @@ func findTestClangAndSysroot(t *testing.T) (clangBin, sysrootInc string) {
 }
 
 func TestResolveImportPath(t *testing.T) {
-	r, err := cimport.ResolveImportPath("c/stdio", "/proj")
+	if cimport.IsCImportPath("c/stdio") {
+		t.Fatal(`expected lowercase "c/stdio" to be rejected by IsCImportPath`)
+	}
+	r, err := cimport.ResolveImportPath("C/stdio", "/proj")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +52,7 @@ func TestResolveImportPath(t *testing.T) {
 		t.Fatalf("unexpected resolved stdio: %+v", r)
 	}
 
-	r, err = cimport.ResolveImportPath("c/lwip/pbuf", "/proj")
+	r, err = cimport.ResolveImportPath("C/lwip/pbuf", "/proj")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +60,7 @@ func TestResolveImportPath(t *testing.T) {
 		t.Fatalf("unexpected resolved lwip/pbuf: %+v", r)
 	}
 
-	r, err = cimport.ResolveImportPath("c/mbedtls/ssl-opt.h", "/proj")
+	r, err = cimport.ResolveImportPath("C/mbedtls/ssl-opt.h", "/proj")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +68,7 @@ func TestResolveImportPath(t *testing.T) {
 		t.Fatalf("unexpected resolved ssl-opt: %+v", r)
 	}
 
-	r, err = cimport.ResolveImportPath("c/./myheader.h", "/proj/pkg")
+	r, err = cimport.ResolveImportPath("C/./myheader.h", "/proj/pkg")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +81,7 @@ func TestExtractDirectivesAndBuildTagCGo(t *testing.T) {
 	src := `package demo
 //sigo:clib mbedtls -lm
 //sigo:cflag -I${SRCDIR}/inc -DFOO=1 -std=gnu11
-import "c/stdio"
+import "C/stdio"
 `
 	f, err := parser.ParseFile(token.NewFileSet(), "demo.go", src, parser.ParseComments)
 	if err != nil {
@@ -185,7 +188,7 @@ extern volatile uint32_t sensor_ticks;
 		PointerSize:  4,
 	})
 
-	tp, ip, err := imp.ImportHeader("c/./sensor.h", tmpDir, nil)
+	tp, ip, err := imp.ImportHeader("C/./sensor.h", tmpDir, nil)
 	if err != nil {
 		t.Fatalf("ImportHeader failed: %v", err)
 	}
@@ -276,7 +279,7 @@ extern volatile uint32_t sensor_ticks;
 	goSrc := `package main
 
 import (
-	"c/./sensor.h"
+	"C/./sensor.h"
 	"unsafe"
 )
 
@@ -385,7 +388,7 @@ func main() {
 		CacheDir:     cacheDir,
 		PointerSize:  4,
 	})
-	tp3, _, err := imp3.ImportHeader("c/./sensor.h", tmpDir, nil)
+	tp3, _, err := imp3.ImportHeader("C/./sensor.h", tmpDir, nil)
 	if err != nil {
 		t.Fatalf("re-import after header edit failed: %v", err)
 	}
@@ -413,7 +416,7 @@ func TestClangImportRealSysrootHeaders(t *testing.T) {
 	})
 
 	// Real picolibc <stdio.h>
-	stdioPkg, _, err := imp.ImportHeader("c/stdio", "", nil)
+	stdioPkg, _, err := imp.ImportHeader("C/stdio", "", nil)
 	if err != nil {
 		t.Fatalf("ImportHeader c/stdio failed: %v", err)
 	}
@@ -440,7 +443,7 @@ func TestClangImportRealSysrootHeaders(t *testing.T) {
 
 	// Real lwIP <lwip/pbuf.h> (if present in sysroot)
 	if _, err := os.Stat(filepath.Join(sysrootInc, "lwip", "pbuf.h")); err == nil {
-		pbufPkg, _, err := imp.ImportHeader("c/lwip/pbuf", "", nil)
+		pbufPkg, _, err := imp.ImportHeader("C/lwip/pbuf", "", nil)
 		if err != nil {
 			t.Fatalf("ImportHeader c/lwip/pbuf failed: %v", err)
 		}
@@ -514,7 +517,7 @@ typedef struct {
 		CacheDir:     t.TempDir(),
 		PointerSize:  4,
 	})
-	tp, _, err := imp.ImportHeader("c/./anon_layout.h", tmpDir, nil)
+	tp, _, err := imp.ImportHeader("C/./anon_layout.h", tmpDir, nil)
 	if err != nil {
 		t.Fatalf("ImportHeader failed: %v", err)
 	}

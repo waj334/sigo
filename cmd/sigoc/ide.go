@@ -139,8 +139,8 @@ at the top level; every core is listed under "cores".`,
 
 	ideCStubsCmd = &cobra.Command{
 		Use:   "cstubs [c-import-path...]",
-		Short: "Generate Go stub packages for native \"c/...\" header imports for IDE resolution",
-		Long: `Resolve one or more native "c/..." header imports (or discover all "c/..."
+		Short: "Generate Go stub packages for native \"C/...\" header imports for IDE resolution",
+		Long: `Resolve one or more native "C/..." header imports (or discover all "C/..."
 imports in --dir) using the active target's Clang and sysroot configuration,
 write standard-Go-parseable stub files into the SiGo cache, and emit their
 locations as JSON so IDEs such as GoLand/IntelliJ can resolve C packages
@@ -632,7 +632,7 @@ func resolveIDECStubs(cmd *cobra.Command, args []string) (*ideCStubsResult, erro
 	}
 
 	// Scan .go files in pkgDir for `//sigo:cflag` directives and (if no
-	// positional import paths were given) discover all `"c/..."` imports.
+	// positional import paths were given) discover all `"C/..."` imports.
 	var extraCFlags []string
 	discovered := make(map[string]bool)
 	if entries, readErr := os.ReadDir(pkgDir); readErr == nil {
@@ -749,7 +749,7 @@ func writeStubFileIfMissing(stubDir, stubFile string, content []byte) error {
 }
 
 func resolvePrimaryHeaderFile(impPath, pkgDir string, ip *cimport.ImportedPackage) string {
-	rel := strings.TrimPrefix(impPath, "c/")
+	rel := strings.TrimPrefix(impPath, "C/")
 	header := rel
 	if !strings.HasSuffix(header, ".h") && !strings.HasSuffix(header, ".hh") && !strings.HasSuffix(header, ".hpp") {
 		header += ".h"
@@ -824,6 +824,6 @@ func init() {
 	cf.StringVarP(&ideCStubsOpts.configPath, "config", "c", "", "path to target YAML configuration file")
 	cf.StringVar(&ideCStubsOpts.targetPath, "target", "", "path to target YAML configuration file (alias for --config)")
 	cf.StringVar(&ideCStubsOpts.coreName, "core", "", "select a single core by name from a multi-core target.yaml")
-	cf.StringVar(&ideCStubsOpts.pkgDir, "dir", "", "Go package directory containing \"c/...\" imports")
+	cf.StringVar(&ideCStubsOpts.pkgDir, "dir", "", "Go package directory containing \"C/...\" imports")
 	sigoCmd.AddCommand(ideCmd)
 }

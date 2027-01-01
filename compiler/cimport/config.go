@@ -36,34 +36,34 @@ type Config struct {
 }
 
 // IsCImportPath reports whether importPath is a native SiGo C header import
-// (`import "c/stdio"`, `import "c/lwip/pbuf"`, `import "c/./myheader.h"`).
+// (`import "C/stdio"`, `import "C/lwip/pbuf"`, `import "C/./myheader.h"`).
 func IsCImportPath(importPath string) bool {
-	return strings.HasPrefix(importPath, "c/") && len(importPath) > 2
+	return strings.HasPrefix(importPath, "C/") && len(importPath) > 2
 }
 
-// ResolvedImport describes how a `"c/..."` import path maps to a C `#include`
+// ResolvedImport describes how a `"C/..."` import path maps to a C `#include`
 // directive and Go package name.
 type ResolvedImport struct {
-	ImportPath  string // original import path, e.g. "c/lwip/pbuf"
+	ImportPath  string // original import path, e.g. "C/lwip/pbuf"
 	PkgName     string // Go package identifier, e.g. "pbuf"
 	IncludeExpr string // C #include operand, e.g. `<lwip/pbuf.h>` or `"/abs/path/myheader.h"`
-	IsLocal     bool   // true for relative project header ("c/./..." or "c/../...")
+	IsLocal     bool   // true for relative project header ("C/./..." or "C/../...")
 }
 
 // ResolveImportPath resolves a native SiGo C import path into a C `#include`
 // directive and valid Go package name.
 //
 // Rules:
-//   - "c/stdio"          -> #include <stdio.h>, pkg "stdio"
-//   - "c/lwip/pbuf"      -> #include <lwip/pbuf.h>, pkg "pbuf"
-//   - "c/lwip/pbuf.h"    -> #include <lwip/pbuf.h>, pkg "pbuf"
-//   - "c/./myheader.h"   -> #include "<importerDir>/myheader.h", pkg "myheader"
-//   - "c/./sub/foo"      -> #include "<importerDir>/sub/foo.h", pkg "foo"
+//   - "C/stdio"          -> #include <stdio.h>, pkg "stdio"
+//   - "C/lwip/pbuf"      -> #include <lwip/pbuf.h>, pkg "pbuf"
+//   - "C/lwip/pbuf.h"    -> #include <lwip/pbuf.h>, pkg "pbuf"
+//   - "C/./myheader.h"   -> #include "<importerDir>/myheader.h", pkg "myheader"
+//   - "C/./sub/foo"      -> #include "<importerDir>/sub/foo.h", pkg "foo"
 func ResolveImportPath(importPath, importerDir string) (ResolvedImport, error) {
 	if !IsCImportPath(importPath) {
 		return ResolvedImport{}, fmt.Errorf("not a C import path: %q", importPath)
 	}
-	rel := strings.TrimPrefix(importPath, "c/")
+	rel := strings.TrimPrefix(importPath, "C/")
 	if rel == "" {
 		return ResolvedImport{}, fmt.Errorf("empty C header path in %q", importPath)
 	}
@@ -294,7 +294,7 @@ func splitShellTokens(s string) []string {
 func (cfg *Config) collectModuleFlags(importPath string) (includes, cflags, ldflags []string) {
 	includes = append(includes, cfg.IncludePaths...)
 	cflags = append(cflags, cfg.CFlags...)
-	rel := strings.TrimPrefix(importPath, "c/")
+	rel := strings.TrimPrefix(importPath, "C/")
 	for _, m := range cfg.CModules {
 		if m.Name != "" && rel != m.Name && !strings.HasPrefix(rel, m.Name+"/") {
 			continue

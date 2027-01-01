@@ -137,7 +137,7 @@ type Program struct {
 	PackageInits    []*ast.Ident
 	EmbedContents   map[string][]byte // keyed by qualified symbol name
 	CGOLDFlags      []string          // linker flags from #cgo LDFLAGS / //sigo:clib / cModules directives
-	CImporter       *cimport.Importer // Clang importer for `import "c/..."` and `import "C"` packages
+	CImporter       *cimport.Importer // Clang importer for `import "C/..."` and `import "C"` packages
 	CImportedPkgs   map[string]*cimport.ImportedPackage
 	cInlineMu       sync.Mutex
 	CInlineFuncs    map[string]map[string]bool // cPkgPath -> set of referenced static/inline C func names
@@ -293,7 +293,7 @@ func (p *Program) Parse(ctx context.Context) error {
 	packagePaths := []string{"runtime", p.Config.PackagePath}
 	packagePaths = append(packagePaths, p.Config.AdditionalPackages...)
 
-	// Initialize Clang importer for native `import "c/..."` and `import "C"` packages.
+	// Initialize Clang importer for native `import "C/..."` and `import "C"` packages.
 	var ptrSize int64 = 4
 	if p.Config.Sizes != nil {
 		ptrSize = p.Config.Sizes.Sizeof(types.Typ[types.Uintptr])
@@ -946,7 +946,7 @@ func (p *Program) addPackage(pkg *Package) (err error, failed bool) {
 	// Fail early by returning errors (if any).
 	if len(pkg.Errors) > 0 {
 		for _, pkgErr := range pkg.Errors {
-			// Skip harmless go list metadata errors for virtual "c/..." headers
+			// Skip harmless go list metadata errors for virtual "C/..." headers
 			// and co-located .c files in native C-import packages.
 			if isIgnorableCImportListError(pkgErr.Msg) ||
 				(p.CImporter == nil && (strings.Contains(pkgErr.Msg, "could not import C") ||

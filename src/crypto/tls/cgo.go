@@ -5,7 +5,7 @@ package tls
 //sigo:clib sigo_tls mbedtls mbedx509 mbedcrypto
 
 import (
-	"c/sigo_tls"
+	"C/sigo_tls.h"
 	"errors"
 	"io"
 	"net"

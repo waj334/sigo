@@ -102,6 +102,8 @@ unmodified LLD.
 | `sigoc targets` | List supported target CPUs, cores, FPU modes, memory sizes, and packages |
 | `sigoc boards` | List the boards with a board support package (`pkg.si-go.dev/board`), their CPUs, LED and programmer |
 | `sigoc gdb` | Launch a GDB server and attach GDB with `gdb.py` runtime pretty-printers |
+| `sigoc fmt` | Format SiGo Go source files (including Go-keyword C selectors and `//sigo:` directives) |
+| `sigoc lsp` | Run SiGo's native Language Server Protocol (LSP) server with Go + C interop support |
 | `sigoc env` | Print resolved SiGo environment and cross-toolchain paths |
 | `sigoc doctor` | Check host Go, cross-compiler, sysroots, target definitions, and flash probes |
 | `sigoc root` | Stage a merged `GOROOT` directory for IDE language-server support |
@@ -113,6 +115,7 @@ unmodified LLD.
 - **[Getting Started (`docs/quickstart.md`)](docs/quickstart.md)** — Zero-hardware QEMU quickstart, unit testing, and hardware project setup
 - **[Device Programming (`docs/flashing.md`)](docs/flashing.md)** — `sigoc flash`, `target.yaml`, CMSIS `.FLM` external QSPI loaders, and programmer backends
 - **[Language, Directives & Packages (`docs/language-and-directives.md`)](docs/language-and-directives.md)** — `//sigo:*` pragmas, inline `asm`, `volatile`, stack sizing, and supported standard library
+- **[Native C Interoperability & CGo (`docs/c-interop.md`)](docs/c-interop.md)** — Clang-backed `import "C/..."` header imports and unified `import "C"` CGo, structs/unions/bitfields/macros, LLVM bitcode inlining, variadics, `//export`, `--safety=strict` `noescape` borrows, `cModules`, and `sigoc lsp`
 - **[Manual Memory Management (`docs/memory-management.md`)](docs/memory-management.md)** — Scoped arenas (`arena`), manual containers (`mem`), `--gc=none`, and `-tags memcheck`
 - **[Compile-Time Memory Safety (`docs/memory-safety.md`)](docs/memory-safety.md)** — Borrow checker (`--safety=check|strict`), `mem.Ref`/`Mut`, `//sigo:affine`/`drop` RAII, lifetimes, and the zero-GC `safe/*` standard library
 - **[Debugging Guide (`docs/debugging.md`)](docs/debugging.md)** — `sigoc gdb`, `gdb.py`, and SEGGER Ozone goroutine-aware debugging (`rtos.js`)

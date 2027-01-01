@@ -25,7 +25,7 @@ func (m mapImporter) Import(path string) (*types.Package, error) {
 }
 
 func buildTestCPackage() *types.Package {
-	cpkg := types.NewPackage("c/demo", "demo")
+	cpkg := types.NewPackage("C/demo", "demo")
 	cpkg.MarkCPackage()
 
 	u8 := types.Typ[types.Uint8]
@@ -205,7 +205,7 @@ func checkSource(t *testing.T, src string) (*types.Info, []error) {
 	}
 	cfg := &types.Config{
 		Importer: mapImporter{
-			"c/demo":            buildTestCPackage(),
+			"C/demo":            buildTestCPackage(),
 			"example.com/gopkg": buildTestGoPackage(),
 		},
 		Error: func(e error) {
@@ -237,7 +237,7 @@ func TestCInteropValidUsage(t *testing.T) {
 	src := `package main
 
 import (
-	"c/demo"
+	"C/demo"
 	"unsafe"
 )
 
@@ -316,7 +316,7 @@ func useAll() {
 
 func TestCInteropHiddenDeclarationRejected(t *testing.T) {
 	src := `package main
-import "c/demo"
+import "C/demo"
 func f() { demo.internal_helper() }
 `
 	_, errs := checkSource(t, src)
@@ -387,12 +387,12 @@ func TestCInteropAssignabilityScopedOnlyToC(t *testing.T) {
 		},
 		{
 			name: "C *int8 rejects dynamic Go string variable",
-			src:  `package main; import "c/demo"; func f(s string) { demo.global_name = s }`,
+			src:  `package main; import "C/demo"; func f(s string) { demo.global_name = s }`,
 			want: "cannot use s",
 		},
 		{
 			name: "C *uint8 rejects []uint8 without IsSlicePtr opt-in",
-			src:  `package main; import "c/demo"; func f(sl []uint8) { var p demo.packet; p.buf = sl }`,
+			src:  `package main; import "C/demo"; func f(sl []uint8) { var p demo.packet; p.buf = sl }`,
 			want: "cannot use sl",
 		},
 	}
@@ -414,7 +414,7 @@ func TestCInteropRejectsCapturingClosuresAndMethodValues(t *testing.T) {
 		{
 			name: "capturing local variable in func literal",
 			src: `package main
-import ("c/demo"; "unsafe")
+import ("C/demo"; "unsafe")
 func f() {
 	delta := int32(5)
 	var a [4]uint8
@@ -428,7 +428,7 @@ func f() {
 		{
 			name: "capturing parameter in struct literal field",
 			src: `package main
-import ("c/demo"; "unsafe")
+import ("C/demo"; "unsafe")
 func f(delta int32) {
 	_ = demo.packet{
 		func: func(arg unsafe.Pointer, code int32) int32 {
@@ -441,7 +441,7 @@ func f(delta int32) {
 		{
 			name: "method value captures receiver",
 			src: `package main
-import ("c/demo"; "unsafe")
+import ("C/demo"; "unsafe")
 type S struct{ k int32 }
 func (s *S) handle(arg unsafe.Pointer, code int32) int32 { return code + s.k }
 func f(s *S) {
@@ -453,7 +453,7 @@ func f(s *S) {
 		{
 			name: "Go func variable may capture state",
 			src: `package main
-import ("c/demo"; "unsafe")
+import ("C/demo"; "unsafe")
 func f(cb func(unsafe.Pointer, int32) int32) {
 	var p demo.packet
 	p.func = cb
@@ -519,7 +519,7 @@ func TestCInteropCallbackPointerCompatibility(t *testing.T) {
 	cpkg.Scope().Insert(opsName)
 
 	src := `package main
-import ("c/demo"; "unsafe")
+import ("C/demo"; "unsafe")
 func myReg(name *byte, out unsafe.Pointer, cb unsafe.Pointer) int32 { return 0 }
 func f() {
 	var o demo.ops
@@ -533,7 +533,7 @@ func f() {
 	}
 	var errs []error
 	conf := types.Config{
-		Importer: mapImporter{"c/demo": cpkg},
+		Importer: mapImporter{"C/demo": cpkg},
 		Error:    func(e error) { errs = append(errs, e) },
 	}
 	_, _ = conf.Check("main", fset, []*ast.File{file}, nil)

@@ -10,3 +10,5 @@ pkg.si-go.dev/drivers v0.0.0-20261228014026-8dc245d21f8e h1:V2KV3E6BgUtmgBgiN8z/
 pkg.si-go.dev/drivers v0.0.0-20261228014026-8dc245d21f8e/go.mod h1:URTxBfOyLb8+rKzG7V/xNkrqmeoOkhcVLW6ClSkQ+v4=
 pkg.si-go.dev/drivers v0.0.0-20261231234014-90787cf13479 h1:dOEsDfmD6xbIWe6BETNzv/c8SzPZL+4lqRZ3pGaLyiU=
 pkg.si-go.dev/drivers v0.0.0-20261231234014-90787cf13479/go.mod h1:URTxBfOyLb8+rKzG7V/xNkrqmeoOkhcVLW6ClSkQ+v4=
+pkg.si-go.dev/drivers v0.0.0-20270101205529-ac6d1804e899 h1:ISLFYlWtun1HMHGvzxOdBtYP7LgoXg1vXfso8hMCZbs=
+pkg.si-go.dev/drivers v0.0.0-20270101205529-ac6d1804e899/go.mod h1:URTxBfOyLb8+rKzG7V/xNkrqmeoOkhcVLW6ClSkQ+v4=

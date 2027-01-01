@@ -116,8 +116,8 @@ import (
 	"testing"
 	"unsafe"
 
-	"c/stdio"
-	"c/./sensor.h"
+	"C/stdio"
+	"C/./sensor.h"
 )
 
 func myCallback(user unsafe.Pointer, code int32) int32 {
@@ -296,7 +296,7 @@ void stash_ptr(void *p) {
 
 import (
 	"mem"
-	"c/./bridge.h"
+	"C/./bridge.h"
 )
 
 //export GoDouble
@@ -326,7 +326,7 @@ import "C"
 import (
 	"testing"
 	"unsafe"
-	"c/./bridge.h"
+	"C/./bridge.h"
 )
 
 //sigo:trusted
@@ -399,7 +399,7 @@ func TestPhase4All(t *testing.T) {
 
 import (
 	"testing"
-	"c/./esc.h"
+	"C/./esc.h"
 )
 
 //sigo:safe
@@ -444,7 +444,7 @@ void mutate_i32(int32_t *p __attribute__((noescape)));
 import (
 	"mem"
 	"testing"
-	"c/./mut.h"
+	"C/./mut.h"
 )
 
 //sigo:safe
@@ -544,8 +544,8 @@ int32_t call_go_variadic_fmt(char *out, uint32_t cap, int32_t x, const char *tag
 		"interop_test.go": `package cvarargse2e
 
 import (
-	"c/./bridge.h"
-	"c/stdio"
+	"C/./bridge.h"
+	"C/stdio"
 	"runtime/cgo"
 	"testing"
 	"unsafe"

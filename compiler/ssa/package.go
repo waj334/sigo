@@ -55,7 +55,7 @@ func LoadAndTypeCheckPackages(
 }
 
 // LoadAndTypeCheckPackagesWithCImport behaves like LoadAndTypeCheckPackages
-// and additionally resolves native `"c/..."` C header imports via cImporter,
+// and additionally resolves native `"C/..."` C header imports via cImporter,
 // honoring per-file `//sigo:cflag` and `//sigo:clib` directives.
 func LoadAndTypeCheckPackagesWithCImport(
 	rawRoots []*packages.Package,
@@ -233,7 +233,7 @@ func LoadAndTypeCheckPackagesWithCImport(
 
 		// Collect per-package //sigo:cflag and //sigo:clib directives, plus any
 		// `import "C"` preambles and `#cgo` flags, before type-checking so both
-		// `import "c/..."` and `import "C"` see the package's compiler flags.
+		// `import "C/..."` and `import "C"` see the package's compiler flags.
 		for _, f := range pkg.Syntax {
 			dirs := cimport.ExtractFileDirectives(f, pkg.Dir)
 			pkg.CFlags = append(pkg.CFlags, dirs.CFlags...)
@@ -370,14 +370,18 @@ func hasFatalMetadataErrors(errs []packages.Error) bool {
 }
 
 func isIgnorableCImportListError(msg string) bool {
-	// `go list` does not know about virtual `"c/..."` C header packages and
-	// emits "package c/... is not in std" or "no required module provides package c/...".
+	// `go list` does not know about virtual `"C/..."` C header packages and
+	// emits "package C/... is not in std", "no required module provides package C/...",
+	// or "malformed import path \"C/./...\"" for relative headers.
 	// With CGO_ENABLED=1 it also complains about co-located `.c` files in
-	// packages using `import "c/..."` without `import "C"`.
+	// packages using `import "C/..."` without `import "C"`.
 	if strings.Contains(msg, "C source files not allowed when not using cgo") {
 		return true
 	}
-	return strings.Contains(msg, "package c/") &&
+	if strings.Contains(msg, `malformed import path "C/`) {
+		return true
+	}
+	return strings.Contains(msg, "package C/") &&
 		(strings.Contains(msg, "is not in std") ||
 			strings.Contains(msg, "no required module provides package") ||
 			strings.Contains(msg, "cannot find package"))

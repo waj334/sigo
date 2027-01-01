@@ -28,7 +28,7 @@ func TestCInteropKeywordSelectorsAndTypesAndLitKeys(t *testing.T) {
 		t.Run(kw, func(t *testing.T) {
 			src := fmt.Sprintf(`package p
 
-import "c/demo"
+import "C/demo"
 
 var (
 	v1 demo.%s

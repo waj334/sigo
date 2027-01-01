@@ -34,7 +34,7 @@ func verifyStandardGoParsesAndTypeChecks(t *testing.T, filename string, src []by
 
 func TestEmitGoStubSynthetic(t *testing.T) {
 	ip := &cimport.ImportedPackage{
-		PkgPath:     "c/./demo.h",
+		PkgPath:     "C/./demo.h",
 		PkgName:     "type", // Go keyword -> should sanitize to c_type
 		PointerSize: 4,
 		Types: []cimport.CTypeDecl{
@@ -159,19 +159,19 @@ func TestEmitGoStubRealHeaders(t *testing.T) {
 	}{
 		{
 			name:       "lwip_headers",
-			importPath: "c/./lwip_headers.h",
+			importPath: "C/./lwip_headers.h",
 			dir:        filepath.Join(repoRoot, "src", "net", "backend", "lwip"),
 			wantSyms:   []string{"netif", "pbuf", "tcp_pcb", "ip_addr_t", "pbuf_alloc", "netif_add", "PBUF_TRANSPORT", "NETIF_FLAG_UP", "sizeof_struct_netif"},
 		},
 		{
 			name:       "stdio",
-			importPath: "c/stdio",
+			importPath: "C/stdio",
 			dir:        filepath.Join(repoRoot, "src", "fmt"),
 			wantSyms:   []string{"snprintf"},
 		},
 		{
 			name:       "sigo_tls",
-			importPath: "c/sigo_tls",
+			importPath: "C/sigo_tls",
 			dir:        filepath.Join(repoRoot, "src", "crypto", "tls"),
 			wantSyms:   []string{"sigo_tls_init", "SIGO_TLS_OK"},
 		},

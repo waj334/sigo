@@ -16,7 +16,7 @@ import (
 
 const cacheSchemaVersion = "cimport-v5"
 
-// Importer resolves `"c/..."` header imports and CGo preambles into cached
+// Importer resolves `"C/..."` header imports and CGo preambles into cached
 // *types.Package instances backed by the bundled Clang compiler.
 type Importer struct {
 	cfg Config
@@ -72,8 +72,8 @@ func (imp *Importer) Imported() []*ImportedPackage {
 	return out
 }
 
-// ImportHeader imports a native `"c/..."` header package (e.g. `"c/stdio"`,
-// `"c/lwip/pbuf"`, `"c/./myheader.h"`) and returns both its *types.Package and
+// ImportHeader imports a native `"C/..."` header package (e.g. `"C/stdio"`,
+// `"C/lwip/pbuf"`, `"C/./myheader.h"`) and returns both its *types.Package and
 // its cached ImportedPackage metadata.
 func (imp *Importer) ImportHeader(importPath, importerDir string, extraCFlags []string) (*types.Package, *ImportedPackage, error) {
 	resolved, err := ResolveImportPath(importPath, importerDir)

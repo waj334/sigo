@@ -9,7 +9,7 @@ import (
 )
 
 func TestRunStdinWithCKeywordAccessors(t *testing.T) {
-	in := "package main\nimport \"c/demo\"\nfunc f(){var x demo.type=1;_=demo.select(x);p:=demo.pkt{type:1,default:2,func:nil};_=p.type+p.chan}\n"
+	in := "package main\nimport \"C/demo\"\nfunc f(){var x demo.type=1;_=demo.select(x);p:=demo.pkt{type:1,default:2,func:nil};_=p.type+p.chan}\n"
 	var out, errBuf bytes.Buffer
 	if err := Run(nil, Options{}, strings.NewReader(in), &out, &errBuf); err != nil {
 		t.Fatalf("Run stdin failed: %v\nstderr: %s", err, errBuf.String())

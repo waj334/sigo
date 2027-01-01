@@ -72,7 +72,7 @@ int32_t sensor_read(const struct sensor_pkt *pkt);
 	goSrc := `package main
 
 import (
-	"c/./sensor.h"
+	"C/./sensor.h"
 )
 
 func demo() int32 {
@@ -226,7 +226,7 @@ func demo() int32 {
 	}
 
 	// 6. formatting on unformatted code with keyword accessor `pkt.type`
-	unformatted := "package main\nimport \"c/./sensor.h\"\nfunc f(){var p sensor.sensor_pkt;_=p.type}\n"
+	unformatted := "package main\nimport \"C/./sensor.h\"\nfunc f(){var p sensor.sensor_pkt;_=p.type}\n"
 	send(map[string]any{
 		"method": "textDocument/didChange",
 		"params": map[string]any{
