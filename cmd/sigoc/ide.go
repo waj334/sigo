@@ -607,19 +607,7 @@ func resolveIDECStubs(cmd *cobra.Command, args []string) (*ideCStubsResult, erro
 		noBootloader = opts.noBootloader
 	}
 
-	var cModules []cimport.CModuleConfig
-	if coreCfg != nil {
-		for _, m := range coreCfg.CModules {
-			cModules = append(cModules, cimport.CModuleConfig{
-				Name:        m.Name,
-				IncludeDirs: m.IncludeDirs,
-				Defines:     m.Defines,
-				CFlags:      m.CFlags,
-				Libs:        m.Libs,
-				LDFlags:     m.LDFlags,
-			})
-		}
-	}
+	cModules := cModulesFromConfig(coreCfg)
 
 	moduleDir, err := findModuleRoot(pkgDir)
 	if err != nil {

@@ -38,9 +38,9 @@ type TargetConfigFile struct {
 	// //sigo:define pragmas.
 	LinkerDefines map[string]string `yaml:"linkerDefines,omitempty" desc:"Defines passed as -DNAME=value to the linker-script preprocessor and the assembler, over the variant's defaults and //sigo:define."`
 
-	// CModules configures SDK-wide C header include paths, preprocessor defines,
-	// compiler flags, and linker libraries for native `import "c/..."` packages.
-	CModules []CModuleYAMLConfig `yaml:"cModules,omitempty" desc:"C header module include directories, defines, compiler flags, and libraries for native C interop."`
+	// Modules configures external language/SDK modules (such as C compiler and
+	// linker flags under modules.C).
+	Modules ModulesYAMLConfig `yaml:"modules,omitempty" desc:"External language and SDK modules configured for the build (such as C compiler and linker flags under modules.C)."`
 
 	Flash FlashYAMLConfig `yaml:"flash,omitempty" desc:"Device programming settings for 'sigoc flash' and 'sigoc gdb'."`
 
@@ -59,34 +59,36 @@ type TargetConfigFile struct {
 
 // CoreTargetYAMLConfig describes a single core image within a multi-core target.yaml.
 type CoreTargetYAMLConfig struct {
-	Name          string              `yaml:"name" desc:"Name of the configuration; in cores, the core's name (selected with --core)."`
-	Package       string              `yaml:"package,omitempty" desc:"Go package to build when none is given on the command line, relative to this file (falling back to the module root)."`
-	CPU           string              `yaml:"cpu,omitempty" desc:"Target CPU variant, as 'sigoc targets' lists it, such as stm32h747xi-cm7 or rp2040."`
-	Float         string              `yaml:"float,omitempty" desc:"Floating-point mode: hardfp uses the FPU, softfp doesn't. A part without an FPU always builds softfp."`
-	Optimization  string              `yaml:"opt,omitempty" desc:"Optimization level: 0, 1, 2, 3, s or z."`
-	GC            string              `yaml:"gc,omitempty" desc:"Garbage collector mode: default (incremental GC) or none (disable GC and write barriers; adds the nogc tag)."`
-	Safety        string              `yaml:"safety,omitempty" desc:"Borrow-checker safety mode: off (check only //sigo:safe functions), check (borrow-check functions using mem/arena/affine types), or strict (also reject implicit GC heap allocations and untrusted unsafe)."`
-	Debug         *bool               `yaml:"debug,omitempty" desc:"Generate DWARF debug information (-g)."`
-	StackSize     ByteSize            `yaml:"stackSize,omitempty" desc:"Default goroutine stack size: bytes, or with a unit such as 16K."`
-	CoroStackSize ByteSize            `yaml:"coroStackSize,omitempty" desc:"Default coroutine (iter.Pull) stack size: bytes, or with a unit such as 512 or 2K."`
-	TextOffset    *uint64             `yaml:"textOffset,omitempty" desc:"Byte offset of the image from the start of the text region, for example to leave room for a bootloader."`
-	Bootloader    *bool               `yaml:"bootloader,omitempty" desc:"false builds for the bare flash origin, ignoring a board's bootloader offset (adds the no_bootloader tag)."`
-	Tags          []string            `yaml:"tags,omitempty" desc:"Extra build tags."`
-	Output        string              `yaml:"output,omitempty" desc:"Output file; its extension (.elf, .bin, .hex, .uf2, .flm) picks the format."`
-	Regions       RegionsYAMLConfig   `yaml:"regions,omitempty" desc:"Memory regions, from the chip's memory map, for each kind of content; overrides the variant's defaults."`
-	LinkerDefines map[string]string   `yaml:"linkerDefines,omitempty" desc:"Defines passed as -DNAME=value to the linker-script preprocessor and the assembler, over the variant's defaults and //sigo:define."`
-	CModules      []CModuleYAMLConfig `yaml:"cModules,omitempty" desc:"C header module include directories, defines, compiler flags, and libraries for native C interop."`
-	Flash         FlashYAMLConfig     `yaml:"flash,omitempty" desc:"Device programming settings for 'sigoc flash' and 'sigoc gdb'."`
+	Name          string            `yaml:"name" desc:"Name of the configuration; in cores, the core's name (selected with --core)."`
+	Package       string            `yaml:"package,omitempty" desc:"Go package to build when none is given on the command line, relative to this file (falling back to the module root)."`
+	CPU           string            `yaml:"cpu,omitempty" desc:"Target CPU variant, as 'sigoc targets' lists it, such as stm32h747xi-cm7 or rp2040."`
+	Float         string            `yaml:"float,omitempty" desc:"Floating-point mode: hardfp uses the FPU, softfp doesn't. A part without an FPU always builds softfp."`
+	Optimization  string            `yaml:"opt,omitempty" desc:"Optimization level: 0, 1, 2, 3, s or z."`
+	GC            string            `yaml:"gc,omitempty" desc:"Garbage collector mode: default (incremental GC) or none (disable GC and write barriers; adds the nogc tag)."`
+	Safety        string            `yaml:"safety,omitempty" desc:"Borrow-checker safety mode: off (check only //sigo:safe functions), check (borrow-check functions using mem/arena/affine types), or strict (also reject implicit GC heap allocations and untrusted unsafe)."`
+	Debug         *bool             `yaml:"debug,omitempty" desc:"Generate DWARF debug information (-g)."`
+	StackSize     ByteSize          `yaml:"stackSize,omitempty" desc:"Default goroutine stack size: bytes, or with a unit such as 16K."`
+	CoroStackSize ByteSize          `yaml:"coroStackSize,omitempty" desc:"Default coroutine (iter.Pull) stack size: bytes, or with a unit such as 512 or 2K."`
+	TextOffset    *uint64           `yaml:"textOffset,omitempty" desc:"Byte offset of the image from the start of the text region, for example to leave room for a bootloader."`
+	Bootloader    *bool             `yaml:"bootloader,omitempty" desc:"false builds for the bare flash origin, ignoring a board's bootloader offset (adds the no_bootloader tag)."`
+	Tags          []string          `yaml:"tags,omitempty" desc:"Extra build tags."`
+	Output        string            `yaml:"output,omitempty" desc:"Output file; its extension (.elf, .bin, .hex, .uf2, .flm) picks the format."`
+	Regions       RegionsYAMLConfig `yaml:"regions,omitempty" desc:"Memory regions, from the chip's memory map, for each kind of content; overrides the variant's defaults."`
+	LinkerDefines map[string]string `yaml:"linkerDefines,omitempty" desc:"Defines passed as -DNAME=value to the linker-script preprocessor and the assembler, over the variant's defaults and //sigo:define."`
+	Modules       ModulesYAMLConfig `yaml:"modules,omitempty" desc:"External language and SDK modules configured for the build (such as C compiler and linker flags under modules.C)."`
+	Flash         FlashYAMLConfig   `yaml:"flash,omitempty" desc:"Device programming settings for 'sigoc flash' and 'sigoc gdb'."`
 }
 
-// CModuleYAMLConfig describes SDK-wide C header settings in target.yaml.
+// ModulesYAMLConfig groups external language/SDK module configurations in target.yaml.
+type ModulesYAMLConfig struct {
+	C []CModuleYAMLConfig `yaml:"C,omitempty" desc:"C header and library modules (name, cflags, and ldflags) for C interop."`
+}
+
+// CModuleYAMLConfig describes SDK-wide C compiler and linker settings under modules.C in target.yaml.
 type CModuleYAMLConfig struct {
-	Name        string   `yaml:"name,omitempty" desc:"Optional C import prefix (e.g. 'lwip' or 'mbedtls'); omit to apply to all C imports."`
-	IncludeDirs []string `yaml:"includeDirs,omitempty" desc:"Header search directories, relative to this file or absolute."`
-	Defines     []string `yaml:"defines,omitempty" desc:"Preprocessor macros (NAME or NAME=VALUE)."`
-	CFlags      []string `yaml:"cflags,omitempty" desc:"Extra Clang compiler flags passed when importing headers."`
-	Libs        []string `yaml:"libs,omitempty" desc:"Libraries linked when a header in this module is imported (passed as -l<name>)."`
-	LDFlags     []string `yaml:"ldflags,omitempty" desc:"Extra linker flags passed when a header in this module is imported."`
+	Name    string   `yaml:"name,omitempty" desc:"Optional C import prefix (e.g. 'lwip' or 'mbedtls'); omit to apply to all C imports."`
+	CFlags  []string `yaml:"cflags,omitempty" desc:"Clang compiler flags (-I<dir>, -D<macro>[=<val>], -std=..., etc.; relative paths resolve from this file)."`
+	LDFlags []string `yaml:"ldflags,omitempty" desc:"Linker flags (-L<dir>, -l<lib>, -l<lib>.a, -T<script>, etc.; relative paths resolve from this file)."`
 }
 
 // RegionsYAMLConfig names the memory regions, from the chip variant's memory
@@ -312,11 +314,13 @@ func (c *TargetConfigFile) ExpandCores(coreFilter string) ([]*TargetConfigFile, 
 			Output:        core.Output,
 			Regions:       c.Regions.merge(core.Regions),
 			LinkerDefines: maps.Clone(c.LinkerDefines),
-			CModules:      append(append([]CModuleYAMLConfig(nil), c.CModules...), core.CModules...),
-			Flash:         mergeFlashYAML(c.Flash, core.Flash),
-			BaseDir:       c.BaseDir,
-			FallbackDir:   c.FallbackDir,
-			Path:          c.Path,
+			Modules: ModulesYAMLConfig{
+				C: append(append([]CModuleYAMLConfig(nil), c.Modules.C...), core.Modules.C...),
+			},
+			Flash:       mergeFlashYAML(c.Flash, core.Flash),
+			BaseDir:     c.BaseDir,
+			FallbackDir: c.FallbackDir,
+			Path:        c.Path,
 		}
 		if core.Package != "" {
 			merged.Package = core.Package
@@ -461,6 +465,89 @@ func (c *TargetConfigFile) ResolvePath(relOrAbs string) string {
 		return filepath.Join(c.FallbackDir, fromSlash)
 	}
 	return relOrAbs
+}
+
+// ResolvedCModules returns a copy of c.Modules.C with relative paths inside
+// compiler flags (-I, -isystem, -iquote, -include) and linker flags (-L, -T,
+// -Wl,-L...) resolved against c.ResolvePath. Split flag pairs such as
+// ["-I", "dir"] and ["-L", "dir"] are normalized into single ["-I<dir>"] and
+// ["-L<dir>"] tokens so downstream flag deduplication preserves every path.
+func (c *TargetConfigFile) ResolvedCModules() []CModuleYAMLConfig {
+	if c == nil || len(c.Modules.C) == 0 {
+		return nil
+	}
+	out := make([]CModuleYAMLConfig, 0, len(c.Modules.C))
+	for _, m := range c.Modules.C {
+		out = append(out, CModuleYAMLConfig{
+			Name:    m.Name,
+			CFlags:  c.resolveCModuleCFlags(m.CFlags),
+			LDFlags: c.resolveCModuleLDFlags(m.LDFlags),
+		})
+	}
+	return out
+}
+
+func (c *TargetConfigFile) resolveCModuleCFlags(flags []string) []string {
+	if len(flags) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(flags))
+	for i := 0; i < len(flags); i++ {
+		f := flags[i]
+		switch {
+		case f == "-I" && i+1 < len(flags):
+			i++
+			out = append(out, "-I"+c.ResolvePath(strings.TrimSpace(flags[i])))
+		case strings.HasPrefix(f, "-I") && len(f) > 2 && f != "-I-":
+			out = append(out, "-I"+c.ResolvePath(strings.TrimSpace(f[2:])))
+		case (f == "-isystem" || f == "-iquote" || f == "-include") && i+1 < len(flags):
+			i++
+			out = append(out, f, c.ResolvePath(strings.TrimSpace(flags[i])))
+		case strings.HasPrefix(f, "-isystem") && len(f) > len("-isystem"):
+			out = append(out, "-isystem", c.ResolvePath(strings.TrimSpace(f[len("-isystem"):])))
+		case strings.HasPrefix(f, "-iquote") && len(f) > len("-iquote"):
+			out = append(out, "-iquote", c.ResolvePath(strings.TrimSpace(f[len("-iquote"):])))
+		case strings.HasPrefix(f, "-include "):
+			out = append(out, "-include", c.ResolvePath(strings.TrimSpace(f[len("-include"):])))
+		default:
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func (c *TargetConfigFile) resolveCModuleLDFlags(flags []string) []string {
+	if len(flags) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(flags))
+	for i := 0; i < len(flags); i++ {
+		f := flags[i]
+		switch {
+		case f == "-L" && i+1 < len(flags):
+			i++
+			out = append(out, "-L"+c.ResolvePath(strings.TrimSpace(flags[i])))
+		case strings.HasPrefix(f, "-L") && len(f) > 2:
+			out = append(out, "-L"+c.ResolvePath(strings.TrimSpace(f[2:])))
+		case f == "-l" && i+1 < len(flags):
+			i++
+			out = append(out, "-l"+strings.TrimSpace(flags[i]))
+		case f == "-T" && i+1 < len(flags):
+			i++
+			out = append(out, "-T"+c.ResolvePath(strings.TrimSpace(flags[i])))
+		case strings.HasPrefix(f, "-T") && len(f) > 2:
+			out = append(out, "-T"+c.ResolvePath(strings.TrimSpace(f[2:])))
+		case strings.HasPrefix(f, "-Wl,"):
+			parts := strings.Split(f[4:], ",")
+			resolvedParts := c.resolveCModuleLDFlags(parts)
+			out = append(out, "-Wl,"+strings.Join(resolvedParts, ","))
+		case !strings.HasPrefix(f, "-") && (strings.HasSuffix(f, ".a") || strings.HasSuffix(f, ".o") || strings.HasSuffix(f, ".ld")):
+			out = append(out, c.ResolvePath(f))
+		default:
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // ResolveOutputPath resolves an output file path relative to FallbackDir (module root)

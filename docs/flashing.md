@@ -103,6 +103,16 @@ regions:                   # Optional memory regions from the chip's memory map
   stack: SRAM_AXI          # STACK_REGION
 linkerDefines:             # Optional -DNAME=value for linker scripts and assembly
   EXAMPLE_DEFINE: "1"
+modules:                   # Optional external language/SDK modules (e.g. C headers & libraries)
+  C:
+    - name: hal-sdk        # Optional C/<prefix> filter; omit to apply to all C imports
+      cflags:
+        - -DUSE_HAL_DRIVER
+        - -Ivendor/hal/Inc
+      ldflags:
+        - -Lvendor/hal/lib
+        - -lstm32hal
+        - -lmylib.a
 
 # Device programming configuration
 flash:

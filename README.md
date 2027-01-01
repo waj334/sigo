@@ -115,7 +115,7 @@ unmodified LLD.
 - **[Getting Started (`docs/quickstart.md`)](docs/quickstart.md)** — Zero-hardware QEMU quickstart, unit testing, and hardware project setup
 - **[Device Programming (`docs/flashing.md`)](docs/flashing.md)** — `sigoc flash`, `target.yaml`, CMSIS `.FLM` external QSPI loaders, and programmer backends
 - **[Language, Directives & Packages (`docs/language-and-directives.md`)](docs/language-and-directives.md)** — `//sigo:*` pragmas, inline `asm`, `volatile`, stack sizing, and supported standard library
-- **[Native C Interoperability & CGo (`docs/c-interop.md`)](docs/c-interop.md)** — Clang-backed `import "C/..."` header imports and unified `import "C"` CGo, structs/unions/bitfields/macros, LLVM bitcode inlining, variadics, `//export`, `--safety=strict` `noescape` borrows, `cModules`, and `sigoc lsp`
+- **[Native C Interoperability & CGo (`docs/c-interop.md`)](docs/c-interop.md)** — Clang-backed `import "C/..."` header imports and unified `import "C"` CGo, structs/unions/bitfields/macros, LLVM bitcode inlining, variadics, `//export`, `--safety=strict` `noescape` borrows, `modules.C`, and `sigoc lsp`
 - **[Manual Memory Management (`docs/memory-management.md`)](docs/memory-management.md)** — Scoped arenas (`arena`), manual containers (`mem`), `--gc=none`, and `-tags memcheck`
 - **[Compile-Time Memory Safety (`docs/memory-safety.md`)](docs/memory-safety.md)** — Borrow checker (`--safety=check|strict`), `mem.Ref`/`Mut`, `//sigo:affine`/`drop` RAII, lifetimes, and the zero-GC `safe/*` standard library
 - **[Debugging Guide (`docs/debugging.md`)](docs/debugging.md)** — `sigoc gdb`, `gdb.py`, and SEGGER Ozone goroutine-aware debugging (`rtos.js`)

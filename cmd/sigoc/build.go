@@ -532,22 +532,16 @@ func resolveBuildOptions(
 }
 
 func cModulesFromConfig(cfg *programmer.TargetConfigFile) []cimport.CModuleConfig {
-	if cfg == nil || len(cfg.CModules) == 0 {
+	resolved := cfg.ResolvedCModules()
+	if len(resolved) == 0 {
 		return nil
 	}
-	out := make([]cimport.CModuleConfig, 0, len(cfg.CModules))
-	for _, m := range cfg.CModules {
-		incDirs := make([]string, 0, len(m.IncludeDirs))
-		for _, dir := range m.IncludeDirs {
-			incDirs = append(incDirs, cfg.ResolvePath(dir))
-		}
+	out := make([]cimport.CModuleConfig, 0, len(resolved))
+	for _, m := range resolved {
 		out = append(out, cimport.CModuleConfig{
-			Name:        m.Name,
-			IncludeDirs: incDirs,
-			Defines:     append([]string(nil), m.Defines...),
-			CFlags:      append([]string(nil), m.CFlags...),
-			Libs:        append([]string(nil), m.Libs...),
-			LDFlags:     append([]string(nil), m.LDFlags...),
+			Name:    m.Name,
+			CFlags:  m.CFlags,
+			LDFlags: m.LDFlags,
 		})
 	}
 	return out

@@ -4,23 +4,19 @@ import (
 	"fmt"
 	"go/build/constraint"
 	"path/filepath"
-	"slices"
 	"strings"
 	"unicode"
 
 	"pkg.si-go.dev/sigo/internal/go/ast"
 )
 
-// CModuleConfig describes SDK-wide C header include paths, preprocessor
-// defines, compiler flags, and linker libraries (configured in target.yaml
-// under `cModules:`).
+// CModuleConfig describes SDK-wide C compiler flags (-I<dir>, -D..., etc.)
+// and linker flags (-L<dir>, -l<lib>, -l<lib>.a, etc.), configured in
+// target.yaml under `modules.C`.
 type CModuleConfig struct {
-	Name        string
-	IncludeDirs []string
-	Defines     []string
-	CFlags      []string
-	Libs        []string
-	LDFlags     []string
+	Name    string
+	CFlags  []string
+	LDFlags []string
 }
 
 // Config configures a Clang-backed C header importer for a single target build.
@@ -295,26 +291,12 @@ func (cfg *Config) collectModuleFlags(importPath string) (includes, cflags, ldfl
 	includes = append(includes, cfg.IncludePaths...)
 	cflags = append(cflags, cfg.CFlags...)
 	rel := strings.TrimPrefix(importPath, "C/")
+	relNoExt := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(rel, ".hpp"), ".hh"), ".h")
 	for _, m := range cfg.CModules {
-		if m.Name != "" && rel != m.Name && !strings.HasPrefix(rel, m.Name+"/") {
+		if m.Name != "" && rel != m.Name && relNoExt != m.Name && !strings.HasPrefix(rel, m.Name+"/") {
 			continue
 		}
-		for _, dir := range m.IncludeDirs {
-			if !slices.Contains(includes, dir) {
-				includes = append(includes, dir)
-			}
-		}
-		for _, def := range m.Defines {
-			cflags = append(cflags, "-D"+def)
-		}
 		cflags = append(cflags, m.CFlags...)
-		for _, lib := range m.Libs {
-			if strings.HasPrefix(lib, "-") {
-				ldflags = append(ldflags, lib)
-			} else {
-				ldflags = append(ldflags, "-l"+lib)
-			}
-		}
 		ldflags = append(ldflags, m.LDFlags...)
 	}
 	return includes, cflags, ldflags

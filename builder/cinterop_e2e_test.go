@@ -1144,3 +1144,128 @@ func TestUnifiedImportC(t *testing.T) {
 		}
 	}
 }
+
+// TestModulesCYAMLAndArchiveLinkQEMU verifies `target.yaml` `modules.C`
+// configuration with `-I<dir>` / `-D...` in `cflags` and `-L<dir>` / `-lmylib.a`
+// in `ldflags`, linking a real static archive (`mylib.a` without a `lib` prefix)
+// and executing the binary on ARM Cortex-M7 QEMU.
+func TestModulesCYAMLAndArchiveLinkQEMU(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping modules.C QEMU E2E test in -short mode")
+	}
+	sigoRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigoc := filepath.Join(sigoRoot, "bin", "sigoc")
+	if _, err := os.Stat(sigoc); err != nil {
+		t.Skipf("bin/sigoc not built (%v)", err)
+	}
+	if _, err := exec.LookPath("qemu-system-arm"); err != nil {
+		t.Skip("qemu-system-arm not found on PATH")
+	}
+	arBin, err := exec.LookPath("llvm-ar")
+	if err != nil {
+		arBin, err = exec.LookPath("ar")
+		if err != nil {
+			t.Skip("llvm-ar/ar not found on PATH")
+		}
+	}
+	clangBin := filepath.Join(sigoRoot, "bin", "clang")
+	if _, err := os.Stat(clangBin); err != nil {
+		clangBin, err = exec.LookPath("clang")
+		if err != nil {
+			t.Skip("clang not found")
+		}
+	}
+
+	dir := t.TempDir()
+	incDir := filepath.Join(dir, "sdk", "inc")
+	libDir := filepath.Join(dir, "sdk", "lib")
+	if err := os.MkdirAll(incDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(libDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a real Cortex-M7 static archive named `mylib.a` (no `lib` prefix).
+	cSrcPath := filepath.Join(libDir, "mylib.c")
+	objPath := filepath.Join(libDir, "mylib.o")
+	arcPath := filepath.Join(libDir, "mylib.a")
+	if err := os.WriteFile(cSrcPath, []byte("int mylib_scale(int x) { return x * 9; }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ccCmd := exec.Command(clangBin,
+		"--target=thumbv7em-unknown-none-eabihf",
+		"-mthumb", "-mcpu=cortex-m7", "-mfloat-abi=hard", "-mfpu=fpv5-d16",
+		"-O2", "-c", cSrcPath, "-o", objPath)
+	if out, err := ccCmd.CombinedOutput(); err != nil {
+		t.Fatalf("compiling mylib.c failed: %v\n%s", err, out)
+	}
+	arCmd := exec.Command(arBin, "rcs", arcPath, objPath)
+	if out, err := arCmd.CombinedOutput(); err != nil {
+		t.Fatalf("creating mylib.a failed: %v\n%s", err, out)
+	}
+	_ = os.Remove(cSrcPath)
+	_ = os.Remove(objPath)
+
+	files := map[string]string{
+		"go.mod": "module example.com/modulescyaml\n\ngo 1.24\n",
+		"sdk/inc/mylib.h": `#ifndef MYLIB_H
+#define MYLIB_H
+#ifndef MYLIB_BONUS
+#error MYLIB_BONUS define missing from modules.C cflags
+#endif
+int mylib_scale(int x);
+#endif
+`,
+		"target.yaml": `cpu: mps2an500
+float: hardfp
+modules:
+  C:
+    - name: ""
+      cflags:
+        - -Isdk/inc
+        - -DMYLIB_BONUS=5
+      ldflags:
+        - -Lsdk/lib
+        - -lmylib.a
+`,
+		"mylib_test.go": `package modulescyaml
+
+import (
+	"C/mylib.h"
+	"testing"
+)
+
+func TestModulesCArchive(t *testing.T) {
+	if got := mylib.mylib_scale(6) + mylib.MYLIB_BONUS; got != 59 {
+		t.Fatalf("mylib_scale(6) + MYLIB_BONUS = %d, want 59", got)
+	}
+}
+`,
+	}
+	for name, body := range files {
+		full := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "CC=") || strings.HasPrefix(kv, "LD=") ||
+			strings.HasPrefix(kv, "GOWORK=") || strings.HasPrefix(kv, "GOROOT=")
+	})
+	env = append(env, "GOWORK=off", "SIGOROOT="+sigoRoot)
+
+	cmd := exec.Command(sigoc, "test", "--no-tui", "-v", "--config", "target.yaml", ".")
+	cmd.Dir = dir
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("sigoc test --config target.yaml failed: %v\n%s", err, out)
+	}
+}

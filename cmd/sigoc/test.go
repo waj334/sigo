@@ -975,6 +975,7 @@ func runTestCommand(cmd *cobra.Command, args []string, ev *eventStream) error {
 			Incremental:       testOpts.incremental,
 			NoCache:           testOpts.noCache,
 			PrintSize:         testOpts.printSize,
+			CModules:          cModulesFromConfig(cfg),
 			Packages: map[string]string{
 				stageModDir: runnerRel,
 			},

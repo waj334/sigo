@@ -548,3 +548,53 @@ typedef struct {
 		}
 	}
 }
+
+func TestCModuleIncludeAndLibFlags(t *testing.T) {
+	clangBin, sysrootInc := findTestClangAndSysroot(t)
+	tmpDir := t.TempDir()
+	incDir := filepath.Join(tmpDir, "sdk", "inc")
+	libDir := filepath.Join(tmpDir, "sdk", "lib")
+	if err := os.MkdirAll(incDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hdr := "#ifndef MYHAL_H\n#define MYHAL_H\n#ifndef MYHAL_EXTRA\n#error missing MYHAL_EXTRA\n#endif\n#define MYHAL_REV (2 + MYHAL_EXTRA)\nint myhal_init(void);\n#endif\n"
+	if err := os.WriteFile(filepath.Join(incDir, "myhal.h"), []byte(hdr), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var incPaths []string
+	if sysrootInc != "" {
+		incPaths = append(incPaths, sysrootInc)
+	}
+	imp := cimport.NewImporter(cimport.Config{
+		ClangPath: clangBin,
+		TargetFlags: []string{
+			"--target=thumbv7em-unknown-none-eabi",
+			"-mthumb",
+			"-mcpu=cortex-m7",
+		},
+		IncludePaths: incPaths,
+		CModules: []cimport.CModuleConfig{
+			{
+				Name:    "myhal",
+				CFlags:  []string{"-DMYHAL_EXTRA=7", "-I" + incDir},
+				LDFlags: []string{"-L" + libDir, "-lmyhal.a"},
+			},
+		},
+		CacheDir:    t.TempDir(),
+		PointerSize: 4,
+	})
+
+	tp, _, err := imp.ImportHeader("C/myhal.h", tmpDir, nil)
+	if err != nil {
+		t.Fatalf("ImportHeader(C/myhal.h) failed: %v", err)
+	}
+	if tp.Scope().Lookup("MYHAL_REV") == nil || tp.Scope().Lookup("myhal_init") == nil {
+		t.Fatalf("expected MYHAL_REV and myhal_init from CModules -I/-D flags")
+	}
+	gotLD := imp.LDFlags()
+	wantLD := []string{"-L" + libDir, "-lmyhal.a"}
+	if len(gotLD) != len(wantLD) || gotLD[0] != wantLD[0] || gotLD[1] != wantLD[1] {
+		t.Fatalf("LDFlags() = %#v, want %#v", gotLD, wantLD)
+	}
+}

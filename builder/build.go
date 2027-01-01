@@ -1325,6 +1325,8 @@ func link(options linkOptions, buildOptions BuildOptions) error {
 		}
 	}
 
+	args = normalizeLLDArchiveFlags(args)
+
 	// Standard libraries come last.
 	args = append(args, "-lc", "-lclang_rt.builtins")
 
@@ -1865,4 +1867,59 @@ var deadDebugRelocArgs = []string{
 	"-z", "dead-reloc-in-nonalloc=.debug_frame=0xffffffff",
 	"-z", "dead-reloc-in-nonalloc=.debug_aranges=0xffffffff",
 	"-z", "dead-reloc-in-nonalloc=.debug_addr=0xffffffff",
+}
+
+// normalizeLLDArchiveFlags rewrites `-l<name>.a` / `-l<name>.o` (and split
+// `"-l", "<name>.a"`) arguments into ld.lld's exact-filename `-l:<file>` form
+// so archives without a `lib` prefix (such as `-lmylib.a`) resolve cleanly in
+// `-L` search directories. If `<name>.a` does not exist in any `-L` directory
+// but `lib<name>.a` does, it rewrites to `-l:lib<name>.a`.
+func normalizeLLDArchiveFlags(args []string) []string {
+	var libDirs []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "-L" && i+1 < len(args) {
+			i++
+			libDirs = append(libDirs, args[i])
+		} else if strings.HasPrefix(a, "-L") && len(a) > 2 {
+			libDirs = append(libDirs, a[2:])
+		}
+	}
+
+	resolveExact := func(rest string) string {
+		for _, dir := range libDirs {
+			if _, err := os.Stat(filepath.Join(dir, rest)); err == nil {
+				return "-l:" + rest
+			}
+		}
+		if !strings.HasPrefix(rest, "lib") {
+			for _, dir := range libDirs {
+				if _, err := os.Stat(filepath.Join(dir, "lib"+rest)); err == nil {
+					return "-l:lib" + rest
+				}
+			}
+		}
+		return "-l:" + rest
+	}
+
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "-l" && i+1 < len(args) {
+			next := args[i+1]
+			if !strings.HasPrefix(next, ":") && (strings.HasSuffix(next, ".a") || strings.HasSuffix(next, ".o")) {
+				out = append(out, resolveExact(next))
+				i++
+				continue
+			}
+		} else if strings.HasPrefix(a, "-l") && len(a) > 2 {
+			rest := a[2:]
+			if !strings.HasPrefix(rest, ":") && (strings.HasSuffix(rest, ".a") || strings.HasSuffix(rest, ".o")) {
+				out = append(out, resolveExact(rest))
+				continue
+			}
+		}
+		out = append(out, a)
+	}
+	return out
 }

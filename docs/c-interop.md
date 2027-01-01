@@ -34,9 +34,9 @@
   - [`noescape` Annotations](#noescape-annotations)
   - [Safe Opaque State with `runtime/cgo.Handle`](#safe-opaque-state-with-runtimecgohandle)
   - [`//sigo:trusted` FFI Wrappers](#sigotrusted-ffi-wrappers)
-- [Compiler Flags, SDK `cModules` & Caching](#compiler-flags-sdk-cmodules--caching)
+- [Compiler Flags, SDK `modules.C` & Caching](#compiler-flags-sdk-modulesc--caching)
   - [File-Level Directives (`//sigo:cflag`, `//sigo:clib`)](#file-level-directives-sigocflag-sigoclib)
-  - [Project-Wide SDK Modules in `target.yaml` (`cModules`)](#project-wide-sdk-modules-in-targetyaml-cmodules)
+  - [Project-Wide SDK Modules in `target.yaml` (`modules.C`)](#project-wide-sdk-modules-in-targetyaml-modulesc)
   - [Persistent C AST & Bitcode Caches](#persistent-c-ast--bitcode-caches)
 - [Formatting & Language Server (`sigoc fmt` & `sigoc lsp`)](#formatting--language-server-sigoc-fmt--sigoc-lsp)
 <!-- /toc -->
@@ -76,7 +76,7 @@ Use **`import "C/..."`** for new SiGo drivers, HAL wrappers, and SDK bindings wh
 
 ## Native C Header Imports (`import "C/..."`)
 
-With native C header imports, any C header in the target sysroot, a configured SDK `cModules` include path, or your own project directory can be imported as a normal Go package with a `C/` prefix:
+With native C header imports, any C header in the target sysroot, a configured SDK `modules.C` `-I` include path, or your own project directory can be imported as a normal Go package with a `C/` prefix:
 
 ```go
 package main
@@ -107,7 +107,7 @@ Paths beginning with `C/` resolve directly to C `#include` directives and derive
 | `"C/../shared/regs.h"` | `#include "<pkgDir>/../shared/regs.h"` | `regs` |
 
 - Include the `.h` extension explicitly (`"C/.../myheader.h"`) for clarity; if a path omits `.h`/`.hh`/`.hpp` (e.g. `"C/stdio"`), `.h` is appended automatically.
-- Paths starting with `C/./` or `C/../` resolve relative to the importing Go file's directory (`#include "..."`). All other `C/` paths resolve through system, sysroot, `//sigo:cflag -I...`, and `cModules` include paths (`#include <...>`).
+- Paths starting with `C/./` or `C/../` resolve relative to the importing Go file's directory (`#include "..."`). All other `C/` paths resolve through system, sysroot, `//sigo:cflag -I...`, and `modules.C` `-I...` include paths (`#include <...>`).
 - Standard Go import aliases work as expected (e.g. `import lwipc "C/./lwip_headers.h"`).
 
 ### Lowercase Symbols & Go Reserved Keywords
@@ -129,7 +129,7 @@ rc := sensor.select(pkt.type)
 
 ### Co-Located `.c` Source Files
 
-Any `.c` files placed in the same directory as a Go package are automatically cross-compiled to LLVM bitcode (`.bc`) using the package's target flags, `//sigo:cflag` directives, `cModules`, and generated `_cgo_export.h` include path, and merged into the firmware LLVM module before optimization. No separate `Makefile` or C build system is required for small C companions.
+Any `.c` files placed in the same directory as a Go package are automatically cross-compiled to LLVM bitcode (`.bc`) using the package's target flags, `//sigo:cflag` directives, `modules.C`, and generated `_cgo_export.h` include path, and merged into the firmware LLVM module before optimization. No separate `Makefile` or C build system is required for small C companions.
 
 ---
 
@@ -453,7 +453,7 @@ For low-level wrappers that call `C.CString`/`C.free`, cast raw pointers, or int
 
 ---
 
-## Compiler Flags, SDK `cModules` & Caching
+## Compiler Flags, SDK `modules.C` & Caching
 
 ### File-Level Directives (`//sigo:cflag`, `//sigo:clib`)
 
@@ -476,29 +476,28 @@ import (
 - `//sigo:cflag <flags...>` adds preprocessor/compiler flags (`-I`, `-D`, `-std=...`) scoped to that package's C header imports, preambles, and co-located `.c` files.
 - `//sigo:clib <lib-or-flag...>` adds linker libraries (bare names like `mydriver` become `-lmydriver`; flags starting with `-` such as `-L${SRCDIR}/lib` are passed verbatim).
 
-### Project-Wide SDK Modules in `target.yaml` (`cModules`)
+### Project-Wide SDK Modules in `target.yaml` (`modules.C`)
 
-For board/vendor SDKs shared across multiple packages, declare C modules once in `target.yaml`:
+For board/vendor SDKs shared across multiple packages, declare C modules once in `target.yaml` under `modules.C` (either at the top level or per core under `cores:`). Pass include paths (`-I<dir>`) and preprocessor macros (`-D...`) in `cflags`, and pass library search paths (`-L<dir>`) and libraries (`-l<name>` or `-l<archive>.a`) in `ldflags`:
 
 ```yaml
 cpu: stm32h747xi-cm7
-cModules:
-  - name: hal-sdk
-    includeDirs:
-      - vendor/cmsis/Include
-      - vendor/hal/Inc
-    defines:
-      - STM32H747xx
-      - USE_HAL_DRIVER
-    cflags:
-      - -Wno-unused-parameter
-    libs:
-      - stm32hal
-    ldflags:
-      - -Lvendor/hal/lib
+modules:
+  C:
+    - name: hal-sdk
+      cflags:
+        - -DSTM32H747xx
+        - -DUSE_HAL_DRIVER
+        - -Ivendor/cmsis/Include
+        - -Ivendor/hal/Inc
+        - -Wno-unused-parameter
+      ldflags:
+        - -Lvendor/hal/lib
+        - -lstm32hal
+        - -lcustom_dsp.a
 ```
 
-Paths in `includeDirs` resolve relative to `target.yaml`. Both `sigoc build`/`sigoc test` and `sigoc lsp` load `cModules` automatically from `target.yaml`.
+Relative paths in `-I<dir>`, `-isystem`, `-iquote`, `-L<dir>`, `-T<script>`, and direct `.a`/`.o` paths resolve relative to `target.yaml` (falling back to the Go module root), while absolute paths are used verbatim. Explicit `.a` names such as `-lcustom_dsp.a` are resolved automatically for `ld.lld`. Both `sigoc build`/`sigoc test` and `sigoc lsp` load `modules.C` automatically from `target.yaml`.
 
 ### Persistent C AST & Bitcode Caches
 

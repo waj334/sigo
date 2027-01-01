@@ -184,10 +184,6 @@ func mergeCBitcodeModules(
 	allIncludes := append([]string(nil), includePaths...)
 	var allCFlags []string
 	for _, m := range options.CModules {
-		allIncludes = append(allIncludes, m.IncludeDirs...)
-		for _, def := range m.Defines {
-			allCFlags = append(allCFlags, "-D"+def)
-		}
 		allCFlags = append(allCFlags, m.CFlags...)
 	}
 

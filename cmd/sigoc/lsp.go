@@ -98,16 +98,7 @@ func buildLSPConfig() (lsp.Config, error) {
 		if targetCfg.Bootloader != nil && !*targetCfg.Bootloader {
 			noBootloader = true
 		}
-		for _, m := range targetCfg.CModules {
-			cModules = append(cModules, cimport.CModuleConfig{
-				Name:        m.Name,
-				IncludeDirs: m.IncludeDirs,
-				Defines:     m.Defines,
-				CFlags:      m.CFlags,
-				Libs:        m.Libs,
-				LDFlags:     m.LDFlags,
-			})
-		}
+		cModules = cModulesFromConfig(targetCfg)
 	}
 	if lspOpts.tags != "" {
 		for _, t := range strings.Split(lspOpts.tags, ",") {
