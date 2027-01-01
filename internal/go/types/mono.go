@@ -9,8 +9,8 @@ package types
 
 import (
 	"pkg.si-go.dev/sigo/internal/go/ast"
-	"pkg.si-go.dev/sigo/internal/go/token"
 	. "pkg.si-go.dev/sigo/internal/go/internal/types/errors"
+	"pkg.si-go.dev/sigo/internal/go/token"
 )
 
 // This file implements a check to validate that a Go package doesn't

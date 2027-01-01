@@ -5,16 +5,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"pkg.si-go.dev/sigo/internal/go/ast"
 	"go/build/constraint"
-	"pkg.si-go.dev/sigo/internal/go/parser"
-	"pkg.si-go.dev/sigo/internal/go/token"
-	"pkg.si-go.dev/sigo/internal/go/types"
 	"io/fs"
 	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/parser"
+	"pkg.si-go.dev/sigo/internal/go/token"
+	"pkg.si-go.dev/sigo/internal/go/types"
 	"regexp"
 	"slices"
 	"sort"
@@ -59,7 +59,7 @@ type ProgramConfig struct {
 	ModuleRoot         string
 	GoRoot             string
 	Sizes              types.Sizes
-	DependencyDirs     map[string]string // pkgPath -> absolute directory (from first packages.Load)
+	DependencyDirs     map[string]string       // pkgPath -> absolute directory (from first packages.Load)
 	TargetTriplet      string                  // target triple for C preprocessing
 	ClangPath          string                  // resolved clang binary for CGo AST dumping (defaults to "clang")
 	TargetFlags        []string                // target clang flags (--target=, -mthumb, -mcpu=, etc.)
@@ -154,8 +154,8 @@ type Program struct {
 	SafeFiles       map[string]bool
 	SafePackages    map[string]bool
 
-	mainTextOffset  *uint64
-	depTextOffsets  map[string]uint64
+	mainTextOffset *uint64
+	depTextOffsets map[string]uint64
 	cgoOverlay     map[string][]byte
 	failedPackages map[string]bool
 }

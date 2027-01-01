@@ -6,8 +6,8 @@ package scanner
 
 import (
 	"fmt"
-	"pkg.si-go.dev/sigo/internal/go/token"
 	"io"
+	"pkg.si-go.dev/sigo/internal/go/token"
 	"sort"
 )
 

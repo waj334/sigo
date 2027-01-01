@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"pkg.si-go.dev/sigo/internal/go/token"
 	"hash/fnv"
 	"io"
 	"os"
 	"path/filepath"
+	"pkg.si-go.dev/sigo/internal/go/token"
 	"strings"
 	"sync"
 

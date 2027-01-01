@@ -3,11 +3,11 @@ package ssa
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
+	"io"
 	"pkg.si-go.dev/sigo/internal/go/ast"
 	"pkg.si-go.dev/sigo/internal/go/token"
 	"pkg.si-go.dev/sigo/internal/go/types"
-	"hash/fnv"
-	"io"
 	"slices"
 	"strconv"
 	"strings"

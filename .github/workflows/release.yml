@@ -18,7 +18,7 @@ permissions:
 
 env:
   # Read by sigo-site to display the default Go version when no release exists yet.
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
 
 jobs:
   build:
@@ -30,7 +30,7 @@ jobs:
     with:
       version: ${{ github.ref_name }}
       targets: all
-      go_version: "1.27.4"
+      go_version: "1.27.5"
 
   publish:
     name: Draft GitHub Release
@@ -41,7 +41,7 @@ jobs:
       actions: read
     with:
       tag: ${{ github.ref_name }}
-      go_version: "1.27.4"
+      go_version: "1.27.5"
       draft: true
       generate_notes: true
       require_approval: true

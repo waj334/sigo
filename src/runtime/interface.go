@@ -528,6 +528,7 @@ func itabLookupSlow(concreteT *_type, interT *_type, h uintptr) *_itab {
 // _namedTypeData when the underlying type is an InterfaceType. It would be
 // cleaner to set _type.data to the underlying interface's _interfaceData
 // directly so this dereference isn't needed.
+//
 //go:noinline
 func interfaceMethods(T *_type) []_interfaceMethodData {
 	if T.kind != Interface {

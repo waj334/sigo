@@ -481,9 +481,9 @@ func TestBadMut(t *testing.T) {
 //   - cgo.Func[Fn](rawPtr)(args...) direct calls and stored Go func values
 //   - C function-pointer typedef casts `hdr.math_cb_t(rawPtr)` + round-trip to unsafe.Pointer
 //   - cgo.VarArgs exported C variadic functions:
-//     * cgo.NextArg[T](&args) with int32, int64 (8-byte aligned), and pointer args
-//     * args.VAList() forwarded to stdio.vsnprintf and to Go helper taking cgo.VAList
-//     * cgo.CopyVAList + cgo.NextVAListArg[T]
+//   - cgo.NextArg[T](&args) with int32, int64 (8-byte aligned), and pointer args
+//   - args.VAList() forwarded to stdio.vsnprintf and to Go helper taking cgo.VAList
+//   - cgo.CopyVAList + cgo.NextVAListArg[T]
 //
 // Verified at runtime in QEMU on both ARM Cortex-M7 (mps2an500) and RISC-V (rv32virt),
 // plus compile-verified on Xtensa (esp32s3).

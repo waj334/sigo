@@ -14,8 +14,8 @@ import (
 	"fmt"
 	"pkg.si-go.dev/sigo/internal/go/ast"
 	"pkg.si-go.dev/sigo/internal/go/constant"
-	"pkg.si-go.dev/sigo/internal/go/token"
 	. "pkg.si-go.dev/sigo/internal/go/internal/types/errors"
+	"pkg.si-go.dev/sigo/internal/go/token"
 )
 
 // An operandMode specifies the (addressing) mode of an operand.

@@ -17,7 +17,7 @@ permissions:
   actions: read
 
 env:
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
   # SIGO_STRIP=0: a sigoc crash's addresses can be symbolized against the
   # binary kept in the sigo-build artifact (llvm-symbolizer --obj=sigoc).
   MAKE_ARGS: LLVM_PREBUILT=1 SYSROOTS_PREBUILT=1 XTENSA_SYSROOTS=1 SIGO_STRIP=0 CC=clang CXX=clang++ LD=lld
@@ -36,11 +36,11 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: go.sum
 
-      - name: gofmt
+      - name: sigoc fmt
         run: |
-          files=$(gofmt -l $(git ls-files '*.go' | grep -vE '^(src|thirdparty|examples)/'))
+          files=$(go run ./internal/sigofmt/cmd/sigoc-fmt -l $(git ls-files '*.go' | grep -vE '^thirdparty/'))
           if [ -n "$files" ]; then
-            echo "::error::These files need gofmt:"; echo "$files"; exit 1
+            echo "::error::These files need sigoc fmt:"; echo "$files"; exit 1
           fi
 
       # The USB probes' HID support (go-hid) builds against libudev.
@@ -48,7 +48,7 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libudev-dev
 
       - name: Unit tests
-        run: go test ./compiler/ssa/langtest ./compiler/diag ./debugger/...
+        run: go test ./internal/sigofmt ./internal/go/... ./compiler/ssa/langtest ./compiler/diag ./debugger/...
 
   llvm:
     uses: ./.github/workflows/llvm.yml
@@ -119,6 +119,13 @@ jobs:
 
       - name: Build sigoc and test binaries
         run: make $MAKE_ARGS NUM_JOBS=$(nproc) sigo build-tests
+
+      - name: Verify sigoc fmt
+        run: |
+          files=$(./bin/sigoc fmt -l $(git ls-files '*.go' | grep -vE '^thirdparty/'))
+          if [ -n "$files" ]; then
+            echo "::error::These files need sigoc fmt:"; echo "$files"; exit 1
+          fi
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7

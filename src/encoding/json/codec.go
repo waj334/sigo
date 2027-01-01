@@ -54,7 +54,7 @@ type rtType struct {
 }
 
 const (
-	rtTypeFlagDirectIface  uint8 = 1 << 0
+	rtTypeFlagDirectIface   uint8 = 1 << 0
 	rtTypeFlagNonEmptyIface uint8 = 1 << 1
 )
 

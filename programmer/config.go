@@ -59,21 +59,21 @@ type TargetConfigFile struct {
 
 // CoreTargetYAMLConfig describes a single core image within a multi-core target.yaml.
 type CoreTargetYAMLConfig struct {
-	Name          string            `yaml:"name" desc:"Name of the configuration; in cores, the core's name (selected with --core)."`
-	Package       string            `yaml:"package,omitempty" desc:"Go package to build when none is given on the command line, relative to this file (falling back to the module root)."`
-	CPU           string            `yaml:"cpu,omitempty" desc:"Target CPU variant, as 'sigoc targets' lists it, such as stm32h747xi-cm7 or rp2040."`
-	Float         string            `yaml:"float,omitempty" desc:"Floating-point mode: hardfp uses the FPU, softfp doesn't. A part without an FPU always builds softfp."`
-	Optimization  string            `yaml:"opt,omitempty" desc:"Optimization level: 0, 1, 2, 3, s or z."`
-	GC            string            `yaml:"gc,omitempty" desc:"Garbage collector mode: default (incremental GC) or none (disable GC and write barriers; adds the nogc tag)."`
-	Safety        string            `yaml:"safety,omitempty" desc:"Borrow-checker safety mode: off (check only //sigo:safe functions), check (borrow-check functions using mem/arena/affine types), or strict (also reject implicit GC heap allocations and untrusted unsafe)."`
-	Debug         *bool             `yaml:"debug,omitempty" desc:"Generate DWARF debug information (-g)."`
-	StackSize     ByteSize          `yaml:"stackSize,omitempty" desc:"Default goroutine stack size: bytes, or with a unit such as 16K."`
-	CoroStackSize ByteSize          `yaml:"coroStackSize,omitempty" desc:"Default coroutine (iter.Pull) stack size: bytes, or with a unit such as 512 or 2K."`
-	TextOffset    *uint64           `yaml:"textOffset,omitempty" desc:"Byte offset of the image from the start of the text region, for example to leave room for a bootloader."`
-	Bootloader    *bool             `yaml:"bootloader,omitempty" desc:"false builds for the bare flash origin, ignoring a board's bootloader offset (adds the no_bootloader tag)."`
-	Tags          []string          `yaml:"tags,omitempty" desc:"Extra build tags."`
-	Output        string            `yaml:"output,omitempty" desc:"Output file; its extension (.elf, .bin, .hex, .uf2, .flm) picks the format."`
-	Regions       RegionsYAMLConfig `yaml:"regions,omitempty" desc:"Memory regions, from the chip's memory map, for each kind of content; overrides the variant's defaults."`
+	Name          string              `yaml:"name" desc:"Name of the configuration; in cores, the core's name (selected with --core)."`
+	Package       string              `yaml:"package,omitempty" desc:"Go package to build when none is given on the command line, relative to this file (falling back to the module root)."`
+	CPU           string              `yaml:"cpu,omitempty" desc:"Target CPU variant, as 'sigoc targets' lists it, such as stm32h747xi-cm7 or rp2040."`
+	Float         string              `yaml:"float,omitempty" desc:"Floating-point mode: hardfp uses the FPU, softfp doesn't. A part without an FPU always builds softfp."`
+	Optimization  string              `yaml:"opt,omitempty" desc:"Optimization level: 0, 1, 2, 3, s or z."`
+	GC            string              `yaml:"gc,omitempty" desc:"Garbage collector mode: default (incremental GC) or none (disable GC and write barriers; adds the nogc tag)."`
+	Safety        string              `yaml:"safety,omitempty" desc:"Borrow-checker safety mode: off (check only //sigo:safe functions), check (borrow-check functions using mem/arena/affine types), or strict (also reject implicit GC heap allocations and untrusted unsafe)."`
+	Debug         *bool               `yaml:"debug,omitempty" desc:"Generate DWARF debug information (-g)."`
+	StackSize     ByteSize            `yaml:"stackSize,omitempty" desc:"Default goroutine stack size: bytes, or with a unit such as 16K."`
+	CoroStackSize ByteSize            `yaml:"coroStackSize,omitempty" desc:"Default coroutine (iter.Pull) stack size: bytes, or with a unit such as 512 or 2K."`
+	TextOffset    *uint64             `yaml:"textOffset,omitempty" desc:"Byte offset of the image from the start of the text region, for example to leave room for a bootloader."`
+	Bootloader    *bool               `yaml:"bootloader,omitempty" desc:"false builds for the bare flash origin, ignoring a board's bootloader offset (adds the no_bootloader tag)."`
+	Tags          []string            `yaml:"tags,omitempty" desc:"Extra build tags."`
+	Output        string              `yaml:"output,omitempty" desc:"Output file; its extension (.elf, .bin, .hex, .uf2, .flm) picks the format."`
+	Regions       RegionsYAMLConfig   `yaml:"regions,omitempty" desc:"Memory regions, from the chip's memory map, for each kind of content; overrides the variant's defaults."`
 	LinkerDefines map[string]string   `yaml:"linkerDefines,omitempty" desc:"Defines passed as -DNAME=value to the linker-script preprocessor and the assembler, over the variant's defaults and //sigo:define."`
 	CModules      []CModuleYAMLConfig `yaml:"cModules,omitempty" desc:"C header module include directories, defines, compiler flags, and libraries for native C interop."`
 	Flash         FlashYAMLConfig     `yaml:"flash,omitempty" desc:"Device programming settings for 'sigoc flash' and 'sigoc gdb'."`

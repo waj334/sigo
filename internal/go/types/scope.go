@@ -11,8 +11,8 @@ package types
 
 import (
 	"fmt"
-	"pkg.si-go.dev/sigo/internal/go/token"
 	"io"
+	"pkg.si-go.dev/sigo/internal/go/token"
 	"slices"
 	"strings"
 	"sync"

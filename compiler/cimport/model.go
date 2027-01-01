@@ -13,44 +13,44 @@ type DepStamp struct {
 type CTypeKind string
 
 const (
-	KindVoid      CTypeKind = "void"
-	KindBool      CTypeKind = "bool"
-	KindInt8      CTypeKind = "int8"
-	KindUint8     CTypeKind = "uint8"
-	KindInt16     CTypeKind = "int16"
-	KindUint16    CTypeKind = "uint16"
-	KindInt32     CTypeKind = "int32"
-	KindUint32    CTypeKind = "uint32"
-	KindInt64     CTypeKind = "int64"
-	KindUint64    CTypeKind = "uint64"
-	KindUintptr   CTypeKind = "uintptr"
-	KindFloat32   CTypeKind = "float32"
-	KindFloat64   CTypeKind = "float64"
-	KindVoidPtr   CTypeKind = "voidptr"
-	KindVAList    CTypeKind = "valist"
-	KindPointer   CTypeKind = "ptr"
-	KindArray     CTypeKind = "array"
-	KindFunc      CTypeKind = "func"
-	KindNamed     CTypeKind = "named"
-	KindStruct    CTypeKind = "struct"
-	KindUnion     CTypeKind = "union"
+	KindVoid    CTypeKind = "void"
+	KindBool    CTypeKind = "bool"
+	KindInt8    CTypeKind = "int8"
+	KindUint8   CTypeKind = "uint8"
+	KindInt16   CTypeKind = "int16"
+	KindUint16  CTypeKind = "uint16"
+	KindInt32   CTypeKind = "int32"
+	KindUint32  CTypeKind = "uint32"
+	KindInt64   CTypeKind = "int64"
+	KindUint64  CTypeKind = "uint64"
+	KindUintptr CTypeKind = "uintptr"
+	KindFloat32 CTypeKind = "float32"
+	KindFloat64 CTypeKind = "float64"
+	KindVoidPtr CTypeKind = "voidptr"
+	KindVAList  CTypeKind = "valist"
+	KindPointer CTypeKind = "ptr"
+	KindArray   CTypeKind = "array"
+	KindFunc    CTypeKind = "func"
+	KindNamed   CTypeKind = "named"
+	KindStruct  CTypeKind = "struct"
+	KindUnion   CTypeKind = "union"
 )
 
 // CTypeRef is a target-resolved, JSON-serializable C type representation.
 type CTypeRef struct {
-	Kind       CTypeKind       `json:"kind"`
-	Name       string          `json:"name,omitempty"`       // for KindNamed
-	TagKind    types.CTagKind  `json:"tagKind,omitempty"`    // for KindNamed referencing a struct/union/enum tag
-	Elem       *CTypeRef       `json:"elem,omitempty"`       // for KindPointer / KindArray
-	ArrayLen   int64           `json:"arrayLen,omitempty"`   // for KindArray
-	Params     []CParamDecl    `json:"params,omitempty"`     // for KindFunc
-	Result     *CTypeRef       `json:"result,omitempty"`     // for KindFunc (nil == void)
-	Variadic   bool            `json:"variadic,omitempty"`   // for KindFunc
-	Fields     []CFieldDecl    `json:"fields,omitempty"`     // for anonymous inline KindStruct / KindUnion
-	IsConst    bool            `json:"isConst,omitempty"`    // const-qualified pointee or value
-	IsVolatile bool            `json:"isVolatile,omitempty"` // volatile-qualified
-	IsCharPtr  bool            `json:"isCharPtr,omitempty"`  // explicitly `char *` / `const char *`
-	CQualType  string          `json:"cQualType,omitempty"`  // raw Clang qualType for wrapper/hover info
+	Kind       CTypeKind      `json:"kind"`
+	Name       string         `json:"name,omitempty"`       // for KindNamed
+	TagKind    types.CTagKind `json:"tagKind,omitempty"`    // for KindNamed referencing a struct/union/enum tag
+	Elem       *CTypeRef      `json:"elem,omitempty"`       // for KindPointer / KindArray
+	ArrayLen   int64          `json:"arrayLen,omitempty"`   // for KindArray
+	Params     []CParamDecl   `json:"params,omitempty"`     // for KindFunc
+	Result     *CTypeRef      `json:"result,omitempty"`     // for KindFunc (nil == void)
+	Variadic   bool           `json:"variadic,omitempty"`   // for KindFunc
+	Fields     []CFieldDecl   `json:"fields,omitempty"`     // for anonymous inline KindStruct / KindUnion
+	IsConst    bool           `json:"isConst,omitempty"`    // const-qualified pointee or value
+	IsVolatile bool           `json:"isVolatile,omitempty"` // volatile-qualified
+	IsCharPtr  bool           `json:"isCharPtr,omitempty"`  // explicitly `char *` / `const char *`
+	CQualType  string         `json:"cQualType,omitempty"`  // raw Clang qualType for wrapper/hover info
 }
 
 // CFieldDecl describes a single field in a C struct or union.
@@ -144,14 +144,14 @@ type CConstDecl struct {
 // ImportedPackage is the serializable, cached representation of a Clang-imported
 // C header or CGo preamble, ready to materialize into a *types.Package.
 type ImportedPackage struct {
-	PkgPath       string       `json:"pkgPath"`
-	PkgName       string       `json:"pkgName"`
-	IncludeExpr   string       `json:"includeExpr,omitempty"`
-	PointerSize   int64        `json:"pointerSize,omitempty"`
-	Deps          []DepStamp   `json:"deps,omitempty"`
-	Types         []CTypeDecl  `json:"types,omitempty"`
-	Funcs         []CFuncDecl  `json:"funcs,omitempty"`
-	Vars          []CVarDecl   `json:"vars,omitempty"`
-	Consts        []CConstDecl `json:"consts,omitempty"`
-	ExtraLDFlags  []string     `json:"extraLDFlags,omitempty"`
+	PkgPath      string       `json:"pkgPath"`
+	PkgName      string       `json:"pkgName"`
+	IncludeExpr  string       `json:"includeExpr,omitempty"`
+	PointerSize  int64        `json:"pointerSize,omitempty"`
+	Deps         []DepStamp   `json:"deps,omitempty"`
+	Types        []CTypeDecl  `json:"types,omitempty"`
+	Funcs        []CFuncDecl  `json:"funcs,omitempty"`
+	Vars         []CVarDecl   `json:"vars,omitempty"`
+	Consts       []CConstDecl `json:"consts,omitempty"`
+	ExtraLDFlags []string     `json:"extraLDFlags,omitempty"`
 }

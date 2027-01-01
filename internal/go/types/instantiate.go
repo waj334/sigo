@@ -13,8 +13,8 @@ package types
 import (
 	"errors"
 	"fmt"
-	"pkg.si-go.dev/sigo/internal/go/token"
 	. "pkg.si-go.dev/sigo/internal/go/internal/types/errors"
+	"pkg.si-go.dev/sigo/internal/go/token"
 )
 
 // A genericType implements access to its type parameters.

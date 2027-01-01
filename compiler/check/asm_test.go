@@ -1,11 +1,11 @@
 package check
 
 import (
+	"path/filepath"
 	"pkg.si-go.dev/sigo/internal/go/ast"
 	"pkg.si-go.dev/sigo/internal/go/parser"
 	"pkg.si-go.dev/sigo/internal/go/token"
 	"pkg.si-go.dev/sigo/internal/go/types"
-	"path/filepath"
 	"strings"
 	"testing"
 )

@@ -137,6 +137,8 @@ if [[ -d "${PATCH_DIR}" ]]; then
   done
 fi
 
+(cd "${REPO_ROOT}" && go run ./internal/sigofmt/cmd/sigoc-fmt -w "${DEST_ROOT}")
+
 echo "Synced internal/go frontend from ${SRC_GOROOT} (${GO_VERSION})."
 echo "Verifying build and tests of ./internal/go/..."
 (cd "${REPO_ROOT}" && go test ./internal/go/...)

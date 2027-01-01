@@ -5,8 +5,8 @@
 package printer
 
 import (
-	"pkg.si-go.dev/sigo/internal/go/ast"
 	"go/doc/comment"
+	"pkg.si-go.dev/sigo/internal/go/ast"
 	"strings"
 )
 

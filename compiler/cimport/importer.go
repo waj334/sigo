@@ -21,12 +21,12 @@ const cacheSchemaVersion = "cimport-v4"
 type Importer struct {
 	cfg Config
 
-	mu            sync.Mutex
-	clangVersion  string
-	memCache      map[string]*ImportedPackage
-	typesCache    map[string]*types.Package
-	extraLDFlags  []string
-	seenLDFlags   map[string]bool
+	mu           sync.Mutex
+	clangVersion string
+	memCache     map[string]*ImportedPackage
+	typesCache   map[string]*types.Package
+	extraLDFlags []string
+	seenLDFlags  map[string]bool
 }
 
 // NewImporter creates a Clang-backed C header importer for cfg.

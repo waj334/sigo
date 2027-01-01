@@ -8,11 +8,11 @@ package types
 
 import (
 	"fmt"
+	"os"
 	"pkg.si-go.dev/sigo/internal/go/ast"
 	"pkg.si-go.dev/sigo/internal/go/constant"
-	"pkg.si-go.dev/sigo/internal/go/token"
 	. "pkg.si-go.dev/sigo/internal/go/internal/types/errors"
-	"os"
+	"pkg.si-go.dev/sigo/internal/go/token"
 )
 
 // nopos, noposn indicate an unknown position

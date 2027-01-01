@@ -12,8 +12,8 @@ package types
 import (
 	"pkg.si-go.dev/sigo/internal/go/ast"
 	"pkg.si-go.dev/sigo/internal/go/constant"
-	"pkg.si-go.dev/sigo/internal/go/token"
 	. "pkg.si-go.dev/sigo/internal/go/internal/types/errors"
+	"pkg.si-go.dev/sigo/internal/go/token"
 )
 
 // builtin type-checks a call to the built-in specified by id and

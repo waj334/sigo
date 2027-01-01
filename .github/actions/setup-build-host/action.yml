@@ -24,7 +24,7 @@ inputs:
     default: ""
   go-version:
     description: Go toolchain version. The language parity baselines are tied to it.
-    default: "1.26.0"
+    default: "1.27.5"
 
 runs:
   using: composite

@@ -26,11 +26,11 @@ type clangQualType struct {
 }
 
 type clangNode struct {
-	ID                 string         `json:"id"`
-	Kind               string         `json:"kind"`
-	Name               string         `json:"name"`
-	MangledName        string         `json:"mangledName"`
-	StorageClass       string         `json:"storageClass"`
+	ID                 string          `json:"id"`
+	Kind               string          `json:"kind"`
+	Name               string          `json:"name"`
+	MangledName        string          `json:"mangledName"`
+	StorageClass       string          `json:"storageClass"`
 	TagUsed            string          `json:"tagUsed"`
 	CompleteDefinition bool            `json:"completeDefinition"`
 	IsImplicit         bool            `json:"isImplicit"`

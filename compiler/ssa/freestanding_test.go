@@ -2,10 +2,10 @@ package ssa
 
 import (
 	"context"
-	"pkg.si-go.dev/sigo/internal/go/ast"
-	"pkg.si-go.dev/sigo/internal/go/parser"
 	"io"
 	"os"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/parser"
 	"strings"
 	"syscall"
 	"testing"

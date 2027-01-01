@@ -3,9 +3,9 @@ package ssa
 import (
 	"context"
 	"fmt"
-	"pkg.si-go.dev/sigo/internal/go/types"
 	"hash/fnv"
 	"io"
+	"pkg.si-go.dev/sigo/internal/go/types"
 )
 
 func qualifiedName(name string, p *types.Package) string {

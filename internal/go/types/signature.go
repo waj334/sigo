@@ -6,10 +6,10 @@ package types
 
 import (
 	"fmt"
-	"pkg.si-go.dev/sigo/internal/go/ast"
-	"pkg.si-go.dev/sigo/internal/go/token"
-	. "pkg.si-go.dev/sigo/internal/go/internal/types/errors"
 	"path/filepath"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	. "pkg.si-go.dev/sigo/internal/go/internal/types/errors"
+	"pkg.si-go.dev/sigo/internal/go/token"
 	"strings"
 )
 

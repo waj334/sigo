@@ -124,6 +124,7 @@ func typeImplements(t *_type, u *_type) bool {
 
 // interfaceTypeData handles both named interfaces (such as net.Error) and
 // unnamed interfaces. Named descriptors wrap their underlying method table.
+//
 //go:noinline
 func interfaceTypeData(t *_type) *_interfaceData {
 	for len(t.name()) > 0 {
@@ -135,6 +136,7 @@ func interfaceTypeData(t *_type) *_interfaceData {
 // typesEqual reports whether two runtime type descriptors represent the same
 // Go type, handling unnamed composite descriptors emitted separately across
 // functions or packages.
+//
 //go:noinline
 func typesEqual(a, b *_type) bool {
 	if a == b {

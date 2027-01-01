@@ -17,7 +17,7 @@ func BuildTypesPackage(ip *ImportedPackage) *types.Package {
 	// Pass 1: allocate shell *types.Named objects for every struct, union,
 	// enum, and typedef so self-referential and mutually-recursive C types
 	// (e.g. `struct pbuf { struct pbuf *next; }`) resolve cleanly.
-	tagTypes := make(map[string]*types.Named)  // key: "struct name", "union name", "enum name"
+	tagTypes := make(map[string]*types.Named)   // key: "struct name", "union name", "enum name"
 	namedTypes := make(map[string]*types.Named) // key: struct/union/enum tag name
 	typedefDecls := make(map[string]*CTypeDecl)
 	var typedefOrder []string

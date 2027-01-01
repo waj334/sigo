@@ -9,12 +9,12 @@ package parser
 import (
 	"bytes"
 	"errors"
-	"pkg.si-go.dev/sigo/internal/go/ast"
-	"pkg.si-go.dev/sigo/internal/go/token"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/token"
 	"strings"
 )
 

@@ -10,8 +10,8 @@ package scanner
 import (
 	"bytes"
 	"fmt"
-	"pkg.si-go.dev/sigo/internal/go/token"
 	"path/filepath"
+	"pkg.si-go.dev/sigo/internal/go/token"
 	"strconv"
 	"unicode"
 	"unicode/utf8"

@@ -299,4 +299,3 @@ func TestLSPAnalyzeRealLwipPackage(t *testing.T) {
 		}
 	}
 }
-

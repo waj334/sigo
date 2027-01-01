@@ -13,10 +13,10 @@ package constant
 
 import (
 	"fmt"
-	"pkg.si-go.dev/sigo/internal/go/token"
 	"math"
 	"math/big"
 	"math/bits"
+	"pkg.si-go.dev/sigo/internal/go/token"
 	"strconv"
 	"strings"
 	"sync"

@@ -7,7 +7,7 @@ description: >-
 inputs:
   go-version:
     description: Go toolchain version. The language parity baselines are tied to it.
-    default: "1.27.4"
+    default: "1.27.5"
   packages:
     description: Additional apt packages to install alongside clang and lld.
     default: ""

@@ -17,11 +17,11 @@ package format
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"pkg.si-go.dev/sigo/internal/go/ast"
 	"pkg.si-go.dev/sigo/internal/go/parser"
 	"pkg.si-go.dev/sigo/internal/go/printer"
 	"pkg.si-go.dev/sigo/internal/go/token"
-	"io"
 )
 
 // Keep these in sync with cmd/gofmt/gofmt.go.

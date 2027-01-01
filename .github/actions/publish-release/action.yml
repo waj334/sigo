@@ -16,7 +16,7 @@ inputs:
     default: ""
   go-version:
     description: Fallback Go toolchain version if sigoc version cannot be probed.
-    default: "1.27.4"
+    default: "1.27.5"
   draft:
     description: Create the release as a draft.
     default: "false"

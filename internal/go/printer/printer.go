@@ -7,11 +7,11 @@ package printer
 
 import (
 	"fmt"
-	"pkg.si-go.dev/sigo/internal/go/ast"
 	"go/build/constraint"
-	"pkg.si-go.dev/sigo/internal/go/token"
 	"io"
 	"os"
+	"pkg.si-go.dev/sigo/internal/go/ast"
+	"pkg.si-go.dev/sigo/internal/go/token"
 	"strings"
 	"sync"
 	"text/tabwriter"

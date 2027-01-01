@@ -3,13 +3,13 @@ package ssa
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"pkg.si-go.dev/sigo/internal/go/ast"
 	"pkg.si-go.dev/sigo/internal/go/parser"
 	"pkg.si-go.dev/sigo/internal/go/token"
 	"pkg.si-go.dev/sigo/internal/go/types"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 

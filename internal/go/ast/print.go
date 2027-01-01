@@ -8,9 +8,9 @@ package ast
 
 import (
 	"fmt"
-	"pkg.si-go.dev/sigo/internal/go/token"
 	"io"
 	"os"
+	"pkg.si-go.dev/sigo/internal/go/token"
 	"reflect"
 )
 
