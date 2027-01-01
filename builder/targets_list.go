@@ -27,6 +27,8 @@ type TargetSummary struct {
 	Core       string                 `json:"core"`
 	Triple     string                 `json:"triple"`
 	FPU        string                 `json:"fpu"`
+	CFlags     []string               `json:"cflags,omitempty"`
+	Sysroot    string                 `json:"sysroot,omitempty"`
 	NumCores   int                    `json:"numCores,omitempty"`
 	FlashBytes uint64                 `json:"flashBytes"`
 	RAMBytes   uint64                 `json:"ramBytes"`
@@ -242,7 +244,7 @@ func readGoWorkDirs(startDir string, env Env) []string {
 	return out
 }
 
-const targetIndexCacheVersion = "v1"
+const targetIndexCacheVersion = "v2"
 
 type cpuBootstrapEntry struct {
 	ExtraTags []string `json:"extraTags,omitempty"`
@@ -446,6 +448,15 @@ func buildRootTargetIndex(root, manifestHash string) *cachedRootTargetIndex {
 				if _, dup := seenTarget[k]; dup {
 					continue
 				}
+				var archCFlags []string
+				var archSysroot string
+				if arch != nil {
+					archCFlags = arch.GetValueAsListOfStrings("cflags")
+					if len(archCFlags) == 0 {
+						archCFlags = nil
+					}
+					archSysroot = arch.GetValueAsString("sysroot")
+				}
 				summary := TargetSummary{
 					CPU:        cpuLower,
 					Series:     meta.Series,
@@ -453,6 +464,8 @@ func buildRootTargetIndex(root, manifestHash string) *cachedRootTargetIndex {
 					Core:       meta.CPUType,
 					Triple:     meta.Triple,
 					FPU:        fpu,
+					CFlags:     archCFlags,
+					Sysroot:    archSysroot,
 					NumCores:   meta.NumCores,
 					FlashBytes: sumMemoryKind(meta.Memories, true),
 					RAMBytes:   sumMemoryKind(meta.Memories, false),
@@ -648,6 +661,7 @@ func DiscoverTargets(moduleDir string, env Env, filter string) ([]TargetSummary,
 			}
 			seen[k] = struct{}{}
 			copySummary := summary
+			copySummary.CFlags = append([]string(nil), summary.CFlags...)
 			copySummary.SoftFloatTags = append([]string(nil), summary.SoftFloatTags...)
 			copySummary.HardFloatTags = append([]string(nil), summary.HardFloatTags...)
 			out = append(out, copySummary)

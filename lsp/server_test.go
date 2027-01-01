@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -261,3 +262,41 @@ func demo() int32 {
 		t.Fatalf("Serve returned error: %v", err)
 	}
 }
+
+func TestLSPAnalyzeRealLwipPackage(t *testing.T) {
+	sigoRoot, clangBin, sysrootInc := findTestClangAndSysroot(t)
+	lwipFile := filepath.Join(sigoRoot, "src", "net", "backend", "lwip", "lwip.go")
+	netifFile := filepath.Join(sigoRoot, "src", "net", "backend", "lwip", "netif.go")
+	if _, err := os.Stat(lwipFile); err != nil {
+		t.Skipf("lwip.go not found: %v", err)
+	}
+
+	ws := NewWorkspace(Config{
+		RootDir:      sigoRoot,
+		GoRoot:       sigoRoot,
+		StdlibRoots:  []string{filepath.Join(sigoRoot, "src"), filepath.Join(runtime.GOROOT(), "src")},
+		GOOS:         "linux",
+		GOARCH:       "arm",
+		ClangPath:    clangBin,
+		TargetFlags:  []string{"--target=thumbv7em-unknown-none-eabi", "-mthumb", "-mcpu=cortex-m7", "-mfpu=fpv5-d16", "-mfloat-abi=hard"},
+		IncludePaths: []string{sysrootInc},
+		CacheDir:     t.TempDir(),
+		PointerSize:  4,
+		Tags:         []string{"baremetal", "arm", "cortexm", "cortexm7", "armv7em", "thumb", "thumb2", "fpu", "hardfp"},
+		Version:      "test",
+	})
+
+	for _, f := range []string{lwipFile, netifFile} {
+		analysis := ws.AnalyzeFile(f)
+		if analysis == nil || analysis.Pkg == nil {
+			t.Fatalf("AnalyzeFile(%s) returned nil package", f)
+		}
+		if analysis.Pkg.Path() != "net/backend/lwip" {
+			t.Fatalf("expected stdlib pkgPath net/backend/lwip, got %q", analysis.Pkg.Path())
+		}
+		if diags := analysis.Diagnostics[f]; len(diags) != 0 {
+			t.Fatalf("expected 0 LSP diagnostics on %s, got %d: %+v", f, len(diags), diags)
+		}
+	}
+}
+

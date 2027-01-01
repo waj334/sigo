@@ -1,13 +1,18 @@
 package lsp
 
 import (
+	"context"
 	"fmt"
+	"go/build"
 	"go/build/constraint"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"pkg.si-go.dev/sigo/compiler/check"
 	"pkg.si-go.dev/sigo/compiler/cimport"
@@ -30,6 +35,9 @@ type DirectiveDoc struct {
 type Config struct {
 	RootDir      string
 	GoRoot       string
+	StdlibRoots  []string // Ordered stdlib `src/` roots (e.g. $SIGOROOT/src, $SDKROOT/src, host $GOROOT/src)
+	GOOS         string
+	GOARCH       string
 	ClangPath    string
 	TargetFlags  []string
 	IncludePaths []string
@@ -54,20 +62,31 @@ type PackageAnalysis struct {
 	Diagnostics map[string][]Diagnostic
 }
 
+type moduleInfo struct {
+	root string
+	path string
+}
+
 // Workspace manages open files, cached stdlib/dependency type info, and
 // Clang-backed C header imports for the LSP server.
 type Workspace struct {
 	cfg Config
 
-	mu         sync.RWMutex
-	docs       map[string]string // abs file path -> in-memory source
-	pkgCache   map[string]*types.Package
-	loading    map[string]bool
-	cImporter  *cimport.Importer
-	tagSet     map[string]bool
-	moduleRoot string
-	modulePath string
-	sizes      types.Sizes
+	mu          sync.RWMutex
+	docs        map[string]string // abs file path -> in-memory source
+	pkgCache    map[string]*types.Package
+	loading     map[string]bool
+	cImporter   *cimport.Importer
+	tagSet      map[string]bool
+	tagsSlice   []string
+	stdlibRoots []string
+	goos        string
+	goarch      string
+	moduleRoot  string
+	modulePath  string
+	dirModCache map[string]moduleInfo
+	modListMap  map[string]map[string]string // moduleRoot -> (modPath -> dir)
+	sizes       types.Sizes
 }
 
 // NewWorkspace constructs a Workspace for cfg.
@@ -75,14 +94,52 @@ func NewWorkspace(cfg Config) *Workspace {
 	if cfg.PointerSize <= 0 {
 		cfg.PointerSize = 4
 	}
+	goos := cfg.GOOS
+	if goos == "" {
+		goos = "linux"
+	}
+	goarch := cfg.GOARCH
+	if goarch == "" {
+		goarch = "arm"
+	}
+
 	tagSet := make(map[string]bool, len(cfg.Tags)+4)
-	for _, t := range cfg.Tags {
-		if t != "" {
+	var tagsSlice []string
+	addTag := func(t string) {
+		t = strings.TrimSpace(t)
+		if t != "" && !tagSet[t] {
 			tagSet[t] = true
+			tagsSlice = append(tagsSlice, t)
 		}
 	}
-	tagSet["baremetal"] = true
-	tagSet["sigo"] = true
+	for _, t := range cfg.Tags {
+		addTag(t)
+	}
+	addTag("baremetal")
+	addTag("sigo")
+
+	var stdlibRoots []string
+	seenStd := map[string]bool{}
+	addStdRoot := func(dir string) {
+		if dir == "" {
+			return
+		}
+		clean := filepath.Clean(dir)
+		if seenStd[clean] {
+			return
+		}
+		if st, err := os.Stat(clean); err == nil && st.IsDir() {
+			seenStd[clean] = true
+			stdlibRoots = append(stdlibRoots, clean)
+		}
+	}
+	for _, r := range cfg.StdlibRoots {
+		addStdRoot(r)
+	}
+	if cfg.GoRoot != "" {
+		addStdRoot(filepath.Join(cfg.GoRoot, "src"))
+		addStdRoot(filepath.Join(cfg.GoRoot, "root", "src"))
+	}
 
 	var cImp *cimport.Importer
 	if cfg.ClangPath != "" || len(cfg.IncludePaths) > 0 {
@@ -92,17 +149,24 @@ func NewWorkspace(cfg Config) *Workspace {
 			IncludePaths: cfg.IncludePaths,
 			CModules:     cfg.CModules,
 			CacheDir:     cfg.CacheDir,
+			Tags:         tagsSlice,
 			PointerSize:  cfg.PointerSize,
 		})
 	}
 
 	w := &Workspace{
-		cfg:       cfg,
-		docs:      make(map[string]string),
-		pkgCache:  make(map[string]*types.Package),
-		loading:   make(map[string]bool),
-		cImporter: cImp,
-		tagSet:    tagSet,
+		cfg:         cfg,
+		docs:        make(map[string]string),
+		pkgCache:    make(map[string]*types.Package),
+		loading:     make(map[string]bool),
+		cImporter:   cImp,
+		tagSet:      tagSet,
+		tagsSlice:   tagsSlice,
+		stdlibRoots: stdlibRoots,
+		goos:        goos,
+		goarch:      goarch,
+		dirModCache: make(map[string]moduleInfo),
+		modListMap:  make(map[string]map[string]string),
 		sizes: &types.StdSizes{
 			WordSize: cfg.PointerSize,
 			MaxAlign: cfg.PointerSize,
@@ -115,26 +179,98 @@ func NewWorkspace(cfg Config) *Workspace {
 }
 
 func (w *Workspace) detectModule(startDir string) {
-	dir := filepath.Clean(startDir)
+	info := w.findModuleForDir(startDir)
+	if info.root != "" {
+		w.moduleRoot = info.root
+		w.modulePath = info.path
+	}
+}
+
+func (w *Workspace) stdlibPkgPathForDir(pkgDir string) (string, bool) {
+	cleanDir := filepath.Clean(pkgDir)
+	for _, root := range w.stdlibRoots {
+		rel, err := filepath.Rel(root, cleanDir)
+		if err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+			return filepath.ToSlash(rel), true
+		}
+	}
+	return "", false
+}
+
+func (w *Workspace) findModuleForDir(startDir string) moduleInfo {
+	clean := filepath.Clean(startDir)
+	w.mu.RLock()
+	if cached, ok := w.dirModCache[clean]; ok {
+		w.mu.RUnlock()
+		return cached
+	}
+	w.mu.RUnlock()
+
+	// Files inside a stdlib root (e.g. $SIGOROOT/src/net/backend/lwip) belong
+	// to the standard library, not to the enclosing $SIGOROOT/go.mod compiler module.
+	if _, isStd := w.stdlibPkgPathForDir(clean); isStd {
+		return moduleInfo{}
+	}
+
+	dir := clean
+	var found moduleInfo
 	for {
 		modPath := filepath.Join(dir, "go.mod")
 		if data, err := os.ReadFile(modPath); err == nil {
-			w.moduleRoot = dir
+			found.root = dir
 			for _, line := range strings.Split(string(data), "\n") {
 				line = strings.TrimSpace(line)
 				if rest, ok := strings.CutPrefix(line, "module "); ok {
-					w.modulePath = strings.TrimSpace(rest)
-					return
+					found.path = strings.Trim(strings.TrimSpace(rest), `"`)
+					break
 				}
 			}
-			return
+			break
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return
+			break
 		}
 		dir = parent
 	}
+
+	w.mu.Lock()
+	w.dirModCache[clean] = found
+	w.mu.Unlock()
+	return found
+}
+
+func (w *Workspace) moduleDirsFor(modRoot string) map[string]string {
+	if modRoot == "" {
+		return nil
+	}
+	w.mu.RLock()
+	if cached, ok := w.modListMap[modRoot]; ok {
+		w.mu.RUnlock()
+		return cached
+	}
+	w.mu.RUnlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "go", "list", "-e", "-m", "-f", "{{.Path}}\t{{.Dir}}", "all")
+	cmd.Dir = modRoot
+	out, err := cmd.Output()
+	result := make(map[string]string)
+	if err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			parts := strings.SplitN(strings.TrimSpace(line), "\t", 2)
+			if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+				result[parts[0]] = parts[1]
+			}
+		}
+	}
+
+	w.mu.Lock()
+	w.modListMap[modRoot] = result
+	w.mu.Unlock()
+	return result
 }
 
 func (w *Workspace) SetDocument(path, text string) {
@@ -143,7 +279,10 @@ func (w *Workspace) SetDocument(path, text string) {
 	clean := filepath.Clean(path)
 	w.docs[clean] = text
 	if w.moduleRoot == "" {
-		w.detectModule(filepath.Dir(clean))
+		dir := filepath.Dir(clean)
+		w.mu.Unlock()
+		w.detectModule(dir)
+		w.mu.Lock()
 	}
 }
 
@@ -173,10 +312,69 @@ func (w *Workspace) AnalyzeFile(absFilePath string) *PackageAnalysis {
 	}
 	w.mu.RUnlock()
 
-	return w.analyzePackageDir(pkgDir, absFilePath, docsSnap)
+	return w.analyzePackageDir(pkgDir, absFilePath, docsSnap, w.tagsSlice)
 }
 
-func (w *Workspace) analyzePackageDir(pkgDir, focusFile string, docs map[string]string) *PackageAnalysis {
+func (w *Workspace) makeBuildContext(docs map[string]string, tags []string) build.Context {
+	bctx := build.Default
+	bctx.GOOS = w.goos
+	bctx.GOARCH = w.goarch
+	bctx.BuildTags = tags
+	bctx.CgoEnabled = false
+	bctx.OpenFile = func(p string) (io.ReadCloser, error) {
+		if src, ok := docs[filepath.Clean(p)]; ok {
+			return io.NopCloser(strings.NewReader(src)), nil
+		}
+		return os.Open(p)
+	}
+	return bctx
+}
+
+func (w *Workspace) matchGoFile(bctx *build.Context, dir, base string) bool {
+	matched, err := bctx.MatchFile(dir, base)
+	if err != nil {
+		return false
+	}
+	return matched
+}
+
+func extractPositiveConstraintTags(src string) []string {
+	var tags []string
+	seen := map[string]bool{}
+	var walk func(e constraint.Expr)
+	walk = func(e constraint.Expr) {
+		switch x := e.(type) {
+		case *constraint.TagExpr:
+			if x.Tag != "" && !seen[x.Tag] {
+				seen[x.Tag] = true
+				tags = append(tags, x.Tag)
+			}
+		case *constraint.AndExpr:
+			walk(x.X)
+			walk(x.Y)
+		case *constraint.OrExpr:
+			walk(x.X)
+		}
+	}
+	for _, rawLine := range strings.Split(src, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "package ") {
+			break
+		}
+		if strings.HasPrefix(line, "//go:build ") {
+			if expr, err := constraint.Parse(line); err == nil {
+				walk(expr)
+			}
+			break
+		}
+	}
+	return tags
+}
+
+func (w *Workspace) analyzePackageDir(pkgDir, focusFile string, docs map[string]string, activeTags []string) *PackageAnalysis {
 	res := &PackageAnalysis{
 		Dir:         pkgDir,
 		Fset:        token.NewFileSet(),
@@ -184,6 +382,38 @@ func (w *Workspace) analyzePackageDir(pkgDir, focusFile string, docs map[string]
 		Sources:     make(map[string]string),
 		CImported:   make(map[string]*cimport.ImportedPackage),
 		Diagnostics: make(map[string][]Diagnostic),
+	}
+
+	bctx := w.makeBuildContext(docs, activeTags)
+
+	// If the focused file is guarded by an opt-in tag (e.g. `//go:build enable_tls`),
+	// try enabling its positive build tags so it analyzes cleanly against the
+	// matching sibling files instead of colliding with `!enable_tls` stubs. If it
+	// still doesn't match (e.g. wrong GOOS/GOARCH suffix), skip diagnostics.
+	if focusFile != "" {
+		if !w.matchGoFile(&bctx, pkgDir, filepath.Base(focusFile)) {
+			focusSrc, ok := docs[focusFile]
+			if !ok {
+				if b, err := os.ReadFile(focusFile); err == nil {
+					focusSrc = string(b)
+				}
+			}
+			extra := extractPositiveConstraintTags(focusSrc)
+			if len(extra) > 0 {
+				augmented := append(append([]string(nil), activeTags...), extra...)
+				augCtx := w.makeBuildContext(docs, augmented)
+				if w.matchGoFile(&augCtx, pkgDir, filepath.Base(focusFile)) {
+					bctx = augCtx
+					activeTags = augmented
+				} else {
+					res.Diagnostics[focusFile] = []Diagnostic{}
+					return res
+				}
+			} else {
+				res.Diagnostics[focusFile] = []Diagnostic{}
+				return res
+			}
+		}
 	}
 
 	// Discover sibling .go files in pkgDir (plus focusFile even if unsaved).
@@ -215,7 +445,21 @@ func (w *Workspace) analyzePackageDir(pkgDir, focusFile string, docs map[string]
 	var pkgName string
 	var extraCFlags []string
 
+	// Parse focusFile first (when set) so pkgName reflects focusFile's package
+	// (e.g. `foo_test` vs `foo`).
+	if focusFile != "" {
+		for i, p := range paths {
+			if p == focusFile && i > 0 {
+				paths = append([]string{focusFile}, append(paths[:i], paths[i+1:]...)...)
+				break
+			}
+		}
+	}
+
 	for _, p := range paths {
+		if p != focusFile && !w.matchGoFile(&bctx, pkgDir, filepath.Base(p)) {
+			continue
+		}
 		src, ok := docs[p]
 		if !ok {
 			b, err := os.ReadFile(p)
@@ -224,13 +468,8 @@ func (w *Workspace) analyzePackageDir(pkgDir, focusFile string, docs map[string]
 			}
 			src = string(b)
 		}
-		if p != focusFile && !w.matchesBuildTags(src) {
-			continue
-		}
 		f, parseErr := parser.ParseFile(res.Fset, p, src, parser.ParseComments)
 		if f != nil {
-			// Skip external `_test` package files when analyzing the main package,
-			// and vice versa.
 			if pkgName == "" && f.Name != nil {
 				pkgName = f.Name.Name
 			} else if f.Name != nil && f.Name.Name != pkgName && p != focusFile {
@@ -266,11 +505,15 @@ func (w *Workspace) analyzePackageDir(pkgDir, focusFile string, docs map[string]
 		Scopes:     make(map[ast.Node]*types.Scope),
 	}
 
+	modInfo := w.findModuleForDir(pkgDir)
+
 	imp := &lspImporter{
 		w:           w,
 		pkgDir:      pkgDir,
+		modInfo:     modInfo,
 		extraCFlags: extraCFlags,
 		docs:        docs,
+		activeTags:  activeTags,
 		cImported:   res.CImported,
 	}
 
@@ -283,12 +526,14 @@ func (w *Workspace) analyzePackageDir(pkgDir, focusFile string, docs map[string]
 	}
 
 	pkgPath := pkgName
-	if w.moduleRoot != "" && w.modulePath != "" {
-		if rel, err := filepath.Rel(w.moduleRoot, pkgDir); err == nil && !strings.HasPrefix(rel, "..") {
+	if stdPath, isStd := w.stdlibPkgPathForDir(pkgDir); isStd {
+		pkgPath = stdPath
+	} else if modInfo.root != "" && modInfo.path != "" {
+		if rel, err := filepath.Rel(modInfo.root, pkgDir); err == nil && !strings.HasPrefix(rel, "..") {
 			if rel == "." {
-				pkgPath = w.modulePath
+				pkgPath = modInfo.path
 			} else {
-				pkgPath = w.modulePath + "/" + filepath.ToSlash(rel)
+				pkgPath = modInfo.path + "/" + filepath.ToSlash(rel)
 			}
 		}
 	}
@@ -369,33 +614,15 @@ func (w *Workspace) appendTypeError(res *PackageAnalysis, err error) {
 	}
 }
 
-func (w *Workspace) matchesBuildTags(src string) bool {
-	for _, rawLine := range strings.Split(src, "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" {
-			continue
-		}
-		if strings.HasPrefix(line, "package ") {
-			break
-		}
-		if strings.HasPrefix(line, "//go:build ") {
-			expr, err := constraint.Parse(line)
-			if err != nil {
-				return true
-			}
-			return expr.Eval(func(tag string) bool { return w.tagSet[tag] })
-		}
-	}
-	return true
-}
-
-// lspImporter resolves "unsafe", native "c/..." headers via Clang, SiGo stdlib
-// packages under $SIGOROOT/src, and workspace module packages.
+// lspImporter resolves "unsafe", native "c/..." headers via Clang, SiGo/host
+// stdlib packages across StdlibRoots, and local or external module packages.
 type lspImporter struct {
 	w           *Workspace
 	pkgDir      string
+	modInfo     moduleInfo
 	extraCFlags []string
 	docs        map[string]string
+	activeTags  []string
 	cImported   map[string]*cimport.ImportedPackage
 }
 
@@ -442,7 +669,7 @@ func (li *lspImporter) Import(path string) (*types.Package, error) {
 		li.w.mu.Unlock()
 	}()
 
-	sub := li.w.analyzePackageDir(dir, "", li.docs)
+	sub := li.w.analyzePackageDir(dir, "", li.docs, li.activeTags)
 	if sub.Pkg == nil {
 		return nil, fmt.Errorf("failed to type-check %q", path)
 	}
@@ -453,8 +680,21 @@ func (li *lspImporter) Import(path string) (*types.Package, error) {
 }
 
 func (li *lspImporter) resolveGoPkgDir(importPath string) string {
-	// 1. Module-local package.
-	if li.w.modulePath != "" && li.w.moduleRoot != "" {
+	// 1. Local module of the importing package.
+	if li.modInfo.path != "" && li.modInfo.root != "" {
+		if importPath == li.modInfo.path {
+			return li.modInfo.root
+		}
+		if rest, ok := strings.CutPrefix(importPath, li.modInfo.path+"/"); ok {
+			cand := filepath.Join(li.modInfo.root, filepath.FromSlash(rest))
+			if st, err := os.Stat(cand); err == nil && st.IsDir() {
+				return cand
+			}
+		}
+	}
+
+	// 2. Workspace root module (fallback when importing across subdirectories).
+	if li.w.modulePath != "" && li.w.moduleRoot != "" && li.w.moduleRoot != li.modInfo.root {
 		if importPath == li.w.modulePath {
 			return li.w.moduleRoot
 		}
@@ -465,12 +705,43 @@ func (li *lspImporter) resolveGoPkgDir(importPath string) string {
 			}
 		}
 	}
-	// 2. SiGo stdlib under $SIGOROOT/src.
-	if li.w.cfg.GoRoot != "" {
-		cand := filepath.Join(li.w.cfg.GoRoot, "src", filepath.FromSlash(importPath))
+
+	// 3. Stdlib roots ($SIGOROOT/src, staged $SDKROOT/src, host $GOROOT/src).
+	for _, stdRoot := range li.w.stdlibRoots {
+		cand := filepath.Join(stdRoot, filepath.FromSlash(importPath))
 		if st, err := os.Stat(cand); err == nil && st.IsDir() {
 			return cand
 		}
 	}
+
+	// 4. External modules resolved via `go list -e -m` (supports go.work, replace, GOMODCACHE).
+	modRoot := li.modInfo.root
+	if modRoot == "" {
+		modRoot = li.w.moduleRoot
+	}
+	if modRoot != "" {
+		mods := li.w.moduleDirsFor(modRoot)
+		bestMod := ""
+		bestDir := ""
+		for mp, md := range mods {
+			if importPath == mp || strings.HasPrefix(importPath, mp+"/") {
+				if len(mp) > len(bestMod) {
+					bestMod = mp
+					bestDir = md
+				}
+			}
+		}
+		if bestDir != "" {
+			if importPath == bestMod {
+				return bestDir
+			}
+			rest := strings.TrimPrefix(importPath, bestMod+"/")
+			cand := filepath.Join(bestDir, filepath.FromSlash(rest))
+			if st, err := os.Stat(cand); err == nil && st.IsDir() {
+				return cand
+			}
+		}
+	}
+
 	return ""
 }

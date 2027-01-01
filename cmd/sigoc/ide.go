@@ -2,17 +2,24 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"pkg.si-go.dev/sigo/builder"
+	"pkg.si-go.dev/sigo/compiler/cimport"
 	"pkg.si-go.dev/sigo/compiler/ssa"
+	"pkg.si-go.dev/sigo/internal/go/parser"
+	"pkg.si-go.dev/sigo/internal/go/token"
 	"pkg.si-go.dev/sigo/internal/goroot"
 	"pkg.si-go.dev/sigo/internal/version"
 	"pkg.si-go.dev/sigo/programmer"
@@ -71,7 +78,7 @@ var ideVersionCmd = &cobra.Command{
 			return ideVersionResult{
 				Sigoc:              version.Short(),
 				IDEInterface:       ideInterfaceVersion,
-				Capabilities:       []string{"lsp", "fmt", "cimport"},
+				Capabilities:       []string{"lsp", "fmt", "cimport", "cstubs"},
 				Version:            version.Resolve(),
 				RecommendedModules: recommended,
 			}, nil
@@ -123,6 +130,24 @@ at the top level; every core is listed under "cores".`,
 	ideOwnershipOpts struct {
 		buildFlagValues
 		allPackages bool
+	}
+
+	ideCStubsOpts struct {
+		buildFlagValues
+		pkgDir string
+	}
+
+	ideCStubsCmd = &cobra.Command{
+		Use:   "cstubs [c-import-path...]",
+		Short: "Generate Go stub packages for native \"c/...\" header imports for IDE resolution",
+		Long: `Resolve one or more native "c/..." header imports (or discover all "c/..."
+imports in --dir) using the active target's Clang and sysroot configuration,
+write standard-Go-parseable stub files into the SiGo cache, and emit their
+locations as JSON so IDEs such as GoLand/IntelliJ can resolve C packages
+natively.`,
+		Run: func(cmd *cobra.Command, args []string) {
+			runJSON(func() (any, error) { return resolveIDECStubs(cmd, args) })
+		},
 	}
 
 	ideOwnershipCmd = &cobra.Command{
@@ -502,8 +527,267 @@ func resolveIDECore(cmd *cobra.Command, opts *buildFlagValues, env builder.Env, 
 	return core, nil
 }
 
+type ideCStubEntry struct {
+	ImportPath  string `json:"importPath"`
+	PackageName string `json:"packageName"`
+	StubDir     string `json:"stubDir"`
+	StubFile    string `json:"stubFile"`
+	HeaderFile  string `json:"headerFile,omitempty"`
+}
+
+type ideCStubsResult struct {
+	IDEInterface int             `json:"ideInterface"`
+	StubsRoot    string          `json:"stubsRoot"`
+	Stubs        []ideCStubEntry `json:"stubs"`
+}
+
+func resolveIDECStubs(cmd *cobra.Command, args []string) (*ideCStubsResult, error) {
+	env, err := builder.Environment()
+	if err != nil {
+		return nil, fmt.Errorf("toolchain error: %w", err)
+	}
+	opts := &ideCStubsOpts.buildFlagValues
+
+	pkgDir := strings.TrimSpace(ideCStubsOpts.pkgDir)
+	if pkgDir == "" {
+		pkgDir, _ = os.Getwd()
+	}
+	if abs, err := filepath.Abs(pkgDir); err == nil {
+		pkgDir = abs
+	}
+
+	yamlPath := opts.configPath
+	if yamlPath == "" {
+		yamlPath = opts.targetPath
+	}
+	cfg, err := loadOptionalTargetYAML(yamlPath, []string{pkgDir})
+	if err != nil {
+		// Ignore broken/missing target.yaml when caller passed --cpu or wants defaults.
+		cfg = nil
+	}
+	var coreCfg *programmer.TargetConfigFile
+	if cfg != nil {
+		if cores, cErr := cfg.ExpandCores(opts.coreName); cErr == nil && len(cores) > 0 {
+			coreCfg = cores[0]
+		} else {
+			coreCfg = cfg
+		}
+	}
+
+	changed := cmd.Flags().Changed
+	cpu := opts.cpu
+	if !changed("cpu") && coreCfg != nil && coreCfg.CPU != "" {
+		cpu = coreCfg.CPU
+	}
+	floatMode := opts.float
+	if !changed("float") && coreCfg != nil && coreCfg.Float != "" {
+		floatMode = coreCfg.Float
+	}
+	var tags []string
+	if changed("tags") {
+		for _, t := range strings.Split(opts.tags, ",") {
+			if tr := strings.TrimSpace(t); tr != "" {
+				tags = append(tags, strings.ToLower(tr))
+			}
+		}
+	} else if coreCfg != nil {
+		tags = append(tags, coreCfg.Tags...)
+	}
+	gcMode := ""
+	if changed("gc") {
+		gcMode = opts.gc
+	} else if coreCfg != nil && coreCfg.GC != "" {
+		gcMode = coreCfg.GC
+	}
+	if strings.EqualFold(strings.TrimSpace(gcMode), "none") {
+		tags = append(tags, "nogc")
+	}
+	noBootloader := coreCfg != nil && coreCfg.Bootloader != nil && !*coreCfg.Bootloader
+	if changed("no-bootloader") {
+		noBootloader = opts.noBootloader
+	}
+
+	var cModules []cimport.CModuleConfig
+	if coreCfg != nil {
+		for _, m := range coreCfg.CModules {
+			cModules = append(cModules, cimport.CModuleConfig{
+				Name:        m.Name,
+				IncludeDirs: m.IncludeDirs,
+				Defines:     m.Defines,
+				CFlags:      m.CFlags,
+				Libs:        m.Libs,
+				LDFlags:     m.LDFlags,
+			})
+		}
+	}
+
+	moduleDir, err := findModuleRoot(pkgDir)
+	if err != nil {
+		moduleDir = pkgDir
+	}
+
+	ideEnv, err := builder.ResolveIDECImportEnv(moduleDir, env, cpu, floatMode, tags, noBootloader, cModules)
+	if err != nil {
+		return nil, err
+	}
+
+	// Scan .go files in pkgDir for `//sigo:cflag` directives and (if no
+	// positional import paths were given) discover all `"c/..."` imports.
+	var extraCFlags []string
+	discovered := make(map[string]bool)
+	if entries, readErr := os.ReadDir(pkgDir); readErr == nil {
+		fset := token.NewFileSet()
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+				continue
+			}
+			full := filepath.Join(pkgDir, e.Name())
+			f, pErr := parser.ParseFile(fset, full, nil, parser.ImportsOnly|parser.ParseComments)
+			if f == nil || pErr != nil {
+				continue
+			}
+			if dirs := cimport.ExtractFileDirectives(f, pkgDir); len(dirs.CFlags) > 0 {
+				extraCFlags = append(extraCFlags, dirs.CFlags...)
+			}
+			for _, impSpec := range f.Imports {
+				if impSpec == nil || impSpec.Path == nil {
+					continue
+				}
+				p, uErr := strconv.Unquote(impSpec.Path.Value)
+				if uErr == nil && cimport.IsCImportPath(p) {
+					discovered[p] = true
+				}
+			}
+		}
+	}
+
+	var importPaths []string
+	if len(args) > 0 {
+		for _, a := range args {
+			if cimport.IsCImportPath(a) {
+				importPaths = append(importPaths, a)
+			}
+		}
+	} else {
+		for p := range discovered {
+			importPaths = append(importPaths, p)
+		}
+		sort.Strings(importPaths)
+	}
+
+	if err := os.MkdirAll(ideEnv.StubsRoot, 0o755); err != nil {
+		return nil, fmt.Errorf("creating stub root %s: %w", ideEnv.StubsRoot, err)
+	}
+
+	imp := cimport.NewImporter(ideEnv.CImport)
+	stubs := make([]ideCStubEntry, 0, len(importPaths))
+	for _, impPath := range importPaths {
+		_, ip, impErr := imp.ImportHeader(impPath, pkgDir, extraCFlags)
+		if impErr != nil {
+			return nil, fmt.Errorf("importing %s: %w", impPath, impErr)
+		}
+		stubSrc, stubErr := cimport.EmitGoStub(ip)
+		if stubErr != nil {
+			return nil, fmt.Errorf("emitting Go stub for %s: %w", impPath, stubErr)
+		}
+
+		pkgName := cimport.SanitizeGoPackageName(ip.PkgName)
+		h := sha256.New()
+		h.Write([]byte(impPath))
+		h.Write([]byte{0})
+		h.Write(stubSrc)
+		key := hex.EncodeToString(h.Sum(nil))[:16]
+
+		stubDir := filepath.Join(ideEnv.StubsRoot, key, pkgName)
+		stubFile := filepath.Join(stubDir, "cstub_generated.go")
+		if err := writeStubFileIfMissing(stubDir, stubFile, stubSrc); err != nil {
+			return nil, err
+		}
+
+		stubs = append(stubs, ideCStubEntry{
+			ImportPath:  impPath,
+			PackageName: pkgName,
+			StubDir:     stubDir,
+			StubFile:    stubFile,
+			HeaderFile:  resolvePrimaryHeaderFile(impPath, pkgDir, ip),
+		})
+	}
+
+	return &ideCStubsResult{
+		IDEInterface: ideInterfaceVersion,
+		StubsRoot:    ideEnv.StubsRoot,
+		Stubs:        stubs,
+	}, nil
+}
+
+func writeStubFileIfMissing(stubDir, stubFile string, content []byte) error {
+	if existing, err := os.ReadFile(stubFile); err == nil && string(existing) == string(content) {
+		return nil
+	}
+	if err := os.MkdirAll(stubDir, 0o755); err != nil {
+		return fmt.Errorf("creating stub dir %s: %w", stubDir, err)
+	}
+	tmp, err := os.CreateTemp(stubDir, ".cstub-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, stubFile); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func resolvePrimaryHeaderFile(impPath, pkgDir string, ip *cimport.ImportedPackage) string {
+	rel := strings.TrimPrefix(impPath, "c/")
+	header := rel
+	if !strings.HasSuffix(header, ".h") && !strings.HasSuffix(header, ".hh") && !strings.HasSuffix(header, ".hpp") {
+		header += ".h"
+	}
+	if strings.HasPrefix(rel, "./") || strings.HasPrefix(rel, "../") {
+		cand := filepath.Clean(filepath.Join(pkgDir, filepath.FromSlash(header)))
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	suffix := "/" + filepath.ToSlash(header)
+	if ip != nil {
+		for _, dep := range ip.Deps {
+			if strings.HasSuffix(filepath.ToSlash(dep.Path), suffix) {
+				return dep.Path
+			}
+		}
+		for _, t := range ip.Types {
+			if t.HeaderFile != "" {
+				return t.HeaderFile
+			}
+		}
+		for _, fn := range ip.Funcs {
+			if fn.HeaderFile != "" {
+				return fn.HeaderFile
+			}
+		}
+		for _, c := range ip.Consts {
+			if c.HeaderFile != "" {
+				return c.HeaderFile
+			}
+		}
+	}
+	return ""
+}
+
 func init() {
-	for _, c := range []*cobra.Command{ideVersionCmd, ideDirectivesCmd, ideInfoCmd, ideOwnershipCmd} {
+	for _, c := range []*cobra.Command{ideVersionCmd, ideDirectivesCmd, ideInfoCmd, ideOwnershipCmd, ideCStubsCmd} {
 		c.Flags().Bool("json", true, "print JSON (always on)")
 		ideCmd.AddCommand(c)
 	}
@@ -530,5 +814,16 @@ func init() {
 	of.StringVar(&ideOwnershipOpts.targetPath, "target", "", "path to target YAML configuration file (alias for --config)")
 	of.StringVar(&ideOwnershipOpts.coreName, "core", "", "select a single core by name from a multi-core target.yaml")
 	of.BoolVar(&ideOwnershipOpts.allPackages, "all-packages", false, "include imported packages in ownership output")
+
+	cf := ideCStubsCmd.Flags()
+	cf.StringVar(&ideCStubsOpts.cpu, "cpu", "", "target cpu (overrides target.yaml)")
+	cf.StringVar(&ideCStubsOpts.float, "float", "hardfp", "floating-point mode (softfp, hardfp)")
+	cf.StringVarP(&ideCStubsOpts.tags, "tags", "t", "", "build tags (overrides target.yaml)")
+	cf.StringVar(&ideCStubsOpts.gc, "gc", "default", "garbage collector mode (default, none)")
+	cf.BoolVar(&ideCStubsOpts.noBootloader, "no-bootloader", false, "build for bare flash origin (adds the no_bootloader tag)")
+	cf.StringVarP(&ideCStubsOpts.configPath, "config", "c", "", "path to target YAML configuration file")
+	cf.StringVar(&ideCStubsOpts.targetPath, "target", "", "path to target YAML configuration file (alias for --config)")
+	cf.StringVar(&ideCStubsOpts.coreName, "core", "", "select a single core by name from a multi-core target.yaml")
+	cf.StringVar(&ideCStubsOpts.pkgDir, "dir", "", "Go package directory containing \"c/...\" imports")
 	sigoCmd.AddCommand(ideCmd)
 }

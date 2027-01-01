@@ -60,34 +60,7 @@ func buildLSPConfig() (lsp.Config, error) {
 		})
 	}
 
-	env, err := builder.Environment()
-	if err == nil {
-		sigoRoot := env.Value("SIGOROOT")
-		cfg.GoRoot = sigoRoot
-		for _, cand := range []string{
-			filepath.Join(sigoRoot, "bin", "clang"),
-			filepath.Join(sigoRoot, "build", "llvm", "install", "bin", "clang"),
-		} {
-			if st, statErr := os.Stat(cand); statErr == nil && !st.IsDir() {
-				cfg.ClangPath = cand
-				break
-			}
-		}
-		// Default ARM Cortex-M7 sysroot include path if present; refined by
-		// target.yaml / --cpu below when available.
-		defaultSysInc := filepath.Join(sigoRoot, "sysroots", "armv7em-fp", "include")
-		if st, statErr := os.Stat(defaultSysInc); statErr == nil && st.IsDir() {
-			cfg.IncludePaths = append(cfg.IncludePaths, defaultSysInc)
-		}
-		if home, hErr := os.UserCacheDir(); hErr == nil {
-			cfg.CacheDir = filepath.Join(home, "sigo", "cimport-v1")
-		}
-	}
-	if cfg.ClangPath == "" {
-		cfg.ClangPath = "clang"
-	}
-
-	// Load optional target.yaml for target CPU, tags, and cModules.
+	// Load optional target.yaml for target CPU, float, tags, and cModules.
 	yamlPath := lspOpts.configPath
 	if yamlPath == "" && cwd != "" {
 		cand := filepath.Join(cwd, "target.yaml")
@@ -110,14 +83,28 @@ func buildLSPConfig() (lsp.Config, error) {
 	if cpu == "" && targetCfg != nil {
 		cpu = targetCfg.CPU
 	}
+	floatMode := lspOpts.floatMode
+	if floatMode == "" && targetCfg != nil {
+		floatMode = targetCfg.Float
+	}
+	var userTags []string
+	var cModules []cimport.CModuleConfig
+	noBootloader := false
 	if targetCfg != nil {
-		cfg.Tags = append(cfg.Tags, targetCfg.Tags...)
+		userTags = append(userTags, targetCfg.Tags...)
+		if strings.EqualFold(strings.TrimSpace(targetCfg.GC), "none") {
+			userTags = append(userTags, "nogc")
+		}
+		if targetCfg.Bootloader != nil && !*targetCfg.Bootloader {
+			noBootloader = true
+		}
 		for _, m := range targetCfg.CModules {
-			cfg.CModules = append(cfg.CModules, cimport.CModuleConfig{
+			cModules = append(cModules, cimport.CModuleConfig{
 				Name:        m.Name,
 				IncludeDirs: m.IncludeDirs,
 				Defines:     m.Defines,
 				CFlags:      m.CFlags,
+				Libs:        m.Libs,
 				LDFlags:     m.LDFlags,
 			})
 		}
@@ -125,31 +112,45 @@ func buildLSPConfig() (lsp.Config, error) {
 	if lspOpts.tags != "" {
 		for _, t := range strings.Split(lspOpts.tags, ",") {
 			if tr := strings.TrimSpace(t); tr != "" {
-				cfg.Tags = append(cfg.Tags, tr)
+				userTags = append(userTags, tr)
 			}
 		}
 	}
 
-	// Choose Clang target flags matching the target architecture.
-	cpuLower := strings.ToLower(cpu)
-	switch {
-	case strings.Contains(cpuLower, "esp32s3") || strings.Contains(cpuLower, "esp32s2") || cpuLower == "esp32":
-		cfg.TargetFlags = []string{"--target=xtensa-unknown-elf", "-mcpu=" + cpuLower}
-		cfg.Tags = append(cfg.Tags, "xtensa")
-	case strings.Contains(cpuLower, "rv32") || strings.Contains(cpuLower, "esp32c3") || strings.Contains(cpuLower, "esp32c6"):
-		cfg.TargetFlags = []string{"--target=riscv32-unknown-elf", "-march=rv32imac", "-mabi=ilp32"}
-		cfg.Tags = append(cfg.Tags, "riscv")
-		if cfg.GoRoot != "" {
-			rvInc := filepath.Join(cfg.GoRoot, "sysroots", "rv32imac-ilp32", "include")
-			if st, statErr := os.Stat(rvInc); statErr == nil && st.IsDir() {
-				cfg.IncludePaths = []string{rvInc}
-			}
-		}
-	default:
-		cfg.TargetFlags = []string{"--target=thumbv7em-unknown-none-eabi", "-mthumb", "-mcpu=cortex-m7"}
-		cfg.Tags = append(cfg.Tags, "arm", "cortexm", "cortexm7", "armv7em", "thumb", "fpu", "hardfp")
+	moduleDir := cwd
+	if targetCfg != nil && targetCfg.Path != "" {
+		moduleDir = filepath.Dir(targetCfg.Path)
+	}
+	if root, err := findModuleRoot(moduleDir); err == nil {
+		moduleDir = root
 	}
 
+	env, err := builder.Environment()
+	if err == nil {
+		cfg.GoRoot = env.Value("SIGOROOT")
+		if ideEnv, rErr := builder.ResolveIDECImportEnv(moduleDir, env, cpu, floatMode, userTags, noBootloader, cModules); rErr == nil && ideEnv != nil {
+			cfg.ClangPath = ideEnv.CImport.ClangPath
+			cfg.TargetFlags = ideEnv.CImport.TargetFlags
+			cfg.IncludePaths = ideEnv.CImport.IncludePaths
+			cfg.CModules = ideEnv.CImport.CModules
+			cfg.CacheDir = ideEnv.CImport.CacheDir
+			cfg.PointerSize = ideEnv.CImport.PointerSize
+			cfg.Tags = ideEnv.CImport.Tags
+			cfg.GOOS = ideEnv.GOOS
+			cfg.GOARCH = ideEnv.GOARCH
+			cfg.StdlibRoots = ideEnv.StdlibRoots
+		}
+	}
+
+	if cfg.ClangPath == "" {
+		cfg.ClangPath = "clang"
+	}
+	if cfg.GOOS == "" {
+		cfg.GOOS = "linux"
+	}
+	if cfg.GOARCH == "" {
+		cfg.GOARCH = "arm"
+	}
 	if cfg.ClangPath == "" {
 		return cfg, fmt.Errorf("clang not found")
 	}
